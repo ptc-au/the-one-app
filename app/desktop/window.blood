@@ -20,7 +20,8 @@ priv fn run(args: Args, dir: str, workdir: str)
     core.client.migrate_cache()?
     let who = identity(args, dir)?
     let explicit_person = args.person is .Some(p) && !p.is_empty()
-    let model = app.ui.App.new(if args.light { .Light } else { .Dark }, .Desktop, id_seed()?)
+    let initial_theme: core.client.ThemeMode = if args.light { .Light } else { core.client.load_theme()? ?? .Dark }
+    let model = app.ui.App.new(initial_theme, .Desktop, id_seed()?)
     model.local_coding = true
     model.restore(core.client.load_networks()?)
     if args.server is .Some(url) { join_from_args(mut model, url) }
@@ -41,18 +42,25 @@ priv fn run(args: Args, dir: str, workdir: str)
     defer std.sync.Channel.release(move coding_events)
     let coding_sink = coding_events.sink()
     defer std.sync.Sink.release(move coding_sink)
-    let coding_asks = std.sync.Channel.unbounded<CodingAsk>()
-    defer std.sync.Channel.release(move coding_asks)
-    let coding_ask_sink = coding_asks.sink()
-    defer std.sync.Sink.release(move coding_ask_sink)
+    let files_git_asks = std.sync.Channel.unbounded<FilesGitAsk>()
+    defer std.sync.Channel.release(move files_git_asks)
+    let files_git_sink = files_git_asks.sink()
+    defer std.sync.Sink.release(move files_git_sink)
+    let term_asks = std.sync.Channel.unbounded<TermAsk>()
+    defer std.sync.Channel.release(move term_asks)
+    let term_ask_sink = term_asks.sink()
+    defer std.sync.Sink.release(move term_ask_sink)
     provide { app.links.BellWake(rope) } {
         scope {
             let joiner = fork { app.links.join_loop(joins, mouth) }
-            let coder = fork { coding_loop(coding_asks, coding_sink) }
+            let fg_worker = fork { files_git_loop(files_git_asks, coding_sink) }
+            let term_worker = fork { term_loop(term_asks, coding_sink) }
             let workers = Vec.new_linear<Worker>()
             defer {
-                coding_asks.close()
-                std.tasks.Task.cancel(move coder)
+                files_git_asks.close()
+                std.tasks.Task.cancel(move fg_worker)
+                term_asks.close()
+                std.tasks.Task.cancel(move term_worker)
                 joins.close()
                 std.tasks.Task.cancel(move joiner)
                 Vec.drain_with(move workers) { move worker =>
@@ -76,7 +84,7 @@ priv fn run(args: Args, dir: str, workdir: str)
                         theme: ui_theme(s.state.theme),
                         capacity: 4096,
                     })
-                    sh.on_change { info => app.ui.Msg.Resized { w: info.w } }
+                    sh.on_change { info => app.ui.Msg.Resized { w: info.w, h: info.h } }
                     sh.fd(bell.fd, .Ignore)
                 },
                 { _, s, mut v => app.ui.draw(s, mut v) },
@@ -118,7 +126,10 @@ priv fn run(args: Args, dir: str, workdir: str)
                         runners.push_linear(LocalRunner { job, task })
                     }
                 }
-                carry_out(mut model, workers.view_linear(), joins, coding_ask_sink, workdir, who, explicit_person)?
+                let (next_workers, next_runners, cache_res) = carry_out(mut model, move workers, move runners, joins, files_git_sink, term_ask_sink, workdir, who, explicit_person)
+                workers = move next_workers
+                runners = move next_runners
+                cache_res?
             }
         }
     }
@@ -196,20 +207,37 @@ priv fn ask(workers: [Worker], network: core.client.NetworkId, move what: app.li
     if worker_of(workers, network) is .Some(i) { let _ = workers[i].asks.send(move what) }
 }
 
+priv fn stop_worker_for_network(move workers: Vec<Worker>, network: core.client.NetworkId) -> Vec<Worker> needs { std.tasks.Tasks } {
+    let kept = Vec.new_linear<Worker>()
+    for worker in move workers {
+        if worker.network == network {
+            let Worker { asks, task, .. } = move worker
+            asks.close()
+            std.sync.Sink.release(move asks)
+            std.tasks.Task.cancel(move task)
+        } else {
+            kept.push_linear(move worker)
+        }
+    }
+    kept
+}
+
 /// Does what the app asked for: the workers talk to the servers, and the cache is written here.
 priv fn carry_out(
     mut model: app.ui.App,
-    workers: [Worker],
+    move workers: Vec<Worker>,
+    move runners: Vec<LocalRunner>,
     joins: std.sync.Channel<app.links.JoinAsk>,
-    coding_asks: std.sync.Sink<CodingAsk>,
+    files_git_asks: std.sync.Sink<FilesGitAsk>,
+    term_asks: std.sync.Sink<TermAsk>,
     workdir: str,
     who: Identity,
     explicit_person: bool,
-)
-    needs { sql.Db, std.sys.Fs }
-    fails { core.client.CacheError }
+) -> (Vec<Worker>, Vec<LocalRunner>, Result<(), core.client.CacheError>)
+    needs { sql.Db, std.tasks.Tasks, std.sys.Clock }
 {
     let changed: Vec<core.client.NetworkId> = []
+    let err: Result<(), core.client.CacheError> = .Ok(())
     for effect in model.take_effects() {
         match effect {
             .Join { base_url, token, as_person } => {
@@ -231,50 +259,80 @@ priv fn carry_out(
                     .Err(_) => model.joined(.Err("Still joining other networks. Try again in a moment")),
                 }
             },
-            .Run { network, req_id, cmd } => ask(workers, network, .Send(.Command { req_id: req_id.clone(), cmd: cmd.clone() })),
-            .FetchMessages { network, thread } => ask(workers, network, .Fetch(thread.clone())),
+            .Run { network, req_id, cmd } => ask(workers.view_linear(), network, .Send(.Command { req_id: req_id.clone(), cmd: cmd.clone() })),
+            .FetchMessages { network, thread } => ask(workers.view_linear(), network, .Fetch(thread.clone())),
             .Presence { network, workspace, thread } => {
                 if model.state.network(network) is .Some(net) && net.connected {
-                    ask(workers, network, .Send(.Presence { workspace_id: workspace.clone(), thread_id: thread.clone() }))
+                    ask(workers.view_linear(), network, .Send(.Presence { workspace_id: workspace.clone(), thread_id: thread.clone() }))
                 }
             },
             // Plugin bundles aren't downloaded yet, so the window mounts none.
             .Plugin { .. } => {},
             .Save { network } => if !changed.contains(network) { changed.push(network.clone()) },
-            .SaveMessages { network, messages } => core.client.save_messages(network, messages)?,
+            .SaveMessages { network, messages } => {
+                if err.is_ok() { err = try core.client.save_messages(network, messages) }
+            },
             .SaveLog { network, thread } => {
-                if model.state.network(network) is .Some(net) { core.client.save_log(net, thread)? }
+                if err.is_ok() && model.state.network(network) is .Some(net) { err = try core.client.save_log(net, thread) }
             },
             .ForgetNetwork { network } => {
-                core.client.forget_network(network)?
+                workers = stop_worker_for_network(move workers, network)
+                runners = stop_runner_for_network(move runners, network, 500i64)
+                if err.is_ok() { err = try core.client.forget_network(network) }
             },
-            .LoadFiles { workspace, path } => {
-                let res = list_local_files(workdir, path)
-                model.files_loaded(workspace, path, base_name(workdir), move res)
+            .SaveTheme { mode } => {
+                if err.is_ok() { err = try core.client.save_theme(mode) }
             },
-            .ReadFile { workspace, path } => {
-                let content = read_local_file(workdir, path)
-                model.file_read(workspace, move content)
+            .LoadFiles { network, workspace, path } => {
+                let _ = files_git_asks.send(.LoadFiles {
+                    network: network.clone(),
+                    workspace: workspace.clone(),
+                    workdir: workdir.clone(),
+                    path: path.clone(),
+                })
             },
-            .LoadChanges { workspace } => {
-                let _ = coding_asks.send(.LoadChanges { workspace: workspace.clone(), workdir: workdir.clone() })
+            .ReadFile { network, workspace, path } => {
+                let _ = files_git_asks.send(.ReadFile {
+                    network: network.clone(),
+                    workspace: workspace.clone(),
+                    workdir: workdir.clone(),
+                    path: path.clone(),
+                })
             },
-            .TerminalOpen { workspace, rows, cols } => {
-                let _ = coding_asks.send(.TermOpen { workspace: workspace.clone(), workdir: workdir.clone(), rows, cols })
+            .LoadChanges { network, workspace } => {
+                let _ = files_git_asks.send(.LoadChanges {
+                    network: network.clone(),
+                    workspace: workspace.clone(),
+                    workdir: workdir.clone(),
+                })
             },
-            .TerminalInput { workspace, data } => {
-                let _ = coding_asks.send(.TermInput { workspace: workspace.clone(), data: data.clone() })
+            .TerminalOpen { network, workspace, term_id, rows, cols } => {
+                let _ = term_asks.send(.Open {
+                    network: network.clone(),
+                    workspace: workspace.clone(),
+                    term_id,
+                    workdir: workdir.clone(),
+                    rows,
+                    cols,
+                })
             },
-            .TerminalResize { workspace, rows, cols } => {
-                let _ = coding_asks.send(.TermResize { workspace: workspace.clone(), rows, cols })
+            .TerminalInput { term_id, data, .. } => {
+                let _ = term_asks.send(.Input { term_id, data: data.clone() })
             },
-            .TerminalClose { workspace } => {
-                let _ = coding_asks.send(.TermClose { workspace: workspace.clone() })
+            .TerminalResize { term_id, rows, cols, .. } => {
+                let _ = term_asks.send(.Resize { term_id, rows, cols })
+            },
+            .TerminalClose { term_id, .. } => {
+                let _ = term_asks.send(.Close { term_id })
             },
         }
     }
-    for id in changed {
-        let .Some(net) = model.state.network(id) else { continue }
-        core.client.save_network(net)?
+    if err.is_ok() {
+        for id in changed {
+            let .Some(net) = model.state.network(id) else { continue }
+            err = try core.client.save_network(net)
+            if err.is_err() { break }
+        }
     }
+    (move workers, move runners, err)
 }

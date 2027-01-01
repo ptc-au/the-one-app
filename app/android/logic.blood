@@ -34,11 +34,15 @@ pub fn apply_restored(mut model: app.ui.App, demo: bool, move saved: Vec<core.cl
 }
 
 /// Returns the model's current text value for whichever editable screen/sheet is active.
-priv fn active_model_text(model: app.ui.App) -> str { model.field_text() }
+priv fn active_model_text(model: app.ui.App, focused: ui.Id = ui.Id.none(), base: ui.Id = ui.Id.root()) -> str {
+    model.field_text(focused, base)
+}
 
 /// Applies a full text snapshot from Android's `BloodEditor` directly to the active model field
 /// so rapid multi-keystroke `EV_EDIT` bursts between ticks never drop characters.
-priv fn apply_editor_text(mut model: app.ui.App, text: str) { model.type_field(text) }
+priv fn apply_editor_text(mut model: app.ui.App, text: str, focused: ui.Id = ui.Id.none(), base: ui.Id = ui.Id.root()) {
+    model.type_field(text, focused, base)
+}
 
 /// Handles Android IME submit (keyboard ✓ / Enter) directly for the active editable field.
 /// Returns `true` when handled directly by the model.

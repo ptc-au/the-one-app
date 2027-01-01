@@ -9,6 +9,11 @@ pub fn draw(app: App, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'n' }, ui.Mods { cmd: true }, .NewThread)
         v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Show(.Settings))
         if app.nav.tabs.len() > 1 { v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .CloseTab(app.nav.front)) }
+        v.key(.Char { ch: 'e' }, ui.Mods { cmd: true, shift: true }, .OpenTool(.Files))
+        v.key(.Char { ch: 'E' }, ui.Mods { cmd: true, shift: true }, .OpenTool(.Files))
+        v.key(.Char { ch: 'g' }, ui.Mods { cmd: true, shift: true }, .OpenTool(.Changes))
+        v.key(.Char { ch: 'G' }, ui.Mods { cmd: true, shift: true }, .OpenTool(.Changes))
+        v.key(.Char { ch: '`' }, ui.Mods { ctrl: true }, .OpenTool(.Terminal))
         if app.state.viewport == .Phone { draw_phone(mut v, app, p) } else { draw_desktop(mut v, app, p) }
         draw_share(mut v, app, p)
         draw_menu(mut v, app, p)
@@ -49,7 +54,7 @@ priv fn draw_page(mut v: ui.View<Msg>, app: App, p: Palette) {
         .Workspace { .. } => if app.open_workspace() is .Some((net, id)) { draw_workspace(mut v, app, p, net, id) },
         .Thread { .. } => if app.open_thread() is .Some((net, thread)) { draw_thread(mut v, app, p, net, thread) },
         .Thing { .. } => if app.open_page_thing() is .Some((net, thing)) { draw_thing(mut v, app, p, net, thing) },
-        .Tool { workspace, tool, .. } => draw_tool(mut v, app, p, workspace, tool),
+        .Tool { network, workspace, tool, .. } => draw_tool(mut v, app, p, network, workspace, tool),
     }
 }
 

@@ -2,6 +2,14 @@ namespace app.ui
 
 // --- Pure Coding Tab Models (Files, Changes, Terminal) ---
 
+/// Scopes all Files, Changes, and Terminal state by both network and workspace so two networks
+/// with the same workspace ID (such as `"global"`) never collide.
+@derive(Eq, Hash, Show)
+pub struct WorkspaceKey {
+    pub network: core.client.NetworkId,
+    pub workspace: core.domain.WorkspaceId,
+}
+
 @derive(Eq, Show)
 pub struct FileEntry {
     pub path: str,
@@ -120,6 +128,7 @@ pub struct TermSnapshot {
 
 @derive(Eq, Show)
 pub struct TermState {
+    pub term_id: u64,
     pub open: bool,
     pub running: bool,
     pub title: str,
@@ -133,8 +142,9 @@ pub struct TermState {
     pub error: Option<str>,
 }
 
-pub fn TermState.new() -> TermState {
+pub fn TermState.new(term_id: u64 = 0u64) -> TermState {
     TermState {
+        term_id,
         open: false,
         running: false,
         title: "Terminal",
@@ -150,9 +160,10 @@ pub fn TermState.new() -> TermState {
 }
 
 pub struct CodingState {
-    pub files: Map<core.domain.WorkspaceId, FilesState>,
-    pub changes: Map<core.domain.WorkspaceId, ChangesState>,
-    pub terms: Map<core.domain.WorkspaceId, TermState>,
+    pub files: Map<WorkspaceKey, FilesState>,
+    pub changes: Map<WorkspaceKey, ChangesState>,
+    pub terms: Map<WorkspaceKey, TermState>,
+    pub next_term: u64,
 }
 
 pub fn CodingState.new() -> CodingState {
@@ -160,23 +171,40 @@ pub fn CodingState.new() -> CodingState {
         files: Map.new(),
         changes: Map.new(),
         terms: Map.new(),
+        next_term: 1u64,
     }
 }
 
-fn CodingState.mark_terminal_closed(mut c: CodingState, ws: core.domain.WorkspaceId) {
-    let _ = c.terms.remove(ws)
+fn CodingState.alloc_term_id(mut c: CodingState) -> u64 {
+    let id = c.next_term
+    c.next_term += 1u64
+    id
+}
+
+fn CodingState.mark_terminal_closed(
+    mut c: CodingState,
+    network: core.client.NetworkId,
+    ws: core.domain.WorkspaceId,
+) -> Option<u64> {
+    let key = WorkspaceKey { network: network.clone(), workspace: ws.clone() }
+    match c.terms.remove(key) {
+        .Some(st) if st.open => .Some(st.term_id),
+        _ => .None,
+    }
 }
 
 // --- Shell Callbacks into App ---
 
 pub fn App.files_loaded(
     mut app: App,
+    network: core.client.NetworkId,
     workspace: core.domain.WorkspaceId,
     path: str,
     root_label: str,
     move result: Result<Vec<FileEntry>, str>,
 ) {
-    let st = app.coding.files.get_cloned(workspace) ?? FilesState.new()
+    let key = WorkspaceKey { network: network.clone(), workspace: workspace.clone() }
+    let st = app.coding.files.get_cloned(key) ?? FilesState.new()
     st.loading = false
     st.loaded = true
     if !root_label.is_empty() { st.root_label = root_label.clone() }
@@ -187,27 +215,35 @@ pub fn App.files_loaded(
         },
         .Err(why) => { st.error = .Some(why) },
     }
-    app.coding.files.insert(workspace.clone(), st)
+    app.coding.files.insert(key, st)
 }
 
-pub fn App.file_read(mut app: App, workspace: core.domain.WorkspaceId, move content: FileContent) {
-    let st = app.coding.files.get_cloned(workspace) ?? FilesState.new()
+pub fn App.file_read(
+    mut app: App,
+    network: core.client.NetworkId,
+    workspace: core.domain.WorkspaceId,
+    move content: FileContent,
+) {
+    let key = WorkspaceKey { network: network.clone(), workspace: workspace.clone() }
+    let st = app.coding.files.get_cloned(key) ?? FilesState.new()
     let path = match content {
         .Text { path, .. } | .Skipped { path, .. } | .Error { path, .. } => path.clone(),
     }
     st.selected = .Some(path)
     st.content = .Some(move content)
-    app.coding.files.insert(workspace.clone(), st)
+    app.coding.files.insert(key, st)
 }
 
 pub fn App.changes_loaded(
     mut app: App,
+    network: core.client.NetworkId,
     workspace: core.domain.WorkspaceId,
     branch: str,
     not_git: bool,
     move result: Result<Vec<ChangedFile>, str>,
 ) {
-    let st = app.coding.changes.get_cloned(workspace) ?? ChangesState.new()
+    let key = WorkspaceKey { network: network.clone(), workspace: workspace.clone() }
+    let st = app.coding.changes.get_cloned(key) ?? ChangesState.new()
     st.loaded = true
     st.loading = false
     st.branch = branch.clone()
@@ -228,12 +264,20 @@ pub fn App.changes_loaded(
         },
         .Err(why) => { st.error = .Some(why) },
     }
-    app.coding.changes.insert(workspace.clone(), st)
+    app.coding.changes.insert(key, st)
 }
 
-pub fn App.terminal_snapshot(mut app: App, workspace: core.domain.WorkspaceId, move snap: TermSnapshot) {
-    let st = app.coding.terms.get_cloned(workspace) ?? TermState.new()
-    st.open = true
+pub fn App.terminal_snapshot(
+    mut app: App,
+    network: core.client.NetworkId,
+    workspace: core.domain.WorkspaceId,
+    term_id: u64,
+    move snap: TermSnapshot,
+) {
+    let key = WorkspaceKey { network: network.clone(), workspace: workspace.clone() }
+    let .Some(st) = app.coding.terms.get_cloned(key) else { return }
+    // Drop late snapshots from closed or superseded terminal instances.
+    if !st.open || st.term_id != term_id { return }
     st.running = true
     st.error = .None
     st.rows = snap.rows
@@ -244,128 +288,252 @@ pub fn App.terminal_snapshot(mut app: App, workspace: core.domain.WorkspaceId, m
     st.cursor_visible = snap.cursor_visible
     if !snap.title.is_empty() { st.title = snap.title }
     if !snap.cwd.is_empty() { st.cwd = snap.cwd }
-    app.coding.terms.insert(workspace.clone(), st)
+    app.coding.terms.insert(key, st)
 }
 
-pub fn App.terminal_exited(mut app: App, workspace: core.domain.WorkspaceId, code: Option<u32>) {
-    let st = app.coding.terms.get_cloned(workspace) ?? TermState.new()
-    st.open = true
+pub fn App.terminal_exited(
+    mut app: App,
+    network: core.client.NetworkId,
+    workspace: core.domain.WorkspaceId,
+    term_id: u64,
+    code: Option<u32>,
+) {
+    let key = WorkspaceKey { network: network.clone(), workspace: workspace.clone() }
+    let .Some(st) = app.coding.terms.get_cloned(key) else { return }
+    if !st.open || st.term_id != term_id { return }
     st.running = false
     if code is .Some(c) && c != 0u32 {
         st.error = .Some("Process exited with code $c")
     }
-    app.coding.terms.insert(workspace.clone(), st)
+    app.coding.terms.insert(key, st)
 }
 
-pub fn App.terminal_error(mut app: App, workspace: core.domain.WorkspaceId, why: str) {
-    let st = app.coding.terms.get_cloned(workspace) ?? TermState.new()
-    st.open = true
+pub fn App.terminal_error(
+    mut app: App,
+    network: core.client.NetworkId,
+    workspace: core.domain.WorkspaceId,
+    term_id: u64,
+    why: str,
+) {
+    let key = WorkspaceKey { network: network.clone(), workspace: workspace.clone() }
+    let .Some(st) = app.coding.terms.get_cloned(key) else { return }
+    if !st.open || st.term_id != term_id { return }
     st.running = false
     st.error = .Some(why.clone())
-    app.coding.terms.insert(workspace.clone(), st)
+    app.coding.terms.insert(key, st)
 }
 
 // --- App State Machine Helpers ---
 
+/// Computes `(rows, cols)` for the Terminal pane from the current window dimensions and monospace cell metrics.
+pub fn App.terminal_grid_size(app: App) -> (u16, u16) {
+    let pane_w = if app.state.viewport == .Phone { app.win_w } else { std.num.max(240.0, app.win_w - RAIL_W) }
+    let chrome_h = title_height(app) + 1.0 + TABS_H + 40.0 + 1.0
+    let inner_w = std.num.max(80.0, pane_w - 28.0)
+    let inner_h = std.num.max(40.0, app.win_h - chrome_h - 20.0)
+    let cell_w: f32 = 7.2
+    let cols = std.num.clamp((inner_w / cell_w).to_u64(), 20u64, 300u64).to_u16()
+    let rows = std.num.clamp((inner_h / CODE_LINE_H).to_u64(), 6u64, 120u64).to_u16()
+    (rows, cols)
+}
+
+fn App.resize_open_terminals(mut app: App) {
+    if !app.local_coding { return }
+    let (rows, cols) = app.terminal_grid_size()
+    let keys: Vec<WorkspaceKey> = []
+    for k in app.coding.terms.keys() { keys.push(k.clone()) }
+    for key in keys {
+        if app.coding.terms.get_cloned(key) is .Some(st)
+            && st.open
+            && st.running
+            && (st.rows != rows.to_u64() || st.cols != cols.to_u64())
+        {
+            st.rows = rows.to_u64()
+            st.cols = cols.to_u64()
+            let term_id = st.term_id
+            app.coding.terms.insert(key.clone(), st)
+            app.effects.push(.TerminalResize {
+                network: key.network.clone(),
+                workspace: key.workspace.clone(),
+                term_id,
+                rows,
+                cols,
+            })
+        }
+    }
+}
+
+fn App.close_coding_for_network(mut app: App, network: core.client.NetworkId) {
+    let fkeys: Vec<WorkspaceKey> = []
+    for k in app.coding.files.keys() {
+        if k.network == network { fkeys.push(k.clone()) }
+    }
+    for k in fkeys { let _ = app.coding.files.remove(k) }
+
+    let ckeys: Vec<WorkspaceKey> = []
+    for k in app.coding.changes.keys() {
+        if k.network == network { ckeys.push(k.clone()) }
+    }
+    for k in ckeys { let _ = app.coding.changes.remove(k) }
+
+    let tkeys: Vec<WorkspaceKey> = []
+    for k in app.coding.terms.keys() {
+        if k.network == network { tkeys.push(k.clone()) }
+    }
+    for k in tkeys {
+        if app.coding.terms.remove(k) is .Some(st) && st.open && app.local_coding {
+            app.effects.push(.TerminalClose {
+                network: k.network.clone(),
+                workspace: k.workspace.clone(),
+                term_id: st.term_id,
+            })
+        }
+    }
+}
+
 fn App.ensure_coding_loaded(mut app: App) {
     if !app.local_coding { return }
-    let .Tool { workspace, tool, .. } = app.state.view else { return }
-    let ws = workspace.clone()
+    let .Tool { network, workspace, tool, .. } = app.state.view else { return }
+    let key = WorkspaceKey { network: network.clone(), workspace: workspace.clone() }
     match tool {
         .Files => {
-            let st = app.coding.files.get_cloned(ws) ?? FilesState.new()
+            let st = app.coding.files.get_cloned(key) ?? FilesState.new()
             if !st.loaded && !st.loading {
                 st.loading = true
-                app.coding.files.insert(ws.clone(), st)
-                app.effects.push(.LoadFiles { workspace: ws, path: "" })
+                app.coding.files.insert(key, st)
+                app.effects.push(.LoadFiles { network: network.clone(), workspace: workspace.clone(), path: "" })
             }
         },
         .Changes => {
-            let st = app.coding.changes.get_cloned(ws) ?? ChangesState.new()
+            let st = app.coding.changes.get_cloned(key) ?? ChangesState.new()
             if !st.loaded && !st.loading {
                 st.loading = true
-                app.coding.changes.insert(ws.clone(), st)
-                app.effects.push(.LoadChanges { workspace: ws })
+                app.coding.changes.insert(key, st)
+                app.effects.push(.LoadChanges { network: network.clone(), workspace: workspace.clone() })
             }
         },
         .Terminal => {
-            let st = app.coding.terms.get_cloned(ws) ?? TermState.new()
+            let st = app.coding.terms.get_cloned(key) ?? TermState.new()
             if !st.open {
+                let (rows, cols) = app.terminal_grid_size()
+                let term_id = app.coding.alloc_term_id()
+                st.term_id = term_id
                 st.open = true
                 st.running = true
-                app.coding.terms.insert(ws.clone(), st)
-                app.effects.push(.TerminalOpen { workspace: ws, rows: 24u16, cols: 80u16 })
+                st.rows = rows.to_u64()
+                st.cols = cols.to_u64()
+                app.coding.terms.insert(key, st)
+                app.effects.push(.TerminalOpen { network: network.clone(), workspace: workspace.clone(), term_id, rows, cols })
             }
+            app.focus = .Some(.Terminal)
         },
     }
 }
 
-priv fn App.active_tool_workspace(app: App) -> Option<core.domain.WorkspaceId> {
-    if app.state.view is .Tool { workspace, .. } { .Some(workspace.clone()) } else { .None }
+priv fn App.active_tool_key(app: App) -> Option<WorkspaceKey> {
+    if app.state.view is .Tool { network, workspace, .. } {
+        .Some(WorkspaceKey { network: network.clone(), workspace: workspace.clone() })
+    } else {
+        .None
+    }
+}
+
+fn App.open_tool(mut app: App, tool: core.client.Tool) {
+    let .Some((net, workspace)) = app.open_workspace_or_thread() else { return }
+    let thread: Option<core.domain.ThreadId> = match app.state.view {
+        .Thread { id, .. } => .Some(id.clone()),
+        .Tool { thread, .. } => thread.clone(),
+        _ => .None,
+    }
+    app.go(.Tool { network: net.id.clone(), workspace, thread, tool }, true)
 }
 
 fn App.refresh_files(mut app: App) {
     if !app.local_coding { return }
-    let .Some(ws) = app.active_tool_workspace() else { return }
-    let st = app.coding.files.get_cloned(ws) ?? FilesState.new()
+    let .Some(key) = app.active_tool_key() else { return }
+    let st = app.coding.files.get_cloned(key) ?? FilesState.new()
     st.loading = true
-    app.coding.files.insert(ws.clone(), st)
-    app.effects.push(.LoadFiles { workspace: ws, path: "" })
+    let dirs: Vec<str> = []
+    for d in st.expanded.items_view() { dirs.push(d.clone()) }
+    dirs.sort_by { a, b => a.cmp(b) }
+    app.coding.files.insert(key.clone(), st)
+    app.effects.push(.LoadFiles { network: key.network.clone(), workspace: key.workspace.clone(), path: "" })
+    for d in dirs {
+        app.effects.push(.LoadFiles { network: key.network.clone(), workspace: key.workspace.clone(), path: d.clone() })
+    }
 }
 
 fn App.toggle_files_dir(mut app: App, path: str) {
     if !app.local_coding { return }
-    let .Some(ws) = app.active_tool_workspace() else { return }
-    let st = app.coding.files.get_cloned(ws) ?? FilesState.new()
+    let .Some(key) = app.active_tool_key() else { return }
+    let st = app.coding.files.get_cloned(key) ?? FilesState.new()
     if !st.expanded.remove(path) {
         let _ = st.expanded.insert(path.clone())
         if !st.entries.contains(path) {
-            app.effects.push(.LoadFiles { workspace: ws.clone(), path: path.clone() })
+            app.effects.push(.LoadFiles { network: key.network.clone(), workspace: key.workspace.clone(), path: path.clone() })
         }
     }
-    app.coding.files.insert(ws, st)
+    app.coding.files.insert(key, st)
 }
 
 fn App.open_local_file(mut app: App, path: str) {
     if !app.local_coding { return }
-    let .Some(ws) = app.active_tool_workspace() else { return }
-    let st = app.coding.files.get_cloned(ws) ?? FilesState.new()
+    let .Some(key) = app.active_tool_key() else { return }
+    let st = app.coding.files.get_cloned(key) ?? FilesState.new()
     st.selected = .Some(path.clone())
-    app.coding.files.insert(ws.clone(), st)
-    app.effects.push(.ReadFile { workspace: ws, path: path.clone() })
+    app.coding.files.insert(key.clone(), st)
+    app.effects.push(.ReadFile { network: key.network, workspace: key.workspace, path: path.clone() })
 }
 
 fn App.refresh_changes(mut app: App) {
     if !app.local_coding { return }
-    let .Some(ws) = app.active_tool_workspace() else { return }
-    let st = app.coding.changes.get_cloned(ws) ?? ChangesState.new()
+    let .Some(key) = app.active_tool_key() else { return }
+    let st = app.coding.changes.get_cloned(key) ?? ChangesState.new()
     st.loading = true
-    app.coding.changes.insert(ws.clone(), st)
-    app.effects.push(.LoadChanges { workspace: ws })
+    app.coding.changes.insert(key.clone(), st)
+    app.effects.push(.LoadChanges { network: key.network, workspace: key.workspace })
 }
 
 fn App.select_changed_file(mut app: App, path: str) {
-    let .Some(ws) = app.active_tool_workspace() else { return }
-    let st = app.coding.changes.get_cloned(ws) ?? ChangesState.new()
+    let .Some(key) = app.active_tool_key() else { return }
+    let st = app.coding.changes.get_cloned(key) ?? ChangesState.new()
     st.selected = .Some(path.clone())
-    app.coding.changes.insert(ws, st)
+    app.coding.changes.insert(key, st)
 }
 
 fn App.restart_terminal(mut app: App) {
     if !app.local_coding { return }
-    let .Some(ws) = app.active_tool_workspace() else { return }
-    let st = TermState.new()
+    let .Some(key) = app.active_tool_key() else { return }
+    if app.coding.terms.get_view(key) is .Some(prev) && prev.open {
+        app.effects.push(.TerminalClose {
+            network: key.network.clone(),
+            workspace: key.workspace.clone(),
+            term_id: prev.term_id,
+        })
+    }
+    let (rows, cols) = app.terminal_grid_size()
+    let term_id = app.coding.alloc_term_id()
+    let st = TermState.new(term_id)
     st.open = true
     st.running = true
-    app.coding.terms.insert(ws.clone(), st)
-    app.effects.push(.TerminalClose { workspace: ws.clone() })
-    app.effects.push(.TerminalOpen { workspace: ws, rows: 24u16, cols: 80u16 })
+    st.rows = rows.to_u64()
+    st.cols = cols.to_u64()
+    app.coding.terms.insert(key.clone(), st)
+    app.effects.push(.TerminalOpen { network: key.network, workspace: key.workspace, term_id, rows, cols })
+    app.focus = .Some(.Terminal)
 }
 
 fn App.send_terminal_input(mut app: App, data: str) {
     if !app.local_coding || data.is_empty() { return }
-    let .Some(ws) = app.active_tool_workspace() else { return }
-    app.effects.push(.TerminalInput { workspace: ws, data: data.clone() })
+    let .Some(key) = app.active_tool_key() else { return }
+    let .Some(st) = app.coding.terms.get_view(key) else { return }
+    if !st.open { return }
+    app.effects.push(.TerminalInput {
+        network: key.network,
+        workspace: key.workspace,
+        term_id: st.term_id,
+        data: data.clone(),
+    })
 }
 
 fn App.send_terminal_key(mut app: App, key: ui.KeyIn, mods: ui.Mods) {
@@ -375,8 +543,14 @@ fn App.send_terminal_key(mut app: App, key: ui.KeyIn, mods: ui.Mods) {
 
 fn App.resize_terminal(mut app: App, rows: u16, cols: u16) {
     if !app.local_coding { return }
-    let .Some(ws) = app.active_tool_workspace() else { return }
-    app.effects.push(.TerminalResize { workspace: ws, rows, cols })
+    let .Some(key) = app.active_tool_key() else { return }
+    let .Some(st) = app.coding.terms.get_cloned(key) else { return }
+    if !st.open { return }
+    st.rows = rows.to_u64()
+    st.cols = cols.to_u64()
+    let term_id = st.term_id
+    app.coding.terms.insert(key.clone(), st)
+    app.effects.push(.TerminalResize { network: key.network, workspace: key.workspace, term_id, rows, cols })
 }
 
 pub fn encode_terminal_key(key: ui.KeyIn, mods: ui.Mods) -> str {
@@ -406,6 +580,11 @@ pub fn encode_terminal_key(key: ui.KeyIn, mods: ui.Mods) -> str {
                 s
             } else { "" }
         },
+        .Char { ch } if mods.opt && !mods.cmd => {
+            let s = "\u{001b}"
+            if std.text.Char.check(ch) is .Some(c) { s.push_char(c) }
+            s
+        },
         _ => "",
     }
 }
@@ -432,7 +611,14 @@ pub fn lang_for_path(path: str) -> str {
 
 // --- Views ---
 
-priv fn draw_tool(mut v: ui.View<Msg>, app: App, p: Palette, workspace: core.domain.WorkspaceId, tool: core.client.Tool) {
+priv fn draw_tool(
+    mut v: ui.View<Msg>,
+    app: App,
+    p: Palette,
+    network: core.client.NetworkId,
+    workspace: core.domain.WorkspaceId,
+    tool: core.client.Tool,
+) {
     if !app.local_coding {
         let note = match tool {
             .Files => "Open on a desktop device to browse local files",
@@ -442,10 +628,11 @@ priv fn draw_tool(mut v: ui.View<Msg>, app: App, p: Palette, workspace: core.dom
         bare_page(mut v, p, tool_icon(tool), tool_name(tool), note)
         return
     }
+    let key = WorkspaceKey { network: network.clone(), workspace: workspace.clone() }
     match tool {
-        .Files => draw_files_tab(mut v, app, p, workspace),
-        .Changes => draw_changes_tab(mut v, app, p, workspace),
-        .Terminal => draw_terminal_tab(mut v, app, p, workspace),
+        .Files => draw_files_tab(mut v, app, p, key),
+        .Changes => draw_changes_tab(mut v, app, p, key),
+        .Terminal => draw_terminal_tab(mut v, app, p, key),
     }
 }
 
@@ -453,8 +640,8 @@ priv fn draw_tool(mut v: ui.View<Msg>, app: App, p: Palette, workspace: core.dom
 
 priv const TREE_W: f32 = 240.0
 
-priv fn draw_files_tab(mut v: ui.View<Msg>, app: App, p: Palette, workspace: core.domain.WorkspaceId) {
-    let st = app.coding.files.get_cloned(workspace) ?? FilesState.new()
+priv fn draw_files_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: WorkspaceKey) {
+    let st = app.coding.files.get_cloned(key) ?? FilesState.new()
     let phone = app.state.viewport == .Phone
     v.col("files-tab", ui.Box { h: .Fill }) { mut v =>
         v.row("bar", ui.Box { h: .Fixed(40.0), gap: 10.0, align: .Center, style: v.style(ui.Style { bg: .Some(p.sidebar) }), pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
@@ -578,8 +765,8 @@ priv fn draw_numbered_code(mut v: ui.View<Msg>, p: Palette, room: f32, lang: str
 
 // --- Changes Tab ---
 
-priv fn draw_changes_tab(mut v: ui.View<Msg>, app: App, p: Palette, workspace: core.domain.WorkspaceId) {
-    let st = app.coding.changes.get_cloned(workspace) ?? ChangesState.new()
+priv fn draw_changes_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: WorkspaceKey) {
+    let st = app.coding.changes.get_cloned(key) ?? ChangesState.new()
     let phone = app.state.viewport == .Phone
     let total_add: u64 = 0
     let total_del: u64 = 0
@@ -710,8 +897,8 @@ priv fn draw_diff_pane(mut v: ui.View<Msg>, p: Palette, file: ChangedFile) {
 
 // --- Terminal Tab ---
 
-priv fn draw_terminal_tab(mut v: ui.View<Msg>, app: App, p: Palette, workspace: core.domain.WorkspaceId) {
-    let st = app.coding.terms.get_cloned(workspace) ?? TermState.new()
+priv fn draw_terminal_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: WorkspaceKey) {
+    let st = app.coding.terms.get_cloned(key) ?? TermState.new()
     let col_w = width_of(mut v, "0", TEXT_XS, MONO_REGULAR)
     v.col("term-tab", ui.Box { h: .Fill }) { mut v =>
         v.row("bar", ui.Box { h: .Fixed(40.0), gap: 10.0, align: .Center, style: v.style(ui.Style { bg: .Some(p.sidebar) }), pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
@@ -728,16 +915,9 @@ priv fn draw_terminal_tab(mut v: ui.View<Msg>, app: App, p: Palette, workspace: 
             v.row("err", ui.Box { pad: ui.Insets.xy(16.0, 8.0) }) { mut v => problem(mut v, p, .Some(why.clone())) }
         }
         v.col("viewport", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(p.background) }), pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
-            v.on_input_masked(ui.InputMask.of(.Key).with(.Text)) { move e =>
-                match e.kind {
-                    .Text { text } => .Send(.TermInput(text)),
-                    .Key { key, .. } => {
-                        let seq = encode_terminal_key(key, e.mods)
-                        if !seq.is_empty() { .Send(.TermKey { key, mods: e.mods }) } else { .Pass }
-                    },
-                    _ => .Pass,
-                }
-            }
+            // Make the terminal container pointer- and keyboard-focusable so clicking or opening focuses it.
+            v.on_click(.TermFocus)
+            v.describe_label("Terminal viewport")
             if st.lines.len() == 0 {
                 say(mut v, "wait", "Starting shell...", TEXT_XS, MONO_REGULAR, p.muted_foreground)
             }
@@ -769,6 +949,17 @@ priv fn draw_terminal_tab(mut v: ui.View<Msg>, app: App, p: Palette, workspace: 
                         v.rect("cursor", ui.Box { w: .Fixed(col_w), h: .Fixed(CODE_LINE_H - 2.0), style: v.style(ui.Style { bg: .Some(p.foreground.with_alpha(0.75)) }) })
                     }
                 }
+            }
+        }
+        // Attach input handler AFTER the container closes so `mark_input_last` targets `viewport`.
+        v.on_input_masked(ui.InputMask.of(.Key).with(.Text)) { move e =>
+            match e.kind {
+                .Text { text } => .Send(.TermInput(text)),
+                .Key { key: k, .. } => {
+                    let seq = encode_terminal_key(k, e.mods)
+                    if !seq.is_empty() { .Send(.TermKey { key: k, mods: e.mods }) } else { .Pass }
+                },
+                _ => .Pass,
             }
         }
     }

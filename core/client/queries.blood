@@ -12,11 +12,16 @@ pub fn visible_workspaces(net: JoinedNetwork) -> Vec<core.domain.Workspace> {
     out
 }
 
+priv fn workspace_visible(net: JoinedNetwork, id: core.domain.WorkspaceId) -> bool {
+    let snap = net.snapshot()
+    if core.domain.is_inherited_admin_only(snap, net.person_id, id) { return net.show_private }
+    !is_inside_private(snap, id) || core.domain.can_read(core.domain.effective_workspace_role(snap, net.person_id, id))
+}
+
 priv fn is_listed(net: JoinedNetwork, id: core.domain.WorkspaceId) -> bool {
     let snap = net.snapshot()
     if core.domain.is_effectively_archived(snap, id) { return false }
-    if core.domain.is_inherited_admin_only(snap, net.person_id, id) { return net.show_private }
-    !is_inside_private(snap, id) || core.domain.can_read(core.domain.effective_workspace_role(snap, net.person_id, id))
+    workspace_visible(net, id)
 }
 
 priv fn is_inside_private(snap: core.domain.Snapshot, id: core.domain.WorkspaceId) -> bool {

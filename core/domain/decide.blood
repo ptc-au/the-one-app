@@ -262,10 +262,15 @@ pub fn decide_with_message_context(
             let after = snap.clone()
             apply_events(mut after, events)
             require_overrides_in_reach(after)?
+            let busy: Vec<Thread> = []
             for thread in snap.threads.values_view() {
                 let back = is_effectively_archived(snap, thread.workspace_id) && !is_effectively_archived(after, thread.workspace_id)
-                if back && !thread.archived { settle_if_busy(mut events, thread, now_ms) }
+                if back && !thread.archived && thread.status is ThreadStatus.Working | ThreadStatus.NeedsYou { .. } {
+                    busy.push(thread.clone())
+                }
             }
+            busy.sort_by { a, b => a.id.cmp(b.id) }
+            for thread in busy { settle_if_busy(mut events, thread, now_ms) }
             .Ok(decision_new(move events, [OutboxEffect.NotifyWorkspaceChanged { workspace_id: id.clone() }]))
         },
 

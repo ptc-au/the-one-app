@@ -271,3 +271,43 @@ test "MobileTlsRoots loads bundled cacert.pem via Bridge.read_file into tls.Trus
         }
     }
 }
+
+
+test "Android leave network closes and removes its sink so rejoining starts fresh" {
+    let net_a = core.client.NetworkId.new("https://a.example")
+    let net_b = core.client.NetworkId.new("https://b.example")
+    let ch_a = std.sync.Channel.unbounded<Ask>()
+    let ch_b = std.sync.Channel.unbounded<Ask>()
+    defer {
+        std.sync.Channel.release(move ch_a)
+        std.sync.Channel.release(move ch_b)
+    }
+    let sinks = Vec.new_linear<NetSinkEntry>()
+    sinks.push_linear(NetSinkEntry { network: net_a.clone(), sink: ch_a.sink() })
+    sinks.push_linear(NetSinkEntry { network: net_b.clone(), sink: ch_b.sink() })
+    assert(find_sink(sinks.view_linear(), net_a).is_some())
+    sinks = remove_sink(move sinks, net_a)
+    assert(find_sink(sinks.view_linear(), net_a).is_none())
+    assert(find_sink(sinks.view_linear(), net_b).is_some())
+    assert(ch_a.is_closed() && !ch_b.is_closed())
+    sinks = remove_sink(move sinks, net_b)
+    assert(sinks.len() == 0u64)
+    Vec.drain_with(move sinks) { move entry =>
+        let NetSinkEntry { sink, .. } = move entry
+        std.sync.Sink.release(move sink)
+    }
+}
+
+test "Android Thing editor routing maps each focused field to its exact model field" {
+    let model = app.ui.sample_app(.Dark, .Phone)?
+    let acme = core.client.NetworkId.new("https://acme.example")
+    model.update(.Open(.Thing { network: acme.clone(), id: core.domain.ThingId.new("github-mcp") }))
+    model.update(.ThingEdit)
+    let base = ui.Id.root().child("android-ime-pad")
+    let name_id = model.thing_field_id(.Name, base)
+    let cmd_id = model.thing_field_id(.McpCommand, base)
+    apply_editor_text(mut model, "Renamed MCP", name_id, base)
+    apply_editor_text(mut model, "uvx", cmd_id, base)
+    assert(active_model_text(model, name_id, base) == "Renamed MCP")
+    assert(active_model_text(model, cmd_id, base) == "uvx")
+}

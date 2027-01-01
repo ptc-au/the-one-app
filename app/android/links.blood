@@ -10,11 +10,13 @@ priv enum NetCmd {
     SaveMessages { network: core.client.NetworkId, messages: Vec<core.domain.Message> },
     SaveLog { network: core.client.JoinedNetwork, thread: core.domain.ThreadId },
     ForgetNetwork(core.client.NetworkId),
+    SaveTheme(core.client.ThemeMode),
 }
 
 /// What background worker threads report back to the UI thread.
 priv enum Said {
     Restored(Vec<core.client.JoinedNetwork>),
+    RestoredTheme(core.client.ThemeMode),
     Joined(Result<core.client.JoinedNetwork, str>),
     Up(core.client.NetworkId),
     Down { network: core.client.NetworkId, why: Option<str> },
@@ -318,7 +320,7 @@ priv fn run_net_link(
                 let ended = try talk_ws(owner, network, mut link, asks)
                 link.close()
                 if ended is .Err(e) { log_link_error("ws", base_url, e) }
-                if !Bridge.is_stopped(owner) {
+                if !Bridge.is_stopped(owner) && !asks.is_closed() {
                     let why: Option<str> = match ended {
                         .Ok(_) | .Err(.Closed | .Unreachable { .. }) => .None,
                         .Err(e) => .Some(e.describe()),
@@ -401,6 +403,20 @@ priv fn find_sink(sinks: [NetSinkEntry], network: core.client.NetworkId) -> Opti
     .None
 }
 
+priv fn remove_sink(move sinks: Vec<NetSinkEntry>, network: core.client.NetworkId) -> Vec<NetSinkEntry> {
+    let kept = Vec.new_linear<NetSinkEntry>()
+    for entry in move sinks {
+        if entry.network == network {
+            let NetSinkEntry { sink, .. } = move entry
+            sink.close()
+            std.sync.Sink.release(move sink)
+        } else {
+            kept.push_linear(move entry)
+        }
+    }
+    kept
+}
+
 priv fn run_worker(owner: u64, data_dir: str, cmds: std.sync.Channel<NetCmd>)
     needs { std.sys.Clock, std.sys.Random, Bridge }
 {
@@ -435,6 +451,9 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
 {
     match try core.client.migrate_cache() {
         .Ok(_) => {
+            if (try core.client.load_theme()) is .Ok(.Some(mode)) {
+                tell(owner, .RestoredTheme(mode))
+            }
             if (try core.client.load_networks()) is .Ok(saved) && !saved.is_empty() {
                 tell(owner, .Restored(saved))
             }
@@ -519,9 +538,17 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
                 },
                 .Ok(.ForgetNetwork(network)) => {
                     got_any = true
+                    sinks = remove_sink(move sinks, network)
                     match try core.client.forget_network(network) {
                         .Ok(_) => { dirty = true },
                         .Err(e) => log_warn("forget_network failed: $e"),
+                    }
+                },
+                .Ok(.SaveTheme(mode)) => {
+                    got_any = true
+                    match try core.client.save_theme(mode) {
+                        .Ok(_) => { dirty = true },
+                        .Err(e) => log_warn("save_theme failed: $e"),
                     }
                 },
                 .Err(.Empty) => break,

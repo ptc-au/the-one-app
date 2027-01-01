@@ -4,22 +4,25 @@ namespace core.client
 // A snapshot holds private workspaces too, so a page has to leave out what its person can't read.
 
 /// By name.
-pub fn archived_workspaces(snap: core.domain.Snapshot) -> Vec<core.domain.Workspace> {
-    let out = [ws.clone() for ws in snap.workspaces.values_view() if ws.archived]
+pub fn archived_workspaces(net: JoinedNetwork) -> Vec<core.domain.Workspace> {
+    let snap = net.snapshot()
+    let out = [ws.clone() for ws in snap.workspaces.values_view() if ws.archived && workspace_visible(net, ws.id)]
     out.sort_by { a, b => a.name.cmp(b.name).then(a.id.cmp(b.id)) }
     out
 }
 
 /// Latest first.
-pub fn archived_threads(snap: core.domain.Snapshot) -> Vec<core.domain.Thread> {
-    let out = [s.clone() for s in snap.threads.values_view() if s.archived]
+pub fn archived_threads(net: JoinedNetwork) -> Vec<core.domain.Thread> {
+    let snap = net.snapshot()
+    let out = [s.clone() for s in snap.threads.values_view() if s.archived && workspace_visible(net, s.workspace_id)]
     out.sort_by { a, b => b.updated_at_ms.cmp(a.updated_at_ms).then(a.id.cmp(b.id)) }
     out
 }
 
 /// By name, without what an unshared device left behind, because that can't be restored.
-pub fn archived_things(snap: core.domain.Snapshot) -> Vec<core.domain.Thing> {
-    let out = [t.clone() for t in snap.things.values_view() if t.archived && !core.domain.is_left_by_device(snap, t.id)]
+pub fn archived_things(net: JoinedNetwork) -> Vec<core.domain.Thing> {
+    let snap = net.snapshot()
+    let out = [t.clone() for t in snap.things.values_view() if t.archived && !core.domain.is_left_by_device(snap, t.id) && workspace_visible(net, t.workspace_id)]
     out.sort_by { a, b => a.name.cmp(b.name).then(a.id.cmp(b.id)) }
     out
 }

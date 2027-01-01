@@ -28,6 +28,13 @@ CREATE TABLE messages (
 // Snapshots from before threads had times. Asking for events after 0 makes the server send a whole new one.
 priv const MIGRATION_V2: str = "UPDATE networks SET head_seq = 0;"
 
+priv const MIGRATION_V3: str = """
+CREATE TABLE prefs (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
 @derive(Copy, Eq, Show)
 pub enum CacheError { Sql(sql.Error) }
 
@@ -49,12 +56,35 @@ priv struct NetworkRow {
 @derive(sql.Row)
 priv struct MessageRow { thread_id: str, message_json: str }
 
+@derive(sql.Row)
+priv struct PrefRow { value: str }
+
 pub fn migrate_cache() needs { sql.Db } fails { CacheError } {
     let migrations: Vec<sql.Migration> = [
         sql.Migration { version: 1i64, name: "init_client_cache", up: MIGRATION_V1 },
         sql.Migration { version: 2i64, name: "refetch_thread_times", up: MIGRATION_V2 },
+        sql.Migration { version: 3i64, name: "client_prefs", up: MIGRATION_V3 },
     ]
     let _ = sql.migrate(migrations.view_of()) catch { e => fail CacheError.Sql(e) }
+}
+
+/// Persists the chosen theme mode in the local client cache.
+pub fn save_theme(mode: ThemeMode) needs { sql.Db } fails { CacheError } {
+    let val = match mode { .Dark => "dark", .Light => "light" }
+    let _ = sql"""
+        INSERT INTO prefs (key, value) VALUES ('theme', ${val})
+        ON CONFLICT (key) DO UPDATE SET value = excluded.value
+    """.exec() catch { e => fail CacheError.Sql(e) }
+}
+
+/// Loads the persisted theme mode from the local client cache, if one was saved.
+pub fn load_theme() -> Option<ThemeMode> needs { sql.Db } fails { CacheError } {
+    let rows = sql"SELECT value FROM prefs WHERE key = 'theme'".query_as<PrefRow>() catch { e => fail CacheError.Sql(e) }
+    match rows.get_cloned(0) {
+        .Some(row) if row.value == "light" => .Some(.Light),
+        .Some(row) if row.value == "dark" => .Some(.Dark),
+        _ => .None,
+    }
 }
 
 /// Keeps a network and its snapshot. A new one goes last in the order.

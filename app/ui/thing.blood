@@ -12,8 +12,15 @@ pub struct ThingEditor {
     pub mcp_args: str,
     pub mcp_headers: str,
     pub raw_json: str,
-    pub error: Option<str>,
-    pub confirm_archive: bool,
+    pub original_payload_json: str = "{}",
+    pub error: Option<str> = .None,
+    pub confirm_archive: bool = false,
+    pub saving_req: Option<str> = .None,
+}
+
+priv struct BodyDoc {
+    doc: ui.SharedDocument,
+    pane: ui.authority.Owner,
 }
 
 @derive(Eq, Show, std.Json)
@@ -35,6 +42,10 @@ priv struct McpPayload {
     command: str = "",
     args: Vec<str> = [],
     headers: Map<str, str> = Map.new(),
+}
+
+priv fn thing_draft_key(network: core.client.NetworkId, id: core.domain.ThingId) -> str {
+    "${network.as_str()}\u{0000}${id.as_str()}"
 }
 
 priv fn default_payload_for_kind(kind: str) -> str {
@@ -62,22 +73,31 @@ priv fn mcp_payload_of(payload_json: str) -> McpPayload {
     McpPayload {}
 }
 
-priv fn join_args(args: [str]) -> str {
-    let out = ""
-    for i in 0..args.len() {
-        if i > 0 { out.push(" ") }
-        out.push(args[i])
-    }
-    out
+/// Formats MCP arguments for editing/display without losing spaces inside arguments.
+/// Uses JSON array encoding when any argument contains whitespace or quotes, or when editing.
+pub fn format_mcp_args(args: [str]) -> str {
+    if args.len() == 0 { return "" }
+    let val = args_to_json_value(args)
+    "$val"
 }
 
-priv fn split_args(text: str) -> Vec<str> {
-    let out: Vec<str> = []
-    for part in text.split(" ") {
-        let trimmed = part.trim()
-        if !trimmed.is_empty() { out.push(trimmed.clone()) }
+/// Parses MCP arguments from either a JSON string array (`["--flag", "with spaces"]`)
+/// or newline-separated per-argument lines (preserving spaces inside each line).
+pub fn parse_mcp_args(text: str) -> Result<Vec<str>, str> {
+    let trimmed = text.trim()
+    if trimmed.is_empty() { return .Ok([]) }
+    if trimmed.starts_with("[") {
+        return match try std.json.decode<Vec<str>>(trimmed) {
+            .Ok(list) => .Ok(move list),
+            .Err(_) => .Err("Arguments must be a valid JSON string array (e.g. [\"-y\", \"my server\"]) or one argument per line"),
+        }
     }
-    out
+    let out: Vec<str> = []
+    for line in text.replace("\r", "").split("\n") {
+        let s = line.trim()
+        if !s.is_empty() { out.push(s.clone()) }
+    }
+    .Ok(out)
 }
 
 priv fn format_headers_text(headers: Map<str, str>) -> str {
@@ -114,66 +134,309 @@ priv fn parse_headers_text(text: str) -> Map<str, str> {
     out
 }
 
+/// Merges updated top-level fields into an existing JSON object, preserving any unknown keys.
+priv fn merge_json_object(existing_json: str, updates: [(str, std.json.Value)]) -> str {
+    let keys = std.buf.new<str>()
+    let values = std.buf.new<std.json.Value>()
+    if (try std.json.Value.parse(existing_json)) is .Ok(.Object { keys: ek, values: ev }) {
+        for i in 0..std.buf.len(ek) {
+            std.buf.push(mut keys, std.buf.get(ek, i).clone())
+            std.buf.push(mut values, std.buf.get(ev, i).clone())
+        }
+    }
+    for (k, v) in updates {
+        let found = for i in 0..std.buf.len(keys) {
+            if std.buf.get(keys, i) == k {
+                std.buf.set(mut values, i, v.clone())
+                break true
+            }
+        } else { false }
+        if !found {
+            std.buf.push(mut keys, k.clone())
+            std.buf.push(mut values, v.clone())
+        }
+    }
+    let obj = std.json.Value.Object { keys: move keys, values: move values }
+    "$obj"
+}
+
+priv fn headers_to_json_value(headers: Map<str, str>) -> std.json.Value {
+    let sorted: Vec<str> = []
+    for k in headers.keys() { sorted.push(k.clone()) }
+    sorted.sort_by { a, b => a.cmp(b) }
+    let keys = std.buf.new<str>()
+    let values = std.buf.new<std.json.Value>()
+    for k in sorted {
+        let v = headers.get_cloned(k) ?? ""
+        std.buf.push(mut keys, k.clone())
+        std.buf.push(mut values, .Str { value: v })
+    }
+    .Object { keys: move keys, values: move values }
+}
+
+priv fn args_to_json_value(args: [str]) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for a in args { std.buf.push(mut items, .Str { value: a.clone() }) }
+    .List { items: move items }
+}
+
+priv fn App.ensure_body_doc(mut app: App, key: str, text: str) {
+    if app.thing_docs.contains(key) { return }
+    let doc_id = ui.key("thing-doc").child(app.fresh_id("doc"))
+    if ui.SharedDocument.new(doc_id, text.clone(), ui.doc.HistoryLimit {}, 2u64) is .Some(doc) {
+        if doc.mount(ui.key("thing-pane"), 1u64) is .Some(pane) {
+            app.thing_docs.insert(key.clone(), BodyDoc { doc: move doc, pane })
+        }
+    }
+}
+
+priv fn App.reset_body_doc(mut app: App, key: str, text: str) {
+    let _ = app.thing_docs.remove(key)
+    app.ensure_body_doc(key, text)
+}
+
+fn App.store_active_editor(mut app: App) {
+    if app.thing_editor.clone() is .Some(ed) {
+        let key = thing_draft_key(ed.network, ed.thing_id)
+        app.thing_drafts.insert(key, ed)
+    }
+}
+
+/// Preserves unsaved Thing drafts across tab switches and restores any saved draft when returning to a Thing.
 fn App.sync_thing_editor(mut app: App) {
-    let .Some(ed) = app.thing_editor else { return }
-    if app.state.view != (.Thing { network: ed.network.clone(), id: ed.thing_id.clone() }) {
-        app.thing_editor = .None
+    if app.thing_editor.clone() is .Some(ed) {
+        let key = thing_draft_key(ed.network, ed.thing_id)
+        if !ed.confirm_archive {
+            app.thing_drafts.insert(key, ed.clone())
+        }
+        if app.state.view != (.Thing { network: ed.network.clone(), id: ed.thing_id.clone() }) {
+            app.thing_editor = .None
+        }
+    }
+    if app.thing_editor.is_none() && app.state.view is .Thing { network, id } {
+        let key = thing_draft_key(network, id)
+        if app.thing_drafts.get_cloned(key) is .Some(draft) {
+            if draft.kind == "document" || draft.kind == "instructions" {
+                app.ensure_body_doc(key, draft.body)
+            }
+            app.thing_editor = .Some(draft)
+        }
     }
 }
 
 fn App.start_thing_edit(mut app: App) {
     let .Some((net, thing)) = app.open_page_thing() else { return }
     if thing.kind == "device" { return }
+    let key = thing_draft_key(net.id, thing.id)
+    if app.thing_drafts.get_cloned(key) is .Some(draft) {
+        let ed = ThingEditor { confirm_archive: false, ..draft }
+        if ed.kind == "document" || ed.kind == "instructions" {
+            app.ensure_body_doc(key, ed.body)
+        }
+        app.thing_drafts.insert(key, ed.clone())
+        app.thing_editor = .Some(ed)
+        return
+    }
     let body = doc_content_of(thing.payload_json)
     let mcp = mcp_payload_of(thing.payload_json)
-    app.thing_editor = .Some(ThingEditor {
+    let ed = ThingEditor {
         network: net.id.clone(),
         thing_id: thing.id.clone(),
         kind: thing.kind.clone(),
         name: thing.name.clone(),
-        body,
+        body: body.clone(),
         mcp_url: mcp.url,
         mcp_command: mcp.command,
-        mcp_args: join_args(mcp.args),
+        mcp_args: format_mcp_args(mcp.args),
         mcp_headers: format_headers_text(mcp.headers),
         raw_json: thing.payload_json.clone(),
+        original_payload_json: thing.payload_json.clone(),
         error: .None,
         confirm_archive: false,
-    })
+        saving_req: .None,
+    }
+    if ed.kind == "document" || ed.kind == "instructions" {
+        app.reset_body_doc(key, body)
+    }
+    app.thing_drafts.insert(key, ed.clone())
+    app.thing_editor = .Some(ed)
+}
+
+fn App.cancel_thing_edit(mut app: App) {
+    if app.thing_editor.clone() is .Some(ed) {
+        let key = thing_draft_key(ed.network, ed.thing_id)
+        let _ = app.thing_drafts.remove(key)
+        let _ = app.thing_docs.remove(key)
+    }
+    app.thing_editor = .None
+}
+
+fn App.update_thing_body_text(mut app: App, body: str) {
+    let .Some(ed) = app.thing_editor.clone() else { return }
+    let key = thing_draft_key(ed.network, ed.thing_id)
+    let next = ThingEditor { body: body.clone(), error: .None, ..ed }
+    app.reset_body_doc(key, body)
+    app.thing_drafts.insert(key, next.clone())
+    app.thing_editor = .Some(next)
+}
+
+fn App.apply_thing_body_change(mut app: App, change: ui.EditorChange) {
+    let .Some(ed) = app.thing_editor.clone() else { return }
+    let key = thing_draft_key(ed.network, ed.thing_id)
+    let .Some(entry) = app.thing_docs.remove(key) else { return }
+    let _ = entry.doc.apply_change(change)
+    let text = entry.doc.text().to_owned()
+    app.thing_docs.insert(key.clone(), move entry)
+    let next = ThingEditor { body: text, error: .None, ..ed }
+    app.thing_drafts.insert(key, next.clone())
+    app.thing_editor = .Some(next)
 }
 
 fn App.save_thing_edit(mut app: App) {
     let .Some(ed) = app.thing_editor.clone() else { return }
+    if ed.saving_req.is_some() { return }
+    let key = thing_draft_key(ed.network, ed.thing_id)
     let name = ed.name.trim().clone()
     if name.is_empty() {
-        app.thing_editor = .Some(ThingEditor { error: .Some("Name can't be empty"), ..ed })
+        let next = ThingEditor { error: .Some("Name can't be empty"), ..ed }
+        app.thing_drafts.insert(key, next.clone())
+        app.thing_editor = .Some(next)
         return
     }
     let payload_json = if ed.kind == "document" || ed.kind == "instructions" {
-        std.json.encode(DocPayload { content: ed.body.clone() })
+        merge_json_object(ed.original_payload_json, [("content", .Str { value: ed.body.clone() })])
     } else if ed.kind == "mcp" {
-        std.json.encode(McpPayload {
-            url: ed.mcp_url.trim().clone(),
-            command: ed.mcp_command.trim().clone(),
-            args: split_args(ed.mcp_args),
-            headers: parse_headers_text(ed.mcp_headers),
-        })
+        let args = match parse_mcp_args(ed.mcp_args) {
+            .Ok(list) => list,
+            .Err(why) => {
+                let next = ThingEditor { error: .Some(why), ..ed }
+                app.thing_drafts.insert(key, next.clone())
+                app.thing_editor = .Some(next)
+                return
+            },
+        }
+        let headers = parse_headers_text(ed.mcp_headers)
+        merge_json_object(ed.original_payload_json, [
+            ("url", .Str { value: ed.mcp_url.trim().clone() }),
+            ("command", .Str { value: ed.mcp_command.trim().clone() }),
+            ("args", args_to_json_value(args)),
+            ("headers", headers_to_json_value(headers)),
+        ])
     } else {
         let raw = ed.raw_json.trim().clone()
         let check = if raw.is_empty() { "{}" } else { raw }
         if (try std.json.Value.parse(check)) is .Err(_) {
-            app.thing_editor = .Some(ThingEditor { error: .Some("Payload must be valid JSON"), ..ed })
+            let next = ThingEditor { error: .Some("Payload must be valid JSON"), ..ed }
+            app.thing_drafts.insert(key, next.clone())
+            app.thing_editor = .Some(next)
             return
         }
         check
     }
-    let _ = app.run(ed.network, .UpdateThing {
-        id: ed.thing_id,
+    match app.run(ed.network, .UpdateThing {
+        id: ed.thing_id.clone(),
         name,
         payload_json,
         disabled: .None,
-    })
-    app.thing_editor = .None
+    }) {
+        .Some(req_id) => {
+            let next = ThingEditor { saving_req: .Some(req_id), error: .None, ..ed }
+            app.thing_drafts.insert(key, next.clone())
+            app.thing_editor = .Some(next)
+        },
+        .None => {
+            let next = ThingEditor { saving_req: .None, error: .Some("Can't reach the server"), ..ed }
+            app.thing_drafts.insert(key, next.clone())
+            app.thing_editor = .Some(next)
+        },
+    }
+}
+
+/// Closes a pending Thing save draft once the server confirms `CommandOk`.
+fn App.thing_save_ok(mut app: App, network: core.client.NetworkId, req_id: str) {
+    let matched_key: Option<str> = .None
+    for key in app.thing_drafts.keys() {
+        if app.thing_drafts.get_view(key) is .Some(ed)
+            && ed.network == network
+            && ed.saving_req == .Some(req_id.clone())
+        {
+            matched_key = .Some(key.clone())
+            break
+        }
+    }
+    if matched_key is .Some(key) {
+        let _ = app.thing_drafts.remove(key)
+        let _ = app.thing_docs.remove(key)
+    }
+    if app.thing_editor is .Some(ed) && ed.network == network && ed.saving_req == .Some(req_id.clone()) {
+        app.thing_editor = .None
+    }
+}
+
+/// Closes a pending Thing save draft when its `ThingUpdated` event arrives via `EventBatch`.
+fn App.thing_save_updated(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId) {
+    let key = thing_draft_key(network, id)
+    if app.thing_drafts.get_view(key) is .Some(ed) && ed.saving_req.is_some() {
+        let _ = app.thing_drafts.remove(key)
+        let _ = app.thing_docs.remove(key)
+    }
+    if app.thing_editor is .Some(ed) && ed.network == network && ed.thing_id == id && ed.saving_req.is_some() {
+        app.thing_editor = .None
+    }
+}
+
+/// Keeps a Thing draft open and displays the error if the server refuses `UpdateThing`.
+fn App.thing_save_refused(mut app: App, network: core.client.NetworkId, req_id: str, msg: core.wire.ServerMsg) -> bool {
+    let why = match msg {
+        .CommandErr { message, .. } => if message.is_empty() { "Could not save changes" } else { message.clone() },
+        _ => "Could not save changes",
+    }
+    let handled = false
+    let keys: Vec<str> = []
+    for k in app.thing_drafts.keys() { keys.push(k.clone()) }
+    for key in keys {
+        if app.thing_drafts.get_cloned(key) is .Some(ed)
+            && ed.network == network
+            && ed.saving_req == .Some(req_id.clone())
+        {
+            let next = ThingEditor { saving_req: .None, error: .Some(why.clone()), ..ed }
+            app.thing_drafts.insert(key.clone(), move next)
+            handled = true
+        }
+    }
+    if app.thing_editor.clone() is .Some(ed) && ed.network == network && ed.saving_req == .Some(req_id.clone()) {
+        app.thing_editor = .Some(ThingEditor { saving_req: .None, error: .Some(why), ..ed })
+        handled = true
+    }
+    handled
+}
+
+/// Keeps any in-flight Thing save draft open when its network disconnects.
+fn App.thing_save_lost(mut app: App, network: core.client.NetworkId, why: Option<str>) {
+    let note = match why { .Some(w) => w.clone(), .None => "Connection lost while saving" }
+    let keys: Vec<str> = []
+    for k in app.thing_drafts.keys() { keys.push(k.clone()) }
+    for key in keys {
+        if app.thing_drafts.get_cloned(key) is .Some(ed) && ed.network == network && ed.saving_req.is_some() {
+            let next = ThingEditor { saving_req: .None, error: .Some(note.clone()), ..ed }
+            app.thing_drafts.insert(key.clone(), move next)
+        }
+    }
+    if app.thing_editor.clone() is .Some(ed) && ed.network == network && ed.saving_req.is_some() {
+        app.thing_editor = .Some(ThingEditor { saving_req: .None, error: .Some(note), ..ed })
+    }
+}
+
+fn App.clear_thing_drafts_for_network(mut app: App, network: core.client.NetworkId) {
+    let keys: Vec<str> = []
+    for k in app.thing_drafts.keys() {
+        if app.thing_drafts.get_view(k) is .Some(ed) && ed.network == network { keys.push(k.clone()) }
+    }
+    for k in keys {
+        let _ = app.thing_drafts.remove(k)
+        let _ = app.thing_docs.remove(k)
+    }
+    if app.thing_editor is .Some(ed) && ed.network == network { app.thing_editor = .None }
 }
 
 fn App.toggle_open_thing_disabled(mut app: App) {
@@ -204,8 +467,10 @@ fn App.start_thing_archive(mut app: App) {
             mcp_args: "",
             mcp_headers: "",
             raw_json: thing.payload_json.clone(),
+            original_payload_json: thing.payload_json.clone(),
             error: .None,
             confirm_archive: true,
+            saving_req: .None,
         },
     }
     app.thing_editor = .Some(ed)
@@ -213,7 +478,12 @@ fn App.start_thing_archive(mut app: App) {
 
 fn App.cancel_thing_archive(mut app: App) {
     if app.thing_editor.clone() is .Some(ed) {
-        app.thing_editor = .None
+        let key = thing_draft_key(ed.network, ed.thing_id)
+        if app.thing_drafts.get_cloned(key) is .Some(draft) {
+            app.thing_editor = .Some(ThingEditor { confirm_archive: false, ..draft })
+        } else {
+            app.thing_editor = .None
+        }
     }
 }
 
@@ -221,8 +491,46 @@ fn App.confirm_thing_archive(mut app: App) {
     let .Some((net, thing)) = app.open_page_thing() else { return }
     if thing.kind == "device" { return }
     let network = net.id.clone()
-    let _ = app.run(network, .ArchiveThing { id: thing.id })
+    let thing_id = thing.id.clone()
+    let key = thing_draft_key(network, thing_id)
+    let _ = app.run(network, .ArchiveThing { id: thing_id })
+    let _ = app.thing_drafts.remove(key)
+    let _ = app.thing_docs.remove(key)
     app.thing_editor = .None
+}
+
+/// Closes or navigates away from a Thing tab when that Thing is archived.
+fn App.handle_thing_archived(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId) {
+    let key = thing_draft_key(network, id)
+    let _ = app.thing_drafts.remove(key)
+    let _ = app.thing_docs.remove(key)
+    if app.thing_editor is .Some(ed) && ed.network == network && ed.thing_id == id {
+        app.thing_editor = .None
+    }
+    let page = core.client.ActiveView.Thing { network: network.clone(), id: id.clone() }
+    let was_shown = app.state.view == page
+    if app.nav.tabs.find_index({ one => one == page }) is .Some(i) {
+        app.nav.tabs.retain { one => one != page }
+        if app.nav.tabs.len() == 0 {
+            app.nav.front = 0
+        } else if app.nav.front > i || app.nav.front >= app.nav.tabs.len() {
+            app.nav.front = app.nav.tabs.len() - 1
+        }
+    }
+    if was_shown {
+        if app.nav.tabs.len() > 0 {
+            app.go(app.nav.tabs[app.nav.front].clone())
+        } else {
+            let fallback: core.client.ActiveView = match app.state.network(network) {
+                .Some(net) => match net.snapshot().things.get_cloned(id) {
+                    .Some(t) if has_workspace(net.snapshot(), t.workspace_id) => .Workspace { network: network.clone(), id: t.workspace_id.clone() },
+                    _ => .Home,
+                },
+                .None => .Home,
+            }
+            app.go(fallback)
+        }
+    }
 }
 
 priv fn draw_thing(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, thing: core.domain.Thing) {
@@ -234,6 +542,10 @@ priv fn draw_thing(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.J
         .Some(ed) => ed.network == net.id && ed.thing_id == thing.id && !ed.confirm_archive,
         .None => false,
     }
+    let saving = match app.thing_editor {
+        .Some(ed) => ed.network == net.id && ed.thing_id == thing.id && ed.saving_req.is_some(),
+        .None => false,
+    }
     let confirming_archive = match app.thing_editor {
         .Some(ed) => ed.network == net.id && ed.thing_id == thing.id && ed.confirm_archive,
         .None => false,
@@ -242,7 +554,7 @@ priv fn draw_thing(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.J
     v.scroll("thing", ui.Box { h: .Fill }) { mut v =>
         v.col("outer", ui.Box { align: .Center, pad: ui.Insets.xy(side, if phone { 20.0 } else { 40.0 }) }) { mut v =>
             v.col("column", ui.Box { max_w: TEXT_W, gap: 16.0 }) { mut v =>
-                draw_thing_header(mut v, app, p, net, thing, ws_name, editing, confirming_archive)
+                draw_thing_header(mut v, app, p, net, thing, ws_name, editing, saving, confirming_archive)
                 if net.last_error.is_some() { problem(mut v, p, net.last_error) }
                 if editing {
                     if app.thing_editor is .Some(ed) { draw_thing_editor(mut v, app, p, ed) }
@@ -262,6 +574,7 @@ priv fn draw_thing_header(
     thing: core.domain.Thing,
     ws_name: str,
     editing: bool,
+    saving: bool,
     confirming_archive: bool,
 ) {
     let phone = app.state.viewport == .Phone
@@ -279,7 +592,7 @@ priv fn draw_thing_header(
             }
             if thing.kind != "device" {
                 v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    draw_thing_actions(mut v, p, thing, editing, confirming_archive)
+                    draw_thing_actions(mut v, p, thing, editing, saving, confirming_archive)
                 }
             }
         } else {
@@ -296,7 +609,7 @@ priv fn draw_thing_header(
                 }
                 v.space()
                 if thing.kind != "device" {
-                    draw_thing_actions(mut v, p, thing, editing, confirming_archive)
+                    draw_thing_actions(mut v, p, thing, editing, saving, confirming_archive)
                 }
             }
         }
@@ -309,11 +622,12 @@ priv fn draw_thing_actions(
     p: Palette,
     thing: core.domain.Thing,
     editing: bool,
+    saving: bool,
     confirming_archive: bool,
 ) {
     if editing {
         text_button(mut v, p, "cancel", "Cancel", .Ghost, .ThingCancel)
-        text_button(mut v, p, "save", "Save", .Solid, .ThingSave)
+        text_button(mut v, p, "save", if saving { "Saving..." } else { "Save" }, .Solid, .ThingSave)
     } else if confirming_archive {
         text_button(mut v, p, "keep", "Cancel", .Ghost, .ThingArchiveCancel)
         v.row("archive-ok", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, style: v.style(ui.Style { bg: .Some(p.destructive), radius: RADIUS_SM }), pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
@@ -392,7 +706,7 @@ priv fn draw_mcp_view(mut v: ui.View<Msg>, p: Palette, thing: core.domain.Thing,
         }
         if mcp.args.len() > 0 {
             rule(mut v, "r3", p.border)
-            kv_row(mut v, p, "args", "Arguments", join_args(mcp.args))
+            kv_row(mut v, p, "args", "Arguments", format_mcp_args(mcp.args))
         }
         if mcp.headers.len() > 0 {
             rule(mut v, "r4", p.border)
@@ -486,14 +800,35 @@ priv fn draw_thing_editor(mut v: ui.View<Msg>, app: App, p: Palette, ed: ThingEd
         typed(mut v, p, "name", "Name", ed.name, FieldLook { h: 40.0, size }) { move text => .ThingName(text) }
         if ed.kind == "document" || ed.kind == "instructions" {
             say(mut v, "blbl", "Markdown content", TEXT_XS, MEDIUM, p.muted_foreground)
-            typed(mut v, p, "body", "Write Markdown...", ed.body, FieldLook { h: 220.0, size }) { move text => .ThingBody(text) }
+            let key = thing_draft_key(ed.network, ed.thing_id)
+            if app.thing_docs.get_view(key) is .Some(entry) {
+                let font = font_for(size, REGULAR)
+                let box_style = v.style(ui.Style {
+                    bg: .Some(p.background),
+                    border: .Some(p.input),
+                    border_w: 1.0,
+                    radius: 10.0,
+                })
+                let ed_style = v.style(ui.Style {
+                    font,
+                    color: .Some(p.foreground),
+                    caret_ink: .Some(p.foreground),
+                    bg: .Some(ui.Color.clear()),
+                    pad: ui.Insets.xy(12.0, 10.0),
+                })
+                v.scroll("body-scroll", ui.Box { h: .Fixed(220.0), style: box_style }) { mut v =>
+                    v.editor("body", "Write Markdown...", entry.doc, entry.pane, ui.EditorSpec { w: .Fill, h: .Hug, font: .Some(font), style: ed_style }) { move change => .ThingBodyEdit(change) }
+                }
+            } else {
+                typed(mut v, p, "body", "Write Markdown...", ed.body, FieldLook { h: 220.0, size }) { move text => .ThingBody(text) }
+            }
         } else if ed.kind == "mcp" {
             say(mut v, "ulbl", "Endpoint URL", TEXT_XS, MEDIUM, p.muted_foreground)
             typed(mut v, p, "url", "https://...", ed.mcp_url, FieldLook { h: 38.0, size }) { move text => .ThingMcpUrl(text) }
             say(mut v, "clbl", "Command (for stdio servers)", TEXT_XS, MEDIUM, p.muted_foreground)
             typed(mut v, p, "cmd", "npx", ed.mcp_command, FieldLook { h: 38.0, size }) { move text => .ThingMcpCommand(text) }
-            say(mut v, "albl", "Arguments (space-separated)", TEXT_XS, MEDIUM, p.muted_foreground)
-            typed(mut v, p, "args", "-y @modelcontextprotocol/server", ed.mcp_args, FieldLook { h: 38.0, size }) { move text => .ThingMcpArgs(text) }
+            say(mut v, "albl", "Arguments (JSON array or one per line)", TEXT_XS, MEDIUM, p.muted_foreground)
+            typed(mut v, p, "args", "[\"-y\", \"@modelcontextprotocol/server\"]", ed.mcp_args, FieldLook { h: 38.0, size }) { move text => .ThingMcpArgs(text) }
             say(mut v, "hlbl", "Headers (Key: Value; ...)", TEXT_XS, MEDIUM, p.muted_foreground)
             typed(mut v, p, "hdr", "Authorization: Bearer ...", ed.mcp_headers, FieldLook { h: 38.0, size }) { move text => .ThingMcpHeaders(text) }
         } else {

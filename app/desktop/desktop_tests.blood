@@ -124,3 +124,192 @@ test "PTY and VT terminal snapshot captures shell output and closes cleanly" {
         assert joined.contains("hello-10b")
     }
 }
+
+
+test "symlink escape and non-regular FIFO files are rejected cleanly without hanging" {
+    provide { std.sys.Host } {
+        let base = "/tmp/one-app-test-sec-${std.sys.Clock.wall().ns}"
+        let root = "$base/root"
+        let outside = "$base/outside.txt"
+        std.sys.Fs.make_dir_all(root)?
+        defer { let _ = try std.sys.Fs.remove_tree(base) }
+        std.sys.Fs.write(outside, std.bytes.of_str("top secret"))?
+        std.sys.Fs.write("$root/ok.txt", std.bytes.of_str("safe"))?
+        // Create escaping symlink and a FIFO inside root
+        let ln = std.sys.command("ln")
+        std.sys.arg(mut ln, "-s")
+        std.sys.arg(mut ln, outside)
+        std.sys.arg(mut ln, "$root/escape.txt")
+        let _ = std.sys.Process.run(ln)?
+        let mk = std.sys.command("mkfifo")
+        std.sys.arg(mut mk, "$root/pipe.fifo")
+        let _ = std.sys.Process.run(mk)?
+
+        assert read_local_file(root, "ok.txt") is .Text { content: "safe", .. }
+        assert read_local_file(root, "escape.txt") is .Error { .. }
+        assert read_local_file(root, "pipe.fifo") is .Skipped { .. }
+        let .Ok(entries) = list_local_files(root, "") else { assert false; return }
+        assert entries.len() == 1 && entries[0].name == "ok.txt"
+    }
+}
+
+test "unified diff preserves deleted SQL comments (-- and ---) and added ++/+++ lines, and git changes handle initial HEAD, untracked, and spaces" {
+    let sql_diff = """
+diff --git a/my queries/init.sql b/my queries/init.sql
+index 111..222 100644
+--- a/my queries/init.sql
++++ b/my queries/init.sql
+@@ -1,4 +1,4 @@
+ SELECT 1;
+--- old sql comment
+---- triple dash comment
++++ added double plus
+++++ added triple plus
+ SELECT 2;
+"""
+    let files = parse_unified_diff(sql_diff)
+    assert files.len() == 1
+    assert files[0].path == "my queries/init.sql"
+    assert files[0].added == 2u64 && files[0].removed == 2u64
+    let lines = files[0].hunks[0].lines
+    assert lines.len() == 6
+    assert lines[1].kind == .Del && lines[1].text == "-- old sql comment"
+    assert lines[2].kind == .Del && lines[2].text == "--- triple dash comment"
+    assert lines[3].kind == .Add && lines[3].text == "++ added double plus"
+    assert lines[4].kind == .Add && lines[4].text == "+++ added triple plus"
+
+    // Live git repo test: missing dir vs non-git dir vs initial-HEAD staged + untracked + spaces
+    provide { std.sys.Host } {
+        let base = "/tmp/one-app-test-git-${std.sys.Clock.wall().ns}"
+        std.sys.Fs.make_dir_all("$base/plain")?
+        std.sys.Fs.make_dir_all("$base/repo")?
+        defer { let _ = try std.sys.Fs.remove_tree(base) }
+
+        let (_, ng_missing, res_missing) = collect_local_changes("$base/does-not-exist")
+        assert !ng_missing && res_missing.is_err()
+
+        let (_, ng_plain, res_plain) = collect_local_changes("$base/plain")
+        assert ng_plain && res_plain.is_ok()
+
+        let init = std.sys.command("git")
+        std.sys.in_dir(mut init, "$base/repo")
+        std.sys.arg(mut init, "init")
+        let _ = std.sys.Process.run(init)?
+        std.sys.Fs.write("$base/repo/staged file.sql", std.bytes.of_str("-- sql header\nSELECT 1;\n"))?
+        let add = std.sys.command("git")
+        std.sys.in_dir(mut add, "$base/repo")
+        std.sys.arg(mut add, "add")
+        std.sys.arg(mut add, "staged file.sql")
+        let _ = std.sys.Process.run(add)?
+        std.sys.Fs.write("$base/repo/new notes.txt", std.bytes.of_str("hello\nworld\n"))?
+
+        let (_, ng_repo, res_repo) = collect_local_changes("$base/repo")
+        assert !ng_repo
+        let .Ok(changed) = res_repo else { assert false; return }
+        assert changed.len() == 2
+        let saw_staged = false
+        let saw_untracked = false
+        for f in changed {
+            if f.path == "staged file.sql" {
+                assert f.status == "A" && f.added == 2u64 && f.hunks.len() == 1
+                saw_staged = true
+            }
+            if f.path == "new notes.txt" {
+                assert f.status == "?" && f.added == 2u64 && f.hunks.len() == 1
+                saw_untracked = true
+            }
+        }
+        assert saw_staged && saw_untracked
+    }
+}
+
+priv fn wait_for_term_text(evs: std.sync.Channel<CodingEvent>, want_id: u64, needle: str) -> bool {
+    for _ in 0..200 {
+        let .Ok(ev) = try evs.recv() else { return false }
+        if ev is .TermSnap { term_id, snap, .. } && term_id == want_id {
+            if needle.is_empty() { return true }
+            for row in snap.lines {
+                for run in row.runs {
+                    if run.text.contains(needle) { return true }
+                }
+            }
+        }
+    }
+    false
+}
+
+test "terminal worker restart and close+reopen route input only to active term_id and leave zero stray shells" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, pty.PtySys } {
+        let env = agent_env()?
+        let (bell, rope) = app.links.new_bell()?
+        defer { bell.close(); rope.close() }
+        let asks = std.sync.Channel.unbounded<TermAsk>()
+        defer std.sync.Channel.release(move asks)
+        let evs = std.sync.Channel.unbounded<CodingEvent>()
+        defer std.sync.Channel.release(move evs)
+        let ev_sink = evs.sink()
+        defer std.sync.Sink.release(move ev_sink)
+        let net = core.client.NetworkId.new("https://acme.example")
+        let ws = core.domain.WorkspaceId.new("mobile")
+
+        provide { std.sys.Env.Fixed(env), app.links.BellWake(rope) } {
+            scope {
+                let worker = fork { term_loop(asks, ev_sink) }
+                defer {
+                    asks.close()
+                    std.tasks.Task.cancel(move worker)
+                }
+                // 1. Open term 1, wait for its first snapshot, then Restart (Close 1 + Open 2)
+                let _ = asks.send(.Open { network: net.clone(), workspace: ws.clone(), term_id: 1u64, workdir: "/tmp", rows: 24u16, cols: 80u16 })
+                assert wait_for_term_text(evs, 1u64, "")
+                let _ = asks.send(.Close { term_id: 1u64 })
+                let _ = asks.send(.Open { network: net.clone(), workspace: ws.clone(), term_id: 2u64, workdir: "/tmp", rows: 24u16, cols: 80u16 })
+                assert wait_for_term_text(evs, 2u64, "")
+                let _ = asks.send(.Input { term_id: 2u64, data: "echo RESTART_OK_2\r" })
+                assert wait_for_term_text(evs, 2u64, "RESTART_OK_2")
+
+                // 2. Close 2 -> Reopen as 3 -> send input to 3
+                let _ = asks.send(.Close { term_id: 2u64 })
+                let _ = asks.send(.Open { network: net.clone(), workspace: ws.clone(), term_id: 3u64, workdir: "/tmp", rows: 24u16, cols: 80u16 })
+                assert wait_for_term_text(evs, 3u64, "")
+                let _ = asks.send(.Input { term_id: 3u64, data: "echo REOPEN_OK_3\r" })
+                assert wait_for_term_text(evs, 3u64, "REOPEN_OK_3")
+
+                // 3. Close 3 cleanly
+                let _ = asks.send(.Close { term_id: 3u64 })
+            }
+        }
+    }
+}
+
+test "desktop leave network stops and removes its WS worker so rejoining starts fresh" {
+    provide { std.tasks.PoolTasks } {
+        let net_a = core.client.NetworkId.new("https://a.example")
+        let net_b = core.client.NetworkId.new("https://b.example")
+        let ch_a = std.sync.Channel.unbounded<app.links.Ask>()
+        let ch_b = std.sync.Channel.unbounded<app.links.Ask>()
+        defer {
+            std.sync.Channel.release(move ch_a)
+            std.sync.Channel.release(move ch_b)
+        }
+        scope {
+            let workers = Vec.new_linear<Worker>()
+            let t_a = fork { let _ = try ch_a.recv() }
+            let t_b = fork { let _ = try ch_b.recv() }
+            workers.push_linear(Worker { network: net_a.clone(), asks: ch_a.sink(), task: t_a })
+            workers.push_linear(Worker { network: net_b.clone(), asks: ch_b.sink(), task: t_b })
+            assert worker_of(workers.view_linear(), net_a).is_some()
+            workers = stop_worker_for_network(move workers, net_a)
+            assert worker_of(workers.view_linear(), net_a).is_none()
+            assert worker_of(workers.view_linear(), net_b).is_some()
+            assert ch_a.is_closed() && !ch_b.is_closed()
+            workers = stop_worker_for_network(move workers, net_b)
+            assert workers.len() == 0
+            Vec.drain_with(move workers) { move w =>
+                let Worker { asks, task, .. } = move w
+                std.sync.Sink.release(move asks)
+                std.tasks.Task.cancel(move task)
+            }
+        }
+    }
+}

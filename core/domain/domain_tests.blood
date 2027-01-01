@@ -1339,3 +1339,27 @@ test "a model stays with its agent" {
         assert snap.threads.get(chat)?.model == expected
     }
 }
+
+
+test "UnarchiveWorkspace settles busy threads in deterministic ThreadId order" {
+    let snap = lived_in()?
+    for tid in ["t-c", "t-a", "t-b"] {
+        decide_and_apply(mut snap, .CreateThread {
+            id: ThreadId.new(tid),
+            workspace_id: WorkspaceId.new("team"),
+            actor_id: PersonId.new("ada"),
+            device_id: .None,
+            title: tid.clone(),
+        })?
+        decide_and_apply(mut snap, .SetThreadStatus { thread_id: ThreadId.new(tid), status: .Working })?
+    }
+    decide_and_apply(mut snap, .ArchiveWorkspace { id: WorkspaceId.new("team") })?
+    let .Ok(dec) = decide(snap, .UnarchiveWorkspace { id: WorkspaceId.new("team") }, 200i64) else { assert false; return }
+    let settled: Vec<str> = []
+    for ev in dec.events {
+        if ev is .ThreadStatusChanged { thread_id, status: .Idle, .. } {
+            settled.push(thread_id.as_str().to_owned())
+        }
+    }
+    assert settled == ["t-a", "t-b", "t-c"]
+}

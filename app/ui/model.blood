@@ -10,12 +10,12 @@ pub enum Picker { Harness, Device, Network, New, Add }
 @derive(Copy, Eq, Show)
 pub struct Spot { pub x: f32, pub y: f32, pub h: f32 = 0.0 }
 
-@derive(Eq, Show)
 pub enum Msg {
-    Resized { w: f32 },
+    Resized { w: f32, h: f32 = 0.0 },
     Show(core.client.ActiveView),
     /// Opens a page in a tab of its own.
     Open(core.client.ActiveView),
+    OpenTool(core.client.Tool),
     CloseTab(u64),
     GoBack,
     GoForward,
@@ -71,6 +71,7 @@ pub enum Msg {
     ThingSave,
     ThingName(str),
     ThingBody(str),
+    ThingBodyEdit(ui.EditorChange),
     ThingMcpUrl(str),
     ThingMcpCommand(str),
     ThingMcpArgs(str),
@@ -86,6 +87,7 @@ pub enum Msg {
     FilesOpen(str),
     ChangesRefresh,
     ChangesSelect(str),
+    TermFocus,
     TermRestart,
     TermInput(str),
     TermKey { key: ui.KeyIn, mods: ui.Mods },
@@ -139,20 +141,22 @@ pub enum Effect {
     SaveLog { network: core.client.NetworkId, thread: core.domain.ThreadId },
     /// Remove a network from local cache and disconnect its worker.
     ForgetNetwork { network: core.client.NetworkId },
+    /// Persist the user's chosen theme locally.
+    SaveTheme { mode: core.client.ThemeMode },
     /// Desktop-only: list directory entries in the workspace's local checkout.
-    LoadFiles { workspace: core.domain.WorkspaceId, path: str },
+    LoadFiles { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, path: str },
     /// Desktop-only: read a local file in the workspace checkout.
-    ReadFile { workspace: core.domain.WorkspaceId, path: str },
+    ReadFile { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, path: str },
     /// Desktop-only: run git status and diff in the workspace checkout.
-    LoadChanges { workspace: core.domain.WorkspaceId },
+    LoadChanges { network: core.client.NetworkId, workspace: core.domain.WorkspaceId },
     /// Desktop-only: start a PTY shell in the workspace checkout.
-    TerminalOpen { workspace: core.domain.WorkspaceId, rows: u16, cols: u16 },
+    TerminalOpen { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, term_id: u64, rows: u16, cols: u16 },
     /// Desktop-only: send input bytes to the workspace's PTY.
-    TerminalInput { workspace: core.domain.WorkspaceId, data: str },
+    TerminalInput { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, term_id: u64, data: str },
     /// Desktop-only: resize the workspace's PTY.
-    TerminalResize { workspace: core.domain.WorkspaceId, rows: u16, cols: u16 },
+    TerminalResize { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, term_id: u64, rows: u16, cols: u16 },
     /// Desktop-only: close the workspace's PTY.
-    TerminalClose { workspace: core.domain.WorkspaceId },
+    TerminalClose { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, term_id: u64 },
 }
 
 /// Text on its way to a thread, kept until the server has it.
@@ -216,9 +220,13 @@ pub struct App {
     pub form: Option<NewForm>,
     pub settings: SettingsState,
     pub thing_editor: Option<ThingEditor>,
+    pub thing_drafts: Map<str, ThingEditor>,
+    priv thing_docs: Map<str, BodyDoc>,
     pub coding: CodingState,
     /// True on desktop shells that have a local workspace checkout and PTY.
     pub local_coding: bool,
+    pub win_w: f32,
+    pub win_h: f32,
     priv mention: MentionList,
     priv focus: Option<Focus>,
     priv retrying: Vec<Waiting>,
@@ -255,8 +263,12 @@ pub fn App.new(theme: core.client.ThemeMode, viewport: core.client.Viewport, id_
         form: .None,
         settings: SettingsState.new(),
         thing_editor: .None,
+        thing_drafts: Map.new(),
+        thing_docs: Map.new(),
         coding: CodingState.new(),
         local_coding: false,
+        win_w: if viewport == .Phone { 390.0 } else { 1280.0 },
+        win_h: if viewport == .Phone { 844.0 } else { 820.0 },
         mention: MentionList { at: 0, hidden: false },
         focus: .None,
         retrying: [],
@@ -368,6 +380,7 @@ pub fn App.disconnected(mut app: App, network: core.client.NetworkId, why: Optio
     app.retrying.retain { one => one.network != network }
     app.answering.retain { one => one.network != network }
     app.form_lost(network)
+    app.thing_save_lost(network, why)
     for k in 0..app.sent.len() {
         if app.sent[k].network != network || app.sent[k].back_in.is_some() { continue }
         app.put_back(k)
@@ -448,9 +461,11 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
             app.retrying.retain { one => one.network != network || !one.req_ids.contains(req_id) }
             app.answering.retain { one => one.network != network || !one.req_ids.contains(req_id) }
             if app.form_refused(network, req_id, msg) { app.state.networks[i].last_error = error_before.clone() }
+            if app.thing_save_refused(network, req_id, msg) { app.state.networks[i].last_error = error_before.clone() }
             app.refused(network, req_id, error_before)
         },
-        .EventBatch { events } | .CommandOk { events, .. } => {
+        .CommandOk { req_id, events } => {
+            app.thing_save_ok(network, req_id)
             let messages = app.state.networks[i].messages_in(events)
             if messages.len() > 0 { app.effects.push(.SaveMessages { network: network.clone(), messages }) }
             for item in events {
@@ -459,6 +474,20 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                     app.retrying.retain { one => one.network != network || one.thread != thread_id }
                     app.answering.retain { one => one.network != network || one.thread != thread_id }
                 }
+                if item.event is .ThingArchived { id } { app.handle_thing_archived(network, id) }
+            }
+        },
+        .EventBatch { events } => {
+            let messages = app.state.networks[i].messages_in(events)
+            if messages.len() > 0 { app.effects.push(.SaveMessages { network: network.clone(), messages }) }
+            for item in events {
+                if item.event is .MessageAppended { id, .. } && app.sent_message(network, id) is .Some(k) { app.settle(k) }
+                if item.event is .ThreadStatusChanged { thread_id, .. } {
+                    app.retrying.retain { one => one.network != network || one.thread != thread_id }
+                    app.answering.retain { one => one.network != network || one.thread != thread_id }
+                }
+                if item.event is .ThingUpdated { id, .. } { app.thing_save_updated(network, id) }
+                if item.event is .ThingArchived { id } { app.handle_thing_archived(network, id) }
             }
         },
         .Snapshot { .. } => {
@@ -503,9 +532,10 @@ pub fn App.mount(
 
 pub fn App.update(mut app: App, move msg: Msg) {
     match move msg {
-        .Resized { w } => app.resize(w),
+        .Resized { w, h } => app.resize(w, h),
         .Show(page) => app.go(page),
         .Open(page) => app.go(page, true),
+        .OpenTool(tool) => app.open_tool(tool),
         .CloseTab(i) => app.close_tab(i),
         .GoBack => app.revisit(false),
         .GoForward => app.revisit(true),
@@ -554,7 +584,12 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .SettingsSection(section) => app.select_settings_section(section),
         .SettingsNetwork(id) => app.select_settings_network(id),
         .SettingsBack => { app.settings.phone_detail = false },
-        .SettingsTheme(mode) => { app.state.theme = mode },
+        .SettingsTheme(mode) => {
+            if app.state.theme != mode {
+                app.state.theme = mode
+                app.effects.push(.SaveTheme { mode })
+            }
+        },
         .SettingsLeaveStart(id) => { app.settings.confirm_leave = .Some(id) },
         .SettingsLeaveConfirm(id) => app.leave_network(id),
         .SettingsLeaveCancel => { app.settings.confirm_leave = .None },
@@ -567,15 +602,16 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .SettingsShortcutsQuery(query) => { app.settings.shortcuts_query = query },
 
         .ThingEdit => app.start_thing_edit(),
-        .ThingCancel => { app.thing_editor = .None },
+        .ThingCancel => app.cancel_thing_edit(),
         .ThingSave => app.save_thing_edit(),
-        .ThingName(name) => if app.thing_editor.clone() is .Some(ed) { app.thing_editor = .Some(ThingEditor { name, error: .None, ..ed }) },
-        .ThingBody(body) => if app.thing_editor.clone() is .Some(ed) { app.thing_editor = .Some(ThingEditor { body, error: .None, ..ed }) },
-        .ThingMcpUrl(url) => if app.thing_editor.clone() is .Some(ed) { app.thing_editor = .Some(ThingEditor { mcp_url: url, error: .None, ..ed }) },
-        .ThingMcpCommand(cmd) => if app.thing_editor.clone() is .Some(ed) { app.thing_editor = .Some(ThingEditor { mcp_command: cmd, error: .None, ..ed }) },
-        .ThingMcpArgs(args) => if app.thing_editor.clone() is .Some(ed) { app.thing_editor = .Some(ThingEditor { mcp_args: args, error: .None, ..ed }) },
-        .ThingMcpHeaders(headers) => if app.thing_editor.clone() is .Some(ed) { app.thing_editor = .Some(ThingEditor { mcp_headers: headers, error: .None, ..ed }) },
-        .ThingRawJson(raw) => if app.thing_editor.clone() is .Some(ed) { app.thing_editor = .Some(ThingEditor { raw_json: raw, error: .None, ..ed }) },
+        .ThingName(name) => if app.thing_editor.clone() is .Some(ed) { app.thing_editor = .Some(ThingEditor { name, error: .None, ..ed }); app.store_active_editor() },
+        .ThingBody(body) => app.update_thing_body_text(body),
+        .ThingBodyEdit(change) => app.apply_thing_body_change(change),
+        .ThingMcpUrl(url) => if app.thing_editor.clone() is .Some(ed) { app.thing_editor = .Some(ThingEditor { mcp_url: url, error: .None, ..ed }); app.store_active_editor() },
+        .ThingMcpCommand(cmd) => if app.thing_editor.clone() is .Some(ed) { app.thing_editor = .Some(ThingEditor { mcp_command: cmd, error: .None, ..ed }); app.store_active_editor() },
+        .ThingMcpArgs(args) => if app.thing_editor.clone() is .Some(ed) { app.thing_editor = .Some(ThingEditor { mcp_args: args, error: .None, ..ed }); app.store_active_editor() },
+        .ThingMcpHeaders(headers) => if app.thing_editor.clone() is .Some(ed) { app.thing_editor = .Some(ThingEditor { mcp_headers: headers, error: .None, ..ed }); app.store_active_editor() },
+        .ThingRawJson(raw) => if app.thing_editor.clone() is .Some(ed) { app.thing_editor = .Some(ThingEditor { raw_json: raw, error: .None, ..ed }); app.store_active_editor() },
         .ThingToggleDisabled => app.toggle_open_thing_disabled(),
         .ThingArchiveStart => app.start_thing_archive(),
         .ThingArchiveConfirm => app.confirm_thing_archive(),
@@ -586,6 +622,7 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .FilesOpen(path) => app.open_local_file(path),
         .ChangesRefresh => app.refresh_changes(),
         .ChangesSelect(path) => app.select_changed_file(path),
+        .TermFocus => { app.focus = .Some(.Terminal) },
         .TermRestart => app.restart_terminal(),
         .TermInput(data) => app.send_terminal_input(data),
         .TermKey { key, mods } => app.send_terminal_key(key, mods),
@@ -650,13 +687,21 @@ pub fn App.back(mut app: App) -> bool {
         app.close_floating()
         return true
     }
+    if app.state.viewport == .Phone && app.state.view == .Settings && app.settings.phone_detail {
+        app.settings.phone_detail = false
+        return true
+    }
     if !app.can_go_back() { return false }
     app.go(app.page_above())
     true
 }
 
 /// Whether the system's Back would do anything.
-pub fn App.can_go_back(app: App) -> bool { app.is_covered() || app.state.networks.len() > 0 && app.state.view != .Home }
+pub fn App.can_go_back(app: App) -> bool {
+    app.is_covered()
+        || (app.state.viewport == .Phone && app.state.view == .Settings && app.settings.phone_detail)
+        || (app.state.networks.len() > 0 && app.state.view != .Home)
+}
 
 /// Whether something floats over the page.
 priv fn App.is_covered(app: App) -> bool {
@@ -686,8 +731,11 @@ priv fn App.release_head(mut app: App, network: core.client.NetworkId, at: Spot,
     app.update(.Show(.Workspace { network: network.clone(), id: core.domain.WorkspaceId.global() }))
 }
 
-priv fn App.resize(mut app: App, w: f32) {
+priv fn App.resize(mut app: App, w: f32, h: f32) {
+    app.win_w = w
+    if h > 0.0 { app.win_h = h }
     app.state.viewport = if w < PHONE_W { .Phone } else { .Desktop }
+    app.resize_open_terminals()
 }
 
 fn App.close_floating(mut app: App) {
@@ -702,7 +750,10 @@ fn App.close_floating(mut app: App) {
 
 /// Something else is on screen now: say where the person is, and get what the page needs.
 fn App.arrived(mut app: App, beside: bool = false) {
-    app.nav.arrive(app.state.view, beside)
+    let replaced = app.nav.arrive(app.state.view, beside)
+    if replaced is .Some(.Tool { network, workspace, tool: .Terminal, .. }) {
+        app.close_terminal_if_unused(network, workspace)
+    }
     app.close_floating()
     app.tell_presence()
     app.sync_thing_editor()

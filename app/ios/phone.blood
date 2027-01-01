@@ -107,6 +107,7 @@ priv fn Phone.listen(mut phone: Phone) needs { std.os.Libc } {
     if phone.cached.try_recv() is .Ok(found) {
         phone.waiting = false
         phone.surface.window.invalidate()
+        if found.theme is .Some(mode) { phone.model.state.theme = mode }
         match found.networks {
             .Ok(networks) => restore(mut phone.model, networks.clone()),
             .Err(why) => { phone.model.join.error = .Some(why.clone()) },
@@ -229,6 +230,7 @@ priv fn Phone.carry_out(mut phone: Phone) {
                 phone.connected.retain { id => id != network }
                 phone.ask(.ForgetNetwork(network.clone()))
             },
+            .SaveTheme { mode } => phone.ask(.SaveTheme(mode)),
             .LoadFiles { .. } | .ReadFile { .. } | .LoadChanges { .. }
             | .TerminalOpen { .. } | .TerminalInput { .. } | .TerminalResize { .. } | .TerminalClose { .. } => {},
         }

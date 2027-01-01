@@ -152,7 +152,7 @@ test "Coding tabs emit desktop-only effects when local_coding is enabled and enc
     for e in feff { if e is .LoadFiles { .. } { asked_files = true } }
     assert asked_files
 
-    s.app.files_loaded(ws("mobile"), "", "repo", .Ok([
+    s.app.files_loaded(acme_id(), ws("mobile"), "", "repo", .Ok([
         FileEntry { path: "src", name: "src", is_dir: true },
         FileEntry { path: "README.md", name: "README.md", is_dir: false },
     ]))
@@ -161,7 +161,7 @@ test "Coding tabs emit desktop-only effects when local_coding is enabled and enc
     let asked_read = false
     for e in reff { if e is .ReadFile { path: "README.md", .. } { asked_read = true } }
     assert asked_read
-    s.app.file_read(ws("mobile"), .Text { path: "README.md", lang: "markdown", content: "# Hello\n" })
+    s.app.file_read(acme_id(), ws("mobile"), .Text { path: "README.md", lang: "markdown", content: "# Hello\n" })
     s.redraw()
     assert s.says("README.md")
 
@@ -171,7 +171,7 @@ test "Coding tabs emit desktop-only effects when local_coding is enabled and enc
     let asked_changes = false
     for e in ceff { if e is .LoadChanges { .. } { asked_changes = true } }
     assert asked_changes
-    s.app.changes_loaded(ws("mobile"), "main", false, .Ok([]))
+    s.app.changes_loaded(acme_id(), ws("mobile"), "main", false, .Ok([]))
     s.redraw()
     assert s.says("Working tree is clean")
 
@@ -522,4 +522,275 @@ test "every tab keeps room for its name, however long the front one's is" {
 test "only answers that give leave make a permission" {
     for options in [["Allow once", "Reject"], ["Deny", "Approve"], ["Always allow", "No"]] { assert is_approval(options) }
     for options in [["Yes, ship Friday", "No, hold until mobile ships"], ["14 March", "21 March"]] { assert !is_approval(options) }
+}
+
+
+test "Terminal scene receives keyboard text, Enter, and Ctrl+C and emits TerminalInput" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.local_coding = true
+    let tpage = core.client.ActiveView.Tool { network: acme_id(), workspace: ws("mobile"), thread: .Some(chat("s3")), tool: .Terminal }
+    s.app.update(.Open(tpage))
+    let open_eff = s.app.take_effects()
+    let term_id = 0u64
+    for e in open_eff {
+        if e is .TerminalOpen { term_id: tid, .. } { term_id = tid }
+    }
+    assert term_id > 0u64
+    s.redraw()
+    // Click the terminal viewport to focus it and press real keys through the Scene.
+    assert s.click("Terminal viewport")
+    let _ = s.app.take_effects()
+    s.point(.Commit { text: "ls" }, .Left)
+    s.point(.Key { key: .Enter, mods: ui.Mods {} }, .Left)
+    s.point(.Key { key: .Char { ch: 'c' }, mods: ui.Mods { ctrl: true } }, .Left)
+    let eff = s.app.take_effects()
+    let inputs: Vec<str> = []
+    for e in eff {
+        if e is .TerminalInput { term_id: tid, data, .. } && tid == term_id { inputs.push(data.clone()) }
+    }
+    assert inputs == ["ls", "\r", "\u{0003}"]
+}
+
+test "Document and Agents Instructions editors support multi-line editing, drafts across tabs, refused save, and unknown JSON preservation" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    // Seed a Document with an unknown JSON key to verify it is preserved on save.
+    let seq = s.app.state.networks[0].sync.last_seq + 1
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [core.domain.SequencedEvent {
+        seq,
+        event: .ThingCreated {
+            id: core.domain.ThingId.new("notes-doc"),
+            workspace_id: ws("product"),
+            kind: "document",
+            name: "Notes",
+            payload_json: "{\"content\":\"Line 1\",\"author\":\"ada\",\"priority\":7}",
+            override_of: .None,
+            disabled: false,
+        },
+    }] })
+
+    s.app.update(.Open(thing_page("notes-doc")))
+    s.app.update(.ThingEdit)
+    s.redraw()
+    // Edit multi-line text via the multi-line SharedDocument editor and verify Enter inserts a newline.
+    let body_id = s.app.thing_field_id(.Body)
+    s.point(.Focus { id: body_id }, .Left)
+    s.point(.Commit { text: "Line 1" }, .Left)
+    s.point(.Key { key: .Enter, mods: ui.Mods {} }, .Left)
+    s.point(.Commit { text: "Line 2" }, .Left)
+    assert s.app.thing_editor is .Some(ed) && ed.body.contains("\n")
+
+    // Switch to another tab and back: unsaved draft must survive!
+    s.app.update(.Show(thread_page("s1")))
+    assert s.app.thing_editor.is_none()
+    s.app.update(.Show(thing_page("notes-doc")))
+    assert s.app.thing_editor is .Some(ed) && ed.body.contains("\n")
+
+    // Save -> stays open until CommandOk; CommandErr keeps draft open with error!
+    s.app.update(.ThingBody("First line\nSecond line"))
+    s.app.update(.ThingSave)
+    let save_eff = s.app.take_effects()
+    let req_id = ""
+    let saved_payload = ""
+    for e in save_eff {
+        if e is .Run { req_id: rid, cmd: .UpdateThing { payload_json, .. }, .. } {
+            req_id = rid.clone()
+            saved_payload = payload_json.clone()
+        }
+    }
+    assert !req_id.is_empty()
+    assert saved_payload.contains("First line\\nSecond line")
+    assert saved_payload.contains("\"author\":\"ada\"") && saved_payload.contains("\"priority\":7")
+    // Still open while waiting for server reply
+    assert s.app.thing_editor is .Some(ed) && ed.saving_req == .Some(req_id.clone())
+
+    // Server refuses save -> draft stays open and displays error
+    let _ = s.app.receive(acme_id(), .CommandErr { req_id: req_id.clone(), error: .ThingArchived { id: core.domain.ThingId.new("notes-doc") }, message: "Read-only workspace" })
+    assert s.app.thing_editor is .Some(ed) && ed.saving_req.is_none() && ed.error == .Some("Read-only workspace") && ed.body == "First line\nSecond line"
+
+    // Retry save and confirm with CommandOk -> closes cleanly
+    s.app.update(.ThingSave)
+    let _ = s.serve()?
+    assert s.app.thing_editor.is_none()
+}
+
+test "MCP Server save preserves unknown JSON keys and args with spaces" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let seq = s.app.state.networks[0].sync.last_seq + 1
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [core.domain.SequencedEvent {
+        seq,
+        event: .ThingCreated {
+            id: core.domain.ThingId.new("local-mcp"),
+            workspace_id: ws("product"),
+            kind: "mcp",
+            name: "Local MCP",
+            payload_json: "{\"command\":\"npx\",\"args\":[\"-y\",\"my server dir\"],\"env\":{\"API_KEY\":\"secret\"},\"timeout_ms\":5000}",
+            override_of: .None,
+            disabled: false,
+        },
+    }] })
+
+    s.app.update(.Open(thing_page("local-mcp")))
+    s.app.update(.ThingEdit)
+    assert s.app.thing_editor is .Some(ed) && ed.mcp_args == "[\"-y\",\"my server dir\"]"
+    // Also test newline-separated args with spaces
+    s.app.update(.ThingMcpArgs("--root\n/Users/Ada/My Folder"))
+    s.app.update(.ThingSave)
+    let cmds = s.serve()?
+    assert cmds.len() == 1
+    assert cmds[0] is .UpdateThing { payload_json, .. }
+        && payload_json.contains("\"/Users/Ada/My Folder\"")
+        && payload_json.contains("\"env\":{\"API_KEY\":\"secret\"}")
+        && payload_json.contains("\"timeout_ms\":5000")
+}
+
+test "focus.blood routes every Thing field to its exact target field" {
+    let s = screen(.Dark, .Phone)?
+    defer s.scene.close()
+    // 1. Document: Name and Body
+    s.app.update(.Open(thing_page("roadmap")))
+    s.app.update(.ThingEdit)
+    let name_id = s.app.thing_field_id(.Name)
+    let body_id = s.app.thing_field_id(.Body)
+    s.app.type_field("New Doc Title", name_id)
+    assert s.app.field_text(name_id) == "New Doc Title"
+    s.app.type_field("Line A\nLine B", body_id)
+    assert s.app.field_text(body_id) == "Line A\nLine B"
+    assert s.app.field_text(name_id) == "New Doc Title"
+
+    // 2. MCP Server: Name, URL, Command, Args, Headers
+    s.app.update(.Open(thing_page("github-mcp")))
+    s.app.update(.ThingEdit)
+    let url_id = s.app.thing_field_id(.McpUrl)
+    let cmd_id = s.app.thing_field_id(.McpCommand)
+    let args_id = s.app.thing_field_id(.McpArgs)
+    let hdr_id = s.app.thing_field_id(.McpHeaders)
+    s.app.type_field("https://mcp.example/new", url_id)
+    s.app.type_field("node", cmd_id)
+    s.app.type_field("[\"server.js\", \"--port 8080\"]", args_id)
+    s.app.type_field("X-Test: 1", hdr_id)
+    assert s.app.field_text(url_id) == "https://mcp.example/new"
+    assert s.app.field_text(cmd_id) == "node"
+    assert s.app.field_text(args_id) == "[\"server.js\", \"--port 8080\"]"
+    assert s.app.field_text(hdr_id) == "X-Test: 1"
+
+    // 3. Generic Thing: RawJson
+    let seq = s.app.state.networks[0].sync.last_seq + 1
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [core.domain.SequencedEvent {
+        seq,
+        event: .ThingCreated {
+            id: core.domain.ThingId.new("custom-thing"),
+            workspace_id: ws("product"),
+            kind: "app",
+            name: "Custom",
+            payload_json: "{\"k\":1}",
+            override_of: .None,
+            disabled: false,
+        },
+    }] })
+    s.app.update(.Open(thing_page("custom-thing")))
+    s.app.update(.ThingEdit)
+    let raw_id = s.app.thing_field_id(.RawJson)
+    s.app.type_field("{\"k\":2}", raw_id)
+    assert s.app.field_text(raw_id) == "{\"k\":2}"
+}
+
+test "Coding state is scoped by (NetworkId, WorkspaceId), refreshes expanded dirs, resizes terminals, and guards stale snapshots" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.local_coding = true
+    let global = core.domain.WorkspaceId.global()
+    s.app.files_loaded(acme_id(), global, "", "acme-root", .Ok([FileEntry { path: "a", name: "a", is_dir: true }]))
+    s.app.files_loaded(garden_id(), global, "", "garden-root", .Ok([FileEntry { path: "b", name: "b", is_dir: false }]))
+    let ka = WorkspaceKey { network: acme_id(), workspace: global.clone() }
+    let kg = WorkspaceKey { network: garden_id(), workspace: global.clone() }
+    assert s.app.coding.files.get_cloned(ka) is .Some(fa) && fa.root_label == "acme-root"
+    assert s.app.coding.files.get_cloned(kg) is .Some(fg) && fg.root_label == "garden-root"
+
+    // Refresh in Files reloads expanded subfolders too
+    s.app.update(.Open(.Tool { network: acme_id(), workspace: global.clone(), thread: .None, tool: .Files }))
+    let _ = s.app.take_effects()
+    s.app.update(.FilesToggleDir("a"))
+    let _ = s.app.take_effects()
+    s.app.update(.FilesRefresh)
+    let ref_eff = s.app.take_effects()
+    let paths: Vec<str> = []
+    for e in ref_eff {
+        if e is .LoadFiles { path, .. } { paths.push(path.clone()) }
+    }
+    assert paths == ["", "a"]
+
+    // Terminal resize emits TerminalResize when window size changes
+    s.app.update(.Open(.Tool { network: acme_id(), workspace: ws("mobile"), thread: .None, tool: .Terminal }))
+    let open_eff = s.app.take_effects()
+    let tid = 0u64
+    for e in open_eff { if e is .TerminalOpen { term_id, .. } { tid = term_id } }
+    assert tid > 0u64
+    s.app.update(.Resized { w: 1600.0, h: 1000.0 })
+    let resize_eff = s.app.take_effects()
+    let resized = false
+    for e in resize_eff { if e is .TerminalResize { term_id, .. } && term_id == tid { resized = true } }
+    assert resized
+
+    // Replacing a Terminal tab's page closes its PTY, and a late snapshot does not re-open it
+    s.app.update(.Show(thread_page("s1")))
+    let repl_eff = s.app.take_effects()
+    let closed = false
+    for e in repl_eff { if e is .TerminalClose { term_id, .. } && term_id == tid { closed = true } }
+    assert closed
+    s.app.terminal_snapshot(acme_id(), ws("mobile"), tid, TermSnapshot {
+        rows: 24u64, cols: 80u64, lines: [], cursor_row: 0u64, cursor_col: 0u64, cursor_visible: true,
+    })
+    assert s.app.coding.terms.get_cloned(WorkspaceKey { network: acme_id(), workspace: ws("mobile") }).is_none()
+
+    // Forgetting a network also closes any active terminal on that network
+    s.app.update(.Open(.Tool { network: acme_id(), workspace: ws("mobile"), thread: .None, tool: .Terminal }))
+    let _ = s.app.take_effects()
+    s.app.update(.SettingsLeaveConfirm(acme_id()))
+    let leave_eff = s.app.take_effects()
+    let closed_on_leave = false
+    for e in leave_eff { if e is .TerminalClose { network, .. } && network == acme_id() { closed_on_leave = true } }
+    assert closed_on_leave
+}
+
+test "Phone Back in Settings returns to index first, shortcuts open coding tabs, theme emits SaveTheme, and archiving a Thing closes its tab" {
+    // 1. Phone Back in Settings
+    let p = screen(.Dark, .Phone)?
+    defer p.scene.close()
+    p.app.update(.Show(.Settings))
+    p.app.update(.SettingsSection(.Preferences))
+    assert p.app.settings.phone_detail
+    assert p.app.back()
+    assert p.app.state.view == .Settings && !p.app.settings.phone_detail
+    assert p.app.back()
+    assert p.app.state.view != .Settings
+
+    // 2. Theme emits SaveTheme
+    p.app.update(.SettingsTheme(.Light))
+    let teff = p.app.take_effects()
+    let saved_theme = false
+    for e in teff { if e is .SaveTheme { mode: .Light } { saved_theme = true } }
+    assert saved_theme
+
+    // 3. Shortcuts wire Files, Changes, Terminal
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.local_coding = true
+    s.redraw()
+    s.point(.Key { key: .Char { ch: 'e' }, mods: ui.Mods { cmd: true, shift: true } }, .Left)
+    assert s.app.state.view is .Tool { tool: .Files, .. }
+    s.point(.Key { key: .Char { ch: 'g' }, mods: ui.Mods { cmd: true, shift: true } }, .Left)
+    assert s.app.state.view is .Tool { tool: .Changes, .. }
+    s.point(.Key { key: .Char { ch: '`' }, mods: ui.Mods { ctrl: true } }, .Left)
+    assert s.app.state.view is .Tool { tool: .Terminal, .. }
+
+    // 4. Archiving a Thing closes its tab instead of leaving "Not available"
+    s.app.update(.Open(thing_page("roadmap")))
+    assert s.app.state.view == thing_page("roadmap")
+    s.app.update(.ThingArchiveConfirm)
+    let _ = s.serve()?
+    assert s.app.state.view != thing_page("roadmap")
+    for tab in s.app.nav.tabs { assert tab != thing_page("roadmap") }
 }

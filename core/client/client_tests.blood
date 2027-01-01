@@ -411,14 +411,54 @@ test "the archive lists what was archived itself, and not what a device left" {
     ])?
     commit_at(mut net, 100i64, .ArchiveThread { id: chat("s-1") })?
     commit_at(mut net, 200i64, .ArchiveThread { id: chat("s-2") })?
-    assert [w.name.clone() for w in archived_workspaces(net.snapshot())] == ["Attic", "Old"]
-    assert [t.name.clone() for t in archived_things(net.snapshot())] == ["A plan", "Brand guide"]
-    assert [s.id.as_str().to_owned() for s in archived_threads(net.snapshot())] == ["s-2", "s-1"]
+    assert [w.name.clone() for w in archived_workspaces(net)] == ["Attic", "Old"]
+    assert [t.name.clone() for t in archived_things(net)] == ["A plan", "Brand guide"]
+    assert [s.id.as_str().to_owned() for s in archived_threads(net)] == ["s-2", "s-1"]
     // Everything that is listed can be restored.
-    for w in archived_workspaces(net.snapshot()) { commit(mut net, [.UnarchiveWorkspace { id: w.id.clone() }])? }
-    for t in archived_things(net.snapshot()) { commit(mut net, [.UnarchiveThing { id: t.id.clone() }])? }
-    for s in archived_threads(net.snapshot()) { commit(mut net, [.UnarchiveThread { id: s.id.clone() }])? }
-    assert archived_workspaces(net.snapshot()).is_empty() && archived_things(net.snapshot()).is_empty() && archived_threads(net.snapshot()).is_empty()
+    for w in archived_workspaces(net) { commit(mut net, [.UnarchiveWorkspace { id: w.id.clone() }])? }
+    for t in archived_things(net) { commit(mut net, [.UnarchiveThing { id: t.id.clone() }])? }
+    for s in archived_threads(net) { commit(mut net, [.UnarchiveThread { id: s.id.clone() }])? }
+    assert archived_workspaces(net).is_empty() && archived_things(net).is_empty() && archived_threads(net).is_empty()
+}
+
+test "archived private items stay hidden from non-members and admins until show_private" {
+    let ada = furnished()?
+    commit(mut ada, [
+        open_chat("s-board", "board"),
+        .ArchiveThread { id: chat("s-board") },
+        .ArchiveThing { id: core.domain.ThingId.new("t-3") },
+        .ArchiveWorkspace { id: ws("board") },
+        .ArchiveWorkspace { id: ws("ada-room") },
+    ])?
+    // Ada is a member of ada-room, and only inherits admin on board.
+    assert [w.name.clone() for w in archived_workspaces(ada)] == ["Ada's room", "Old"]
+    assert archived_things(ada).is_empty()
+    assert archived_threads(ada).is_empty()
+
+    ada.show_private = true
+    assert [w.name.clone() for w in archived_workspaces(ada)] == ["Ada's room", "Board", "Old"]
+    assert [t.name.clone() for t in archived_things(ada)] == ["Budget"]
+    assert [s.id.as_str().to_owned() for s in archived_threads(ada)] == ["s-board"]
+
+    // Ben is a member of board, never sees ada-room even with show_private.
+    let ben = furnished()?
+    ben.person_id = person("ben")
+    commit(mut ben, [
+        document("t-board", "board", "Board Doc"),
+        document("t-ada", "ada-room", "Ada Doc"),
+        open_chat("s-board", "board"),
+        open_chat("s-ada", "ada-room"),
+        .ArchiveThing { id: core.domain.ThingId.new("t-board") },
+        .ArchiveThing { id: core.domain.ThingId.new("t-ada") },
+        .ArchiveThread { id: chat("s-board") },
+        .ArchiveThread { id: chat("s-ada") },
+        .ArchiveWorkspace { id: ws("board") },
+        .ArchiveWorkspace { id: ws("ada-room") },
+    ])?
+    ben.show_private = true
+    assert [w.name.clone() for w in archived_workspaces(ben)] == ["Board", "Old"]
+    assert [t.name.clone() for t in archived_things(ben)] == ["Board Doc"]
+    assert [s.id.as_str().to_owned() for s in archived_threads(ben)] == ["s-board"]
 }
 
 test "ages and times of day are short, and unknown ones are empty" {
@@ -456,5 +496,17 @@ test "the cache keeps times, and one from before threads had them asks for a new
         assert back[0].sync.last_seq == net.sync.last_seq
         assert back[0].snapshot().threads.get(chat("s-1"))?.updated_at_ms == 1_700_000_000_000i64
         assert back[0].messages_of(chat("s-1"))[0].created_at_ms == 1_700_000_000_000i64
+    }
+}
+
+
+test "theme preference persists in SQLite cache across restarts" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate_cache()?
+        assert load_theme()?.is_none()
+        save_theme(.Light)?
+        assert load_theme()? == .Some(.Light)
+        save_theme(.Dark)?
+        assert load_theme()? == .Some(.Dark)
     }
 }

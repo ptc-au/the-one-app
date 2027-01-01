@@ -147,22 +147,24 @@ priv fn render(shot: Shot, path: str)
 
 
 priv fn seed_sample_coding(mut model: app.ui.App) {
+    let net = core.client.NetworkId.new("https://acme.example")
     let ws = core.domain.WorkspaceId.new("mobile")
-    model.files_loaded(ws, "", "acme-mobile", .Ok([
+    let key = app.ui.WorkspaceKey { network: net.clone(), workspace: ws.clone() }
+    model.files_loaded(net, ws, "", "acme-mobile", .Ok([
         app.ui.FileEntry { path: "src", name: "src", is_dir: true },
         app.ui.FileEntry { path: "AGENTS.md", name: "AGENTS.md", is_dir: false },
         app.ui.FileEntry { path: "README.md", name: "README.md", is_dir: false },
         app.ui.FileEntry { path: "package.blood", name: "package.blood", is_dir: false },
     ]))
-    model.files_loaded(ws, "src", "acme-mobile", .Ok([
+    model.files_loaded(net, ws, "src", "acme-mobile", .Ok([
         app.ui.FileEntry { path: "src/thread_store.blood", name: "thread_store.blood", is_dir: false },
         app.ui.FileEntry { path: "src/sync.blood", name: "sync.blood", is_dir: false },
     ]))
-    if model.coding.files.get_cloned(ws) is .Some(st) {
+    if model.coding.files.get_cloned(key) is .Some(st) {
         let _ = st.expanded.insert("src")
-        model.coding.files.insert(ws.clone(), st)
+        model.coding.files.insert(key.clone(), st)
     }
-    model.file_read(ws, .Text {
+    model.file_read(net, ws, .Text {
         path: "src/thread_store.blood",
         lang: "blood",
         content: """
@@ -191,8 +193,12 @@ diff --git a/src/thread_store.blood b/src/thread_store.blood
 +    s.token.clone()
  }
 """
-    model.changes_loaded(ws, "fix/login-refresh", false, .Ok(parse_unified_diff(diff)))
+    model.changes_loaded(net, ws, "fix/login-refresh", false, .Ok(parse_unified_diff(diff)))
+    let st = app.ui.TermState.new(1u64)
+    st.open = true
+    st.running = true
+    model.coding.terms.insert(key, st)
     let term = vt.Terminal.new(24u64, 80u64)
     term.feed_str("~/acme-mobile $ blood test\r\n\u{001b}[32mok\u{001b}[0m: 42 tests passed in 0.4s\r\n~/acme-mobile $ ")
-    model.terminal_snapshot(ws, snapshot_vt(term, "~/acme-mobile"))
+    model.terminal_snapshot(net, ws, 1u64, snapshot_vt(term, "~/acme-mobile"))
 }

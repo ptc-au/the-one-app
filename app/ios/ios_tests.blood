@@ -230,3 +230,26 @@ test "MobileTlsRoots loads bundled cacert.pem into tls.TrustStore.system with IS
         }
     }
 }
+
+
+test "iOS leave network stops and removes its worker so rejoining starts fresh without duplicates" {
+    provide { std.tasks.PoolTasks } {
+        let net = core.client.NetworkId.new("https://ios.example")
+        let ch = std.sync.Channel.unbounded<app.links.Ask>()
+        defer std.sync.Channel.release(move ch)
+        scope {
+            let workers = Vec.new_linear<Worker>()
+            let task = fork { let _ = try ch.recv() }
+            workers.push_linear(Worker { network: net.clone(), asks: ch.sink(), task })
+            assert has_worker(workers.view_linear(), net)
+            workers = stop_worker_for_network(move workers, net)
+            assert !has_worker(workers.view_linear(), net)
+            assert ch.is_closed()
+            Vec.drain_with(move workers) { move w =>
+                let Worker { asks, task, .. } = move w
+                std.sync.Sink.release(move asks)
+                std.tasks.Task.cancel(move task)
+            }
+        }
+    }
+}

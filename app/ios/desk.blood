@@ -12,10 +12,11 @@ priv enum Job {
     SaveMessages { network: core.client.NetworkId, messages: Vec<core.domain.Message> },
     SaveLog { net: core.client.JoinedNetwork, thread: core.domain.ThreadId },
     ForgetNetwork(core.client.NetworkId),
+    SaveTheme(core.client.ThemeMode),
 }
 
 /// The networks joined before, or why they can't be read.
-priv struct Cached { networks: Result<Vec<core.client.JoinedNetwork>, str> }
+priv struct Cached { networks: Result<Vec<core.client.JoinedNetwork>, str>, theme: Option<core.client.ThemeMode> = .None }
 
 /// The worker's side of a window. It stops once the window closes `jobs`.
 priv linear struct Desk {
@@ -83,7 +84,8 @@ priv fn keep_on_disk(desk: Desk)
     std.sys.Fs.make_dir_all(desk.data)?
     provide { sql.sqlite.Open("${desk.data}/networks.db", .{}) } {
         core.client.migrate_cache()?
-        let _ = desk.cached.send(Cached { networks: .Ok(core.client.load_networks()?) })
+        let theme = core.client.load_theme()?
+        let _ = desk.cached.send(Cached { networks: .Ok(core.client.load_networks()?), theme })
         app.links.Wake.wake()
         serve(desk.jobs, desk.said)
     }
@@ -109,8 +111,29 @@ priv fn save(job: Job) needs { sql.Db } fails { core.client.CacheError } {
         .SaveMessages { network, messages } => core.client.save_messages(network, messages)?,
         .SaveLog { net, thread } => core.client.save_log(net, thread)?,
         .ForgetNetwork(id) => core.client.forget_network(id)?,
+        .SaveTheme(mode) => core.client.save_theme(mode)?,
         .Connect { .. } | .Ask { .. } | .Reconnect | .Join(_) => {},
     }
+}
+
+priv fn stop_worker_for_network(move workers: Vec<Worker>, network: core.client.NetworkId) -> Vec<Worker> needs { std.tasks.Tasks } {
+    let kept = Vec.new_linear<Worker>()
+    for worker in move workers {
+        if worker.network == network {
+            let Worker { asks, task, .. } = move worker
+            asks.close()
+            std.sync.Sink.release(move asks)
+            std.tasks.Task.cancel(move task)
+        } else {
+            kept.push_linear(move worker)
+        }
+    }
+    kept
+}
+
+priv fn has_worker(workers: [Worker], network: core.client.NetworkId) -> bool {
+    for w in workers { if w.network == network { return true } }
+    false
 }
 
 /// One network's worker, and the way to reach it.
@@ -146,6 +169,7 @@ priv fn serve(jobs: std.sync.Channel<Job>, said: std.sync.Sink<app.links.Said>)
         while (try jobs.recv()) is .Ok(job) {
             match job {
                 .Connect { base_url, network } => {
+                    if has_worker(workers.view_linear(), network) { continue }
                     let (line, asks) = app.links.new_line(base_url, network)
                     match lines.try_send(move line) {
                         .Ok(_) => {},
@@ -161,7 +185,11 @@ priv fn serve(jobs: std.sync.Channel<Job>, said: std.sync.Sink<app.links.Said>)
                 },
                 .Reconnect => for worker in workers.view_linear() { let _ = worker.asks.send(.Reconnect) },
                 .Join(ask) => { let _ = joins.send(ask.clone()) },
-                .SaveNetwork(_) | .SaveMessages { .. } | .SaveLog { .. } | .ForgetNetwork(_) => {
+                .ForgetNetwork(id) => {
+                    workers = stop_worker_for_network(move workers, id)
+                    save(.ForgetNetwork(id.clone())) catch { core.client.CacheError.Sql(e) => std.sys.Stdio.eprintln("one: couldn't save to the cache: $e") }
+                },
+                .SaveNetwork(_) | .SaveMessages { .. } | .SaveLog { .. } | .SaveTheme(_) => {
                     save(job) catch { core.client.CacheError.Sql(e) => std.sys.Stdio.eprintln("one: couldn't save to the cache: $e") }
                 },
             }

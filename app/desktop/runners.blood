@@ -55,6 +55,26 @@ priv fn run_job(jobs: std.sync.Channel<std.sync.Shared<Job>>)
     std.sync.Shared.release(move job)
 }
 
+/// Stops and removes any runner for `network` (matching by its base URL / network ID) so leaving a
+/// network disconnects its embedded runner and rejoining can start a fresh one cleanly.
+priv fn stop_runner_for_network(move runners: Vec<LocalRunner>, network: core.client.NetworkId, wait_ms: i64) -> Vec<LocalRunner>
+    needs { std.tasks.Tasks, std.sys.Clock }
+{
+    let target = network.as_str().to_owned()
+    let kept = Vec.new_linear<LocalRunner>()
+    let to_stop = Vec.new_linear<LocalRunner>()
+    for runner in move runners {
+        let matches = runner.job.with { job => job.config.base_url == target }
+        if matches {
+            to_stop.push_linear(move runner)
+        } else {
+            kept.push_linear(move runner)
+        }
+    }
+    stop_runners(move to_stop, wait_ms)
+    kept
+}
+
 /// Stops every runner. One that isn't done after `wait_ms` is cut off, and with it every other task of its scope.
 priv fn stop_runners(move runners: Vec<LocalRunner>, wait_ms: i64) needs { std.tasks.Tasks, std.sys.Clock } {
     for i in 0..runners.len() { runners[i].job.with { job => job.stopping.store(true, .Release) } }
