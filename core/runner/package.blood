@@ -10,6 +10,7 @@ Package {
         Dep { name: "core.wire" }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
+        Dep { name: "schedule", source: .Blood, caps: [.Clock] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
     ]
     test_deps: [
@@ -17,5 +18,6 @@ Package {
         Dep { name: "core.store", caps: [.Clock] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "verify", source: .Blood }
     ]
 }

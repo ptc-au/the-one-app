@@ -305,3 +305,109 @@ test "the command line names each network once, with its device and the agents t
 priv fn is_bad(move server: Vec<str>, move device: Vec<str>, agent: str) -> bool {
     (try configs_from(RunnerArgs { server, device, workdir: ".", driver_override: [agent.clone()] }, "/work")) is .Err(_)
 }
+
+priv fn sim_owns_chat(w: World) -> bool {
+    w.snapshot.sessions.get_view(chat()) is .Some(s)
+        && !s.archived
+        && s.device_id == .Some(core.domain.DeviceId.new(LAPTOP))
+        && !core.domain.is_effectively_archived(w.snapshot, s.workspace_id)
+}
+
+/// Runs what the coordinator asks for, tracking live agents and enforcing single-active-turn,
+/// unique-turn-id, and monotonic turn-ordering invariants.
+priv fn sim_settle(
+    mut w: World,
+    mut alive: Vec<core.domain.MessageId>,
+    mut started: Vec<u64>,
+    move actions: Vec<Action>,
+) -> bool {
+    let todo = move actions
+    while todo.len() > 0 {
+        let batch = std.mem.replace(mut todo, [])
+        for a in move batch {
+            match move a {
+                .Post(cmd) => match try w.run(cmd) {
+                    .Ok(more) => for m in move more { todo.push(m) },
+                    .Err(_) => {},
+                },
+                .Start(turn) => {
+                    if alive.len() > 0 { return false }
+                    if !sim_owns_chat(w) { return false }
+                    let raw = turn.id.as_str()
+                    if raw.starts_with("m-") {
+                        let parsed: Option<u64> = try std.num.parse_u64(raw[2..raw.len()])
+                        if parsed is .Some(idx) {
+                            if started.len() > 0 && idx <= started[started.len() - 1] { return false }
+                            started.push(idx)
+                        }
+                    }
+                    alive.push(turn.id.clone())
+                },
+                .Cancel { .. } | .Answer { .. } => {},
+            }
+        }
+    }
+    true
+}
+
+priv fn has_post(actions: [Action]) -> bool {
+    for a in actions {
+        if a is .Post(_) { return true }
+    }
+    false
+}
+
+test "verify property: any order of messages, stops, moves and reports runs one agent and ends settled" {
+    verify.property(seed: 7, trials: 300) { mut t =>
+        let .Ok(w) = try World.new() else { return false }
+        let alive: Vec<core.domain.MessageId> = []
+        let started: Vec<u64> = []
+        let steps = t.uint_span(1, 25)
+        for i in 0..steps {
+            let k = t.pick(10)
+            let acts: Vec<Action> = if k <= 1 {
+                w.say("m-$i", "user", if t.pick(3) == 0 { "Allow once" } else { "Go $i" }) ?? []
+            } else if k == 2 {
+                w.run(.CancelSession { session_id: chat() }) ?? []
+            } else if k == 3 {
+                w.run(move_to(if t.pick(2) == 0 { "desktop" } else { LAPTOP })) ?? []
+            } else if k == 4 && t.pick(5) == 0 {
+                let archive_cmd: core.domain.Command = if t.pick(2) == 0 {
+                    .ArchiveSession { id: chat() }
+                } else {
+                    .ArchiveWorkspace { id: den() }
+                }
+                w.run(archive_cmd) ?? []
+            } else if alive.len() == 0 {
+                []
+            } else if k == 4 || k == 5 {
+                let rep = w.report(.Said { text: "hm" })
+                if !sim_owns_chat(w) && has_post(rep.view_of()) { return false }
+                rep
+            } else if k == 6 {
+                let rep = w.report(step("completed", "ls $i", "{}"))
+                if !sim_owns_chat(w) && has_post(rep.view_of()) { return false }
+                rep
+            } else if k == 7 {
+                let rep = w.report(.Asked { summary: "Deploy?", options: choices() })
+                if !sim_owns_chat(w) && has_post(rep.view_of()) { return false }
+                rep
+            } else {
+                alive.clear()
+                let rep = w.report(ended(if k == 8 { .Completed } else { .Failed { reason: "x" } }))
+                if !sim_owns_chat(w) && has_post(rep.view_of()) { return false }
+                rep
+            }
+            if !sim_settle(mut w, mut alive, mut started, acts) { return false }
+        }
+        // Every agent ends in the end.
+        for _ in 0..40 {
+            if alive.len() == 0 { break }
+            alive.clear()
+            let rep = w.report(ended(.Completed))
+            if !sim_owns_chat(w) && has_post(rep.view_of()) { return false }
+            if !sim_settle(mut w, mut alive, mut started, rep) { return false }
+        }
+        w.c.is_idle() && (!sim_owns_chat(w) || !(w.status() is .Working | .NeedsYou { .. }))
+    }
+}

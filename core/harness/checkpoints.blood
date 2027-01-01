@@ -105,26 +105,25 @@ priv fn git_run(cwd: str, args: [str]) -> str needs { std.sys.Process } fails { 
 }
 
 /// Makes a folder that nobody else has, for an index that isn't the user's.
-priv fn make_index_dir(git_dir: str) -> str needs { std.sys.Process } fails { HarnessError } {
-    let cmd = std.sys.command("mktemp")
-    std.sys.arg(mut cmd, "-d")
-    std.sys.arg(mut cmd, "$git_dir/one-cp-XXXXXXXX")
-    let out = std.sys.Process.run(cmd) catch { _ => fail HarnessError.Git("couldn't make a folder in $git_dir") }
-    out.stdout.trim().clone()
+priv fn make_index_dir(git_dir: str) -> str needs { std.sys.Fs } fails { HarnessError } {
+    let (pid, seq) = std.sys.Fs.temp_seed("one-cp")
+    for attempt in 0u64..128u64 {
+        let dir = "$git_dir/one-cp-$pid-$seq-$attempt"
+        match try std.sys.Fs.create_dir_mode(dir, 448u32) {
+            .Ok(()) => return move dir,
+            .Err(std.sys.IoError { kind: std.sys.IoKind.Exists, .. }) => continue,
+            .Err(e) => fail HarnessError.Git("couldn't make a folder in $git_dir: $e"),
+        }
+    }
+    fail HarnessError.Git("couldn't make a unique folder in $git_dir")
 }
 
-priv fn remove_dir_quiet(path: str) needs { std.sys.Process } { remove_quiet("-rf", path) }
+priv fn remove_dir_quiet(path: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove_tree(path) catch { std.sys.IoError { .. } => return }
+}
 
-priv fn remove_file_quiet(path: str) needs { std.sys.Process } { remove_quiet("-f", path) }
-
-priv fn remove_quiet(how: str, path: str) needs { std.sys.Process } {
-    let rm_cmd = std.sys.command("rm")
-    std.sys.arg(mut rm_cmd, how)
-    std.sys.arg(mut rm_cmd, path)
-    let _ = std.sys.Process.run(rm_cmd) catch {
-        std.sys.IoError { .. } => return,
-        std.sys.Nonzero { .. } => return,
-    }
+priv fn remove_file_quiet(path: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => return }
 }
 
 /// Whether `dir` is inside a Git working tree, so that it can be checkpointed.
@@ -174,7 +173,7 @@ priv fn parse_numstat(output: str) -> (u64, u64) {
 pub fn capture_checkpoint(
     worktree_dir: str,
     spec: CheckpointSpec,
-) -> CheckpointInfo needs { std.sys.Process, std.sys.Env } fails { HarnessError } {
+) -> CheckpointInfo needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { HarnessError } {
     let toplevel = git_run(worktree_dir, ["rev-parse", "--show-toplevel"])?.trim().clone()
     let git_dir = git_run(toplevel, ["rev-parse", "--absolute-git-dir"])?.trim().clone()
     let head_oid: Option<str> = match try git_run(toplevel, ["rev-parse", "--verify", "HEAD"]) {
@@ -274,7 +273,7 @@ priv fn is_gitignore_path(p: str) -> bool {
 pub fn restore_checkpoint(
     worktree_dir: str,
     ref_name: str,
-) needs { std.sys.Process, std.sys.Env } fails { HarnessError } {
+) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { HarnessError } {
     let toplevel = git_run(worktree_dir, ["rev-parse", "--show-toplevel"])?.trim().clone()
     let git_dir = git_run(toplevel, ["rev-parse", "--absolute-git-dir"])?.trim().clone()
     let tree_ref = "$ref_name^{tree}"

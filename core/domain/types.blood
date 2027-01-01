@@ -180,7 +180,7 @@ pub struct Session {
     pub archived: bool,
 }
 
-@derive(Eq, Show, std.Json)
+@derive(Eq, Show, std.Json, std.JsonSchema)
 pub enum MessagePart {
     Text { text: str },
     ThingRef { thing_id: ThingId, kind: str, name: str },

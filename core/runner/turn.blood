@@ -10,7 +10,7 @@ priv fn work(
     turns: std.sync.Channel<Turn>,
     signals: Signals,
     reports: std.sync.Channel<(core.domain.SessionId, Report)>,
-) needs { std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env } {
+) needs { std.Log, std.sys.Process, std.sys.Env, std.sys.Fs } {
     loop {
         let turn = turns.recv() catch { std.sync.ChannelClosed {} => return }
         let ended = run_turn(config, turn, signals, reports)
@@ -25,7 +25,7 @@ priv fn tell(reports: std.sync.Channel<(core.domain.SessionId, Report)>, turn: T
 
 /// Runs the agent for one turn, and returns how it ended.
 priv fn run_turn(config: RunnerConfig, turn: Turn, signals: Signals, reports: std.sync.Channel<(core.domain.SessionId, Report)>) -> Report
-    needs { std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env }
+    needs { std.Log, std.sys.Process, std.sys.Env, std.sys.Fs }
 {
     let harness = turn.harness ?? DEFAULT_HARNESS
     let driver = match find_driver(config.drivers, harness) {
@@ -105,7 +105,7 @@ priv fn why_not(driver: core.harness.DriverSpec, e: core.harness.HarnessError) -
 
 /// Saves the files as they are now, when they are in a Git repository. A turn goes on without it.
 priv fn checkpoint(config: RunnerConfig, turn: Turn, name: str, since: Option<str>) -> Option<core.harness.CheckpointInfo>
-    needs { std.Log, std.sys.Process, std.sys.Env }
+    needs { std.Log, std.sys.Process, std.sys.Env, std.sys.Fs }
 {
     if !core.harness.is_git_worktree(config.workdir) { return .None }
     let spec = core.harness.CheckpointSpec {
@@ -127,7 +127,7 @@ priv fn checkpoint(config: RunnerConfig, turn: Turn, name: str, since: Option<st
 }
 
 priv fn changes_since(config: RunnerConfig, turn: Turn, before: Option<core.harness.CheckpointInfo>) -> Option<core.domain.MessagePart>
-    needs { std.Log, std.sys.Process, std.sys.Env }
+    needs { std.Log, std.sys.Process, std.sys.Env, std.sys.Fs }
 {
     let .Some(start) = before else { return .None }
     let .Some(now) = checkpoint(config, turn, turn.id.as_str().to_owned(), .Some(start.ref_name.clone())) else { return .None }

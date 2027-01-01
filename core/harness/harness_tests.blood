@@ -1,5 +1,23 @@
 namespace core.harness
 
+priv fn obj_get(val: std.json.Value, key: str) -> Option<std.json.Value> {
+    if val is std.json.Value.Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == key {
+                return .Some(values[i].clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn obj_str(val: std.json.Value, key: str) -> Option<str> {
+    if obj_get(val, key) is .Some(std.json.Value.Str { value }) {
+        return .Some(value.clone())
+    }
+    .None
+}
+
 priv fn run_shell(cmd_str: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let cmd = std.sys.command("sh")
     std.sys.arg(mut cmd, "-c")
@@ -400,7 +418,7 @@ test "checkpoints preserve ignored files when .gitignore changes, avoid token co
     // P2: safe_ref_token escapes `_` so "a b" and "a_x20b" never collide.
     assert safe_ref_token("a b") != safe_ref_token("a_x20b")
 
-    provide { std.sys.SystemProcess, std.sys.SystemEnv } {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
         let tmp = run_shell("mktemp -d")?.trim().clone()
         defer { let _: Option<str> = try run_shell("rm -rf '$tmp'") }
 

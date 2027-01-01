@@ -36,7 +36,7 @@ priv struct Desk {
 /// Runs each network on its own until `stopping` is set. They share nothing but the computer.
 pub fn run_networks(configs: [RunnerConfig], stopping: std.sync.Atomic<bool>)
     needs {
-        http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Net,
+        http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
         std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
     }
 {
@@ -50,7 +50,7 @@ pub fn run_networks(configs: [RunnerConfig], stopping: std.sync.Atomic<bool>)
 /// Keeps this computer online in one network and runs its sessions, until `stopping` is set.
 pub fn run_network(config: RunnerConfig, stopping: std.sync.Atomic<bool>)
     needs {
-        http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Net,
+        http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
         std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
     }
 {
@@ -104,11 +104,19 @@ priv fn keep_connected(
         outbox: Outbox.new(),
         stopping_since: .None,
     }
-    let retry_ms = FIRST_RETRY_MS
+    let backoff = match try {
+        schedule.exponential(schedule.ms(FIRST_RETRY_MS))
+            .capped(schedule.ms(LAST_RETRY_MS))?
+            .jittered(.Equal)?
+    } {
+        .Ok(s) => s,
+        .Err(_) => schedule.spaced(schedule.ms(FIRST_RETRY_MS)),
+    }
+    let retry = backoff.start()
     while !desk.is_done() {
         match try connect(config, mut desk, turns, signals) {
             .Ok(link) => {
-                retry_ms = FIRST_RETRY_MS
+                retry.reset()
                 let ended = try talk(mut desk, mut link, turns, signals, reports, stopping)
                 link.close()
                 if ended is .Err(e) { log_link(config, "connection", e) }
@@ -117,13 +125,24 @@ priv fn keep_connected(
             },
             .Err(e) => log_link(config, "connect", e),
         }
-        let until = std.sys.Clock.now() + retry_ms * 1_000_000
+        let now = std.sys.Clock.now()
+        let delay_ns = match retry.step(now, random_u64(), .None) {
+            .Continue { delay_ns, .. } => delay_ns,
+            .Done => schedule.ms(LAST_RETRY_MS),
+        }
+        let until = now + delay_ns
         while !desk.is_done() && std.sys.Clock.now() < until {
             desk.catch_up_with_workers(turns, signals, reports, stopping)
             std.tasks.sleep(std.time.nanos(LISTEN_MS * 1_000_000)) catch { std.tasks.Cancelled { .. } => return }
         }
-        retry_ms = std.num.min(retry_ms * 2, LAST_RETRY_MS)
     }
+}
+
+priv fn random_u64() -> u64 needs { std.sys.Random } {
+    let raw = std.sys.Random.bytes(8) catch { std.os.Errno { .. } => return 0 }
+    let out: u64 = 0
+    for b in raw { out = (out << 8) | b.to_u64() }
+    out
 }
 
 /// Gets what was missed over HTTP, where it can be any size, and then listens from there on.

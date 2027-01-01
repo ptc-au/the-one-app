@@ -29,7 +29,7 @@ pub fn WorkspaceId.is_global(id: WorkspaceId) -> bool {
 }
 
 @sealed
-@derive(Eq, Hash, Ord, Show, std.Json)
+@derive(Eq, Hash, Ord, Show, std.Json, std.JsonSchema)
 pub struct ThingId {
     priv raw: str,
 }

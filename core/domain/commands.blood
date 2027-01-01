@@ -37,6 +37,44 @@ pub enum DomainError {
     MissingMessageContext,
 }
 
+pub fn DomainError.describe(e: DomainError) -> str {
+    match e {
+        .EmptyField { field } => "$field can't be empty",
+        .InvalidPayload { reason } => "Payload isn't valid JSON: $reason",
+        .WorkspaceNotFound { id } => "Workspace ${id.as_str()} doesn't exist",
+        .WorkspaceAlreadyExists { id } => "Workspace ${id.as_str()} already exists",
+        .CannotModifyGlobal => "The Global workspace can't be changed",
+        .WorkspaceCycle { workspace_id, parent_id } => "Workspace ${workspace_id.as_str()} can't move inside ${parent_id.as_str()}, which it contains",
+        .WorkspaceArchived { id } => "Workspace ${id.as_str()} is archived",
+        .MoveStrandsOverride { workspace_id, thing_id, target_id } => "Moving workspace ${workspace_id.as_str()} would separate Thing ${thing_id.as_str()} from ${target_id.as_str()}, which it overrides",
+        .ThingNotFound { id } => "Thing ${id.as_str()} doesn't exist",
+        .ThingAlreadyExists { id } => "Thing ${id.as_str()} already exists",
+        .ThingArchived { id } => "Thing ${id.as_str()} is archived",
+        .InvalidOverride { thing_id, target_id } => "Thing ${thing_id.as_str()} can't override ${target_id.as_str()}",
+        .DuplicateOverride { workspace_id, target_root } => "Workspace ${workspace_id.as_str()} already overrides Thing ${target_root.as_str()}",
+        .ReservedDeviceThing { id } => "Thing ${id.as_str()} belongs to a Device",
+        .PersonNotFound { id } => "Person ${id.as_str()} doesn't exist",
+        .PersonAlreadyExists { id } => "Person ${id.as_str()} already exists",
+        .GroupNotFound { id } => "Group ${id.as_str()} doesn't exist",
+        .GroupAlreadyExists { id } => "Group ${id.as_str()} already exists",
+        .DeviceNotFound { id } => "Device ${id.as_str()} doesn't exist",
+        .DeviceAlreadyExists { id } => "Device ${id.as_str()} already exists",
+        .DeviceAlreadyShared { id } => "Device ${id.as_str()} is already shared in a workspace",
+        .DeviceNotShared { id } => "Device ${id.as_str()} isn't shared in a workspace",
+        .DeviceCannotRunHarness { id } => "Device ${id.as_str()} can't run coding harnesses",
+        .DeviceOffline { id } => "Device ${id.as_str()} is offline",
+        .DeviceNotAccessible { id, workspace_id } => "Device ${id.as_str()} isn't accessible in workspace ${workspace_id.as_str()}",
+        .NoUsableDeviceOnline { workspace_id } => "No usable device is online for workspace ${workspace_id.as_str()}",
+        .DuplicateIrohEndpoint { endpoint_id } => "Another Device already uses endpoint $endpoint_id",
+        .SessionNotFound { id } => "Session ${id.as_str()} doesn't exist",
+        .SessionAlreadyExists { id } => "Session ${id.as_str()} already exists",
+        .SessionArchived { id } => "Session ${id.as_str()} is archived",
+        .SessionNotRunning { id } => "Session ${id.as_str()} isn't running",
+        .MessageAlreadyExists { id } => "Message ${id.as_str()} already exists",
+        .MissingMessageContext => "The server didn't load the message's Session",
+    }
+}
+
 @derive(Eq, Show, std.Json)
 pub enum Command {
     CreateWorkspace { id: WorkspaceId, parent_id: WorkspaceId, name: str, private: bool },
