@@ -165,6 +165,21 @@ priv struct ThreadRow {
     title: str,
     archived: i64,
     updated_at_ms: i64,
+    effort: Option<str>,
+    schedule_cron: Option<str>,
+    schedule_paused: i64,
+    last_schedule_run_ms: Option<i64>,
+    parent_thread_id: Option<str>,
+    role: Option<str>,
+    branch: Option<str>,
+    worktree_path: Option<str>,
+    agent_thing_id: Option<str>,
+}
+
+@derive(sql.Row)
+priv struct ScheduleFireRow {
+    target_json: str,
+    window_minute: i64,
 }
 
 @derive(sql.Row)

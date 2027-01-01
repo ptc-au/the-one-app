@@ -1,0 +1,162 @@
+namespace core.domain
+
+// A device whose clock is off by more than this, or that comes back after longer, can't claim a run.
+priv const MAX_CLAIM_DRIFT_MINUTES: i64 = 60
+priv const MAX_RUN_TITLE_BYTES: u64 = 80
+
+/// What has a schedule.
+@derive(Eq, Hash, Ord, Show, std.Json)
+pub enum ScheduleTarget {
+    Thread { thread_id: ThreadId },
+    Agent { thing_id: ThingId, schedule_id: str },
+}
+
+/// The ID of what one run makes. Every device comes to the same one.
+pub fn schedule_run_id(target: ScheduleTarget, window_minute: i64) -> str {
+    let digest = std.crypto.sha256(std.bytes.of_str("${std.json.encode(target)}\n$window_minute"))
+    "scheduled-${std.enc.hex_32(digest)}"
+}
+
+/// Where a schedule of an AI Agent runs: in its channel's workspace, or in the agent's own when it has no channel.
+pub fn schedule_workspace(snap: Snapshot, agent: Thing, schedule: AgentSchedule) -> Result<WorkspaceId, DomainError> {
+    let id = match schedule.channel_id {
+        .Some(channel) => require_open_channel(snap, channel)?.workspace_id,
+        .None => agent.workspace_id.clone(),
+    }
+    require_active_workspace(snap, id)?
+    require_agent(snap, agent.id, id)?
+    .Ok(id)
+}
+
+/// Gives one run of a schedule to the device that asks first. An AI thread gets its first prompt again. An AI Agent
+/// without a channel gets a new thread, and one with a channel answers there.
+priv fn fire_schedule(
+    snap: Snapshot,
+    target: ScheduleTarget,
+    window_minute: i64,
+    device_id: DeviceId,
+    msg_ctx: Option<MessageContext>,
+    first_prompt: Option<Message>,
+    now_ms: i64,
+) -> Result<Decision, DomainError> {
+    let .Some(device) = snap.devices.get_view(device_id) else { return .Err(.DeviceNotFound { id: device_id.clone() }) }
+    if !device.capabilities.run_harness { return .Err(.DeviceCannotRunHarness { id: device_id.clone() }) }
+    let now_minute = now_ms / 60_000
+    if window_minute < now_minute - MAX_CLAIM_DRIFT_MINUTES || window_minute > now_minute + MAX_CLAIM_DRIFT_MINUTES {
+        return .Err(.InvalidPayload { reason: "window_minute is too far from the server's time" })
+    }
+    if snap.schedule_fires.get_cloned(target) is .Some(last) && window_minute <= last {
+        return .Err(.ScheduleAlreadyFired { window_minute })
+    }
+    match target {
+        .Thread { thread_id } => fire_thread(snap, thread_id, window_minute, device_id, msg_ctx, first_prompt, now_ms),
+        .Agent { thing_id, schedule_id } => fire_agent(snap, thing_id, schedule_id, window_minute, device_id, now_ms),
+    }
+}
+
+priv fn fire_thread(
+    snap: Snapshot,
+    id: ThreadId,
+    window_minute: i64,
+    device_id: DeviceId,
+    msg_ctx: Option<MessageContext>,
+    first_prompt: Option<Message>,
+    now_ms: i64,
+) -> Result<Decision, DomainError> {
+    let .Some(thread) = snap.threads.get_view(id) else { return .Err(.ThreadNotFound { id: id.clone() }) }
+    if thread.archived { return .Err(.ThreadArchived { id: id.clone() }) }
+    require_active_workspace(snap, thread.workspace_id)?
+    if thread.schedule_cron.is_none() || thread.schedule_paused { return .Err(.ScheduleNotFound) }
+    if thread.device_id != .Some(device_id.clone()) {
+        return .Err(.DeviceNotAccessible { id: device_id.clone(), workspace_id: thread.workspace_id.clone() })
+    }
+    let .Some(ctx) = msg_ctx else { return .Err(.MissingMessageContext) }
+    let .Some(prompt) = first_prompt else { return .Err(.EmptyField { field: "prompt" }) }
+    require_device_access(snap, device_id, prompt.author_id, thread.workspace_id)?
+    let target = ScheduleTarget.Thread { thread_id: id.clone() }
+    let message = MessageId.new(schedule_run_id(target, window_minute))
+    .Ok(decision_new([
+        Event.ScheduleFired { target, window_minute, device_id: device_id.clone(), thread_id: .Some(id.clone()), at_ms: now_ms },
+        Event.MessageAppended {
+            id: message.clone(),
+            thread_id: id.clone(),
+            author_id: prompt.author_id.clone(),
+            role: "user",
+            content: prompt.content.clone(),
+            parts: prompt.parts.clone(),
+            seq: ctx.next_seq,
+            created_at_ms: now_ms,
+        },
+    ], [OutboxEffect.NotifyThreadMessage { thread_id: id.clone(), message_id: message }]))
+}
+
+priv fn fire_agent(
+    snap: Snapshot,
+    id: ThingId,
+    schedule_id: str,
+    window_minute: i64,
+    device_id: DeviceId,
+    now_ms: i64,
+) -> Result<Decision, DomainError> {
+    let .Some(agent) = snap.things.get_view(id) else { return .Err(.ThingNotFound { id: id.clone() }) }
+    let .Some(config) = parse_agent_config(agent) else { return .Err(.ScheduleNotFound) }
+    let .Some(at) = config.schedules.find_index { s => s.id == schedule_id && s.enabled } else { return .Err(.ScheduleNotFound) }
+    let schedule = config.schedules[at].clone()
+    let workspace_id = schedule_workspace(snap, agent, schedule)?
+    if config.device_id is .Some(own) && own != device_id {
+        return .Err(.DeviceNotAccessible { id: device_id.clone(), workspace_id })
+    }
+    // Nobody asks for a scheduled run, so a device that isn't shared has no one who may use it.
+    require_device_access(snap, device_id, .None, workspace_id)?
+    let prompt = schedule.prompt.trim().clone()
+    require_non_empty(prompt, "prompt")?
+    let target = ScheduleTarget.Agent { thing_id: id.clone(), schedule_id: schedule_id.clone() }
+    let run = schedule_run_id(target, window_minute)
+    if schedule.channel_id.is_some() {
+        return .Ok(decision_new([
+            Event.ScheduleFired { target, window_minute, device_id: device_id.clone(), thread_id: .None, at_ms: now_ms },
+        ], []))
+    }
+    let harness = filled(.Some(config.harness))
+    let model = filled(config.model)
+    require_no_nul(prompt, "prompt")?
+    require_names_if_given([(harness.clone(), "harness"), (model.clone(), "model")])?
+    let (thread_id, message_id) = (ThreadId.new(run), MessageId.new(run))
+    .Ok(decision_new([
+        Event.ScheduleFired { target, window_minute, device_id: device_id.clone(), thread_id: .Some(thread_id.clone()), at_ms: now_ms },
+        Event.ThreadCreated {
+            id: thread_id.clone(),
+            workspace_id: workspace_id.clone(),
+            device_id: .Some(device_id.clone()),
+            title: run_title(prompt),
+            at_ms: now_ms,
+            harness,
+            model,
+            effort: match config.effort { .Some(level) => parse_effort(level), .None => .None },
+            agent_thing_id: .Some(id.clone()),
+        },
+        Event.MessageAppended {
+            id: message_id.clone(),
+            thread_id: thread_id.clone(),
+            author_id: .None,
+            role: "user",
+            content: prompt,
+            parts: [],
+            seq: 1,
+            created_at_ms: now_ms,
+        },
+    ], [
+        OutboxEffect.NotifyWorkspaceChanged { workspace_id },
+        OutboxEffect.NotifyThreadMessage { thread_id, message_id },
+    ]))
+}
+
+priv fn filled(value: Option<str>) -> Option<str> {
+    if value is .Some(text) && !text.trim().is_empty() { .Some(text.trim().clone()) } else { .None }
+}
+
+priv fn run_title(prompt: str) -> str {
+    let line = prompt.split("\n")[0].trim().clone()
+    if line.len() <= MAX_RUN_TITLE_BYTES { return line }
+    "${line[0..line.floor_char_boundary(MAX_RUN_TITLE_BYTES)].trim()}…"
+}

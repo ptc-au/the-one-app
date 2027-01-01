@@ -1,0 +1,172 @@
+namespace core.store
+
+priv const MINUTE: i64 = 30_000_000
+priv const MINUTE_MS: i64 = 1_800_000_000_000
+
+/// Bo, two shared computers, a thread with a schedule on the first, and an agent with a schedule that either can run.
+priv fn furnish_schedules() needs { sql.Db, std.Log } fails { StoreError } {
+    let bo = core.domain.PersonId.new("bo")
+    let root = core.domain.WorkspaceId.global()
+    let _ = apply_at(.CreatePerson { id: bo.clone(), name: "Bo", email: "bo@example.com" }, 1)?
+    for name in ["pc-1", "pc-2"] {
+        let id = core.domain.DeviceId.new(name)
+        let _ = apply_at(.EnrollDevice {
+            id: id.clone(), owner_id: .Some(bo.clone()), workspace_id: .Some(root.clone()), thing_id: .Some(core.domain.ThingId.new("thing-$name")),
+            name: name.clone(), platform: .Linux, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: name.clone(),
+        }, 1)?
+        let _ = apply_at(.SetDeviceOnline { id, online: true }, 1)?
+    }
+    let _ = apply_at(.CreateThread {
+        id: digest(), workspace_id: root.clone(), actor_id: bo.clone(), device_id: .Some(core.domain.DeviceId.new("pc-1")), title: "Digest",
+        harness: .Some("codex"), effort: .Some("high"), schedule_cron: .Some("Every hour"),
+    }, 1)?
+    let _ = apply_at(.CreateThread {
+        id: core.domain.ThreadId.new("kid"), workspace_id: root.clone(), actor_id: bo.clone(), device_id: .None, title: "Kid",
+        parent_thread_id: .Some(digest()), role: .Some("reviewer"), branch: .Some("fix"), worktree_path: .Some("/w/fix"),
+    }, 1)?
+    for (id, text) in [("d-1", "Sum up the day"), ("d-2", "Thanks")] {
+        let _ = apply_at(.AppendMessage {
+            id: core.domain.MessageId.new(id), thread_id: digest(), author_id: .Some(bo.clone()), role: "user", content: text.clone(), parts: [],
+        }, 1)?
+    }
+    let _ = apply_at(.CreateThing {
+        id: core.domain.ThingId.new("helper"), workspace_id: root, kind: core.domain.AGENT_KIND, name: "Helper",
+        payload_json: std.json.encode(core.domain.AgentConfig {
+            handle: "Helper", instructions: "Help.", harness: "codex",
+            schedules: [core.domain.AgentSchedule { id: "s", cron_label: "Every hour", prompt: "Count", channel_id: .None, enabled: true }],
+        }),
+        override_of: .None, disabled: false,
+    }, 1)?
+}
+
+priv fn digest() -> core.domain.ThreadId { core.domain.ThreadId.new("digest") }
+
+priv fn helper_schedule() -> core.domain.ScheduleTarget { .Agent { thing_id: core.domain.ThingId.new("helper"), schedule_id: "s" } }
+
+/// How many of the two computers, asking for the same runs at once, are given one.
+priv fn race(target: core.domain.ScheduleTarget, rounds: u64) -> u64 needs { sql.Db, std.Log, std.tasks.Tasks } fails { StoreError } {
+    scope {
+        let first = fork { claims(target, "pc-1", rounds)? }
+        let second = fork { claims(target, "pc-2", rounds)? }
+        let (a, b) = (std.tasks.Task.join(move first), std.tasks.Task.join(move second))
+        a? + b?
+    }
+}
+
+priv fn claims(target: core.domain.ScheduleTarget, device: str, rounds: u64) -> u64 needs { sql.Db, std.Log } fails { StoreError } {
+    let won: u64 = 0
+    for i in 0..rounds {
+        let minute = MINUTE + i.to_i64()
+        match try apply_at(.FireSchedule { target: target.clone(), window_minute: minute, device_id: core.domain.DeviceId.new(device) }, MINUTE_MS) {
+            .Ok(_) => { won += 1 },
+            .Err(StoreError.Domain(.ScheduleAlreadyFired { .. })) => {},
+            .Err(e) => fail e,
+        }
+    }
+    won
+}
+
+priv fn check_claims() needs { sql.Db, std.Log } fails { StoreError, std.json.Bad } {
+    let target = core.domain.ScheduleTarget.Thread { thread_id: digest() }
+    assert claims(target, "pc-1", 2)? == 2 && claims(target, "pc-1", 2)? == 0
+    let said = thread_messages(digest())?
+    assert [m.content.clone() for m in said] == ["Sum up the day", "Thanks", "Sum up the day", "Sum up the day"]
+    let snap = load_snapshot()?
+    assert snap == replayed()? && std.json.decode<core.domain.Snapshot>(std.json.encode(snap))? == snap
+    assert snap.threads.get_cloned(digest()) is .Some(t) && t.last_schedule_run_ms == .Some(MINUTE_MS) && t.effort == .Some("high")
+    let _ = apply_at(.SetThreadSchedule { thread_id: digest(), cron: .Some("0 9 * * 1"), paused: true }, MINUTE_MS)?
+    let _ = apply_at(.ConfigureThread {
+        thread_id: digest(), actor_id: .None, device_id: .None, harness: .None, model: .None, effort: .Some("low"), branch: .Some("b"), worktree_path: .Some("/w"),
+    }, MINUTE_MS)?
+    assert load_snapshot()? == replayed()?
+}
+
+test "schedules, delegation and effort are stored, and each run is given out once" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate()?
+        furnish_schedules()?
+        check_claims()?
+        assert claims(helper_schedule(), "pc-1", 3)? == 3 && claims(helper_schedule(), "pc-2", 4)? == 1
+        assert load_snapshot()? == replayed()?
+    }
+}
+
+test "a batch of commands is applied as a whole or not at all" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate()?
+        let add = core.domain.Command.CreateGroup { id: core.domain.GroupId.new("g"), name: "G" }
+        assert (try apply_all([add.clone(), add.clone()])) is .Err(StoreError.Domain(.GroupAlreadyExists { .. }))
+        assert head_seq()? == 0 && load_snapshot()?.groups.is_empty()
+        let done = apply_all([add, .CreateGroup { id: core.domain.GroupId.new("h"), name: "H" }])?
+        assert done.seq == 2 && done.events.len() == 2
+    }
+}
+
+/// A network at v8, with threads that have messages.
+priv fn furnish_v8() needs { sql.Db } fails { sql.Error } {
+    furnish_v7()?
+    let new_epoch = if sql.Db.dialect() == sql.Dialect.Postgres { "gen_random_uuid()::text" } else { "lower(hex(randomblob(16)))" }
+    let migrations: Vec<sql.Migration> = [
+        sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
+        sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
+        sql.Migration { version: 3i64, name: "device_thread_parts_v3", up: MIGRATION_V3 },
+        sql.Migration { version: 4i64, name: "network_config_v4", up: MIGRATION_V4 },
+        sql.Migration { version: 5i64, name: "message_created_at_v5", up: MIGRATION_V5 },
+        sql.Migration { version: 6i64, name: "thread_updated_at_v6", up: MIGRATION_V6 },
+        sql.Migration { version: 7i64, name: "db_epoch_v7", up: migration_v7(new_epoch) },
+        sql.Migration { version: 8i64, name: "channels_v8", up: MIGRATION_V8 },
+    ]
+    let _ = sql.migrate(migrations.view_of())?
+}
+
+/// Upgrades what `furnish_v8` made, and uses schedules in it.
+priv fn check_v9_upgrade() needs { sql.Db, std.Log } fails { sql.Error, StoreError, std.json.Bad } {
+    assert (try sql"SELECT COUNT(*) FROM schedule_fires".scalar<i64>()) is .Err(_)
+    let epoch = db_epoch()?
+    migrate()?
+    migrate()?
+    assert db_epoch()? == epoch
+    let before = load_snapshot()?
+    assert before.threads.len() == 2 && before.schedule_fires.is_empty() && replayed()? == before
+    for thread in before.threads.values_view() { assert thread.effort.is_none() && thread.schedule_cron.is_none() && !thread.schedule_paused }
+    furnish_schedules()?
+    check_claims()?
+}
+
+test "v8 database upgrades to v9 on SQLite, keeps its threads and takes schedules" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish_v8()?
+        check_v9_upgrade()?
+    }
+}
+
+@tag("pg")
+test "v8 database upgrades to v9 on Postgres, and two computers never get the same run" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, crypto.Unaudited, tls.Disabled } {
+        let .Some(url) = std.sys.Env.var("ONE_PG_URL") else {
+            std.test.fail_msg("ONE_PG_URL must be set to run @tag(\"pg\") tests")
+            return
+        }
+        let admin_pool = sql.pg.Pool.open_url(url)?
+        defer sql.pg.Pool.close(move admin_pool)
+        provide { sql.pg.Pooled(admin_pool) } {
+            let _ = sql"DROP DATABASE IF EXISTS one_v8_to_v9_upgrade WITH (FORCE)".exec()?
+            let _ = sql"CREATE DATABASE one_v8_to_v9_upgrade".exec()?
+        }
+        {
+            let pool = sql.pg.Pool.open_url(replace_pg_db_name(url, "one_v8_to_v9_upgrade"))?
+            defer sql.pg.Pool.close(move pool)
+            provide { sql.pg.Pooled(pool) } {
+                furnish_v8()?
+                check_v9_upgrade()?
+                let won = race(helper_schedule(), 20)?
+                let runs = [t.id.clone() for t in load_snapshot()?.threads.values_view() if t.agent_thing_id.is_some()]
+                // A computer that is behind finds later runs taken already, so some can be skipped, but none happens twice.
+                assert won >= 1 && won <= 20 && runs.len() == won && load_snapshot()? == replayed()?
+            }
+        }
+        provide { sql.pg.Pooled(admin_pool) } {
+            let _ = sql"DROP DATABASE IF EXISTS one_v8_to_v9_upgrade WITH (FORCE)".exec()?
+        }
+    }
+}

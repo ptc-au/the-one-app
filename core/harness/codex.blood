@@ -80,6 +80,7 @@ priv fn build_codex_args(
             args.push("-m")
             args.push(m.clone())
         }
+        push_effort(mut args, config)
         args.push(sid.clone())
     } else {
         args.push("--json")
@@ -93,6 +94,7 @@ priv fn build_codex_args(
             args.push("-m")
             args.push(m.clone())
         }
+        push_effort(mut args, config)
     }
     // The prompt comes from stdin, because an argument can't be longer than 128 KiB.
     args.push("-")

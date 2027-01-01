@@ -1,0 +1,110 @@
+namespace core.domain
+
+priv const DAY_MINUTES: u64 = 1_440
+priv const WEEKDAY_NAMES: [str; 7] = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
+priv const WORKDAYS: u64 = 0b0111110
+
+/// When something runs. Times are local to the device that runs it.
+@derive(Copy, Eq, Show)
+pub enum Schedule {
+    /// Counted from midnight.
+    Interval { minutes: u64 },
+    /// Each field has one bit for every value it allows. Sunday is 0.
+    Cron { minutes: u64, hours: u64, days: u64, months: u64, weekdays: u64, any_day: bool, any_weekday: bool },
+}
+
+/// Reads a cron expression with five fields, or a label such as "Every 15m", "Every weekday 08:30" or "Every Friday 16:00".
+pub fn parse_schedule(text: str) -> Option<Schedule> {
+    let words = [w.clone() for w in std.text.lower(text).split_whitespace()]
+    if words.len() > 0 && words[0] == "every" { return parse_label(words.slice(1, words.len())) }
+    if words.len() != 5 { return .None }
+    let minutes = cron_field(words[0], 0, 59)?
+    let hours = cron_field(words[1], 0, 23)?
+    let days = cron_field(words[2], 1, 31)?
+    let months = cron_field(words[3], 1, 12)?
+    let weekdays = cron_field(words[4], 0, 7)?
+    // Sunday is both 0 and 7.
+    if weekdays & (1 << 7) != 0 { weekdays = (weekdays | 1) & 0b1111111 }
+    .Some(.Cron { minutes, hours, days, months, weekdays, any_day: words[2].starts_with("*"), any_weekday: words[4].starts_with("*") })
+}
+
+/// Whether the schedule runs in the minute that `at` is in.
+pub fn Schedule.runs_at(s: Schedule, at: std.time.DateTime) -> bool {
+    let (hour, minute) = (at.time.hour.to_u64(), at.time.minute.to_u64())
+    match s {
+        .Interval { minutes } => (hour * 60 + minute) % minutes == 0,
+        .Cron { minutes, hours, days, months, weekdays, any_day, any_weekday } => {
+            if !has_bit(minutes, minute) || !has_bit(hours, hour) || !has_bit(months, at.date.month.to_u64()) { return false }
+            let day = has_bit(days, at.date.day.to_u64())
+            let weekday = has_bit(weekdays, weekday_number(at.date))
+            // As in every cron, naming both kinds of day means either one.
+            if any_day || any_weekday { day && weekday } else { day || weekday }
+        },
+    }
+}
+
+priv fn weekday_number(date: std.time.Date) -> u64 {
+    match std.time.weekday(date) { .Sun => 0, .Mon => 1, .Tue => 2, .Wed => 3, .Thu => 4, .Fri => 5, .Sat => 6 }
+}
+
+priv fn has_bit(bits: u64, n: u64) -> bool { bits & (1 << n) != 0 }
+
+priv fn parse_label(words: [str]) -> Option<Schedule> {
+    if words.len() == 1 {
+        let minutes = if words[0] == "hour" { 60 } else { interval_minutes(words[0])? }
+        return if minutes == 0 || minutes > DAY_MINUTES { .None } else { .Some(.Interval { minutes }) }
+    }
+    if words.len() != 2 { return .None }
+    let weekdays: u64 = match words[0] {
+        "day" => 0b1111111,
+        "weekday" => WORKDAYS,
+        name => 1 << WEEKDAY_NAMES.find_index { known => known == name }?,
+    }
+    let clock = words[1].split(":")
+    if clock.len() != 2 || clock[1].len() != 2 { return .None }
+    let hour = number_in(clock[0], 0, 23)?
+    let minute = number_in(clock[1], 0, 59)?
+    .Some(.Cron { minutes: 1 << minute, hours: 1 << hour, days: std.u64.MAX, months: std.u64.MAX, weekdays, any_day: true, any_weekday: false })
+}
+
+/// "15m" or "2h".
+priv fn interval_minutes(text: str) -> Option<u64> {
+    if text.ends_with("m") { return number_in(text[0..text.len() - 1], 1, DAY_MINUTES) }
+    if text.ends_with("h") { return .Some(number_in(text[0..text.len() - 1], 1, 24)? * 60) }
+    .None
+}
+
+/// The bits for a list of `*`, `a` and `a-b`, where a `/n` takes every n-th value of a range.
+priv fn cron_field(text: str, low: u64, high: u64) -> Option<u64> {
+    let bits: u64 = 0
+    for part in text.split(",") {
+        let halves = part.split("/")
+        if halves.len() > 2 { return .None }
+        let step = if halves.len() == 2 { number_in(halves[1], 1, high)? } else { 1 }
+        let ends = halves[0].split("-")
+        let (from, to) = if halves[0] == "*" {
+            (low, high)
+        } else if ends.len() == 2 {
+            (number_in(ends[0], low, high)?, number_in(ends[1], low, high)?)
+        } else if halves.len() == 1 {
+            let only = number_in(halves[0], low, high)?
+            (only, only)
+        } else {
+            return .None
+        }
+        if from > to { return .None }
+        let n = from
+        while n <= to {
+            bits = bits | (1 << n)
+            n += step
+        }
+    }
+    .Some(bits)
+}
+
+priv fn number_in(text: str, low: u64, high: u64) -> Option<u64> {
+    if text.is_empty() || text.len() > 4 { return .None }
+    for b in std.bytes.of_str(text) { if b < 48u8 || b > 57u8 { return .None } }
+    let n: Option<u64> = try std.num.parse_u64(text)
+    if n is .Some(value) && value >= low && value <= high { .Some(value) } else { .None }
+}

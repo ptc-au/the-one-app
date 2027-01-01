@@ -180,6 +180,20 @@ pub struct Thread {
     pub archived: bool,
     /// When something last happened in it. 0 when that isn't known.
     pub updated_at_ms: i64 = 0i64,
+    /// "low", "medium" or "high". Without one, the agent decides.
+    pub effort: Option<str> = .None,
+    /// When its first prompt is sent again, in any form that `parse_schedule` reads.
+    pub schedule_cron: Option<str> = .None,
+    pub schedule_paused: bool = false,
+    pub last_schedule_run_ms: Option<i64> = .None,
+    /// The thread that delegated this one.
+    pub parent_thread_id: Option<ThreadId> = .None,
+    /// What a delegated thread is for, such as "reviewer".
+    pub role: Option<str> = .None,
+    pub branch: Option<str> = .None,
+    pub worktree_path: Option<str> = .None,
+    /// Set when a schedule of this AI Agent started the thread.
+    pub agent_thing_id: Option<ThingId> = .None,
 }
 
 @derive(Eq, Show, std.Json, std.JsonSchema)
@@ -273,6 +287,8 @@ pub struct Snapshot {
     pub devices: Map<DeviceId, Device>,
     pub threads: Map<ThreadId, Thread>,
     pub channels: Map<ChannelId, Channel>,
+    /// The latest minute, counted from 1970, that each schedule ran for.
+    pub schedule_fires: Map<ScheduleTarget, i64>,
 }
 
 pub fn Snapshot.empty() -> Snapshot {
@@ -294,5 +310,6 @@ pub fn Snapshot.empty() -> Snapshot {
         devices: Map.new(),
         threads: Map.new(),
         channels: Map.new(),
+        schedule_fires: Map.new(),
     }
 }

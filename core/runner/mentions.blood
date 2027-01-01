@@ -5,7 +5,7 @@ priv const MAX_REPLY_BYTES: u64 = 262_144
 // What a prompt holds of the thread, next to its first message.
 priv const MAX_HISTORY_BYTES: u64 = 65_536
 
-/// Where an AI Agent was mentioned, and what it is told besides the thread.
+/// Where an AI Agent was mentioned or has a scheduled run, and what it is told besides the thread.
 @derive(Eq, Show)
 pub struct Mention {
     pub agent_id: core.domain.ThingId,
@@ -18,6 +18,8 @@ pub struct Mention {
     pub asked_by: str,
     /// What to call the people and agents in the thread, by ID.
     pub names: Map<str, str>,
+    /// Nobody asked. The first reply starts the thread that `root_id` names.
+    pub scheduled: bool = false,
 }
 
 /// What a person said in a channel.
@@ -33,6 +35,8 @@ priv struct ChannelWords {
 priv struct MentionWork {
     handle: str,
     workspace_id: core.domain.WorkspaceId,
+    // Set for a scheduled run.
+    schedule: Option<core.domain.ScheduleTarget>,
     place: Mention,
     turn: Turn,
     started: bool,
@@ -127,18 +131,32 @@ priv fn mention_work(
     // The same mention has the same ID on every device, so the server takes its answer only once.
     let digest = std.crypto.sha256(std.bytes.of_str("${said.id.as_str()}\n${agent.id.as_str()}"))
     let id = "mention-${std.enc.hex_32(digest)}"
+    agent_work(channel, config, place, id, said.author_id, said.text)
+}
+
+priv fn agent_work(
+    channel: core.domain.Channel,
+    config: core.domain.AgentConfig,
+    place: Mention,
+    id: str,
+    actor: Option<core.domain.PersonId>,
+    text: str,
+) -> MentionWork {
     MentionWork {
         handle: config.handle.clone(),
         workspace_id: channel.workspace_id.clone(),
+        schedule: .None,
         place: place.clone(),
         turn: Turn {
             id: core.domain.MessageId.new(id),
             thread_id: core.domain.ThreadId.new(id),
-            actor_id: said.author_id.clone(),
-            text: said.text.clone(),
+            actor_id: actor.clone(),
+            text: text.clone(),
             harness: if config.harness.trim().is_empty() { .None } else { .Some(config.harness.clone()) },
             model: config.model.clone(),
-            mention: .Some(place),
+            effort: config.effort.clone(),
+            agent_id: .Some(place.agent_id.clone()),
+            mention: .Some(place.clone()),
         },
         started: false,
         cancelled: false,
@@ -327,7 +345,7 @@ priv fn post_reply(mut w: MentionWork, mut out: Vec<Action>) {
     out.push(.Post(.PostChannelMessage {
         id: reply_id(w, w.posted),
         channel_id: w.place.channel_id.clone(),
-        parent_id: .Some(w.place.root_id.clone()),
+        parent_id: if w.place.scheduled && w.posted == 1 { .None } else { .Some(w.place.root_id.clone()) },
         author_id: .None,
         agent_thing_id: .Some(w.place.agent_id.clone()),
         content: std.text.join(texts, "\n\n"),

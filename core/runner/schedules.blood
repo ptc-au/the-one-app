@@ -1,0 +1,101 @@
+namespace core.runner
+
+/// A minute, counted from 1970, and what the clocks here say in it.
+@derive(Copy, Eq)
+priv struct Moment { minute: i64, local: std.time.DateTime }
+
+/// Asks for every run that is due in one of `moments` and that this device would do. What starts it is the server's
+/// `ScheduleFired`. A schedule that is still at its last run skips this one.
+fn Coordinator.fire_due(c: Coordinator, snapshot: core.domain.Snapshot, moments: [Moment]) -> Vec<Action> {
+    let out: Vec<Action> = []
+    if c.stopping { return out }
+    for thread in snapshot.threads.values_view() {
+        let .Some(cron) = thread.schedule_cron else { continue }
+        let .Some(minute) = last_due(cron, moments) else { continue }
+        let busy = thread.status is .Working | .NeedsYou { .. } || c.index_of(thread.id).is_some()
+        if thread.schedule_paused || busy || !c.runs(snapshot, thread.id) { continue }
+        c.claim(snapshot, .Thread { thread_id: thread.id.clone() }, minute, mut out)
+    }
+    for agent in snapshot.things.values_view() {
+        if agent.archived || agent.disabled { continue }
+        let .Some(config) = core.domain.parse_agent_config(agent) else { continue }
+        for schedule in config.schedules {
+            if !schedule.enabled { continue }
+            let .Some(minute) = last_due(schedule.cron_label, moments) else { continue }
+            let .Ok(workspace) = core.domain.schedule_workspace(snapshot, agent, schedule) else { continue }
+            if device_for(snapshot, workspace, config, .None) != .Some(c.device_id.clone()) { continue }
+            let target = core.domain.ScheduleTarget.Agent { thing_id: agent.id.clone(), schedule_id: schedule.id.clone() }
+            let running = c.mentions.find_index { w => w.schedule == .Some(target.clone()) }
+            if running.is_some() { continue }
+            c.claim(snapshot, target, minute, mut out)
+        }
+    }
+    out
+}
+
+priv fn Coordinator.claim(
+    c: Coordinator,
+    snapshot: core.domain.Snapshot,
+    target: core.domain.ScheduleTarget,
+    minute: i64,
+    mut out: Vec<Action>,
+) {
+    if snapshot.schedule_fires.get_cloned(target) is .Some(last) && last >= minute { return }
+    out.push(.Post(.FireSchedule { target: target.clone(), window_minute: minute, device_id: c.device_id.clone() }))
+}
+
+/// Only the latest, so a run that was missed more than once happens once.
+priv fn last_due(text: str, moments: [Moment]) -> Option<i64> {
+    let schedule = core.domain.parse_schedule(text)?
+    let found: Option<i64> = .None
+    for moment in moments {
+        if schedule.runs_at(moment.local) { found = .Some(moment.minute) }
+    }
+    found
+}
+
+/// Starts the run of an AI Agent that this device was given, which answers in the schedule's channel.
+priv fn start_channel_run(
+    mut c: Coordinator,
+    snapshot: core.domain.Snapshot,
+    agent_id: core.domain.ThingId,
+    schedule_id: str,
+    minute: i64,
+    mut out: Vec<Action>,
+) {
+    let .Some(agent) = snapshot.things.get_view(agent_id) else { return }
+    let .Some(config) = core.domain.parse_agent_config(agent) else { return }
+    let .Some(at) = config.schedules.find_index { s => s.id == schedule_id } else { return }
+    let schedule = config.schedules[at].clone()
+    let .Some(channel_id) = schedule.channel_id else { return }
+    let .Some(channel) = snapshot.channels.get_view(channel_id) else { return }
+    let target = core.domain.ScheduleTarget.Agent { thing_id: agent_id.clone(), schedule_id: schedule_id.clone() }
+    let id = core.domain.schedule_run_id(target, minute)
+    let root = core.domain.ChannelMessageId.new("$id-1")
+    let place = Mention {
+        agent_id: agent_id.clone(),
+        channel_id,
+        root_id: root.clone(),
+        message_id: root,
+        briefing: run_briefing(agent, config, "What you answer is posted in the channel #${channel.name} for you."),
+        asked_by: "Your schedule \"${schedule.cron_label}\"",
+        names: Map.new(),
+        scheduled: true,
+    }
+    let work = agent_work(channel, config, place, id, .None, schedule.prompt.trim())
+    work.schedule = .Some(target)
+    c.mentions.push(work)
+    start_mentions(mut c, mut out)
+}
+
+/// What an AI Agent is told before the first prompt in a thread of its own. Nothing in other threads.
+priv fn thread_briefing(snapshot: core.domain.Snapshot, thread: core.domain.Thread) -> str {
+    let .Some(id) = thread.agent_thing_id else { return "" }
+    let .Some(agent) = snapshot.things.get_view(id) else { return "" }
+    let .Some(config) = core.domain.parse_agent_config(agent) else { return "" }
+    "${run_briefing(agent, config, "")}\n\n"
+}
+
+priv fn run_briefing(agent: core.domain.Thing, config: core.domain.AgentConfig, place: str) -> str {
+    "${config.instructions.trim()}\n\nYou are ${agent.name}, an AI Agent. This is a scheduled run. $place".trim().clone()
+}

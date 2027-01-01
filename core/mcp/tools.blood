@@ -88,6 +88,25 @@ priv struct ThreadConfigureArgs {
     device_id: Option<str> = .None,
     harness: Option<str> = .None,
     model: Option<str> = .None,
+    effort: Option<str> = .None,
+    branch: Option<str> = .None,
+    worktree_path: Option<str> = .None,
+}
+
+@derive(std.Json, std.JsonSchema)
+// A misspelled setting would start an agent on something else than was asked for.
+@std.Json(deny_unknown_fields)
+priv struct ThreadDelegateArgs {
+    title: str,
+    prompt: str,
+    parent_thread_id: Option<str> = .None,
+    role: Option<str> = .None,
+    harness: Option<str> = .None,
+    model: Option<str> = .None,
+    effort: Option<str> = .None,
+    device_id: Option<str> = .None,
+    branch: Option<str> = .None,
+    worktree_path: Option<str> = .None,
 }
 
 @derive(std.Json, std.JsonSchema)
@@ -128,6 +147,12 @@ priv struct ChannelPostArgs {
 priv struct AppliedReply {
     seq: u64,
     events_count: u64,
+}
+
+@derive(std.Json)
+priv struct DelegatedReply {
+    thread_id: str,
+    seq: u64,
 }
 
 @derive(std.Json)
@@ -224,8 +249,13 @@ pub fn builtin_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
         ),
         mcp.Tool.new(
             "thread_configure",
-            "Configure a thread's target device, harness, and model (patch semantics).",
+            "Configure a thread's target device, harness, model, effort (low, medium or high), branch, and worktree_path (patch semantics).",
             schema<ThreadConfigureArgs>()?,
+        ),
+        mcp.Tool.new(
+            "thread_delegate",
+            "Give a task to another agent in a new child thread of this one, and start it. Read what it answers with thread_get. Harness, model, effort and device default to the parent thread's.",
+            schema<ThreadDelegateArgs>()?,
         ),
         mcp.Tool.new(
             "thread_post_part",
@@ -354,6 +384,68 @@ priv fn require_device(snap: core.domain.Snapshot, actor: core.domain.PersonId, 
 
 priv fn resolve_opt(explicit: Option<str>, fallback: Option<str>) -> Option<str> {
     if explicit.is_some() { explicit.clone() } else { fallback.clone() }
+}
+
+/// Where a delegated thread runs when the call names no device: where its parent does, or on any device the person can use.
+priv fn device_for_child(snap: core.domain.Snapshot, actor: core.domain.PersonId, parent: core.domain.Thread) -> Option<core.domain.DeviceId> {
+    if parent.device_id is .Some(id) && core.domain.is_device_usable(snap, id, .Some(actor.clone()), parent.workspace_id) is .Ok(_) {
+        return .Some(id.clone())
+    }
+    let usable = core.domain.usable_devices(snap, .Some(actor.clone()), parent.workspace_id)
+    if usable.is_empty() { .None } else { .Some(usable[0].id.clone()) }
+}
+
+priv fn delegate(args: ThreadDelegateArgs, ctx: McpContext) -> mcp.Tool.Result needs { sql.Db, std.Log, std.sys.Clock } {
+    let .Some(parent_str) = resolve_opt(args.parent_thread_id, ctx.thread_id) else {
+        return mcp.Tool.Result.error("parent_thread_id is required")
+    }
+    let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
+    let parent_id = core.domain.ThreadId.new(parent_str)
+    let snap = core.store.load_snapshot() catch { e => return err_store(e) }
+    require_thread(snap, actor, parent_id, .Editor) catch { e => return mcp.Tool.Result.error(e.why) }
+    let .Some(parent) = snap.threads.get_cloned(parent_id) else {
+        return mcp.Tool.Result.error(core.domain.DomainError.ThreadNotFound { id: parent_id }.describe())
+    }
+    if ctx.thread_id is .Some(own) && snap.threads.get_view(core.domain.ThreadId.new(own)) is .Some(caller)
+        && caller.workspace_id != parent.workspace_id {
+        return mcp.Tool.Result.error("The parent thread is in another workspace")
+    }
+    let device_id: Option<core.domain.DeviceId> = match args.device_id {
+        .Some(id) => .Some(core.domain.DeviceId.new(id)),
+        .None => device_for_child(snap, actor, parent),
+    }
+    let harness = resolve_opt(args.harness, parent.harness)
+    // One agent's model means nothing to another.
+    let model = if harness == parent.harness { resolve_opt(args.model, parent.model) } else { args.model.clone() }
+    let made_at = std.sys.Clock.wall().ns
+    let digest = std.crypto.sha256(std.bytes.of_str("$parent_str\n$made_at\n${args.title}\n${args.prompt}"))
+    let id = "delegated-${std.enc.hex_32(digest)}"
+    let thread_id = core.domain.ThreadId.new(id)
+    let done = core.store.apply_all([
+        core.domain.Command.CreateThread {
+            id: thread_id.clone(),
+            workspace_id: parent.workspace_id.clone(),
+            actor_id: actor.clone(),
+            device_id: move device_id,
+            title: args.title.clone(),
+            harness: move harness,
+            model: move model,
+            effort: resolve_opt(args.effort, parent.effort),
+            parent_thread_id: .Some(parent_id),
+            role: args.role.clone(),
+            branch: args.branch.clone(),
+            worktree_path: args.worktree_path.clone(),
+        },
+        core.domain.Command.AppendMessage {
+            id: core.domain.MessageId.new(id),
+            thread_id,
+            author_id: .Some(actor),
+            role: "user",
+            content: args.prompt.clone(),
+            parts: [],
+        },
+    ]) catch { e => return err_store(e) }
+    ok_json(DelegatedReply { thread_id: id, seq: done.seq })
 }
 
 pub fn dispatch_tool(
@@ -596,8 +688,18 @@ pub fn dispatch_tool(
             device_id: move dev,
             harness: args.harness,
             model: args.model,
+            effort: args.effort,
+            branch: args.branch,
+            worktree_path: args.worktree_path,
         }) catch { e => return err_store(e) }
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
+    }
+
+    if name == "thread_delegate" {
+        let args = std.json.decode<ThreadDelegateArgs>(raw) catch {
+            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        return delegate(args, ctx)
     }
 
     if name == "thread_post_part" {

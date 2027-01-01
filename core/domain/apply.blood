@@ -229,22 +229,32 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
             }
         },
 
-        Event.ThreadCreated { id, workspace_id, device_id, title, at_ms } => {
+        Event.ThreadCreated {
+            id, workspace_id, device_id, title, at_ms, harness, model, effort, schedule_cron, parent_thread_id, role, branch,
+            worktree_path, agent_thing_id,
+        } => {
             let s = Thread {
                 id: id.clone(),
                 workspace_id: workspace_id.clone(),
                 device_id: device_id.clone(),
-                harness: .None,
-                model: .None,
+                harness: harness.clone(),
+                model: model.clone(),
                 status: ThreadStatus.Idle,
                 title: title.clone(),
                 archived: false,
                 updated_at_ms: at_ms,
+                effort: effort.clone(),
+                schedule_cron: schedule_cron.clone(),
+                parent_thread_id: parent_thread_id.clone(),
+                role: role.clone(),
+                branch: branch.clone(),
+                worktree_path: worktree_path.clone(),
+                agent_thing_id: agent_thing_id.clone(),
             }
             snap.threads.insert(id.clone(), move s)
         },
 
-        Event.ThreadConfigured { thread_id, device_id, harness, model, at_ms } => {
+        Event.ThreadConfigured { thread_id, device_id, harness, model, at_ms, effort, branch, worktree_path } => {
             if snap.threads.get_cloned(thread_id) is .Some(s) {
                 let next_dev = if device_id.is_some() { device_id.clone() } else { s.device_id.clone() }
                 let next_harness = if harness.is_some() { harness.clone() } else { s.harness.clone() }
@@ -257,11 +267,28 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
                         device_id: move next_dev,
                         harness: move next_harness,
                         model: move next_model,
+                        effort: if effort.is_some() { effort.clone() } else { s.effort.clone() },
+                        branch: if branch.is_some() { branch.clone() } else { s.branch.clone() },
+                        worktree_path: if worktree_path.is_some() { worktree_path.clone() } else { s.worktree_path.clone() },
                         ..s
                     },
                 )
             }
             touch_thread(mut snap, thread_id, at_ms)
+        },
+
+        Event.ThreadScheduleSet { thread_id, cron, paused, at_ms } => {
+            if snap.threads.get_cloned(thread_id) is .Some(s) {
+                snap.threads.insert(thread_id.clone(), Thread { schedule_cron: cron.clone(), schedule_paused: paused, ..s })
+            }
+            touch_thread(mut snap, thread_id, at_ms)
+        },
+
+        Event.ScheduleFired { target, window_minute, at_ms, .. } => {
+            snap.schedule_fires.insert(target.clone(), window_minute)
+            if target is .Thread { thread_id } && snap.threads.get_cloned(thread_id) is .Some(s) {
+                snap.threads.insert(thread_id.clone(), Thread { last_schedule_run_ms: .Some(at_ms), ..s })
+            }
         },
 
         Event.ThreadStatusChanged { thread_id, status, at_ms } => {

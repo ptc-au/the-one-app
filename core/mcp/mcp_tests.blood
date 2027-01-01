@@ -88,7 +88,7 @@ test "MCP server returns object structuredContent, respects per-thread identity,
             """,
         )?
 
-        // 2. tools/list exposes all 16 tools
+        // 2. tools/list exposes all 17 tools
         let list_val = send_parsed(
             mut srv,
             """
@@ -97,7 +97,7 @@ test "MCP server returns object structuredContent, respects per-thread identity,
         )?
         let list_res = obj_get(list_val, "result") ?? std.json.Value.Null
         let .Some(std.json.Value.List { items: tools }) = obj_get(list_res, "tools") else { assert false }
-        assert tools.len() == 16
+        assert tools.len() == 17
 
         // 3. workspace_create + workspaces_list (object structuredContent + archived parent filtering)
         let ws_val = send_parsed(
@@ -495,5 +495,52 @@ test "an AI Agent's connection posts as that agent and nobody else" {
         for message in posted {
             assert message.agent_thing_id == .Some(core.domain.ThingId.new("helper")) && message.author_id == .Some(core.domain.PersonId.new("pat"))
         }
+    }
+}
+
+priv fn delegate_from(who: str, thread: Option<str>, args: str) -> Result<str, str> needs { sql.Db, std.Log, std.sys.Clock } {
+    let ctx = McpContext { thread_id: thread.clone(), actor_id: if who.is_empty() { .None } else { .Some(who.clone()) } }
+    let result = dispatch_tool("thread_delegate", args, ctx)
+    if result.status == .Ok { .Ok("$result") } else { .Err("$result") }
+}
+
+test "an agent delegates to a child thread that starts with its prompt, or to nothing at all" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish()?
+        let plan = core.domain.ThreadId.new("plan")
+        let ed = core.domain.PersonId.new("ed")
+        let _ = core.store.apply(.ConfigureThread {
+            thread_id: plan.clone(), actor_id: .Some(ed.clone()), device_id: .None, harness: .Some("codex"), model: .Some("big"), effort: .Some("high"),
+        })?
+        assert delegate_from("ed", .Some("plan"), """
+            {"title":"Review","prompt":"Look for bugs","role":"reviewer","branch":"fix","worktree_path":"/w/fix"}
+            """) is .Ok(_)
+        assert delegate_from("ed", .None, """
+            {"title":"Write","prompt":"Write it","parent_thread_id":"plan","harness":"claude-code","effort":"low","device_id":"ed-pc"}
+            """) is .Ok(_)
+        let snap = core.store.load_snapshot()?
+        let kids = [t.clone() for t in snap.threads.values_view() if t.parent_thread_id == .Some(plan.clone())]
+        kids.sort_by { a, b => a.title.cmp(b.title) }
+        assert kids.len() == 2
+        assert kids[0].harness == .Some("codex") && kids[0].model == .Some("big") && kids[0].effort == .Some("high") && kids[0].role == .Some("reviewer")
+        assert kids[0].branch == .Some("fix") && kids[0].worktree_path == .Some("/w/fix") && kids[0].device_id == .Some(core.domain.DeviceId.new("ed-pc"))
+        // The parent's model means nothing to another agent.
+        assert kids[1].harness == .Some("claude-code") && kids[1].model.is_none() && kids[1].effort == .Some("low")
+        let said = core.store.thread_messages(kids[0].id)?
+        assert said.len() == 1 && said[0].content == "Look for bugs" && said[0].role == "user" && said[0].author_id == .Some(ed)
+
+        let before = core.store.head_seq()?
+        let cases: Vec<(str, Option<str>, str, str)> = [
+            ("", .Some("plan"), "", "who is asking"), ("pat", .Some("plan"), "", "Editor"), ("vic", .Some("plan"), "", "Editor"),
+            ("out", .Some("plan"), "", "doesn't exist"), ("ed", .None, "", "parent_thread_id is required"), ("ed", .Some("none"), "", "doesn't exist"),
+            ("ed", .Some("plan"), ",\"device_id\":\"out-pc\"", "isn't accessible"), ("ed", .Some("plan"), ",\"effort\":\"max\"", "effort must be"),
+            ("ed", .Some("plan"), ",\"modle\":\"big\"", "invalid arguments"),
+        ]
+        for (who, thread, rest, why) in cases {
+            assert delegate_from(who, thread, "{\"title\":\"T\",\"prompt\":\"P\"$rest}") is .Err(text) && text.contains(why)
+        }
+        // The thread isn't left behind when its prompt is refused.
+        assert delegate_from("ed", .Some("plan"), "{\"title\":\"T\",\"prompt\":\"\"}") is .Err(_)
+        assert core.store.head_seq()? == before
     }
 }

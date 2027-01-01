@@ -43,6 +43,8 @@ pub enum DomainError {
     ReplyToReply { id: ChannelMessageId },
     AgentNotAccessible { id: ThingId, workspace_id: WorkspaceId },
     LastAdminRequired,
+    ScheduleNotFound,
+    ScheduleAlreadyFired { window_minute: i64 },
 }
 
 pub fn DomainError.describe(e: DomainError) -> str {
@@ -88,6 +90,8 @@ pub fn DomainError.describe(e: DomainError) -> str {
         .ChannelMessageAlreadyExists { id } => "Message ${id.as_str()} already exists",
         .ReplyToReply { id } => "Message ${id.as_str()} is a reply, and a reply can't have a thread of its own",
         .AgentNotAccessible { id, workspace_id } => "AI Agent ${id.as_str()} isn't available in workspace ${workspace_id.as_str()}",
+        .ScheduleNotFound => "This schedule doesn't exist or is off",
+        .ScheduleAlreadyFired { .. } => "Another device already took this run",
     }
 }
 
@@ -147,6 +151,14 @@ pub enum Command {
         actor_id: PersonId,
         device_id: Option<DeviceId>,
         title: str,
+        harness: Option<str> = .None,
+        model: Option<str> = .None,
+        effort: Option<str> = .None,
+        schedule_cron: Option<str> = .None,
+        parent_thread_id: Option<ThreadId> = .None,
+        role: Option<str> = .None,
+        branch: Option<str> = .None,
+        worktree_path: Option<str> = .None,
     },
     ConfigureThread {
         thread_id: ThreadId,
@@ -154,7 +166,15 @@ pub enum Command {
         device_id: Option<DeviceId>,
         harness: Option<str>,
         model: Option<str>,
+        effort: Option<str> = .None,
+        branch: Option<str> = .None,
+        worktree_path: Option<str> = .None,
     },
+    /// Without a `cron` the thread has no schedule any more.
+    SetThreadSchedule { thread_id: ThreadId, cron: Option<str>, paused: bool = false },
+    /// Claims one run of a schedule for a device. `window_minute` is the minute it is due, counted from 1970, and each is
+    /// given out once.
+    FireSchedule { target: ScheduleTarget, window_minute: i64, device_id: DeviceId },
     SetThreadStatus { thread_id: ThreadId, status: ThreadStatus },
     /// Stops the turn a thread is running. The device that runs it says when it has stopped.
     CancelThread { thread_id: ThreadId },
@@ -243,12 +263,33 @@ pub enum Event {
         device_id: Option<DeviceId>,
         title: str,
         at_ms: i64 = 0i64,
+        harness: Option<str> = .None,
+        model: Option<str> = .None,
+        effort: Option<str> = .None,
+        schedule_cron: Option<str> = .None,
+        parent_thread_id: Option<ThreadId> = .None,
+        role: Option<str> = .None,
+        branch: Option<str> = .None,
+        worktree_path: Option<str> = .None,
+        agent_thing_id: Option<ThingId> = .None,
     },
     ThreadConfigured {
         thread_id: ThreadId,
         device_id: Option<DeviceId>,
         harness: Option<str>,
         model: Option<str>,
+        at_ms: i64 = 0i64,
+        effort: Option<str> = .None,
+        branch: Option<str> = .None,
+        worktree_path: Option<str> = .None,
+    },
+    ThreadScheduleSet { thread_id: ThreadId, cron: Option<str>, paused: bool, at_ms: i64 = 0i64 },
+    /// `device_id` does the run. `thread_id` is where, unless an AI Agent answers in a channel.
+    ScheduleFired {
+        target: ScheduleTarget,
+        window_minute: i64,
+        device_id: DeviceId,
+        thread_id: Option<ThreadId>,
         at_ms: i64 = 0i64,
     },
     ThreadStatusChanged { thread_id: ThreadId, status: ThreadStatus, at_ms: i64 = 0i64 },

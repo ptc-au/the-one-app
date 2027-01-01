@@ -167,7 +167,11 @@ priv fn load_snapshot_in(tx: sql.Tx) -> core.domain.Snapshot needs { sql.Db } fa
     }
 
     let sess_rows = tx.query_as<ThreadRow>(
-        sql"SELECT id, workspace_id, device_id, harness, model, status_json, title, archived, updated_at_ms FROM threads ORDER BY id"
+        sql"""
+            SELECT id, workspace_id, device_id, harness, model, status_json, title, archived, updated_at_ms, effort,
+                   schedule_cron, schedule_paused, last_schedule_run_ms, parent_thread_id, role, branch, worktree_path, agent_thing_id
+            FROM threads ORDER BY id
+        """
     ) catch { e => fail StoreError.Sql(e) }
     for r in sess_rows {
         let dev: Option<core.domain.DeviceId> = match r.device_id {
@@ -192,10 +196,29 @@ priv fn load_snapshot_in(tx: sql.Tx) -> core.domain.Snapshot needs { sql.Db } fa
             title: r.title.clone(),
             archived: i64_to_bool(r.archived),
             updated_at_ms: r.updated_at_ms,
+            effort: r.effort.clone(),
+            schedule_cron: r.schedule_cron.clone(),
+            schedule_paused: i64_to_bool(r.schedule_paused),
+            last_schedule_run_ms: r.last_schedule_run_ms,
+            parent_thread_id: match r.parent_thread_id { .Some(p) => .Some(core.domain.ThreadId.new(p)), .None => .None },
+            role: r.role.clone(),
+            branch: r.branch.clone(),
+            worktree_path: r.worktree_path.clone(),
+            agent_thing_id: match r.agent_thing_id { .Some(t) => .Some(core.domain.ThingId.new(t)), .None => .None },
         })
     }
 
     for channel in load_channels_in(tx)? { snap.channels.insert(channel.id.clone(), channel.clone()) }
+
+    let fire_rows = tx.query_as<ScheduleFireRow>(
+        sql"SELECT target_json, window_minute FROM schedule_fires"
+    ) catch { e => fail StoreError.Sql(e) }
+    for r in fire_rows {
+        let target = std.json.decode<core.domain.ScheduleTarget>(r.target_json) catch {
+            _ => fail StoreError.Codec("failed to decode schedule target ${r.target_json}"),
+        }
+        snap.schedule_fires.insert(target, r.window_minute)
+    }
 
     snap
 }
@@ -408,20 +431,31 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
             require_affected(n, 1i64, "set device online")?
         },
 
-        core.domain.Event.ThreadCreated { id, workspace_id, device_id, title, at_ms } => {
+        core.domain.Event.ThreadCreated {
+            id, workspace_id, device_id, title, at_ms, harness, model, effort, schedule_cron, parent_thread_id, role, branch,
+            worktree_path, agent_thing_id,
+        } => {
             let dev: Option<str> = match device_id {
                 .Some(d) => .Some(d.as_str().to_owned()),
                 .None => .None,
             }
+            let parent: Option<str> = match parent_thread_id { .Some(p) => .Some(p.as_str().to_owned()), .None => .None }
+            let agent: Option<str> = match agent_thing_id { .Some(t) => .Some(t.as_str().to_owned()), .None => .None }
             let status_json = std.json.encode(core.domain.ThreadStatus.Idle)
             let n = tx.exec(sql"""
-                INSERT INTO threads (id, workspace_id, device_id, harness, model, status_json, title, archived, updated_at_ms)
-                VALUES (${id.as_str().to_owned()}, ${workspace_id.as_str().to_owned()}, ${dev}, NULL, NULL, ${status_json}, ${title}, 0, ${at_ms})
+                INSERT INTO threads (
+                    id, workspace_id, device_id, harness, model, status_json, title, archived, updated_at_ms,
+                    effort, schedule_cron, parent_thread_id, role, branch, worktree_path, agent_thing_id
+                )
+                VALUES (
+                    ${id.as_str().to_owned()}, ${workspace_id.as_str().to_owned()}, ${dev}, ${harness}, ${model}, ${status_json}, ${title}, 0, ${at_ms},
+                    ${effort}, ${schedule_cron}, ${parent}, ${role}, ${branch}, ${worktree_path}, ${agent}
+                )
             """) catch { e => fail StoreError.Sql(e) }
             require_affected(n, 1i64, "insert thread")?
         },
 
-        core.domain.Event.ThreadConfigured { thread_id, device_id, harness, model, at_ms } => {
+        core.domain.Event.ThreadConfigured { thread_id, device_id, harness, model, at_ms, effort, branch, worktree_path } => {
             let dev: Option<str> = match device_id {
                 .Some(d) => .Some(d.as_str().to_owned()),
                 .None => .None,
@@ -432,11 +466,38 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
                     harness = COALESCE(${harness}, harness),
                     model = COALESCE(${model}, CASE
                         WHEN COALESCE(${harness}, harness, '') = COALESCE(harness, '') THEN model
-                    END)
+                    END),
+                    effort = COALESCE(${effort}, effort),
+                    branch = COALESCE(${branch}, branch),
+                    worktree_path = COALESCE(${worktree_path}, worktree_path)
                 WHERE id = ${thread_id.as_str().to_owned()}
             """) catch { e => fail StoreError.Sql(e) }
             require_affected(n, 1i64, "configure thread")?
             touch_thread(tx, thread_id, at_ms)?
+        },
+
+        core.domain.Event.ThreadScheduleSet { thread_id, cron, paused, at_ms } => {
+            let n = tx.exec(sql"""
+                UPDATE threads SET schedule_cron = ${cron}, schedule_paused = ${bool_to_i64(paused)}
+                WHERE id = ${thread_id.as_str().to_owned()}
+            """) catch { e => fail StoreError.Sql(e) }
+            require_affected(n, 1i64, "set thread schedule")?
+            touch_thread(tx, thread_id, at_ms)?
+        },
+
+        core.domain.Event.ScheduleFired { target, window_minute, at_ms, .. } => {
+            let n = tx.exec(sql"""
+                INSERT INTO schedule_fires (target_json, window_minute) VALUES (${std.json.encode(target)}, ${window_minute})
+                ON CONFLICT (target_json) DO UPDATE SET window_minute = excluded.window_minute
+                WHERE schedule_fires.window_minute < excluded.window_minute
+            """) catch { e => fail StoreError.Sql(e) }
+            require_affected(n, 1i64, "claim schedule run")?
+            if target is .Thread { thread_id } {
+                let ran = tx.exec(sql"""
+                    UPDATE threads SET last_schedule_run_ms = ${at_ms} WHERE id = ${thread_id.as_str().to_owned()}
+                """) catch { e => fail StoreError.Sql(e) }
+                require_affected(ran, 1i64, "note schedule run")?
+            }
         },
 
         core.domain.Event.ThreadStatusChanged { thread_id, status, at_ms } => {
@@ -499,6 +560,24 @@ priv fn lock_store_meta(tx: sql.Tx) needs { sql.Db } fails { StoreError } {
     require_affected(locked, 1i64, "lock store_meta")?
 }
 
+priv fn next_message_seq(tx: sql.Tx, thread: core.domain.ThreadId) -> u64 needs { sql.Db } fails { StoreError } {
+    let last = tx.scalar<i64>(sql"""
+        SELECT COALESCE(MAX(seq), 0) FROM messages WHERE thread_id = ${thread.as_str().to_owned()}
+    """) catch { e => fail StoreError.Sql(e) }
+    (last + 1i64).to_u64()
+}
+
+priv fn first_prompt_in(tx: sql.Tx, thread: core.domain.ThreadId) -> Option<core.domain.Message> needs { sql.Db } fails { StoreError } {
+    let rows = tx.query_as<MessageRow>(sql"""
+        SELECT id, thread_id, author_id, role, content, parts_json, seq, created_at_ms
+        FROM messages
+        WHERE thread_id = ${thread.as_str().to_owned()} AND role = 'user'
+        ORDER BY seq
+        LIMIT 1
+    """) catch { e => fail StoreError.Sql(e) }
+    if rows.is_empty() { .None } else { .Some(message_of(rows[0])?) }
+}
+
 priv fn apply_in_locked_tx(tx: sql.Tx, cmd: core.domain.Command, now_ms: i64) -> ApplyResult needs { sql.Db } fails { StoreError } {
     let snap = load_snapshot_in(tx)?
     let msg_ctx: Option<core.domain.MessageContext> = match cmd {
@@ -510,19 +589,28 @@ priv fn apply_in_locked_tx(tx: sql.Tx, cmd: core.domain.Command, now_ms: i64) ->
             let exists_count = tx.scalar<i64>(sql"""
                 SELECT COUNT(*) FROM messages WHERE id = ${id.as_str().to_owned()}
             """) catch { e => fail StoreError.Sql(e) }
-            let max_seq = tx.scalar<i64>(sql"""
-                SELECT COALESCE(MAX(seq), 0) FROM messages WHERE thread_id = ${thread_id.as_str().to_owned()}
-            """) catch { e => fail StoreError.Sql(e) }
             .Some(core.domain.MessageContext {
                 message_exists: exists_count > 0i64,
-                next_seq: (max_seq + 1i64).to_u64(),
+                next_seq: next_message_seq(tx, thread_id)?,
+            })
+        },
+        core.domain.Command.FireSchedule { target: .Thread { thread_id }, .. } => {
+            core.domain.require_id(thread_id.as_str(), "thread_id") catch { e => fail StoreError.Domain(e) }
+            .Some(core.domain.MessageContext {
+                message_exists: false,
+                next_seq: next_message_seq(tx, thread_id)?,
             })
         },
         core.domain.Command.PostChannelMessage { .. } | core.domain.Command.ToggleReaction { .. } => channel_message_context(tx, cmd)?,
         _ => .None,
     }
 
-    let dec = match core.domain.decide_with_message_context(snap, cmd, msg_ctx, now_ms) {
+    let first_prompt: Option<core.domain.Message> = match cmd {
+        core.domain.Command.FireSchedule { target: .Thread { thread_id }, .. } => first_prompt_in(tx, thread_id)?,
+        _ => .None,
+    }
+
+    let dec = match core.domain.decide_with_message_context(snap, cmd, msg_ctx, now_ms, first_prompt) {
         .Ok(d) => d,
         .Err(e) => fail StoreError.Domain(e),
     }
@@ -585,10 +673,26 @@ pub fn apply(cmd: core.domain.Command) -> ApplyResult needs { sql.Db, std.Log, s
 }
 
 pub fn apply_at(cmd: core.domain.Command, now_ms: i64) -> ApplyResult needs { sql.Db, std.Log } fails { StoreError } {
+    apply_all_at([cmd.clone()], now_ms)?
+}
+
+/// Applies every command in order, or none of them.
+pub fn apply_all(cmds: [core.domain.Command]) -> ApplyResult needs { sql.Db, std.Log, std.sys.Clock } fails { StoreError } {
+    apply_all_at(cmds, std.sys.Clock.wall().ns / 1_000_000i64)?
+}
+
+priv fn apply_all_at(cmds: [core.domain.Command], now_ms: i64) -> ApplyResult needs { sql.Db, std.Log } fails { StoreError } {
     let result = try {
         sql.tx_write { mut tx =>
             lock_store_meta(tx)?
-            apply_in_locked_tx(tx, cmd, now_ms)?
+            let all = ApplyResult { seq: 0, events: [], effects: [] }
+            for cmd in cmds {
+                let done = apply_in_locked_tx(tx, cmd, now_ms)?
+                all.seq = done.seq
+                all.events.append_move(done.events)
+                all.effects.append_move(done.effects)
+            }
+            all
         }?
     } catch {
         StoreError.Domain(e) => {

@@ -143,6 +143,13 @@ pub fn threads_in(net: JoinedNetwork, id: core.domain.WorkspaceId) -> Vec<core.d
     out
 }
 
+/// The threads that a thread delegated, by ID.
+pub fn child_threads(snap: core.domain.Snapshot, parent_id: core.domain.ThreadId) -> Vec<core.domain.Thread> {
+    let out = [t.clone() for t in snap.threads.values_view() if t.parent_thread_id == .Some(parent_id.clone()) && !t.archived]
+    out.sort_by { a, b => a.id.cmp(b.id) }
+    out
+}
+
 pub fn usable_devices_for_workspace(net: JoinedNetwork, id: core.domain.WorkspaceId) -> Vec<core.domain.Device> {
     core.domain.usable_devices(net.snapshot(), .Some(net.person_id.clone()), id)
 }

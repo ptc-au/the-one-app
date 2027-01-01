@@ -16,6 +16,8 @@ pub struct AcpThreadConfig {
     /// The AI Agent whose turn this is. The MCP server posts in channels only as that agent.
     pub agent_thing_id: Option<str> = .None,
     pub model: Option<str> = .None,
+    /// "low", "medium" or "high". Only Claude and Codex take it.
+    pub effort: Option<str> = .None,
     pub extra_env: Vec<(str, str)>,
     pub resume_driver_id: Option<str> = .None,
     pub shutdown_timeout_ns: u64 = DEFAULT_SHUTDOWN_TIMEOUT_NS,

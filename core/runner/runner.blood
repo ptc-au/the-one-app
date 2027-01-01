@@ -13,6 +13,10 @@ priv const SILENT_NS: u64 = 50_000_000_000
 /// How long a stopping runner tries to deliver its last messages.
 priv const GOODBYE_NS: u64 = 5_000_000_000
 
+priv const MINUTE_NS: i64 = 60_000_000_000
+/// A run that was due while the connection was lost still happens this much later.
+priv const MAX_LATE_MINUTES: i64 = 10
+
 /// This computer in one network.
 @derive(Eq, Show)
 pub struct RunnerConfig {
@@ -35,9 +39,25 @@ priv struct Desk {
     caught_up: bool,
     // Events in the replica that the coordinator doesn't know yet.
     missed: Vec<core.domain.SequencedEvent>,
+    // The last minute, counted from 1970, whose schedules were looked at.
+    checked_minute: Option<i64>,
     coordinator: Coordinator,
     outbox: Outbox,
     stopping_since: Option<u64>,
+}
+
+fn Desk.new(device_id: core.domain.DeviceId, runner_id: str) -> Desk {
+    Desk {
+        runner_id: runner_id.clone(),
+        sync: core.wire.ClientSync.new(),
+        joined: false,
+        caught_up: false,
+        missed: [],
+        checked_minute: .None,
+        coordinator: Coordinator.new(device_id),
+        outbox: Outbox.new(),
+        stopping_since: .None,
+    }
 }
 
 /// Runs each network on its own until `stopping` is set. They share nothing but the computer.
@@ -99,16 +119,7 @@ priv fn keep_connected(
         std.sys.Random, std.sys.TlsRoots,
     }
 {
-    let desk = Desk {
-        runner_id: "${random_u64()}",
-        sync: core.wire.ClientSync.new(),
-        joined: false,
-        caught_up: false,
-        missed: [],
-        coordinator: Coordinator.new(config.device_id),
-        outbox: Outbox.new(),
-        stopping_since: .None,
-    }
+    let desk = Desk.new(config.device_id, "${random_u64()}")
     let backoff = match try {
         schedule.exponential(schedule.ms(FIRST_RETRY_MS))
             .capped(schedule.ms(LAST_RETRY_MS))?
@@ -197,6 +208,7 @@ priv fn talk(
     let pinged_ns = heard_ns
     while true {
         desk.catch_up_with_workers(turns, signals, reports, stopping)
+        if desk.caught_up { desk.check_schedules(turns, signals) }
         // A thread may have gone to another device in the meantime, so nothing is said before that is known.
         while desk.caught_up && desk.outbox.next() is .Some(msg) { link.send(msg)? }
         if desk.is_done() { return }
@@ -242,6 +254,7 @@ priv fn Desk.hear(mut d: Desk, msg: core.wire.ServerMsg, turns: std.sync.Channel
             }
             if d.caught_up { d.observe_missed(turns, signals) }
         },
+        .CommandErr { error: .ScheduleAlreadyFired { .. }, .. } => {},
         .CommandErr { message, .. } | .ProtocolError { message } => std.Log.warn("core.runner.refused", [.Str("why", message)]),
         .PresenceUpdate { .. } | .Pong { .. } => {},
     }
@@ -269,6 +282,29 @@ priv fn Desk.catch_up(mut d: Desk, config: RunnerConfig, turns: std.sync.Channel
     if !d.sync.snapshot.devices.contains(config.device_id) {
         std.Log.warn("core.runner.not_enrolled", [.Str("device", config.device_id.as_str())])
     }
+}
+
+/// Once a minute, asks the server for the runs that are due on this device. The server gives each one out once. An agent
+/// without a device runs on one that is online, so this waits until the server says that this one is.
+fn Desk.check_schedules(mut d: Desk, turns: std.sync.Channel<Turn>, signals: Signals) needs { std.Log, std.sys.Clock } {
+    let minute = std.time.wall_ns() / MINUTE_NS
+    let online = d.sync.snapshot.devices.get_view(d.coordinator.device_id) is .Some(device) && device.online
+    if !online || d.checked_minute == .Some(minute) { return }
+    let from = match d.checked_minute { .Some(last) => std.num.max(last + 1, minute - MAX_LATE_MINUTES), .None => minute }
+    d.checked_minute = .Some(minute)
+    let moments: Vec<Moment> = []
+    for at in from..minute + 1 {
+        let local = std.time.local(std.time.Timestamp { ns: at * MINUTE_NS }) catch {
+            e => {
+                let why = "$e"
+                std.Log.warn("core.runner.no_time_zone", [.Str("error", why)])
+                return
+            },
+        }
+        moments.push(Moment { minute: at, local })
+    }
+    let actions = d.coordinator.fire_due(d.sync.snapshot, moments)
+    d.carry_out(actions, turns, signals)
 }
 
 /// Takes in what the workers report, and stops them when the runner has to stop.

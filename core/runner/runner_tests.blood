@@ -94,7 +94,7 @@ priv struct LiveFailed { why: str }
 priv struct Started { port: u16, handle: http.ServerHandle }
 
 @derive(Copy, Eq)
-priv enum Scene { FullTurn, Stop, Trouble, Apart, Shared, CutOff, Twice, Unshared, Mention }
+priv enum Scene { FullTurn, Stop, Trouble, Apart, Shared, CutOff, Twice, Unshared, Mention, Scheduled }
 
 priv fn release(move late: Started) {
     let Started { handle, .. } = move late
@@ -474,7 +474,7 @@ priv fn one_network(scene: Scene, url: str, dir: str)
                 .Stop => stop_turns(mut net, mut link, dir)?,
                 .Unshared => lose_device(mut net, mut link, dir)?,
                 .Mention => mention_agent(mut net, mut link, dir)?,
-                .Trouble | .Apart | .Shared | .CutOff | .Twice => trouble(mut net, mut link)?,
+                .Trouble | .Apart | .Shared | .CutOff | .Twice | .Scheduled => trouble(mut net, mut link)?,
             }
         }
         stopping.store(true, .Release)
@@ -483,6 +483,79 @@ priv fn one_network(scene: Scene, url: str, dir: str)
     }
     wait_online(mut net, mut link, false)?
     expect_no_agents(dir)?
+}
+
+/// Every minute a thread, an agent in a channel and an agent without one have a run. The clock on the wall stands still, so
+/// each has one.
+priv fn run_on_schedule(url: str, dir: str)
+    needs {
+        http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
+        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    }
+    fails { LiveFailed }
+{
+    furnish(dir)?
+    let net = move_in(url)?
+    let (root, general, campus) = (core.domain.WorkspaceId.global(), core.domain.ChannelId.new("general"), core.domain.ThingId.new("campus"))
+    send(mut net, .SetDeviceOnline { id: laptop(), online: true })?
+    send(mut net, .ShareDevice { device_id: laptop(), workspace_id: root.clone(), thing_id: core.domain.ThingId.new("pc") })?
+    send(mut net, .CreateThread {
+        id: plan(), workspace_id: root.clone(), actor_id: net.person_id.clone(), device_id: .Some(laptop()), title: "Plan", schedule_cron: .Some("* * * * *"),
+    })?
+    say(mut net, "first", "hello")?
+    send(mut net, .CreateChannel { id: general.clone(), workspace_id: root.clone(), name: "general", topic: "", private: false })?
+    send(mut net, .CreateThing {
+        id: campus.clone(), workspace_id: root, kind: core.domain.AGENT_KIND, name: "Campus",
+        payload_json: std.json.encode(core.domain.AgentConfig {
+            handle: "Campus", instructions: "receipts are what you check.", harness: DEFAULT_HARNESS, model: .Some("big"), device_id: .Some(laptop()),
+            schedules: [
+                core.domain.AgentSchedule { id: "post", cron_label: "Every 1m", prompt: "Any missing?", channel_id: .Some(general.clone()), enabled: true },
+                core.domain.AgentSchedule { id: "thread", cron_label: "* * * * *", prompt: "Any new?", channel_id: .None, enabled: true },
+            ],
+        }),
+        override_of: .None, disabled: false,
+    })?
+    let link = core.client.open_link(mut net) catch { e => fail broken(e) }
+    defer link.close()
+    let stopping = std.sync.Atomic.new<bool>(false)
+    let configs = [config_for(url, dir)]
+    scope {
+        let runner = fork { run_networks(configs, stopping) }
+        let played = try {
+            while !has_settled(net, general)? { hear(mut net, mut link, "the scheduled runs")? }
+        }
+        stopping.store(true, .Release)
+        runner.join_ok()
+        played?
+    }
+    let posts = core.client.channel_top_messages(net, general)
+    assert posts.len() == 1 && posts[0].agent_thing_id == .Some(campus.clone()) && posts[0].author_id.is_none()
+    assert posts[0].content == "Checking.\n\nNone missing. big $url/mcp Bearer $TOKEN campus"
+
+    let said = messages_in(net, plan())?
+    assert [m.content.clone() for m in said] == ["hello", "hello", "Hi from $url/mcp Bearer $TOKEN bo plan"]
+
+    let made = agent_threads(net)
+    assert made.len() == 1 && made[0].title == "Any new?" && made[0].agent_thing_id == .Some(campus)
+    let answer = messages_in(net, made[0].id)?
+    assert answer[0].content == "Any new?" && answer[0].author_id.is_none()
+    expect_no_agents(dir)?
+}
+
+priv fn agent_threads(net: core.client.JoinedNetwork) -> Vec<core.domain.Thread> {
+    [t.clone() for t in net.snapshot().threads.values_view() if t.agent_thing_id.is_some()]
+}
+
+priv fn messages_in(net: core.client.JoinedNetwork, id: core.domain.ThreadId) -> Vec<core.domain.Message> needs { http.Client } fails { LiveFailed } {
+    core.client.fetch_messages(net.base_url, TOKEN, id) catch { e => fail broken(e) }
+}
+
+/// Whether the channel has its post, and both threads have their answer.
+priv fn has_settled(net: core.client.JoinedNetwork, channel: core.domain.ChannelId) -> bool needs { http.Client } fails { LiveFailed } {
+    let made = agent_threads(net)
+    if made.is_empty() || core.client.channel_top_messages(net, channel).is_empty() || messages_in(net, plan())?.len() < 3 { return false }
+    for m in messages_in(net, made[0].id)? { if m.content.starts_with("None missing.") { return true } }
+    false
 }
 
 /// Cancels a runner, as a closing app does when a server holds it up, while its agent works and while it waits for an answer.
@@ -741,6 +814,7 @@ priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, dir: str)
         .Shared => shared_workdir(url, other_url, dir)?,
         .CutOff => cut_off(url, dir)?,
         .Twice => run_twice(url, dir)?,
+        .Scheduled => run_on_schedule(url, dir)?,
         .FullTurn | .Stop | .Trouble | .Unshared | .Mention => one_network(scene, url, dir)?,
     }
 }
@@ -875,5 +949,14 @@ test "a live mention in a channel gets the agent's steps and answer in its threa
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
     } {
         play(.Mention)?
+    }
+}
+
+test "a live runner does what is scheduled, once, in threads and channels" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        provide { WallClock(START_NS) } { play(.Scheduled)? }
     }
 }

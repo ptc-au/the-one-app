@@ -89,6 +89,29 @@ test "a thread's model reaches Claude and Codex, in new and resumed threads, and
     }
 }
 
+test "a thread's effort reaches Claude and Codex, in new and resumed threads, and anything unknown is left out" {
+    let resumes: Vec<Option<str>> = [.None, .Some("earlier")]
+    let efforts: Vec<(Option<str>, str)> = [
+        (.Some("low"), "low"), (.Some("medium"), "medium"), (.Some(" HIGH "), "high"), (.Some("--yolo"), ""), (.Some(""), ""), (.None, ""),
+    ]
+    for harness in ["claude-code", "codex"] {
+        let driver = lookup_driver(harness)?
+        for resume in resumes {
+            for (effort, wanted) in efforts {
+                let config = AcpThreadConfig {
+                    cwd: "/work", mcp_url: .None, thread_id: .None, effort: effort.clone(), resume_driver_id: resume.clone(), extra_env: [],
+                }
+                let args = if harness == "codex" { build_codex_args(driver, config) } else { build_claude_args(driver, config, .None) }
+                let flag = args.find_index { a => a == "--effort" }
+                match flag {
+                    .Some(at) => { assert args[at + 1] == wanted && !wanted.is_empty() && (harness != "codex" || at + 2 < args.len()) },
+                    .None => { assert wanted.is_empty() },
+                }
+            }
+        }
+    }
+}
+
 test "ACP v1 wire format, partial tool_call_update merge, non-model configId, and non-ACP rejection" {
     let init_raw = encode_initialize(jsonrpc.Id.int(1i64))?
     let init_val = std.json.Value.parse(init_raw)?

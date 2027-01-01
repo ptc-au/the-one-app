@@ -1,0 +1,169 @@
+namespace core.domain
+
+priv fn runs(schedule: str, at: str) -> bool {
+    let .Some(s) = parse_schedule(schedule) else { return false }
+    let .Ok(time) = try std.time.parse_rfc3339("${at}:00Z") else { return false }
+    s.runs_at(std.time.utc(time))
+}
+
+test "cron expressions and labels run when they say" {
+    // 1 January 2027 is a Friday.
+    for (schedule, at) in [
+        ("0 16 * * 5", "2027-01-01T16:00"), ("*/15 * * * *", "2027-01-01T03:45"), ("0 * * * *", "2027-01-01T03:00"),
+        ("5,10 9-17 * 1-3 1-5", "2027-01-01T17:10"), ("0 0 * * 7", "2027-01-03T00:00"), ("0 0 * * 5-7", "2027-01-03T00:00"),
+        ("10-30/10 * * * *", "2027-01-01T00:30"), ("0 0 1 * 1", "2027-01-01T00:00"), ("0 0 1 * 1", "2027-01-04T00:00"),
+        (" 59  23 31 12 * ", "2027-12-31T23:59"),
+        ("Every 15m", "2027-01-01T09:30"), ("every 1h", "2027-01-01T09:00"), ("EVERY HOUR", "2027-01-01T09:00"),
+        ("Every 90m", "2027-01-01T01:30"), ("Every 24h", "2027-01-01T00:00"), ("Every day 09:00", "2027-01-02T09:00"),
+        ("Every weekday 08:30", "2027-01-01T08:30"), ("Every Monday 9:00", "2027-01-04T09:00"), ("every friday 16:00", "2027-01-01T16:00"),
+    ] { assert runs(schedule, at) }
+    for (schedule, at) in [
+        ("0 16 * * 5", "2027-01-02T16:00"), ("0 16 * * 5", "2027-01-01T16:01"), ("*/15 * * * *", "2027-01-01T03:46"),
+        ("10-30/10 * * * *", "2027-01-01T00:40"), ("0 0 1 * 1", "2027-01-05T00:00"), ("0 0 1 * *", "2027-01-04T00:00"),
+        ("Every 90m", "2027-01-01T02:00"), ("Every weekday 08:30", "2027-01-02T08:30"), ("Every Monday 09:00", "2027-01-05T09:00"),
+    ] { assert parse_schedule(schedule).is_some() && !runs(schedule, at) }
+}
+
+test "what isn't a schedule is turned down" {
+    for text in [
+        "", "every", "0 16 * *", "0 16 * * 5 6", "60 * * * *", "* 24 * * *", "* * 0 * *", "* * * 13 *", "* * * * 8", "*/0 * * * *", "5-1 * * * *",
+        "5/10 * * * *", "-5 * * * *", "1,, * * * *", "a * * * *", "99999999999999999999 * * * *", "+5 * * * *", "1-2-3 * * * *", "*/1/2 * * * *",
+        "Every 0m", "Every 25h", "Every 9999m", "Every m", "Every day", "Every day 24:00", "Every day 09:60", "Every day 9", "Every day 9:5",
+        "Every someday 09:00", "Every 15m please now", "é * * * *", "Every é",
+    ] { assert parse_schedule(text).is_none() }
+}
+
+priv const NOON: i64 = 30_000_000
+priv const NOON_MS: i64 = 1_800_000_000_000
+
+priv fn box_id() -> DeviceId { DeviceId.new("box") }
+
+priv fn chat_id() -> ThreadId { ThreadId.new("chat") }
+
+/// The channel world with an online computer of Bo's, a second one that is shared, and a thread on the first.
+priv fn schedule_world() -> Snapshot fails { DomainError } {
+    let snap = channel_world()?
+    for name in ["box", "shared"] {
+        let id = DeviceId.new(name)
+        decide_and_apply(mut snap, .EnrollDevice {
+            id: id.clone(), owner_id: .Some(bo()), workspace_id: .None, thing_id: .None, name: name.clone(), platform: .Linux,
+            capabilities: DeviceCapabilities.desktop(), iroh_endpoint_id: name.clone(),
+        })?
+        decide_and_apply(mut snap, .SetDeviceOnline { id, online: true })?
+    }
+    decide_and_apply(mut snap, .ShareDevice { device_id: DeviceId.new("shared"), workspace_id: WorkspaceId.new("team"), thing_id: ThingId.new("pc") })?
+    decide_and_apply(mut snap, .CreateThread {
+        id: chat_id(), workspace_id: WorkspaceId.new("room"), actor_id: bo(), device_id: .Some(box_id()), title: "Chat", schedule_cron: .Some("Every hour"),
+    })?
+    snap
+}
+
+priv fn scheduled_agent(channel: Option<ChannelId>, device: Option<DeviceId>) -> Command {
+    .CreateThing {
+        id: ThingId.new("helper"), workspace_id: WorkspaceId.new("room"), kind: AGENT_KIND, name: "Helper",
+        payload_json: std.json.encode(AgentConfig {
+            handle: "Helper", instructions: "Help.", harness: "codex", model: .Some("big"), effort: .Some("HIGH"), device_id: device.clone(),
+            schedules: [
+                AgentSchedule { id: "on", cron_label: "Every hour", prompt: "Count the chairs.\nAll of them.", channel_id: channel.clone(), enabled: true },
+                AgentSchedule { id: "off", cron_label: "Every hour", prompt: "Nap.", channel_id: channel.clone(), enabled: false },
+            ],
+        }),
+        override_of: .None, disabled: false,
+    }
+}
+
+priv fn fire(snap: Snapshot, target: ScheduleTarget, minute: i64, device: str, prompt: Option<Message> = .None) -> Result<Decision, DomainError> {
+    let ctx = MessageContext { message_exists: false, next_seq: 7 }
+    decide_with_message_context(snap, .FireSchedule { target: target.clone(), window_minute: minute, device_id: DeviceId.new(device) }, .Some(ctx), NOON_MS, prompt)
+}
+
+priv fn first_words(who: Option<PersonId>) -> Option<Message> {
+    .Some(Message { id: MessageId.new("m-1"), thread_id: chat_id(), author_id: who.clone(), role: "user", content: "Check the news", parts: [], seq: 1 })
+}
+
+priv fn agent_target(schedule: str) -> ScheduleTarget { .Agent { thing_id: ThingId.new("helper"), schedule_id: schedule.clone() } }
+
+test "a run of a thread's schedule goes to one device, and sends the first prompt again" {
+    let snap = schedule_world()?
+    let target = ScheduleTarget.Thread { thread_id: chat_id() }
+    let .Ok(won) = fire(snap, target, NOON, "box", first_words(.Some(bo()))) else { assert false }
+    assert won.events.len() == 2
+    assert won.events[1] is .MessageAppended { author_id, role: "user", content: "Check the news", seq: 7, .. } && author_id == .Some(bo())
+    // Repeating it, even for an earlier run, gives nothing.
+    let after = snap.clone()
+    apply_events(mut after, won.events)
+    assert after.threads.get_cloned(chat_id()) is .Some(t) && t.last_schedule_run_ms == .Some(NOON_MS)
+    assert std.json.decode<Snapshot>(std.json.encode(after))? == after
+    for minute in [NOON, NOON - 1] {
+        assert fire(after, target, minute, "box", first_words(.Some(bo()))) is .Err(.ScheduleAlreadyFired { .. })
+    }
+    assert fire(after, target, NOON + 1, "box", first_words(.Some(bo()))) is .Ok(_)
+
+    for minute in [NOON - 61, NOON + 61, std.i64.MIN, std.i64.MAX] {
+        assert fire(snap, target, minute, "box", first_words(.Some(bo()))) is .Err(.InvalidPayload { .. })
+    }
+    assert fire(snap, target, NOON, "shared", first_words(.Some(bo()))) is .Err(.DeviceNotAccessible { .. })
+    assert fire(snap, target, NOON, "box") is .Err(.EmptyField { .. })
+    // A personal computer runs only what its owner asked for.
+    assert fire(snap, target, NOON, "box", first_words(.None)) is .Err(.DeviceNotAccessible { .. })
+
+    decide_and_apply(mut snap, .SetThreadSchedule { thread_id: chat_id(), cron: .Some("0 9 * * 1-5"), paused: true })?
+    assert snap.threads.get_cloned(chat_id()) is .Some(t) && t.schedule_cron == .Some("0 9 * * 1-5") && t.schedule_paused
+    assert fire(snap, target, NOON, "box", first_words(.Some(bo()))) is .Err(.ScheduleNotFound)
+    assert decide(snap, .SetThreadSchedule { thread_id: chat_id(), cron: .Some("sometimes") }) is .Err(.InvalidPayload { .. })
+    decide_and_apply(mut snap, .SetThreadSchedule { thread_id: chat_id(), cron: .None, paused: true })?
+    assert snap.threads.get_cloned(chat_id()) is .Some(t) && t.schedule_cron.is_none() && !t.schedule_paused
+    assert fire(snap, target, NOON, "box", first_words(.Some(bo()))) is .Err(.ScheduleNotFound)
+}
+
+test "an AI Agent's run answers in its channel, or gets a thread with the agent's settings" {
+    let snap = schedule_world()?
+    let quiet = snap.clone()
+    decide_and_apply(mut snap, scheduled_agent(.Some(general()), .None))?
+    let .Ok(posted) = fire(snap, agent_target("on"), NOON, "shared") else { assert false }
+    assert posted.events.len() == 1 && posted.events[0] is .ScheduleFired { thread_id: .None, .. }
+    apply_events(mut snap, posted.events)
+    assert fire(snap, agent_target("on"), NOON, "shared") is .Err(.ScheduleAlreadyFired { .. })
+    assert fire(snap, agent_target("off"), NOON, "shared") is .Err(.ScheduleNotFound)
+    // Nobody asked for it, so it can't use a computer that only belongs to someone.
+    assert fire(snap, agent_target("on"), NOON + 1, "box") is .Err(.DeviceNotAccessible { .. })
+    decide_and_apply(mut snap, .ArchiveChannel { id: general() })?
+    assert fire(snap, agent_target("on"), NOON + 1, "shared") is .Err(.ChannelArchived { .. })
+
+    decide_and_apply(mut quiet, scheduled_agent(.None, .Some(DeviceId.new("shared"))))?
+    let .Ok(made) = fire(quiet, agent_target("on"), NOON, "shared") else { assert false }
+    apply_events(mut quiet, made.events)
+    let .Some(thread) = quiet.threads.get_cloned(ThreadId.new(schedule_run_id(agent_target("on"), NOON))) else { assert false }
+    assert thread.title == "Count the chairs." && thread.harness == .Some("codex") && thread.model == .Some("big") && thread.effort == .Some("high")
+    assert thread.device_id == .Some(DeviceId.new("shared")) && thread.agent_thing_id == .Some(ThingId.new("helper"))
+    assert made.events[2] is .MessageAppended { content: "Count the chairs.\nAll of them.", author_id: .None, seq: 1, .. }
+}
+
+priv fn child(id: str, parent: str, ws: str) -> Command {
+    .CreateThread {
+        id: ThreadId.new(id), workspace_id: WorkspaceId.new(ws), actor_id: bo(), device_id: .Some(box_id()), title: id.clone(),
+        effort: .Some(" High "), parent_thread_id: .Some(ThreadId.new(parent)), role: .Some("reviewer"), branch: .Some("fix"), worktree_path: .Some("/w/fix"),
+    }
+}
+
+test "a delegated thread has a live parent in its own workspace, and keeps what it was given" {
+    let snap = schedule_world()?
+    decide_and_apply(mut snap, child("kid", "chat", "room"))?
+    let .Some(kid) = snap.threads.get_cloned(ThreadId.new("kid")) else { assert false }
+    assert kid.parent_thread_id == .Some(chat_id()) && kid.role == .Some("reviewer") && kid.branch == .Some("fix")
+    assert kid.worktree_path == .Some("/w/fix") && kid.effort == .Some("high")
+    decide_and_apply(mut snap, .ConfigureThread {
+        thread_id: kid.id.clone(), actor_id: .None, device_id: .None, harness: .None, model: .None, effort: .Some("low"), branch: .Some("fix-2"),
+    })?
+    assert snap.threads.get_cloned(kid.id) is .Some(t) && t.effort == .Some("low") && t.branch == .Some("fix-2") && t.worktree_path == .Some("/w/fix")
+
+    assert decide(snap, child("self", "self", "room")) is .Err(.ThreadNotFound { .. })
+    assert decide(snap, child("far", "chat", "other")) is .Err(.InvalidPayload { .. })
+    decide_and_apply(mut snap, .ArchiveThread { id: chat_id() })?
+    assert decide(snap, child("late", "chat", "room")) is .Err(.ThreadArchived { .. })
+    for effort in ["max", "", "medium\0"] {
+        assert decide(snap, .ConfigureThread {
+            thread_id: kid.id.clone(), actor_id: .None, device_id: .None, harness: .None, model: .None, effort: .Some(effort.clone()),
+        }) is .Err(.InvalidPayload { .. })
+    }
+}

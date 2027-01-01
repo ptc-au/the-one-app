@@ -9,10 +9,10 @@ priv fn den() -> core.domain.WorkspaceId { core.domain.WorkspaceId.new("den") }
 priv fn ada() -> core.domain.PersonId { core.domain.PersonId.new("ada") }
 
 /// A server's log and its replica, without the server.
-priv struct World { snapshot: core.domain.Snapshot, seq: u64, c: Coordinator }
+priv struct World { snapshot: core.domain.Snapshot, seq: u64, c: Coordinator, first_prompt: Option<core.domain.Message> }
 
 pub fn World.new() -> World fails { core.domain.DomainError } {
-    let w = World { snapshot: core.domain.Snapshot.empty(), seq: 0, c: Coordinator.new(core.domain.DeviceId.new(LAPTOP)) }
+    let w = World { snapshot: core.domain.Snapshot.empty(), seq: 0, c: Coordinator.new(core.domain.DeviceId.new(LAPTOP)), first_prompt: .None }
     let _ = w.run(.CreatePerson { id: ada(), name: "Ada", email: "ada@example.com" })?
     for name in [LAPTOP, "desktop"] {
         let id = core.domain.DeviceId.new(name)
@@ -32,7 +32,7 @@ pub fn World.new() -> World fails { core.domain.DomainError } {
 /// Commits a command, and returns what the coordinator makes of its events.
 pub fn World.run(mut w: World, move cmd: core.domain.Command) -> Vec<Action> fails { core.domain.DomainError } {
     let place = core.domain.MessageContext { message_exists: false, next_seq: w.seq + 1, parent: .TopLevel }
-    let decision = match core.domain.decide_with_message_context(w.snapshot, cmd, .Some(place)) {
+    let decision = match core.domain.decide_with_message_context(w.snapshot, cmd, .Some(place), 0, w.first_prompt) {
         .Ok(done) => done,
         .Err(e) => fail e,
     }
@@ -40,6 +40,11 @@ pub fn World.run(mut w: World, move cmd: core.domain.Command) -> Vec<Action> fai
     for event in decision.events {
         w.seq += 1
         core.domain.apply_event(mut w.snapshot, event)
+        if w.first_prompt.is_none() && event is .MessageAppended { id, thread_id, author_id, role: "user", content, parts, seq, .. } {
+            w.first_prompt = .Some(core.domain.Message {
+                id: id.clone(), thread_id: thread_id.clone(), author_id: author_id.clone(), role: "user", content: content.clone(), parts: parts.clone(), seq,
+            })
+        }
         events.push(core.domain.SequencedEvent { seq: w.seq, event: event.clone() })
     }
     let out = w.c.observe(w.snapshot, w.seq, events)

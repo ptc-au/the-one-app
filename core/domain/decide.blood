@@ -68,6 +68,43 @@ priv fn require_admin_left(snap: Snapshot, events: [Event]) -> Result<(), Domain
     if has_global_admin(after) { .Ok(()) } else { .Err(DomainError.LastAdminRequired) }
 }
 
+/// How hard an agent should think, as all of them understand it.
+pub fn parse_effort(text: str) -> Option<str> {
+    let low = std.text.lower(text.trim())
+    if low == "low" || low == "medium" || low == "high" { .Some(low) } else { .None }
+}
+
+priv fn checked_effort(effort: Option<str>) -> Result<Option<str>, DomainError> {
+    let .Some(text) = effort else { return .Ok(.None) }
+    let parsed = parse_effort(text)
+    if parsed.is_none() { return .Err(DomainError.InvalidPayload { reason: "effort must be low, medium or high" }) }
+    .Ok(parsed)
+}
+
+priv fn require_schedule(cron: Option<str>) -> Result<(), DomainError> {
+    if cron is .Some(text) && (text.len() > MAX_NAME_BYTES || parse_schedule(text).is_none()) {
+        return .Err(DomainError.InvalidPayload { reason: "The schedule must be a cron expression, or like \"Every weekday 08:30\"" })
+    }
+    .Ok(())
+}
+
+priv fn require_names_if_given(values: [(Option<str>, str)]) -> Result<(), DomainError> {
+    for (value, field) in values {
+        if value is .Some(text) { require_name(text, field)? }
+    }
+    .Ok(())
+}
+
+/// Only a new thread gets a parent, which has to be there already, so threads can't form a circle.
+priv fn require_parent(snap: Snapshot, parent_id: ThreadId, ws_id: WorkspaceId) -> Result<(), DomainError> {
+    let .Some(parent) = snap.threads.get_view(parent_id) else { return .Err(DomainError.ThreadNotFound { id: parent_id.clone() }) }
+    if parent.archived { return .Err(DomainError.ThreadArchived { id: parent_id.clone() }) }
+    if parent.workspace_id != ws_id {
+        return .Err(DomainError.InvalidPayload { reason: "The parent thread is in another workspace" })
+    }
+    .Ok(())
+}
+
 priv fn require_valid_json(raw: str) -> Result<(), DomainError> {
     match try std.json.Value.parse(raw) {
         .Ok(_) => .Ok(()),
@@ -236,11 +273,13 @@ pub fn decide(snap: Snapshot, cmd: Command, now_ms: i64 = 0i64) -> Result<Decisi
     decide_with_message_context(snap, cmd, .None, now_ms)
 }
 
+/// `first_prompt` is the first thing that a person said in the thread whose schedule fires.
 pub fn decide_with_message_context(
     snap: Snapshot,
     cmd: Command,
     msg_ctx: Option<MessageContext>,
     now_ms: i64 = 0i64,
+    first_prompt: Option<Message> = .None,
 ) -> Result<Decision, DomainError> {
     match cmd {
         Command.CreateWorkspace { id, parent_id, name, private } => {
@@ -757,7 +796,9 @@ pub fn decide_with_message_context(
             .Ok(decision_new(move events, move effects))
         },
 
-        Command.CreateThread { id, workspace_id, actor_id, device_id, title } => {
+        Command.CreateThread {
+            id, workspace_id, actor_id, device_id, title, harness, model, effort, schedule_cron, parent_thread_id, role, branch, worktree_path,
+        } => {
             require_id(id.as_str(), "id")?
             require_name(title, "title")?
             if snap.threads.contains(id) {
@@ -767,6 +808,13 @@ pub fn decide_with_message_context(
                 return .Err(DomainError.PersonNotFound { id: actor_id.clone() })
             }
             require_active_workspace(snap, workspace_id)?
+            let level = checked_effort(effort)?
+            require_schedule(schedule_cron)?
+            require_names_if_given([
+                (harness.clone(), "harness"), (model.clone(), "model"), (role.clone(), "role"), (branch.clone(), "branch"),
+                (worktree_path.clone(), "worktree_path"),
+            ])?
+            if parent_thread_id is .Some(parent) { require_parent(snap, parent, workspace_id)? }
             match device_id {
                 .Some(did) => {
                     is_device_usable(snap, did, .Some(actor_id.clone()), workspace_id)?
@@ -787,6 +835,14 @@ pub fn decide_with_message_context(
                     device_id: device_id.clone(),
                     title: title.clone(),
                     at_ms: now_ms,
+                    harness: harness.clone(),
+                    model: model.clone(),
+                    effort: level,
+                    schedule_cron: schedule_cron.clone(),
+                    parent_thread_id: parent_thread_id.clone(),
+                    role: role.clone(),
+                    branch: branch.clone(),
+                    worktree_path: worktree_path.clone(),
                 },
             ]
             let effects: Vec<OutboxEffect> = [
@@ -795,7 +851,7 @@ pub fn decide_with_message_context(
             .Ok(decision_new(move events, move effects))
         },
 
-        Command.ConfigureThread { thread_id, actor_id, device_id, harness, model } => {
+        Command.ConfigureThread { thread_id, actor_id, device_id, harness, model, effort, branch, worktree_path } => {
             let .Some(thread) = snap.threads.get_view(thread_id) else {
                 return .Err(DomainError.ThreadNotFound { id: thread_id.clone() })
             }
@@ -810,12 +866,10 @@ pub fn decide_with_message_context(
             if device_id is .Some(did) {
                 is_device_usable(snap, did, actor_id, ws_id)?
             }
-            if harness is .Some(h) {
-                require_non_empty(h, "harness")?
-            }
-            if model is .Some(m) {
-                require_non_empty(m, "model")?
-            }
+            let level = checked_effort(effort)?
+            require_names_if_given([
+                (harness.clone(), "harness"), (model.clone(), "model"), (branch.clone(), "branch"), (worktree_path.clone(), "worktree_path"),
+            ])?
             let events: Vec<Event> = [
                 Event.ThreadConfigured {
                     thread_id: thread_id.clone(),
@@ -823,6 +877,9 @@ pub fn decide_with_message_context(
                     harness: harness.clone(),
                     model: model.clone(),
                     at_ms: now_ms,
+                    effort: level,
+                    branch: branch.clone(),
+                    worktree_path: worktree_path.clone(),
                 },
             ]
             let effects: Vec<OutboxEffect> = [
@@ -830,6 +887,20 @@ pub fn decide_with_message_context(
             ]
             .Ok(decision_new(move events, move effects))
         },
+
+        Command.SetThreadSchedule { thread_id, cron, paused } => {
+            let .Some(thread) = snap.threads.get_view(thread_id) else {
+                return .Err(DomainError.ThreadNotFound { id: thread_id.clone() })
+            }
+            if thread.archived { return .Err(DomainError.ThreadArchived { id: thread_id.clone() }) }
+            require_active_workspace(snap, thread.workspace_id)?
+            require_schedule(cron)?
+            .Ok(decision_new([
+                Event.ThreadScheduleSet { thread_id: thread_id.clone(), cron: cron.clone(), paused: paused && cron.is_some(), at_ms: now_ms },
+            ], [OutboxEffect.NotifyWorkspaceChanged { workspace_id: thread.workspace_id.clone() }]))
+        },
+
+        Command.FireSchedule { target, window_minute, device_id } => fire_schedule(snap, target, window_minute, device_id, msg_ctx, first_prompt, now_ms),
 
         Command.SetThreadStatus { thread_id, status } => {
             let .Some(thread) = snap.threads.get_view(thread_id) else {
@@ -880,6 +951,7 @@ pub fn decide_with_message_context(
             if content.len() == 0 && parts.is_empty() {
                 return .Err(DomainError.EmptyField { field: "content" })
             }
+            require_no_nul(content, "content")?
             for part in parts {
                 if part is MessagePart.ToolCall { payload_json, .. } {
                     require_valid_json(payload_json)?

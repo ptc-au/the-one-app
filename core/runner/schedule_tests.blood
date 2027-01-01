@@ -1,0 +1,169 @@
+namespace core.runner
+
+priv const HOURLY: str = "0 * * * *"
+priv const START_NS: i64 = 1_800_000_000_000_000_000
+
+/// What the clock says at a minute, counted from 1970, where it is UTC.
+priv fn at(minute: i64) -> Moment {
+    Moment { minute, local: std.time.utc(std.time.Timestamp { ns: minute * MINUTE_NS }) }
+}
+
+priv fn briefed(channel: Option<core.domain.ChannelId>) -> core.domain.AgentConfig {
+    core.domain.AgentConfig {
+        effort: .Some("high"),
+        schedules: [core.domain.AgentSchedule { id: "s", cron_label: "Every hour", prompt: "Any missing?", channel_id: channel.clone(), enabled: true }],
+        ..campus()
+    }
+}
+
+/// A world with the agent Campus, which has a schedule, and the laptop shared in its workspace.
+pub fn World.with_schedule(channel: Option<core.domain.ChannelId>) -> World fails { core.domain.DomainError } {
+    let w = World.with_agent(briefed(channel))?
+    let _ = w.run(share())?
+    w
+}
+
+/// Commits the claims for a minute, and returns what the coordinator makes of them.
+pub fn World.tick(mut w: World, minute: i64) -> Vec<Action> fails { core.domain.DomainError } {
+    let out: Vec<Action> = []
+    for action in w.c.fire_due(w.snapshot, [at(minute)]) {
+        if action is .Post(cmd) { out.append_move(w.run(cmd.clone())?) }
+    }
+    out
+}
+
+test "a thread's schedule sends its first prompt once for each time, with the thread's effort" {
+    let w = World.new()?
+    let _ = w.serve(w.say("m-1", "user", "Sum up")?)?
+    let _ = w.run(.SetThreadSchedule { thread_id: chat(), cron: .Some(HOURLY) })?
+    let _ = w.run(.ConfigureThread { thread_id: chat(), actor_id: .None, device_id: .None, harness: .None, model: .None, effort: .Some("low") })?
+    // It waits for the turn that is running.
+    assert w.tick(0)?.len() == 0
+    let _ = w.serve(w.report(ended(.Completed)))?
+    assert w.c.fire_due(w.snapshot, [at(-1), at(1)]).len() == 0
+    // Of the times that were missed, only the last one counts.
+    let claims = w.c.fire_due(w.snapshot, [at(-60), at(-1), at(0), at(1)])
+    assert claims.len() == 1 && claims[0] is .Post(.FireSchedule { window_minute: 0, device_id, .. }) && device_id == w.c.device_id
+
+    let turns = w.serve(w.tick(0)?)?
+    assert turns.len() == 1 && turns[0] is .Start(turn) && turn.text == "Sum up" && turn.actor_id == .Some(ada()) && turn.effort == .Some("low")
+    let _ = w.serve(w.report(ended(.Completed)))?
+    assert w.c.is_idle() && w.tick(0)?.len() == 0 && w.c.fire_due(w.snapshot, [at(60)]).len() == 1
+
+    // Another computer doesn't ask for it, and nobody does while it is paused or gone.
+    assert Coordinator.new(core.domain.DeviceId.new("desktop")).fire_due(w.snapshot, [at(60)]).len() == 0
+    let paused = w.snapshot.clone()
+    for event in core.domain.decide(paused, .SetThreadSchedule { thread_id: chat(), cron: .Some(HOURLY), paused: true })?.events {
+        core.domain.apply_event(mut paused, event)
+    }
+    assert w.c.fire_due(paused, [at(60)]).len() == 0
+    let _ = w.run(.ArchiveThread { id: chat() })?
+    assert w.c.fire_due(w.snapshot, [at(60)]).len() == 0
+}
+
+test "an agent's scheduled run starts a thread in its channel, and later replies go in there" {
+    let w = World.with_schedule(.Some(general()))?
+    let .Some(turn) = only_start(w.tick(0)?) else { assert false }
+    assert turn.effort == .Some("high") && turn.model == .Some("big") && turn.actor_id.is_none() && turn.text == "Any missing?"
+    assert turn.agent_id == .Some(core.domain.ThingId.new("campus"))
+    let .Some(place) = turn.mention else { assert false }
+    assert place.scheduled && place.briefing.starts_with("Check receipts.") && place.briefing.contains("scheduled run") && place.briefing.contains("#general")
+    // The next one waits until this one is done.
+    assert w.c.fire_due(w.snapshot, [at(60)]).len() == 0
+
+    let _ = w.hear(turn.thread_id, .Said { text: "All\0 there." })
+    let first = w.hear(turn.thread_id, .Asked { summary: "Send\0 it?", options: choices() })
+    assert first[0] is .Post(.PostChannelMessage { id, parent_id: .None, content: "All there.", parts, .. }) && id == place.root_id
+        && parts[1] is .Question { prompt: "Send it?", .. }
+    let _ = w.serve(first)?
+    assert w.post("m-1", place.root_id.as_str(), "Allow once")?.len() == 1
+    let _ = w.hear(turn.thread_id, .Said { text: "Sent." })
+    let last = w.hear(turn.thread_id, ended(.Completed))
+    assert last[0] is .Post(.PostChannelMessage { parent_id, content: "Sent.", .. }) && parent_id == .Some(place.root_id.clone())
+    let _ = w.serve(last)?
+    assert w.c.is_idle() && w.c.fire_due(w.snapshot, [at(60)]).len() == 1
+}
+
+test "without a channel, an agent's scheduled run is a thread that knows who it is" {
+    let w = World.with_schedule(.None)?
+    let turns = w.serve(w.tick(0)?)?
+    let .Some(turn) = only_start(turns) else { assert false }
+    assert turn.text.starts_with("Check receipts.\n\nYou are Campus") && turn.text.ends_with("\n\nAny missing?")
+    assert turn.effort == .Some("high") && turn.harness == .Some("codex") && turn.mention.is_none()
+    assert turn.agent_id == .Some(core.domain.ThingId.new("campus")) && turn.thread_id != chat()
+    let _ = w.serve(w.hear(turn.thread_id, ended(.Completed)))?
+    assert w.c.is_idle()
+}
+
+test "of two computers that could do an agent's run, one asks for it" {
+    let w = World.with_agent(core.domain.AgentConfig { device_id: .None, ..briefed(.Some(general())) })?
+    // Neither is shared, and nobody asked, so neither may.
+    assert w.c.fire_due(w.snapshot, [at(0)]).len() == 0
+    let other = Coordinator.new(core.domain.DeviceId.new("desktop"))
+    let _ = w.run(share())?
+    let _ = w.run(.ShareDevice { device_id: core.domain.DeviceId.new("desktop"), workspace_id: den(), thing_id: core.domain.ThingId.new("t-desktop") })?
+    assert w.c.fire_due(w.snapshot, [at(0)]).len() + other.fire_due(w.snapshot, [at(0)]).len() == 1
+    let _ = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new("desktop"), online: false })?
+    assert w.c.fire_due(w.snapshot, [at(0)]).len() == 1 && other.fire_due(w.snapshot, [at(0)]).len() == 0
+}
+
+test "NUL bytes of an agent never reach the server, and a mention has the agent's effort" {
+    let w = World.with_agent(briefed(.None))?
+    assert only_start(w.post("m-1", "", "@Campus hi")?) is .Some(turn) && turn.effort == .Some("high")
+    let chatty = World.new()?
+    let _ = chatty.serve(chatty.say("m-1", "user", "Look")?)?
+    let _ = chatty.report(.Said { text: "a\0b" })
+    let posts = chatty.report(step("completed", "l\0s", "\"x\0y\""))
+    assert posts[0] is .Post(.AppendMessage { content: "ab", .. })
+    assert posts[1] is .Post(.AppendMessage { parts, .. }) && parts[0] is .ToolCall { summary: "ls", payload_json: "\"xy\"", .. }
+    let end = chatty.report(ended(.Failed { reason: "no\0pe" }))
+    assert end.contains(.Post(.SetThreadStatus { thread_id: chat(), status: .Failed { reason: "nope" } }))
+}
+
+/// The machine's clock, with a time of day that stands still, half an hour off UTC.
+priv layer WallClock(wall_ns: i64): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: wall_ns } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 1_800 }
+    fn sleep(d: std.time.Duration) { std.sys.Clock.sleep(d) }
+}
+
+/// The minutes that the desk asks for when it looks at the clock.
+priv fn asked_for(mut desk: Desk, turns: std.sync.Channel<Turn>, signals: Signals) -> Vec<i64> needs { std.Log, std.sys.Clock } {
+    desk.check_schedules(turns, signals)
+    let out: Vec<i64> = []
+    while desk.outbox.next() is .Some(msg) {
+        if msg is .Command { cmd: .FireSchedule { window_minute, .. }, .. } { out.push(window_minute) }
+    }
+    out
+}
+
+test "the runner looks at its schedules once a minute in local time, and catches up with the last ten" {
+    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, std.Log.Sim } {
+        let turns = std.sync.Channel.unbounded<Turn>()
+        defer std.sync.Channel.release(move turns)
+        let signals = Signals.new()
+        defer signals.release()
+        let w = World.new()?
+        // Half past in UTC is a whole hour here.
+        let _ = w.run(.SetThreadSchedule { thread_id: chat(), cron: .Some(HOURLY) })?
+        let desk = Desk.new(core.domain.DeviceId.new(LAPTOP), "r")
+        desk.sync.snapshot = w.snapshot.clone()
+        let start = START_NS / MINUTE_NS
+        assert start % 60 == 0
+        // What it asks for at each minute, where -1 is nothing. At 161 the run of 150 is too late.
+        let looks: Vec<(i64, i64)> = [(29, -1), (30, 30), (30, -1), (31, -1), (89, -1), (99, 90), (161, -1)]
+        for (minute, wanted) in looks {
+            provide { WallClock((start + minute) * MINUTE_NS + 5) } {
+                assert asked_for(mut desk, turns, signals) == (if wanted < 0 { [] } else { [start + wanted] })
+            }
+        }
+        // It waits until the server has it online.
+        let _ = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: false })?
+        let late = Desk.new(core.domain.DeviceId.new(LAPTOP), "r")
+        late.sync.snapshot = w.snapshot.clone()
+        provide { WallClock((start + 30) * MINUTE_NS) } {
+            assert asked_for(mut late, turns, signals).is_empty() && late.checked_minute.is_none()
+        }
+    }
+}

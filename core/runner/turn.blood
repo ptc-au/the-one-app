@@ -36,6 +36,7 @@ priv fn with_thread(config: RunnerConfig, turn: Turn) -> Turn
     fails { core.client.LinkError }
 {
     let .Some(mention) = turn.mention else { return turn.clone() }
+    if mention.scheduled { return Turn { text: mention_prompt(mention, turn.text, []), ..turn.clone() } }
     provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
         let said = core.client.fetch_channel_thread(config.base_url, config.token, mention.channel_id, mention.root_id)?
         Turn { text: mention_prompt(mention, turn.text, said), ..turn.clone() }
@@ -68,8 +69,9 @@ priv fn run_turn(
         mcp_token: config.token.clone(),
         thread_id: if turn.mention.is_some() { .None } else { .Some(turn.thread_id.as_str().to_owned()) },
         actor_id: match turn.actor_id { .Some(id) => .Some(id.as_str().to_owned()), .None => .None },
-        agent_thing_id: match turn.mention { .Some(mention) => .Some(mention.agent_id.as_str().to_owned()), .None => .None },
+        agent_thing_id: match turn.agent_id { .Some(id) => .Some(id.as_str().to_owned()), .None => .None },
         model: turn.model.clone(),
+        effort: turn.effort.clone(),
         extra_env: [],
         resume_driver_id: turn.resume_driver_id.clone(),
     }

@@ -62,6 +62,9 @@ CREATE TABLE channel_reads (
 UPDATE networks SET head_seq = 0;
 """
 
+// Older snapshots miss what threads have since: effort, schedules and delegation.
+priv const MIGRATION_V6: str = "UPDATE networks SET head_seq = 0;"
+
 @derive(Copy, Eq, Show)
 pub enum CacheError { Sql(sql.Error) }
 
@@ -100,6 +103,7 @@ pub fn migrate_cache() needs { sql.Db } fails { CacheError } {
         sql.Migration { version: 3i64, name: "client_prefs", up: MIGRATION_V3 },
         sql.Migration { version: 4i64, name: "server_epoch", up: MIGRATION_V4 },
         sql.Migration { version: 5i64, name: "client_channels", up: MIGRATION_V5 },
+        sql.Migration { version: 6i64, name: "refetch_thread_schedules", up: MIGRATION_V6 },
     ]
     let _ = sql.migrate(migrations.view_of()) catch { e => fail CacheError.Sql(e) }
 }

@@ -287,7 +287,27 @@ priv fn use_channel_route(base: str, ws: core.domain.WorkspaceId, who: core.doma
     for bad in ["channels/gen%00eral/messages", "channels/general/messages?root_id=c%001", "threads/s%001/messages"] {
         assert http.Client.get("$base/api/$bad")?.status == 400
     }
+    for id in ["team room é 50%", "plus+sign"] {
+        let path = std.enc.percent_encode(std.bytes.of_str(id), .Component)
+        let odd = core.domain.ChannelId.new(id)
+        assert rest_command(base, .CreateChannel { id: odd.clone(), workspace_id: ws.clone(), name: "odd", topic: "", private: false })?.status == 200
+        assert rest_command(base, .PostChannelMessage {
+            id: core.domain.ChannelMessageId.new("in-$id"), channel_id: odd, parent_id: .None, author_id: .Some(who.clone()), agent_thing_id: .None,
+            content: "Hi", parts: [],
+        })?.status == 200
+        let said = http.Client.get("$base/api/channels/$path/messages")?
+        assert said.status == 200 && said.json<Vec<core.domain.ChannelMessage>>()?[0].id == core.domain.ChannelMessageId.new("in-$id")
+        assert http.Client.get("$base/api/threads/$path/messages")?.status == 404
+    }
+    for bad in ["%ff", "a%00b"] {
+        for kind in ["channels", "threads"] { assert http.Client.get("$base/api/$kind/$bad/messages")?.status == 400 }
+    }
     use_agent_header(base, ws, who)?
+}
+
+test "an ID in an address is percent-encoded UTF-8 without NUL bytes" {
+    for (raw, id) in [("plan", "plan"), ("a%20b", "a b"), ("%C3%A9", "é"), ("1+1", "1+1")] { assert decoded_id(raw) == .Some(id.clone()) }
+    for raw in ["%zz", "a%2", "%", "%ff", "a%00b"] { assert decoded_id(raw).is_none() }
 }
 
 /// The header alone decides which AI Agent a message is from.

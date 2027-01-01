@@ -203,6 +203,15 @@ priv fn write_claude_mcp_config(config: AcpThreadConfig) -> Option<str>
     .Some(move path)
 }
 
+/// Claude and Codex have the same flag. Anything but a known effort is left out, and then the agent's own setting counts.
+priv fn push_effort(mut args: Vec<str>, config: AcpThreadConfig) {
+    let .Some(text) = config.effort else { return }
+    if core.domain.parse_effort(text) is .Some(effort) {
+        args.push("--effort")
+        args.push(effort.clone())
+    }
+}
+
 priv fn build_claude_args(
     driver: DriverSpec,
     config: AcpThreadConfig,
@@ -225,6 +234,7 @@ priv fn build_claude_args(
         args.push("--model")
         args.push(m.clone())
     }
+    push_effort(mut args, config)
     if config.resume_driver_id is .Some(sid) && sid.len() > 0 {
         args.push("--resume")
         args.push(sid.clone())

@@ -22,8 +22,11 @@ pub struct Turn {
     pub text: str,
     pub harness: Option<str>,
     pub model: Option<str>,
+    pub effort: Option<str> = .None,
+    /// The AI Agent whose turn it is.
+    pub agent_id: Option<core.domain.ThingId> = .None,
     pub resume_driver_id: Option<str> = .None,
-    /// Set when it answers a mention in a channel.
+    /// Set when it answers in a channel.
     pub mention: Option<Mention> = .None,
 }
 
@@ -134,6 +137,10 @@ pub fn Coordinator.observe(
                 if text.is_empty() { continue }
                 c.hear(snapshot, thread_id, Prompt { id: id.clone(), actor_id: author_id.clone(), text }, mut out)
             },
+            .ScheduleFired { target: .Agent { thing_id, schedule_id }, window_minute, device_id, thread_id: .None, .. } => {
+                if c.stopping || device_id != c.device_id { continue }
+                start_channel_run(mut c, snapshot, thing_id, schedule_id, window_minute, mut out)
+            },
             // What an AI Agent says starts nothing, or two of them could go on forever.
             .ChannelMessagePosted { id, channel_id, parent_id, author_id, agent_thing_id: .None, content, parts, .. } => {
                 let text = prompt_text(content, parts)
@@ -180,9 +187,10 @@ pub fn Coordinator.report(
     mut c: Coordinator,
     snapshot: core.domain.Snapshot,
     thread: core.domain.ThreadId,
-    move report: Report,
+    move raw: Report,
 ) -> Vec<Action> {
     let out: Vec<Action> = []
+    let report = raw.without_nul()
     if mention_index(c, thread) is .Some(at) {
         report_mention(mut c, snapshot, at, report, mut out)
         return out
@@ -250,7 +258,7 @@ pub fn Coordinator.stop_all(mut c: Coordinator) -> Vec<Action> {
     out
 }
 
-priv fn Coordinator.index_of(c: Coordinator, thread: core.domain.ThreadId) -> Option<u64> {
+fn Coordinator.index_of(c: Coordinator, thread: core.domain.ThreadId) -> Option<u64> {
     c.work.find_index { w => w.thread_id == thread }
 }
 
@@ -260,7 +268,7 @@ pub fn Coordinator.threads(c: Coordinator, snapshot: core.domain.Snapshot) -> Ve
 }
 
 /// Whether this device runs the thread.
-priv fn Coordinator.runs(c: Coordinator, snapshot: core.domain.Snapshot, thread: core.domain.ThreadId) -> bool {
+fn Coordinator.runs(c: Coordinator, snapshot: core.domain.Snapshot, thread: core.domain.ThreadId) -> bool {
     snapshot.threads.get_view(thread) is .Some(s) && !s.archived && s.device_id == .Some(c.device_id.clone())
         && !core.domain.is_effectively_archived(snapshot, s.workspace_id)
 }
@@ -377,14 +385,18 @@ priv fn Coordinator.start(
         resumed: resume_driver_id.is_some(),
         spoke: false,
     })
+    // An agent that goes on with its own session was told before who it is.
+    let briefing = if resume_driver_id.is_some() { "" } else { thread_briefing(snapshot, s) }
     out.push(set_status(thread, .Working))
     out.push(.Start(Turn {
         id: prompt.id.clone(),
         thread_id: thread.clone(),
         actor_id: prompt.actor_id.clone(),
-        text: prompt.text.clone(),
+        text: "$briefing${prompt.text}",
         harness: s.harness.clone(),
         model: s.model.clone(),
+        effort: s.effort.clone(),
+        agent_id: s.agent_thing_id.clone(),
         resume_driver_id,
     }))
 }
@@ -420,6 +432,29 @@ priv fn clip_step(part: core.domain.MessagePart) -> Option<(str, core.domain.Mes
         // Cut JSON isn't JSON, so an output that is too long becomes a string.
         payload_json: if payload_json.len() > MAX_TEXT_BYTES { std.json.encode(clip(payload_json, MAX_TEXT_BYTES)) } else { payload_json.clone() },
     }))
+}
+
+/// Postgres can't store a NUL byte, so the server would refuse the whole message.
+priv fn strip_nul(text: str) -> str {
+    if text.contains("\0") { text.replace("\0", "") } else { text.clone() }
+}
+
+priv fn Report.without_nul(r: Report) -> Report {
+    match r {
+        .Said { text } => .Said { text: strip_nul(text) },
+        .Step { part: .ToolCall { call_id, name, status, summary, payload_json } } => .Step { part: .ToolCall {
+            call_id: strip_nul(call_id), name: strip_nul(name), status: strip_nul(status), summary: strip_nul(summary),
+            payload_json: strip_nul(payload_json),
+        } },
+        .Asked { summary, options } => .Asked {
+            summary: strip_nul(summary),
+            options: [core.harness.PermissionOption { name: strip_nul(o.name), ..o.clone() } for o in options],
+        },
+        .Ended { outcome: .Failed { reason }, checkpoint, driver_session_id } => .Ended {
+            outcome: .Failed { reason: strip_nul(reason) }, checkpoint: checkpoint.clone(), driver_session_id: driver_session_id.clone(),
+        },
+        .Step { .. } | .Ended { .. } => r.clone(),
+    }
 }
 
 priv fn option_labels(options: [core.harness.PermissionOption]) -> Vec<str> {

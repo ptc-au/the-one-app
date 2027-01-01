@@ -571,3 +571,27 @@ test "a new database on a server replaces what the cache has from the old one" {
         assert again.snapshot() == core.domain.Snapshot.empty()
     }
 }
+
+test "a thread's children are the ones it delegated, and a cache from before schedules asks for a whole snapshot" {
+    let net = sample("https://a.example", "Acme", "ada")?
+    let snap = net.snapshot().to_owned()
+    let plan = core.domain.ThreadId.new("plan")
+    for (id, parent, archived) in [("b", "plan", false), ("a", "plan", false), ("c", "other", false), ("d", "plan", true)] {
+        let key = core.domain.ThreadId.new(id)
+        snap.threads.insert(key.clone(), core.domain.Thread {
+            id: key, workspace_id: ws("design"), device_id: .None, harness: .None, model: .None, status: .Idle, title: id.clone(), archived,
+            parent_thread_id: .Some(core.domain.ThreadId.new(parent)),
+        })
+    }
+    assert [t.title.clone() for t in child_threads(snap, plan)] == ["a", "b"]
+
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate_cache()?
+        save_network(net)?
+        sql"DELETE FROM schema_migrations WHERE version = 6".exec()?
+        sql"UPDATE networks SET head_seq = 7".exec()?
+        migrate_cache()?
+        let old = load_networks()?[0].clone()
+        assert old.opened() is .Subscribe { after_seq: 0, .. }
+    }
+}

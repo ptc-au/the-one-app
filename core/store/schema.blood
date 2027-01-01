@@ -219,6 +219,23 @@ CREATE UNIQUE INDEX idx_channel_messages_seq ON channel_messages (channel_id, se
 CREATE INDEX idx_channel_messages_thread ON channel_messages (channel_id, parent_id, seq);
 """
 
+priv const MIGRATION_V9: str = """
+ALTER TABLE threads ADD COLUMN effort TEXT;
+ALTER TABLE threads ADD COLUMN schedule_cron TEXT;
+ALTER TABLE threads ADD COLUMN schedule_paused INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE threads ADD COLUMN last_schedule_run_ms BIGINT;
+ALTER TABLE threads ADD COLUMN parent_thread_id TEXT;
+ALTER TABLE threads ADD COLUMN role TEXT;
+ALTER TABLE threads ADD COLUMN branch TEXT;
+ALTER TABLE threads ADD COLUMN worktree_path TEXT;
+ALTER TABLE threads ADD COLUMN agent_thing_id TEXT;
+
+CREATE TABLE schedule_fires (
+    target_json TEXT PRIMARY KEY,
+    window_minute BIGINT NOT NULL
+);
+"""
+
 priv const PG_MIGRATE_ADVISORY_LOCK_KEY: i64 = 739_104_211i64
 
 @derive(std.Json)
@@ -370,6 +387,7 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
         sql.Migration { version: 6i64, name: "thread_updated_at_v6", up: MIGRATION_V6 },
         sql.Migration { version: 7i64, name: "db_epoch_v7", up: migration_v7(new_epoch) },
         sql.Migration { version: 8i64, name: "channels_v8", up: MIGRATION_V8 },
+        sql.Migration { version: 9i64, name: "schedules_and_delegation_v9", up: MIGRATION_V9 },
     ]
     let applied = if sql.Db.dialect() == sql.Dialect.Postgres {
         sql.tx_write { mut tx =>
