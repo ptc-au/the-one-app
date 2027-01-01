@@ -2,22 +2,26 @@
   "format": "blood-design",
   "format_version": 1,
   "id": "proj_1",
-  "name": "PTC Roam",
+  "name": "the One App",
   "folder_name": "Drafts",
   "peer_id": 1,
-  "next_seq": 863,
-  "next_local_id": 609,
+  "next_seq": 1234,
+  "next_local_id": 854,
   "color_space": "srgb",
   "pages": [
     {"id":"n_1:1","name":"Desktop","order_key":"a0Q0u","file":"pages/01-desktop.jsonl"},
     {"id":"n_1:2","name":"iPhone","order_key":"a0Q0v","file":"pages/02-iphone.jsonl"},
     {"id":"n_1:3","name":"Tokens","order_key":"a0Q0w","file":"pages/03-tokens.jsonl"},
-    {"id":"n_1:502","name":"Devices","order_key":"a0Q0x","file":"pages/04-devices.jsonl"},
-    {"id":"n_1:691","name":"Networks","order_key":"a0Q0y","file":"pages/05-networks.jsonl"}
+    {"id":"n_1:863","name":"Devices","order_key":"a0Q0x","file":"pages/04-devices.jsonl"},
+    {"id":"n_1:1067","name":"Networks","order_key":"a0Q0y","file":"pages/05-networks.jsonl"},
+    {"id":"n_1:1151","name":"Join","order_key":"a0Q0z","file":"pages/06-join.jsonl"}
   ],
   "active_modes": [],
-  "assets": {},
+  "assets": {
+    "f723d48bfd65264d63bc3dc0d0af1e9740cbd2849f8fa99854f60d8948997789": {"hash":"f723d48bfd65264d63bc3dc0d0af1e9740cbd2849f8fa99854f60d8948997789","name":"Ring","width":120,"height":120,"bytes_len":113361},
+    "f9c3f18961676380dc11816c0b793403d6cb0a7ff3c61e3f0156579474aa3991": {"hash":"f9c3f18961676380dc11816c0b793403d6cb0a7ff3c61e3f0156579474aa3991","name":"PTC","width":80,"height":80,"bytes_len":91404}
+  },
   "snapshots": [],
   "created_ms": 0,
-  "updated_ms": 1798766447285
+  "updated_ms": 1798767562615
 }
