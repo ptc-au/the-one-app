@@ -2,13 +2,14 @@ namespace app.ui
 
 @derive(Copy, Eq, Show)
 pub enum SettingsSection {
+    Profile,
+    Preferences,
+    Shortcuts,
     General,
     People,
     Plugins,
     Devices,
     Things,
-    Preferences,
-    Shortcuts,
 }
 
 @derive(Eq, Show)
@@ -46,25 +47,27 @@ pub fn SettingsState.new() -> SettingsState {
 
 priv fn settings_section_name(section: SettingsSection) -> str {
     match section {
+        .Profile => "Profile",
+        .Preferences => "Preferences",
+        .Shortcuts => "Keyboard shortcuts",
         .General => "General",
         .People => "People and groups",
         .Plugins => "Plugins",
         .Devices => "Devices",
         .Things => "Things",
-        .Preferences => "Preferences",
-        .Shortcuts => "Keyboard shortcuts",
     }
 }
 
 priv fn settings_section_icon(section: SettingsSection) -> Icon {
     match section {
+        .Profile => .Users,
+        .Preferences => .Monitor,
+        .Shortcuts => .Terminal,
         .General => .Settings,
         .People => .UserPlus,
         .Plugins => .LayoutGrid,
         .Devices => .Laptop,
         .Things => .Layers,
-        .Preferences => .Monitor,
-        .Shortcuts => .Terminal,
     }
 }
 
@@ -140,7 +143,8 @@ priv const SETTINGS_INDEX_W: f32 = 232.0
 priv const SETTINGS_BODY_MAX: f32 = 720.0
 
 priv fn draw_settings(mut v: ui.View<Msg>, app: App, p: Palette) {
-    let avail_w = v.vp().w - effective_rail_w(app)
+    let total_w = v.vp().w - effective_rail_w(app)
+    let avail_w = if app.has_active_split() { total_w / 2.0 } else { total_w }
     let narrow = app.state.viewport == .Phone || avail_w < 560.0
     if narrow {
         if app.settings.phone_detail {
@@ -186,18 +190,19 @@ priv fn draw_settings_index(mut v: ui.View<Msg>, app: App, p: Palette, w: f32) {
             say(mut v, "heading", "Settings", TEXT_XL, SEMIBOLD, p.sidebar_foreground)
             v.describe_heading()
             v.spacer("gap0", .Fill, .Fixed(8.0))
+            settings_group_label(mut v, p, "You")
+            settings_nav_row(mut v, app, p, .Profile, phone)
+            settings_nav_row(mut v, app, p, .Preferences, phone)
+            settings_nav_row(mut v, app, p, .Shortcuts, phone)
+            v.spacer("gap1", .Fill, .Fixed(8.0))
             settings_group_label(mut v, p, "Network")
             settings_nav_row(mut v, app, p, .General, phone)
             settings_nav_row(mut v, app, p, .People, phone)
             settings_nav_row(mut v, app, p, .Plugins, phone)
-            v.spacer("gap1", .Fill, .Fixed(8.0))
+            v.spacer("gap2", .Fill, .Fixed(8.0))
             settings_group_label(mut v, p, "Workspace")
             settings_nav_row(mut v, app, p, .Devices, phone)
             settings_nav_row(mut v, app, p, .Things, phone)
-            v.spacer("gap2", .Fill, .Fixed(8.0))
-            settings_group_label(mut v, p, "You")
-            settings_nav_row(mut v, app, p, .Preferences, phone)
-            settings_nav_row(mut v, app, p, .Shortcuts, phone)
         }
     }
 }
@@ -224,13 +229,52 @@ priv fn settings_nav_row(mut v: ui.View<Msg>, app: App, p: Palette, section: Set
 
 priv fn draw_settings_detail(mut v: ui.View<Msg>, app: App, p: Palette) {
     match app.settings.section {
+        .Profile => draw_settings_profile(mut v, app, p),
+        .Preferences => draw_settings_preferences(mut v, app, p),
+        .Shortcuts => draw_settings_shortcuts(mut v, app, p),
         .General => draw_settings_general(mut v, app, p),
         .People => draw_settings_people(mut v, app, p),
         .Plugins => draw_settings_plugins(mut v, app, p),
         .Devices => draw_settings_devices(mut v, app, p),
         .Things => draw_settings_things(mut v, app, p),
-        .Preferences => draw_settings_preferences(mut v, app, p),
-        .Shortcuts => draw_settings_shortcuts(mut v, app, p),
+    }
+}
+
+priv fn draw_settings_profile(mut v: ui.View<Msg>, app: App, p: Palette) {
+    settings_header(mut v, p, "Profile", "Your identity across networks")
+    let .Some(net) = app.settings_network() else {
+        settings_card(mut v, p, "empty-profile") { mut v =>
+            say(mut v, "empty", "Join a network to view your profile", TEXT_SM, REGULAR, p.muted_foreground)
+        }
+        return
+    }
+    settings_network_bar(mut v, app, p, net.id)
+    let name = core.client.subject_name(net, .Person(net.person_id.clone()))
+    let email = match net.snapshot().people.get_view(net.person_id) {
+        .Some(person) => person.email.clone(),
+        .None => "",
+    }
+    let role = role_label(global_role_for(net, net.person_id))
+    let dev_name = match net.snapshot().devices.get_view(net.device_id) {
+        .Some(d) => d.name.clone(),
+        .None => "${net.device_id.as_str()}",
+    }
+    settings_card(mut v, p, "identity") { mut v =>
+        v.row("who", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.row("av", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(p.accent), radius: 20.0 }) }) { mut v =>
+                say(mut v, "init", initials_of(name), TEXT_SM, SEMIBOLD, p.foreground)
+            }
+            v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
+                say(mut v, "name", name, TEXT_BASE, SEMIBOLD, p.foreground)
+                if !email.is_empty() { say(mut v, "email", email, TEXT_XS, REGULAR, p.muted_foreground) }
+            }
+        }
+        rule(mut v, "r1", p.border)
+        kv_row(mut v, p, "net", "Network", net.info.name)
+        rule(mut v, "r2", p.border)
+        kv_row(mut v, p, "role", "Role", role)
+        rule(mut v, "r3", p.border)
+        kv_row(mut v, p, "dev", "This device", dev_name)
     }
 }
 
@@ -307,6 +351,17 @@ priv fn draw_settings_general(mut v: ui.View<Msg>, app: App, p: Palette) {
                     v.text_box("val", invite_link, .Fill, .Hug, ink(mut v, TEXT_XS, MONO_REGULAR, p.foreground))
                 }
             }
+        }
+    }
+
+    settings_card(mut v, p, "join-card") { mut v =>
+        v.row("join-row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.col("txt", ui.Box { gap: 2.0 }) { mut v =>
+                say(mut v, "t", "Networks", TEXT_SM, MEDIUM, p.foreground)
+                say(mut v, "d", "Connect to another network with an invite link", TEXT_XS, REGULAR, p.muted_foreground)
+            }
+            v.space()
+            text_button(mut v, p, "join", "Join a network...", .Outline, .Show(.JoinNetwork), .Some(.Plus))
         }
     }
 

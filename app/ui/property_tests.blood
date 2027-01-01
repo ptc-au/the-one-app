@@ -275,7 +275,7 @@ test "however someone moves around, each page has one tab, and Back undoes the l
             for i in 0..nav.tabs.len() {
                 if nav.tabs.find_index({ one => one == nav.tabs[i] }) != .Some(i) { return false }
             }
-            let has_tab = !(app.state.view is .Home | .Settings)
+            let has_tab = !(app.state.view is .Home | .JoinNetwork)
             if has_tab && nav.tabs[nav.front] != app.state.view { return false }
             if moves && before != app.state.view && app.exists(before) {
                 let after = app.state.view.clone()

@@ -27,7 +27,7 @@ priv fn draw_rail(mut v: ui.View<Msg>, app: App, p: Palette, w: f32) {
                 for i in 0..app.state.networks.len() {
                     v.col_at("net", i, ui.Box { pad: ui.Insets { top: 10.0 } }) { mut v =>
                         let net = app.state.networks[i]
-                        network_row(mut v, app, p, net)
+                        network_row(mut v, app, p, net, w - 16.0)
                         draw_pinned_section(mut v, app, p, net, w - 16.0)
                         let children_by_parent = index_child_threads(net.snapshot())
                         let rows = core.client.sidebar_rows(net, app.state.all_things)
@@ -83,18 +83,19 @@ priv fn draw_foot(mut v: ui.View<Msg>, app: App, p: Palette) {
         let all = app.state.all_things
         icon_button(mut v, p, "things", .Layers, if all { "Hide inherited Things" } else { "All Things" }, if all { p.sidebar_foreground } else { p.muted_foreground }, all, .AllThings)
         let set = app.special_page == .None && app.state.view == .Settings
-        icon_button(mut v, p, "settings", .Settings, "Settings", if set { p.sidebar_foreground } else { p.muted_foreground }, set, .Show(.Settings))
+        icon_button(mut v, p, "settings", .Settings, "Settings", if set { p.sidebar_foreground } else { p.muted_foreground }, set, .Open(.Settings))
     }
 }
 
-priv fn network_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork) {
+priv fn network_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, w: f32) {
     let page = core.client.ActiveView.Workspace { network: net.id.clone(), id: core.domain.WorkspaceId.global() }
     let on = app.special_page == .None && app.state.view == page
     let box = ui.Box { h: .Fixed(rail_row_h(app)), align: .Center, style: row_style(mut v, p, on), pad: ui.Insets.xy(8.0, 0.0) }
     v.row("network", box) { mut v =>
         v.on_click(.Show(page.clone()))
-        v.describe_label(net.info.name)
-        say(mut v, "name", net.info.name, TEXT_SM, if on { MEDIUM } else { REGULAR }, if on { p.sidebar_foreground } else { p.muted_foreground })
+        v.describe_label(if net.connected { net.info.name.clone() } else { "${net.info.name} (Offline)" })
+        let off_room = if net.connected { 0.0 } else { side_room(mut v, "Offline") }
+        say_within(mut v, "name", net.info.name, std.num.max(60.0, w - 16.0 - off_room), TEXT_SM, if on { MEDIUM } else { REGULAR }, if on { p.sidebar_foreground } else { p.muted_foreground })
         v.space()
         if !net.connected { say(mut v, "offline", "Offline", TEXT_XS, REGULAR, p.muted_foreground) }
     }

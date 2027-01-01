@@ -12,7 +12,7 @@ pub enum ScrollRequest { None, Force, IfNearBottom }
 pub enum AuxScroll { None, VaultRotate, DocComments }
 
 @derive(Copy, Eq, Show)
-pub enum Picker { Harness, Device, AgentHarness, AgentDevice, Network, New, Add }
+pub enum Picker { Harness, Device, AgentHarness, AgentDevice, Network, User, Workspace, New, Add }
 
 @derive(Copy, Eq, Show)
 pub enum SpecialPage { None, Inbox, Archive }
@@ -97,6 +97,7 @@ pub enum Msg {
     Create,
 
     SettingsSection(SettingsSection),
+    OpenSettings(SettingsSection),
     SettingsNetwork(core.client.NetworkId),
     SettingsBack,
     SettingsTheme(core.client.ThemeMode),
@@ -215,6 +216,8 @@ pub enum Msg {
     OpenPicker { picker: Picker, at: Spot },
     OpenScopedPicker { picker: Picker, target: PickerTarget, at: Spot },
     OpenThreadPicker { picker: Picker, network: core.client.NetworkId, thread: core.domain.ThreadId, at: Spot },
+    OpenWorkspacePicker { in_split: bool, at: Spot },
+    PickWorkspace { network: core.client.NetworkId, workspace: core.domain.WorkspaceId },
     PickHarness(str),
     PickHarnessModel { harness: str, model: str },
     PickEffort(str),
@@ -423,6 +426,7 @@ pub struct App {
     pub device: Option<core.domain.DeviceId>,
     pub picker: Option<Picker>,
     pub picker_target: Option<PickerTarget> = .None,
+    pub workspace_picker_in_split: bool = false,
     pub agent_picker_target: Option<(core.client.NetworkId, core.domain.ThingId)> = .None,
     pub context_menu: Option<ContextTarget>,
     pub channel_members_open: bool = false,
@@ -1294,6 +1298,10 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .Create => app.create(),
 
         .SettingsSection(section) => app.select_settings_section(section),
+        .OpenSettings(section) => {
+            app.select_settings_section(section)
+            app.go(.Settings, true)
+        },
         .SettingsNetwork(id) => app.select_settings_network(id),
         .SettingsBack => { app.settings.phone_detail = false },
         .SettingsTheme(mode) => {
@@ -1559,6 +1567,22 @@ pub fn App.update(mut app: App, move msg: Msg) {
             app.picker_target = .Some(.Existing { network, thread })
             if picker == .Harness && app.state.viewport == .Desktop { app.focus = .Some(.ModelSearch) }
         },
+        .OpenWorkspacePicker { in_split, at } => {
+            app.close_floating()
+            app.spot = at
+            app.picker = .Some(.Workspace)
+            app.workspace_picker_in_split = in_split
+        },
+        .PickWorkspace { network, workspace } => {
+            let in_split = app.workspace_picker_in_split
+            app.close_floating()
+            let page = core.client.ActiveView.Workspace { network, id: workspace }
+            if in_split && app.has_active_split() {
+                app.open_split(page)
+            } else {
+                app.go(page)
+            }
+        },
         .PickHarness(id) => {
             let target = app.picker_target.clone()
             app.picker = .None
@@ -1790,6 +1814,7 @@ priv fn App.resize(mut app: App, w: f32, h: f32) {
 fn App.close_floating(mut app: App) {
     app.picker = .None
     app.picker_target = .None
+    app.workspace_picker_in_split = false
     app.agent_picker_target = .None
     app.model_picker_query = ""
     app.expanded_providers = Set.new()
@@ -1848,9 +1873,6 @@ fn App.share_target(app: App) -> Option<(view core.client.JoinedNetwork, core.do
 fn App.arrived(mut app: App, beside: bool = false) {
     app.special_page = .None
     app.split_focused = false
-    if app.state.view == .Settings && app.split.is_some() {
-        app.close_split()
-    }
     match app.state.view {
         .Tool { network, workspace, tool: .Terminal, .. } => {
             app.terminal_focused = true

@@ -955,3 +955,27 @@ test "Slice T1: Android IME routes to model picker search, never falls back to c
         assert host.state.app.model_picker_query == ""
     }
 }
+
+test "Design sync 0f73485 Android: Back dismisses only Workspace picker dropdown and User menu sheet" {
+    provide { std.sys.Host } {
+        let model = app.ui.sample_app(.Dark, .Phone)?
+        model.lock_phone = true
+        let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+        let product = core.domain.WorkspaceId.new("product")
+        model.update(.Show(.Workspace { network: acme.clone(), id: product.clone() }))
+
+        // Open Workspace picker sheet -> Android Back closes ONLY the dropdown, keeping the workspace view.
+        model.update(.OpenWorkspacePicker { in_split: false, at: app.ui.Spot { x: 0.0, y: 0.0 } })
+        assert model.picker == .Some(.Workspace)
+        assert model.back()
+        assert model.picker.is_none()
+        assert model.state.view == .Workspace { network: acme.clone(), id: product.clone() }
+
+        // Open User menu sheet -> Android Back closes ONLY the user menu.
+        model.update(.OpenPicker { picker: .User, at: app.ui.Spot { x: 0.0, y: 0.0 } })
+        assert model.picker == .Some(.User)
+        assert model.back()
+        assert model.picker.is_none()
+        assert model.state.view == .Workspace { network: acme.clone(), id: product.clone() }
+    }
+}

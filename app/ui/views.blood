@@ -13,12 +13,12 @@ pub fn draw(app: App, mut v: ui.View<Msg>) {
         || (app.has_active_split() && app.split is .Some(.Tool { tool: .Terminal, .. }))
     // On macOS, Cmd shortcuts are kept active even when the terminal is focused (Mac terminal uses real Ctrl).
     let suppress_cmd_shortcuts = !app.is_macos && app.terminal_focused && term_visible
-    let can_close_tab = app.nav.tabs.len() > 1 && app.special_page == .None && !(app.state.view is .Settings | .Home | .JoinNetwork)
+    let can_close_tab = app.nav.tabs.len() > 1 && app.special_page == .None && !(app.state.view is .Home | .JoinNetwork)
     v.stack("root", ui.Box { h: .Fill, style: ground }) { mut v =>
         if !suppress_cmd_shortcuts {
             v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .Search)
             v.key(.Char { ch: 'n' }, ui.Mods { cmd: true }, .NewThread)
-            v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Show(.Settings))
+            v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Open(.Settings))
             if can_close_tab { v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .CloseTab(app.nav.front)) }
         }
         v.key(.Char { ch: 'e' }, ui.Mods { cmd: true, shift: true }, .OpenTool(.Files))
@@ -143,7 +143,7 @@ priv fn path(app: App) -> Vec<str> {
 
 priv fn title_height(app: App) -> f32 { std.num.max(44.0, app.bars.top) }
 
-/// Clean minimal Pi Roam title bar: expand-rail (when collapsed) + back/forward + network pill on left; user name on right.
+/// Clean minimal Pi Roam title bar: expand-rail (when collapsed) + back/forward on left; User menu on right.
 priv fn title_bar(mut v: ui.View<Msg>, app: App, p: Palette) {
     let left = std.num.max(16.0, app.bars.left + 8.0)
     let pad = ui.Insets { left, right: std.num.max(20.0, app.bars.right) }
@@ -156,10 +156,15 @@ priv fn title_bar(mut v: ui.View<Msg>, app: App, p: Palette) {
             history_button(mut v, app, p, "back", .ArrowLeft, "Back", false)
             history_button(mut v, app, p, "forward", .ArrowRight, "Forward", true)
         }
-        network_pill(mut v, app, p, pill)
         v.space()
         let person = person_name(app)
-        say(mut v, "person", person, TEXT_SM, MEDIUM, p.foreground)
+        if !person.is_empty() {
+            let user_style = row_style(mut v, p, app.picker == .Some(.User))
+            opener(mut v, "user-menu", ui.Box { w: .Hug, h: .Fixed(30.0), gap: 6.0, align: .Center, style: user_style, pad: ui.Insets.xy(10.0, 0.0) }, "Account menu", .User) { mut v =>
+                say(mut v, "person", person, TEXT_SM, MEDIUM, p.foreground)
+                draw_icon(mut v, "chev", .ChevronDown, 12.0, p.muted_foreground)
+            }
+        }
     }
 }
 
@@ -177,16 +182,6 @@ priv fn history_button(mut v: ui.View<Msg>, app: App, p: Palette, key: str, icon
 fn App.near_network(app: App) -> Option<view core.client.JoinedNetwork> {
     let i = match app.state.view.network() { .Some(id) => app.state.index_of(id) ?? 0u64, .None => 0u64 }
     app.state.networks.get_view(i)
-}
-
-priv fn network_pill(mut v: ui.View<Msg>, app: App, p: Palette, look: ui.Style) {
-    let .Some(net) = app.near_network() else { return }
-    let style = v.style(ui.Style { hover_bg: .Some(p.accent), pressed_bg: .Some(p.accent), ..look })
-    opener(mut v, "network", ui.Box { w: .Hug, h: .Fixed(32.0), gap: 8.0, align: .Center, style, pad: ui.Insets { left: 14.0, right: 10.0 } }, "Switch network", .Network) { mut v =>
-        dot(mut v, "online", if net.connected { p.success } else { p.muted_foreground })
-        say_within(mut v, "name", net.info.name, 180.0, TEXT_SM, MEDIUM, p.foreground)
-        draw_icon(mut v, "more", .ChevronDown, 14.0, p.muted_foreground)
-    }
 }
 
 priv fn share_button(mut v: ui.View<Msg>, app: App, p: Palette) {
@@ -299,7 +294,7 @@ priv fn phone_bar(mut v: ui.View<Msg>, app: App, p: Palette) {
         }
         v.space()
         let person = person_name(app)
-        v.row("person", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(p.accent), radius: 14.0 }) }) { mut v =>
+        opener(mut v, "user-menu", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(p.accent), radius: 14.0 }) }, "Account menu", .User) { mut v =>
             if first_letter(person) is .Some(c) {
                 let first = ""
                 first.push_char(c)

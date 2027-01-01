@@ -303,12 +303,12 @@ test "a workspace folds, and All Things lists what is inherited" {
     assert s.click("Hide inherited Things") && !s.says("Inherited")
 }
 
-test "the network menu goes to another network, or to joining one" {
+test "the network sidebar and account menu switch networks and open Join a network" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
-    assert s.click("Switch network") && s.click("Garden")
+    assert s.click("Garden")
     assert s.app.state.view == page(garden_id(), "global")
-    assert s.click("Switch network") && s.click("Join a network...")
+    assert s.click("Account menu") && s.click("Join a network...")
     assert s.app.state.view == .JoinNetwork
 }
 
@@ -900,4 +900,32 @@ test "P2-7: phone tab strip applies left and right bar insets for landscape cuto
         return
     }
     assert rect.x >= 48.0
+}
+
+test "Design sync 0f73485: Cmd+, opens Settings tab and Cmd+W closes it without hiding tab bar" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Show(thread_page("s3")))
+    s.redraw()
+    assert s.app.nav.tabs.len() == 1
+
+    // Cmd+, opens Settings as a second tab alongside the thread.
+    s.point(.Key { key: .Char { ch: ',' }, mods: ui.Mods { cmd: true } }, .Left)
+    s.redraw()
+    assert s.app.state.view == .Settings
+    assert s.app.nav.tabs.len() == 2
+    assert s.find("Settings tab").is_some()
+    assert s.find("Fix the login crash tab").is_some()
+
+    // Cmd+W closes the Settings tab and returns to the thread.
+    s.point(.Key { key: .Char { ch: 'w' }, mods: ui.Mods { cmd: true } }, .Left)
+    s.redraw()
+    assert s.app.state.view == thread_page("s3")
+    assert s.app.nav.tabs.len() == 1
+
+    // User menu -> Join a network... opens JoinNetwork screen cleanly.
+    s.app.update(.OpenPicker { picker: .User, at: Spot { x: 1000.0, y: 42.0 } })
+    s.redraw()
+    assert s.click("Join a network...")
+    assert s.app.state.view == .JoinNetwork
 }

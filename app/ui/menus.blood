@@ -12,6 +12,11 @@ priv fn draw_menu(mut v: ui.View<Msg>, app: App, p: Palette) {
         .AgentHarness => ("AI Provider & Model", 352.0),
         .AgentDevice => ("Device", 264.0),
         .Network => ("Networks", 224.0),
+        .User => {
+            let who = person_name(app)
+            (if who.is_empty() { "Account" } else { who }, 224.0)
+        },
+        .Workspace => ("Switch workspace", 264.0),
         .New => ("New", 224.0),
         .Add => ("Add", 224.0),
     }
@@ -29,6 +34,8 @@ priv fn menu_body(mut v: ui.View<Msg>, app: App, p: Palette, picker: Picker) {
         .AgentHarness => agent_harness_rows(mut v, app, p),
         .AgentDevice => agent_device_rows(mut v, app, p),
         .Network => network_rows(mut v, app, p),
+        .User => user_menu_rows(mut v, app, p),
+        .Workspace => workspace_picker_rows(mut v, app, p),
         .New => {
             action_row(mut v, app, p, 0, .Plus, "New AI thread", .NewThread)
             action_row(mut v, app, p, 1, .Hash, "Channel", .NewChannel)
@@ -500,6 +507,158 @@ priv fn network_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
     action_row(mut v, app, p, app.state.networks.len(), .Plus, "Join a network...", .Show(.JoinNetwork))
 }
 
+priv fn user_menu_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
+    action_row(mut v, app, p, 0, .Users, "Profile", .OpenSettings(.Profile))
+    action_row(mut v, app, p, 1, .Monitor, "Preferences", .OpenSettings(.Preferences))
+    action_row(mut v, app, p, 2, .Terminal, "Keyboard shortcuts", .OpenSettings(.Shortcuts))
+    v.spacer("usp", .Fill, .Fixed(4.0))
+    rule(mut v, "usep", p.border)
+    v.spacer("usp2", .Fill, .Fixed(4.0))
+    action_row(mut v, app, p, 3, .Plus, "Join a network...", .Show(.JoinNetwork))
+    action_row(mut v, app, p, 4, .Settings, "Settings", .Open(.Settings))
+}
+
+priv struct WorkspacePickItem {
+    id: core.domain.WorkspaceId,
+    name: str,
+    depth: u64,
+    private: bool,
+}
+
+priv fn workspace_visible_in_picker(net: core.client.JoinedNetwork, snap: core.domain.Snapshot, id: core.domain.WorkspaceId) -> bool {
+    has_workspace_for(net, id) && (!core.domain.is_inherited_admin_only(snap, net.person_id, id) || net.show_private)
+}
+
+priv fn collect_accessible_workspaces(net: core.client.JoinedNetwork) -> Vec<WorkspacePickItem> {
+    let out: Vec<WorkspacePickItem> = []
+    let snap = net.snapshot()
+    let global = core.domain.WorkspaceId.global()
+    if workspace_visible_in_picker(net, snap, global) {
+        out.push(WorkspacePickItem {
+            id: global.clone(),
+            name: core.client.workspace_name(net, global),
+            depth: 0u64,
+            private: core.client.workspace_is_private(net, global),
+        })
+    }
+    let visited: Set<core.domain.WorkspaceId> = Set.new()
+    let _ = visited.insert(global.clone())
+    collect_workspace_children(net, snap, global, 1u64, mut visited, mut out)
+    // Include any accessible workspaces whose parent wasn't accessible (e.g. direct grant on a child).
+    let rest: Vec<core.domain.Workspace> = []
+    for ws in snap.workspaces.values_view() {
+        if !visited.contains(ws.id) && workspace_visible_in_picker(net, snap, ws.id) {
+            rest.push(ws.clone())
+        }
+    }
+    rest.sort_by { a, b => a.name.cmp(b.name) }
+    for ws in rest {
+        if !visited.insert(ws.id.clone()) { continue }
+        out.push(WorkspacePickItem {
+            id: ws.id.clone(),
+            name: core.client.workspace_name(net, ws.id),
+            depth: 0u64,
+            private: core.client.workspace_is_private(net, ws.id),
+        })
+        collect_workspace_children(net, snap, ws.id, 1u64, mut visited, mut out)
+    }
+    out
+}
+
+priv fn collect_workspace_children(
+    net: core.client.JoinedNetwork,
+    snap: core.domain.Snapshot,
+    parent: core.domain.WorkspaceId,
+    depth: u64,
+    mut visited: Set<core.domain.WorkspaceId>,
+    mut out: Vec<WorkspacePickItem>,
+) {
+    let kids: Vec<core.domain.Workspace> = []
+    for ws in snap.workspaces.values_view() {
+        if ws.parent_id == .Some(parent.clone()) && !visited.contains(ws.id) && workspace_visible_in_picker(net, snap, ws.id) {
+            kids.push(ws.clone())
+        }
+    }
+    kids.sort_by { a, b => a.name.cmp(b.name) }
+    for ws in kids {
+        if !visited.insert(ws.id.clone()) { continue }
+        out.push(WorkspacePickItem {
+            id: ws.id.clone(),
+            name: core.client.workspace_name(net, ws.id),
+            depth,
+            private: core.client.workspace_is_private(net, ws.id),
+        })
+        collect_workspace_children(net, snap, ws.id, depth + 1u64, mut visited, mut out)
+    }
+}
+
+priv fn draw_workspace_picker_list(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let active_page: Option<core.client.ActiveView> = if app.workspace_picker_in_split && app.has_active_split() {
+        app.split.clone()
+    } else {
+        .Some(app.state.view.clone())
+    }
+    let active_ws: Option<(core.client.NetworkId, core.domain.WorkspaceId)> = match active_page {
+        .Some(.Workspace { network, id }) => .Some((network, id)),
+        _ => .None,
+    }
+    let shown_nets: u64 = 0u64
+    for n_ix in 0..app.state.networks.len() {
+        let net = app.state.networks[n_ix]
+        let items = collect_accessible_workspaces(net)
+        if items.len() == 0 { continue }
+        if shown_nets > 0 {
+            v.spacer("wsp$n_ix", .Fill, .Fixed(4.0))
+            rule(mut v, "wsep$n_ix", p.border)
+        }
+        shown_nets += 1
+        v.row_at("wnet", n_ix, ui.Box { h: .Fixed(26.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            say(mut v, "name", net.info.name, TEXT_XS, SEMIBOLD, p.muted_foreground)
+            if !net.connected {
+                v.space()
+                say(mut v, "off", "Offline", TEXT_XS, REGULAR, p.muted_foreground)
+            }
+        }
+        let phone = app.state.viewport == .Phone
+        for i in 0..items.len() {
+            let item = items[i]
+            let on = active_ws == .Some((net.id.clone(), item.id.clone()))
+            let pad_left = 8.0 + std.num.min(item.depth, 4u64).to_f32() * 14.0
+            let row_style_obj = ui.Style { radius: 6.0, hover_bg: .Some(p.accent), pressed_bg: .Some(p.accent) }
+            if on { row_style_obj.bg = .Some(p.accent) }
+            let row_ix = n_ix * 1024 + i
+            v.row_ix(row_ix, ui.Box { h: .Fixed(if phone { 44.0 } else { 32.0 }), gap: 8.0, align: .Center, style: v.style(row_style_obj), pad: ui.Insets { left: pad_left, right: 8.0 } }) { mut v =>
+                v.on_click(.PickWorkspace { network: net.id.clone(), workspace: item.id.clone() })
+                v.describe_label("Work on ${item.name} in ${net.info.name}")
+                v.row("chk", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), align: .Center, justify: .Center }) { mut v =>
+                    if on { draw_icon(mut v, "ic", .Check, 14.0, p.popover_foreground) }
+                    else { draw_icon(mut v, "ic", .Folder, 14.0, p.muted_foreground) }
+                }
+                say_within(mut v, "name", item.name, if phone { 200.0 } else { 180.0 }, body_size(app.state.viewport), if on { MEDIUM } else { REGULAR }, p.popover_foreground)
+                v.space()
+                if item.private { say(mut v, "priv", "Private", TEXT_XS, REGULAR, p.muted_foreground) }
+            }
+        }
+    }
+    if shown_nets == 0 {
+        menu_label(mut v, p, "No workspaces available")
+    }
+}
+
+priv fn workspace_picker_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
+    if app.state.viewport == .Phone {
+        draw_workspace_picker_list(mut v, app, p)
+    } else {
+        let avail_h = v.vp().h - app.spot.y - 24.0
+        let max_h = std.num.clamp(avail_h, 160.0, 340.0)
+        v.scroll("ws-scroll", ui.Box { max_h }) { mut v =>
+            v.col("ws-list", ui.Box {}) { mut v =>
+                draw_workspace_picker_list(mut v, app, p)
+            }
+        }
+    }
+}
+
 /// Right-click (desktop) or action-button (phone) context menu for sidebar AI Threads, Workspaces, and Things.
 priv fn draw_context_menu(mut v: ui.View<Msg>, app: App, p: Palette) {
     let .Some(target) = app.context_menu else { return }
@@ -543,7 +702,7 @@ priv fn context_menu_body(mut v: ui.View<Msg>, app: App, p: Palette, target: Con
             action_row(mut v, app, p, 2, .Bot, "New AI Agent...", .NewAgentIn { network: network.clone(), workspace: id.clone() })
             action_row(mut v, app, p, 3, .Folder, "New workspace...", .NewWorkspaceIn { network: network.clone(), parent: id.clone() })
             action_row(mut v, app, p, 4, .UserPlus, "Share...", .ShareWorkspace { network: network.clone(), workspace: id.clone() })
-            action_row(mut v, app, p, 5, .Settings, "Settings", .Show(.Settings))
+            action_row(mut v, app, p, 5, .Settings, "Settings", .Open(.Settings))
             if !id.is_global() {
                 action_row(mut v, app, p, 6, .Archive, "Archive", .ArchiveWorkspace { network: network.clone(), id: id.clone() })
             }

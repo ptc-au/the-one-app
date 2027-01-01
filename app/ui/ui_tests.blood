@@ -1271,7 +1271,7 @@ test "Wave 3: split Terminal right-pane typing routes to right PTY, composer cle
     assert s.app.search.is_some()
 }
 
-test "Wave 3: narrow <840px OpenSplit opens normal tab, Settings and Leave network close split" {
+test "Wave 3: narrow <840px OpenSplit opens normal tab, Settings preserves split, and Leave network closes split" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
     s.app.update(.Resized { w: 760.0, h: 720.0 })
@@ -1280,17 +1280,15 @@ test "Wave 3: narrow <840px OpenSplit opens normal tab, Settings and Leave netwo
     assert s.app.split.is_none()
     assert s.app.nav.tabs.len() == tabs_before + 1
 
-    // Wide desktop: open split, then open Settings -> split closes!
+    // Wide desktop: open split, then open Settings tab -> split stays open beside Settings!
     s.app.update(.Resized { w: 1280.0, h: 820.0 })
     s.app.update(.OpenSplit(.Thing { network: acme_id(), id: core.domain.ThingId.new("github-mcp") }))
     assert s.app.split.is_some()
-    s.app.update(.Show(.Settings))
-    assert s.app.split.is_none()
-
-    // Re-open split on acme, then leave acme -> split closes!
-    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s1") }))
-    s.app.update(.OpenSplit(.Thing { network: acme_id(), id: core.domain.ThingId.new("github-mcp") }))
+    s.app.update(.Open(.Settings))
+    assert s.app.state.view == .Settings
     assert s.app.split.is_some()
+
+    // Leave acme -> split on acme closes!
     s.app.update(.SettingsLeaveConfirm(acme_id()))
     assert s.app.split.is_none()
 }
@@ -2832,4 +2830,84 @@ test "Slice T1: searchable model picker with 260 OpenCode models, Show all toggl
     let _ = s.serve()?
     let t_def = s.app.state.networks[0].snapshot().threads.get_cloned(chat("s3")) ?? { assert false; return }
     assert t_def.model_options.is_empty() && t_def.effort.is_none()
+}
+
+test "Design sync 0f73485: minimal title bar, User menu with Join a network, Offline sidebar header, Settings tab, and Workspace picker" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.redraw()
+
+    // 1. Minimal title bar: no redundant network_pill ("Switch network"), Account menu on right.
+    assert !s.says("Switch network")
+    assert s.find("Account menu").is_some()
+
+    // Disconnected network shows subtle Offline label on sidebar network header.
+    s.app.disconnected(garden_id(), .None)
+    s.redraw()
+    assert s.says("Offline")
+    assert s.find("Garden (Offline)").is_some()
+
+    // 2. User menu contains Profile, Preferences, Keyboard shortcuts, Join a network..., Settings.
+    assert s.click("Account menu")
+    s.redraw()
+    assert s.app.picker == .Some(.User)
+    assert s.says("Profile") && s.says("Preferences") && s.says("Keyboard shortcuts")
+    assert s.says("Join a network...") && s.says("Settings")
+
+    // Clicking Profile opens Settings as a regular closeable tab at the Profile section!
+    assert s.click("Profile")
+    s.redraw()
+    assert s.app.state.view == .Settings
+    assert s.app.settings.section == .Profile
+    assert s.app.nav.tabs.len() == 2
+    assert s.find("Settings tab").is_some() && s.find("Close Settings").is_some()
+    assert s.says("Ada Lin") && s.says("Your identity across networks")
+
+    // Settings -> General also keeps Join a network... accessible when networks are connected.
+    s.app.update(.SettingsSection(.General))
+    s.redraw()
+    assert s.says("Join a network...")
+
+    // Closing Settings tab via × returns cleanly to the previous tab.
+    assert s.click("Close Settings")
+    s.redraw()
+    assert s.app.state.view != .Settings && s.app.nav.tabs.len() == 1
+
+    // 3. Work on 📁 <Workspace> ▾ picker switches workspaces & networks, respects show_private, and works in split pane!
+    s.app.update(.Show(page(acme_id(), "product")))
+    s.redraw()
+    assert s.click("Switch workspace: Product")
+    s.redraw()
+    assert s.app.picker == .Some(.Workspace)
+    assert s.says("Acme") && s.says("Garden") && s.says("Mobile app")
+    // Private workspace "Hiring" is hidden while show_private is false.
+    assert !s.says("Hiring")
+
+    // Picking a workspace in another network switches cleanly.
+    assert s.click("Work on Seeds in Garden")
+    s.redraw()
+    assert s.app.picker.is_none()
+    assert s.app.state.view == page(garden_id(), "product")
+
+    // Enabling show_private reveals Hiring in the Workspace picker.
+    s.app.update(.TogglePrivate(acme_id()))
+    s.app.update(.OpenWorkspacePicker { in_split: false, at: Spot { x: 400.0, y: 260.0 } })
+    s.redraw()
+    assert s.says("Hiring")
+
+    // Escape / CloseFloating dismisses ONLY the dropdown without navigating away.
+    s.app.update(.CloseFloating)
+    assert s.app.picker.is_none()
+    assert s.app.state.view == page(garden_id(), "product")
+
+    // Split pane workspace picker switches ONLY the split pane!
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
+    s.app.update(.OpenSplit(page(acme_id(), "product")))
+    s.redraw()
+    assert s.click("Switch workspace: Product")
+    assert s.app.picker == .Some(.Workspace) && s.app.workspace_picker_in_split
+    s.redraw()
+    assert s.click("Work on Mobile app in Acme")
+    assert s.app.state.view == .Thread { network: acme_id(), id: chat("s3") }
+    assert s.app.split == .Some(page(acme_id(), "mobile"))
 }

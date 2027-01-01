@@ -19,7 +19,7 @@ fn Nav.arrive(mut nav: Nav, page: core.client.ActiveView, beside: bool) -> Optio
         nav.visits.push(page.clone())
         nav.at = nav.visits.len() - 1
     }
-    if page is .Home | .JoinNetwork | .Settings { return .None }
+    if page is .Home | .JoinNetwork { return .None }
     if nav.tabs.find_index({ one => one == page }) is .Some(i) {
         nav.front = i
         .None
@@ -282,6 +282,7 @@ priv fn page_mark(mut v: ui.View<Msg>, app: App, page: core.client.ActiveView, c
         .Channel { .. } => draw_icon(mut v, "mark", .Hash, 16.0, color),
         .ChannelThread { .. } => draw_icon(mut v, "mark", .MessageSquare, 16.0, color),
         .Tool { tool, .. } => draw_icon(mut v, "mark", tool_icon(tool), 16.0, color),
+        .Settings => draw_icon(mut v, "mark", .Settings, 16.0, color),
         _ => draw_icon(mut v, "mark", .Folder, 16.0, color),
     }
 }

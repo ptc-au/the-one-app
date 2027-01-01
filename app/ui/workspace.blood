@@ -38,6 +38,18 @@ priv fn draw_workspace(mut v: ui.View<Msg>, app: App, p: Palette, net: core.clie
 }
 
 priv fn start_head(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, id: core.domain.WorkspaceId) {
+    let ws_page = core.client.ActiveView.Workspace { network: net.id.clone(), id: id.clone() }
+    let in_split = app.has_active_split() && app.split == .Some(ws_page.clone()) && app.state.view != ws_page
+    let ws_name = core.client.workspace_name(net, id)
+    let picker_open = app.picker == .Some(.Workspace) && app.workspace_picker_in_split == in_split
+    let btn_style = v.style(ui.Style {
+        bg: .Some(if picker_open { p.accent } else { ui.Color.clear() }),
+        hover_bg: .Some(p.accent),
+        pressed_bg: .Some(p.accent),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: 8.0,
+    })
     v.col("head", ui.Box { gap: 16.0, align: .Center, pad: ui.Insets { bottom: 24.0 } }) { mut v =>
         v.image("ring", ui.Size.new(56.0, 56.0), app.art.ring)
         v.decorative()
@@ -45,8 +57,11 @@ priv fn start_head(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.J
         v.describe_heading()
         v.row("where", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
             say(mut v, "on", "Work on", TEXT_SM, REGULAR, p.muted_foreground)
-            draw_icon(mut v, "icon", .Folder, 16.0, p.foreground)
-            say_within(mut v, "name", core.client.workspace_name(net, id), 220.0, TEXT_SM, MEDIUM, p.foreground)
+            workspace_opener(mut v, "ws-picker", ui.Box { w: .Hug, h: .Fixed(30.0), gap: 6.0, align: .Center, style: btn_style, pad: ui.Insets.xy(10.0, 0.0) }, "Switch workspace: $ws_name", in_split) { mut v =>
+                draw_icon(mut v, "icon", .Folder, 15.0, p.foreground)
+                say_within(mut v, "name", ws_name, 220.0, TEXT_SM, MEDIUM, p.foreground)
+                draw_icon(mut v, "chev", .ChevronDown, 13.0, p.muted_foreground)
+            }
             if core.client.workspace_is_private(net, id) { say(mut v, "private", "Private", TEXT_XS, REGULAR, p.muted_foreground) }
         }
     }
