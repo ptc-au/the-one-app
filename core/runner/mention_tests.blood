@@ -1,0 +1,198 @@
+namespace core.runner
+
+priv fn general() -> core.domain.ChannelId { core.domain.ChannelId.new("general") }
+
+priv fn said_id(id: str) -> core.domain.ChannelMessageId { core.domain.ChannelMessageId.new(id) }
+
+priv fn campus() -> core.domain.AgentConfig {
+    core.domain.AgentConfig {
+        handle: "Campus", instructions: "Check receipts.", harness: "codex", model: .Some("big"), device_id: .Some(core.domain.DeviceId.new(LAPTOP)),
+    }
+}
+
+/// A world with a channel, and the agent Campus in the same workspace.
+pub fn World.with_agent(config: core.domain.AgentConfig) -> World fails { core.domain.DomainError } {
+    let w = World.new()?
+    let _ = w.run(.CreateChannel { id: general(), workspace_id: den(), name: "general", topic: "All of us", private: false })?
+    let _ = w.run(.CreateThing {
+        id: core.domain.ThingId.new("campus"), workspace_id: den(), kind: core.domain.AGENT_KIND, name: "Campus",
+        payload_json: std.json.encode(config), override_of: .None, disabled: false,
+    })?
+    w
+}
+
+priv fn posting(id: str, root: str, who: core.domain.PersonId, text: str) -> core.domain.Command {
+    .PostChannelMessage {
+        id: said_id(id), channel_id: general(), parent_id: if root.is_empty() { .None } else { .Some(said_id(root)) },
+        author_id: .Some(who.clone()), agent_thing_id: .None, content: text.clone(), parts: [],
+    }
+}
+
+pub fn World.post(mut w: World, id: str, root: str, text: str) -> Vec<Action> fails { core.domain.DomainError } {
+    w.run(posting(id, root, ada(), text))?
+}
+
+/// The turn that is started, when that is all there is to do.
+priv fn only_start(actions: [Action]) -> Option<Turn> {
+    if actions.len() == 1 && actions[0] is .Start(turn) { .Some(turn.clone()) } else { .None }
+}
+
+priv fn mention_turn(w: World, actions: [Action]) -> core.domain.ThreadId {
+    match only_start(actions) { .Some(turn) => turn.thread_id.clone(), .None => core.domain.ThreadId.new("none") }
+}
+
+pub fn World.hear(mut w: World, turn: core.domain.ThreadId, move report: Report) -> Vec<Action> { w.c.report(w.snapshot, turn, report) }
+
+test "a mention starts the agent with its own settings, and nothing else does" {
+    let w = World.with_agent(campus())?
+    for text in ["check receipts", "mail ada@campus", "@Nobody hi"] { assert w.post("no-$text", "", text)?.len() == 0 }
+    // Agents don't start each other.
+    assert w.run(.PostChannelMessage {
+        id: said_id("bot"), channel_id: general(), parent_id: .None, author_id: .Some(ada()),
+        agent_thing_id: .Some(core.domain.ThingId.new("campus")), content: "@Campus again", parts: [],
+    })?.len() == 0
+    assert w.c.is_idle()
+
+    let .Some(turn) = only_start(w.post("m-1", "", "@Campus check receipts")?) else { assert false }
+    assert turn.harness == .Some("codex") && turn.model == .Some("big") && turn.actor_id == .Some(ada()) && turn.text == "@Campus check receipts"
+    let .Some(mention) = turn.mention else { assert false }
+    assert mention.channel_id == general() && mention.root_id == said_id("m-1") && mention.asked_by == "Ada"
+    for words in ["Check receipts.", "You are Campus", "#general", "workspace Den", "All of us", "agent_thing_id to campus"] { assert mention.briefing.contains(words) }
+    assert mention.briefing.starts_with("Check receipts.")
+    assert !w.c.is_idle()
+
+    for config in [
+        core.domain.AgentConfig { mention_trigger: false, ..campus() },
+        core.domain.AgentConfig { device_id: .Some(core.domain.DeviceId.new("desktop")), ..campus() },
+    ] {
+        let other = World.with_agent(config)?
+        assert other.post("m-1", "", "@Campus check receipts")?.len() == 0 && other.c.is_idle()
+    }
+    let off = World.with_agent(campus())?
+    let _ = off.run(.UpdateThing { id: core.domain.ThingId.new("campus"), name: "Campus", payload_json: std.json.encode(campus()), disabled: .Some(true) })?
+    assert off.post("m-1", "", "@Campus check receipts")?.len() == 0
+}
+
+test "the agent's steps and words come back as one reply under the first message" {
+    let w = World.with_agent(campus())?
+    let _ = w.post("m-1", "", "Receipts?")?
+    let turn = mention_turn(w, w.post("m-2", "m-1", "@Campus check them")?)
+    for report in [
+        Report.Said { text: "Let me" }, Report.Said { text: " look." }, step("in_progress", "ls", "{}"), step("completed", "ls", "\"a b\""),
+        Report.Said { text: "All there." },
+    ] { assert w.hear(turn, report.clone()).len() == 0 }
+    let last = w.hear(turn, ended(.Completed))
+    assert last.len() == 1 && w.c.is_idle()
+    assert last[0] is .Post(.PostChannelMessage { parent_id, author_id: .None, agent_thing_id, content, parts, .. })
+        && parent_id == .Some(said_id("m-1")) && agent_thing_id == .Some(core.domain.ThingId.new("campus"))
+        && content == "Let me look.\n\nAll there." && parts.len() == 3 && parts[1] is .ToolCall { status: "completed", .. }
+    assert w.serve(last)?.len() == 0
+
+    let failing = mention_turn(w, w.post("m-3", "", "@Campus again")?)
+    let why = w.hear(failing, ended(.Failed { reason: "Signed out" }))
+    assert why.len() == 1 && why[0] is .Post(.PostChannelMessage { content, .. }) && content == "I couldn't finish this. Signed out"
+}
+
+test "an agent answers one thing at a time in a thread, and threads don't wait for each other" {
+    let w = World.with_agent(campus())?
+    let first = mention_turn(w, w.post("m-1", "", "@Campus one")?)
+    assert w.post("m-2", "m-1", "@Campus two")?.len() == 0
+    assert only_start(w.post("m-3", "", "@Campus three")?).is_some()
+    let next = w.hear(first, ended(.Completed))
+    assert only_start(next) is .Some(turn) && turn.text == "@Campus two"
+}
+
+test "without a device of its own, an agent runs on one that is online and may be used" {
+    let w = World.with_agent(core.domain.AgentConfig { device_id: .None, ..campus() })?
+    // Both of Ada's computers are on, and both runners agree that the desktop takes it.
+    assert w.post("m-1", "", "@Campus hi")?.len() == 0
+    let _ = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new("desktop"), online: false })?
+    assert only_start(w.post("m-2", "", "@Campus hi")?).is_some()
+    let _ = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new("desktop"), online: true })?
+    let _ = w.run(.ShareDevice { device_id: core.domain.DeviceId.new(LAPTOP), workspace_id: den(), thing_id: core.domain.ThingId.new("pc") })?
+    assert only_start(w.post("m-3", "", "@Campus hi")?).is_some()
+}
+
+test "nobody gets to use someone's own computer through an agent" {
+    let w = World.with_agent(campus())?
+    let cy = core.domain.PersonId.new("cy")
+    let _ = w.run(.CreatePerson { id: cy.clone(), name: "Cy", email: "cy@example.com" })?
+    let refused = w.run(posting("m-1", "", cy, "@Campus hi"))?
+    assert refused.len() == 1 && refused[0] is .Post(.PostChannelMessage { content, .. }) && content.contains("isn't shared with this workspace")
+    assert w.c.is_idle()
+    let _ = w.run(.ShareDevice { device_id: core.domain.DeviceId.new(LAPTOP), workspace_id: den(), thing_id: core.domain.ThingId.new("pc") })?
+    let .Some(turn) = only_start(w.run(posting("m-2", "", cy, "@Campus hi"))?) else { assert false }
+    assert w.run(.UnshareDevice { device_id: core.domain.DeviceId.new(LAPTOP) })? == [Action.Cancel { turn_id: turn.id.clone() }]
+    assert w.hear(turn.thread_id, .Said { text: "Secret" }).len() == 0 && w.hear(turn.thread_id, ended(.Cancelled)).len() == 0
+    assert w.c.is_idle()
+}
+
+test "a question is posted in the thread, and a reply that names a choice answers it" {
+    for reply in ["Allow once", "@Campus allow once"] {
+        let w = World.with_agent(campus())?
+        let .Some(turn) = only_start(w.post("m-1", "", "@Campus deploy")?) else { assert false }
+        let asked = w.hear(turn.thread_id, .Asked { summary: "Run deploy", options: choices() })
+        assert asked.len() == 1 && asked[0] is .Post(.PostChannelMessage { parts, .. }) && parts[0] is .Question { options, .. } && options == ["Allow once", "Reject"]
+        assert w.serve(asked)?.len() == 0
+        assert w.post("m-2", "m-1", "Should we?")?.len() == 0 && w.post("m-3", "", "Allow once")?.len() == 0
+        assert w.post("m-4", "m-1", reply)? == [Action.Answer { turn_id: turn.id.clone(), option_id: .Some("yes-1") }]
+        let _ = w.hear(turn.thread_id, .Said { text: "Done." })
+        assert w.hear(turn.thread_id, ended(.Completed))[0] is .Post(.PostChannelMessage { id, .. }) && id.as_str().ends_with("-2")
+    }
+}
+
+test "an agent stops when its channel is archived, when it is, or when the runner quits" {
+    for how in ["channel", "agent", "quit"] {
+        let w = World.with_agent(campus())?
+        let .Some(turn) = only_start(w.post("m-1", "", "@Campus long job")?) else { assert false }
+        assert w.post("m-2", "m-1", "@Campus and this")?.len() == 0
+        let _ = w.hear(turn.thread_id, .Said { text: "Half" })
+        let stopped = match how {
+            "channel" => w.run(.ArchiveChannel { id: general() })?,
+            "agent" => w.run(.ArchiveThing { id: core.domain.ThingId.new("campus") })?,
+            _ => w.c.stop_all(),
+        }
+        assert stopped == [Action.Cancel { turn_id: turn.id.clone() }]
+        let last = w.hear(turn.thread_id, ended(.Cancelled))
+        assert last.len() == (if how == "quit" { 1u64 } else { 0 }) && w.c.is_idle()
+    }
+}
+
+test "a mention that was answered while this device was away isn't answered twice" {
+    let w = World.with_agent(campus())?
+    let .Some(turn) = only_start(w.post("m-1", "", "@Campus hi")?) else { assert false }
+    let asked = core.domain.Event.ChannelMessagePosted {
+        id: said_id("m-1"), channel_id: general(), parent_id: .None, author_id: .Some(ada()), agent_thing_id: .None, content: "@Campus hi", parts: [], seq: 1,
+    }
+    let answer = core.domain.Event.ChannelMessagePosted {
+        id: said_id("${turn.id.as_str()}-1"), channel_id: general(), parent_id: .Some(said_id("m-1")), author_id: .None,
+        agent_thing_id: .Some(core.domain.ThingId.new("campus")), content: "Hi", parts: [], seq: 2,
+    }
+    let cases: Vec<(Vec<core.domain.Event>, u64)> = [([asked.clone()], 1), ([asked, answer], 0)]
+    for (events, starts) in cases {
+        let fresh = Coordinator.new(core.domain.DeviceId.new(LAPTOP))
+        let log = [core.domain.SequencedEvent { seq: w.seq + 1 + i, event: events[i].clone() } for i in 0..events.len()]
+        assert fresh.observe(w.snapshot, w.seq + events.len(), log).len() == starts
+    }
+}
+
+priv fn said(id: str, agent: bool, text: str) -> core.domain.ChannelMessage {
+    core.domain.ChannelMessage {
+        id: said_id(id), channel_id: general(), parent_id: .None, author_id: if agent { .None } else { .Some(ada()) },
+        agent_thing_id: if agent { .Some(core.domain.ThingId.new("campus")) } else { .None }, content: text.clone(), parts: [], reactions: [], seq: 1,
+    }
+}
+
+test "the prompt has the thread in it, and leaves out the middle of a very long one" {
+    let w = World.with_agent(campus())?
+    let .Some(turn) = only_start(w.post("m-9", "m-1", "@Campus and now?")?) else { assert false }
+    let .Some(mention) = turn.mention else { assert false }
+    let short = mention_prompt(mention, turn.text, [said("m-1", false, "Receipts?"), said("m-2", true, "All there."), said("m-9", false, turn.text)])
+    assert short.ends_with("The thread so far:\n\nAda: Receipts?\n\nCampus: All there.\n\nAda asks you:\n\n@Campus and now?")
+    assert !mention_prompt(mention, turn.text, [said("m-9", false, turn.text)]).contains("The thread so far")
+
+    let thread: Vec<core.domain.ChannelMessage> = [said("m-1", false, "Receipts?")]
+    for i in 0..10u64 { thread.push(said("r-$i", true, "$i${"x".repeat(20_000)}")) }
+    let long = mention_prompt(mention, turn.text, thread)
+    assert long.contains("Ada: Receipts?\n\n[7 replies left out]\n\nCampus: 7x") && long.contains("Campus: 9x") && !long.contains("Campus: 6x")
+}

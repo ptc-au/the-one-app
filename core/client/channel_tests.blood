@@ -1,0 +1,144 @@
+namespace core.client
+
+priv fn channel(id: str) -> core.domain.ChannelId { core.domain.ChannelId.new(id) }
+
+priv fn message_id(id: str) -> core.domain.ChannelMessageId { core.domain.ChannelMessageId.new(id) }
+
+priv fn new_channel(id: str, place: str, name: str) -> core.domain.Command {
+    .CreateChannel { id: channel(id), workspace_id: ws(place), name: name.clone(), topic: "", private: false }
+}
+
+/// Message `n` of the channel "general", with the ID "m-n".
+priv fn posted(n: u64, parent: Option<str>, who: str) -> core.domain.Event {
+    .ChannelMessagePosted {
+        id: message_id("m-$n"), channel_id: channel("general"), parent_id: match parent { .Some(p) => .Some(message_id(p)), .None => .None },
+        author_id: .Some(person(who)), agent_thing_id: .None, content: "$n", parts: [], seq: n,
+    }
+}
+
+priv fn reacted(id: str, added: bool) -> core.domain.Event {
+    .ReactionToggled { channel_id: channel("general"), message_id: message_id(id), emoji: "👍", person_id: person("ben"), added }
+}
+
+/// Takes in events as the next ones from the server, and returns them.
+priv fn take(mut net: JoinedNetwork, events: [core.domain.Event]) -> Vec<core.domain.SequencedEvent> {
+    let first = net.sync.last_seq + 1
+    let batch = [core.domain.SequencedEvent { seq: first + i, event: events[i].clone() } for i in 0..events.len()]
+    let _ = net.receive(.EventBatch { events: batch.clone() })
+    let _ = net.receive(.EventBatch { events: batch.clone() })
+    batch
+}
+
+priv fn with_general() -> JoinedNetwork fails { core.domain.DomainError } {
+    let net = sample("https://a.example", "Acme", "ada")?
+    commit(mut net, [new_channel("general", "design", "general")])?
+    net
+}
+
+priv fn log_of(net: JoinedNetwork) -> Vec<core.domain.ChannelMessage> { net.channel_messages.get_cloned(channel("general")) ?? [] }
+
+test "live messages, replies and reactions change a channel's log once" {
+    let net = with_general()?
+    let general = channel("general")
+    assert net.needs_channel_messages(general)
+    let batch = take(mut net, [posted(1, .None, "ben"), posted(2, .Some("m-1"), "ben"), posted(3, .None, "ben"), reacted("m-1", true)])
+    assert !net.needs_channel_messages(general)
+    assert [m.content.clone() for m in channel_top_messages(net, general)] == ["1", "3"]
+    assert [m.content.clone() for m in channel_thread_replies(net, general, message_id("m-1"))] == ["2"]
+    let top = channel_top_messages(net, general)
+    assert top[0].reply_count == 1 && top[0].reactions[0].person_ids == [person("ben")]
+    assert net.channel_messages_in(batch).len() == 3
+    // A new reply changes the message above it too.
+    assert [m.seq for m in net.channel_messages_in(take(mut net, [posted(4, .Some("m-3"), "ben")]))] == [3u64, 4]
+    let _ = take(mut net, [reacted("m-1", false)])
+    assert channel_top_messages(net, general)[0].reactions.len() == 0
+}
+
+test "a gap asks for the server's copy of a channel, and so does a reaction during the fetch" {
+    let net = with_general()?
+    let general = channel("general")
+    let _ = take(mut net, [posted(1, .None, "ben"), posted(2, .None, "ben")])
+    let copy = log_of(net)
+    let _ = net.receive(.Snapshot { seq: net.sync.last_seq + 5, snapshot: net.snapshot().to_owned() })
+    assert net.needs_channel_messages(general)
+    let _ = take(mut net, [reacted("m-1", true)])
+    net.set_channel_messages(general, copy.clone())
+    assert net.needs_channel_messages(general)
+    net.set_channel_messages(general, copy.clone())
+    assert !net.needs_channel_messages(general) && log_of(net) == copy
+    let _ = take(mut net, [posted(9, .None, "ben")])
+    assert net.needs_channel_messages(general) && log_of(net).len() == 2
+}
+
+test "a channel is unread until it is opened, and what I write myself is read" {
+    let net = with_general()?
+    let general = channel("general")
+    assert !channel_has_unread(net, general)
+    let _ = take(mut net, [posted(1, .None, "ada")])
+    assert !channel_has_unread(net, general)
+    let _ = take(mut net, [posted(2, .None, "ben"), posted(3, .None, "ada")])
+    assert channel_has_unread(net, general)
+    mark_channel_read(mut net, general)
+    assert !channel_has_unread(net, general) && !channel_has_unread(net, channel("none"))
+}
+
+test "a workspace lists its open channels with general first, and every agent it can use" {
+    let net = with_general()?
+    commit(mut net, [
+        new_channel("z", "design", "art"), new_channel("y", "design", "zoo"), new_channel("x", "design", "old"), .ArchiveChannel { id: channel("x") },
+        .CreateThing { id: core.domain.ThingId.new("helper"), workspace_id: core.domain.WorkspaceId.global(), kind: "agent", name: "Helper", payload_json: "{}", override_of: .None, disabled: false },
+    ])?
+    assert [c.name.clone() for c in visible_channels(net, ws("design"))] == ["general", "art", "zoo"]
+    assert visible_channels(net, core.domain.WorkspaceId.global()).len() == 0
+    assert [c.name.clone() for c in archived_channels(net)] == ["old"]
+    assert [t.name.clone() for t in workspace_agents(net, ws("design"))] == ["Helper"]
+}
+
+test "the cache keeps channels and read marks until the server has a new database" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate_cache()?
+        let net = with_general()?
+        let general = channel("general")
+        let _ = net.receive(.Snapshot { seq: net.sync.last_seq, snapshot: net.snapshot().to_owned(), epoch: "old" })
+        let _ = take(mut net, [posted(1, .None, "ben"), posted(2, .Some("m-1"), "ben")])
+        mark_channel_read(mut net, general)
+        save_network(net)?
+        save_channel_log(net, general)?
+        let back = load_networks()?[0].clone()
+        assert log_of(back) == log_of(net) && back.needs_channel_messages(general) && !channel_has_unread(back, general)
+
+        let batch = take(mut net, [reacted("m-1", true), posted(3, .None, "ben")])
+        save_channel_messages(net.id, net.channel_messages_in(batch))?
+        save_network(net)?
+        let later = load_networks()?[0].clone()
+        assert log_of(later) == log_of(net) && channel_has_unread(later, general)
+        mark_channel_read(mut later, general)
+        save_channel_read(later, general)?
+        assert !channel_has_unread(load_networks()?[0], general)
+
+        let _ = net.receive(.Snapshot { seq: 1, snapshot: core.domain.Snapshot.empty(), epoch: "new" })
+        save_network(net)?
+        let fresh = load_networks()?[0].clone()
+        assert net.channel_messages.is_empty() && fresh.channel_messages.is_empty() && fresh.channel_reads.is_empty()
+    }
+}
+
+test "a cache from before channels asks for a whole snapshot" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        let old: Vec<sql.Migration> = [
+            sql.Migration { version: 1i64, name: "init_client_cache", up: MIGRATION_V1 },
+            sql.Migration { version: 2i64, name: "refetch_thread_times", up: MIGRATION_V2 },
+            sql.Migration { version: 3i64, name: "client_prefs", up: MIGRATION_V3 },
+            sql.Migration { version: 4i64, name: "server_epoch", up: MIGRATION_V4 },
+        ]
+        let _ = sql.migrate(old.view_of())?
+        let net = sample("https://a.example", "Acme", "ada")?
+        sql"""
+            INSERT INTO networks (network_id, position, base_url, invite_token, name, icon, iroh_relay_url, person_id, device_id, show_private, head_seq, snapshot_json)
+            VALUES (${net.id.as_str().to_owned()}, 1, ${net.base_url}, '', 'Acme', '', '', 'ada', 'd-ada', 0, 7, ${std.json.encode(net.snapshot())})
+        """.exec()?
+        migrate_cache()?
+        let old_net = load_networks()?[0].clone()
+        assert old_net.opened() is .Subscribe { after_seq: 0, .. }
+    }
+}

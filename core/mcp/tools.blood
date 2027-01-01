@@ -97,6 +97,31 @@ priv struct ThreadPostPartArgs {
     part: core.domain.MessagePart,
 }
 
+@derive(std.Json, std.JsonSchema)
+priv struct ChannelsListArgs {
+    workspace_id: str,
+}
+
+@derive(std.Json, std.JsonSchema)
+// As with workspaces, a misspelled `private` must not go unnoticed.
+@std.Json(deny_unknown_fields)
+priv struct ChannelCreateArgs {
+    id: str,
+    workspace_id: str,
+    name: str,
+    topic: str = "",
+    private: bool = false,
+}
+
+@derive(std.Json, std.JsonSchema)
+priv struct ChannelPostArgs {
+    message_id: str,
+    channel_id: str,
+    parent_id: Option<str> = .None,
+    content: str,
+    agent_thing_id: Option<str> = .None,
+}
+
 @derive(Copy, std.Json)
 priv struct AppliedReply {
     seq: u64,
@@ -121,6 +146,11 @@ priv struct DevicesListReply {
 @derive(std.Json)
 priv struct ThreadsListReply {
     threads: Vec<core.domain.Thread>,
+}
+
+@derive(std.Json)
+priv struct ChannelsListReply {
+    channels: Vec<core.domain.Channel>,
 }
 
 @derive(std.Json)
@@ -200,6 +230,21 @@ pub fn builtin_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
             "Append a structured MessagePart (Text, ThingRef, Checkpoint, ToolCall, Mention, or Question) to a thread.",
             schema<ThreadPostPartArgs>()?,
         ),
+        mcp.Tool.new(
+            "channels_list",
+            "List active channels in a workspace.",
+            schema<ChannelsListArgs>()?,
+        ),
+        mcp.Tool.new(
+            "channel_create",
+            "Create a channel in a workspace.",
+            schema<ChannelCreateArgs>()?,
+        ),
+        mcp.Tool.new(
+            "channel_post",
+            "Post a message in a channel, or a reply in the thread of the message parent_id. An AI Agent sets agent_thing_id to its own Thing ID.",
+            schema<ChannelPostArgs>()?,
+        ),
     ]
 }
 
@@ -269,6 +314,19 @@ priv fn require_thread(
         .None => .None,
     }
     require_role(role, needed, .ThreadNotFound { id: id.clone() })?
+}
+
+priv fn require_channel(
+    snap: core.domain.Snapshot,
+    actor: core.domain.PersonId,
+    id: core.domain.ChannelId,
+    needed: core.domain.Role,
+) fails { Refused } {
+    let role: core.domain.Role = match snap.channels.get_view(id) {
+        .Some(channel) => core.domain.effective_workspace_role(snap, actor, channel.workspace_id),
+        .None => .None,
+    }
+    require_role(role, needed, .ChannelNotFound { id: id.clone() })?
 }
 
 /// A device is its owner's to share. Once shared, whoever can change its workspace can take it out too.
@@ -554,6 +612,67 @@ pub fn dispatch_tool(
             role: args.role,
             content: args.content,
             parts: [args.part],
+        }) catch { e => return err_store(e) }
+        return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
+    }
+
+    if name == "channels_list" {
+        let args = std.json.decode<ChannelsListArgs>(raw) catch {
+            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let ws_id = core.domain.WorkspaceId.new(args.workspace_id)
+        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
+        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
+        require_workspace(snap, actor, ws_id, .Viewer) catch { e => return mcp.Tool.Result.error(e.why) }
+        if core.domain.is_effectively_archived(snap, ws_id) { return ok_json(ChannelsListReply { channels: [] }) }
+        let channels = [c.clone() for c in snap.channels.values_view() if c.workspace_id == ws_id && !c.archived]
+        channels.sort_by { a, b => a.id.cmp(b.id) }
+        return ok_json(ChannelsListReply { channels })
+    }
+
+    if name == "channel_create" {
+        let args = std.json.decode<ChannelCreateArgs>(raw) catch {
+            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
+        let ws_id = core.domain.WorkspaceId.new(args.workspace_id)
+        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
+        require_workspace(snap, actor, ws_id, .Editor) catch { e => return mcp.Tool.Result.error(e.why) }
+        let res = core.store.apply(core.domain.Command.CreateChannel {
+            id: core.domain.ChannelId.new(args.id),
+            workspace_id: ws_id,
+            name: args.name,
+            topic: args.topic,
+            private: args.private,
+        }) catch { e => return err_store(e) }
+        return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
+    }
+
+    if name == "channel_post" {
+        let args = std.json.decode<ChannelPostArgs>(raw) catch {
+            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
+        let channel_id = core.domain.ChannelId.new(args.channel_id)
+        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
+        require_channel(snap, actor, channel_id, .Participant) catch { e => return mcp.Tool.Result.error(e.why) }
+        let parent: Option<core.domain.ChannelMessageId> = match args.parent_id {
+            .Some(id) => .Some(core.domain.ChannelMessageId.new(id)),
+            .None => .None,
+        }
+        let agent: Option<core.domain.ThingId> = match args.agent_thing_id {
+            .Some(id) => .Some(core.domain.ThingId.new(id)),
+            .None => .None,
+        }
+        if agent is .Some(id) { require_thing(snap, actor, id, .Viewer) catch { e => return mcp.Tool.Result.error(e.why) } }
+        let res = core.store.apply(core.domain.Command.PostChannelMessage {
+            id: core.domain.ChannelMessageId.new(args.message_id),
+            channel_id,
+            parent_id: move parent,
+            author_id: .Some(actor),
+            agent_thing_id: move agent,
+            content: args.content,
+            parts: [],
         }) catch { e => return err_store(e) }
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }

@@ -259,6 +259,31 @@ priv fn use_rest(port: u16) needs { http.Client, std.sys.Clock } fails { http.Cl
     let net_info = std.json.decode<core.store.NetworkInfo>(net_raw)?
     assert net_info.name == "the One App"
     assert net_info.icon == "ring"
+    use_channel_route(base, ws, alice)?
+}
+
+priv fn use_channel_route(base: str, ws: core.domain.WorkspaceId, who: core.domain.PersonId) needs { http.Client } fails { http.ClientError } {
+    let channel = core.domain.ChannelId.new("general")
+    assert rest_command(base, .CreateChannel { id: channel.clone(), workspace_id: ws.clone(), name: "general", topic: "", private: false })?.status == 200
+    for (id, parent, status) in [("c-1", "", 200u16), ("c-2", "", 200), ("c-3", "c-1", 200), ("c-4", "c-3", 409), ("c-5", "none", 404)] {
+        assert rest_command(base, .PostChannelMessage {
+            id: core.domain.ChannelMessageId.new(id), channel_id: channel.clone(),
+            parent_id: if parent.is_empty() { .None } else { .Some(core.domain.ChannelMessageId.new(parent)) },
+            author_id: .Some(who.clone()), agent_thing_id: .None, content: "Hello from $id", parts: [],
+        })?.status == status
+    }
+    let url = "$base/api/channels/general/messages"
+    let pages: Vec<(str, Vec<u64>, str)> = [
+        ("", [1, 2, 3], "false"), ("?limit=2", [1, 2], "true"), ("?after_seq=2", [3], "false"),
+        ("?root_id=c-1", [1, 3], "false"), ("?root_id=c-1&limit=1", [1], "true"), ("?root_id=none", [], "false"),
+    ]
+    for (query, seqs, more) in pages {
+        let reply = http.Client.get("$url$query")?
+        assert reply.status == 200 && reply.header("X-Has-More") == .Some(more.clone())
+        assert [m.seq for m in reply.json<Vec<core.domain.ChannelMessage>>()?] == seqs
+    }
+    for bad in ["after_seq=x", "limit=-1"] { assert http.Client.get("$url?$bad")?.status == 400 }
+    assert http.Client.get("$base/api/channels/none/messages")?.status == 404
 }
 
 test "REST routes read and write the store and report errors cleanly" {
@@ -711,7 +736,7 @@ priv fn use_guarded(port: u16)
     let config = core.store.load_network_config()?
     config.invite_token = "secret"
     core.store.save_network_config(config)?
-    for path in ["/api/snapshot", "/api/events", "/api/workspaces/global/things", "/api/threads/none/messages", "/mcp", "/ws"] {
+    for path in ["/api/snapshot", "/api/events", "/api/workspaces/global/things", "/api/threads/none/messages", "/api/channels/none/messages", "/mcp", "/ws"] {
         for wrong in ["", "secre", "secret2"] { assert status_of(http.ClientRequest.get("$base$path"), wrong, "")? == 401 }
         assert status_of(http.ClientRequest.get("$base$path"), "secret", "")? != 401
     }

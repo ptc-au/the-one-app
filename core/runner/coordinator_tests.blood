@@ -11,7 +11,7 @@ priv fn ada() -> core.domain.PersonId { core.domain.PersonId.new("ada") }
 /// A server's log and its replica, without the server.
 priv struct World { snapshot: core.domain.Snapshot, seq: u64, c: Coordinator }
 
-priv fn World.new() -> World fails { core.domain.DomainError } {
+pub fn World.new() -> World fails { core.domain.DomainError } {
     let w = World { snapshot: core.domain.Snapshot.empty(), seq: 0, c: Coordinator.new(core.domain.DeviceId.new(LAPTOP)) }
     let _ = w.run(.CreatePerson { id: ada(), name: "Ada", email: "ada@example.com" })?
     for name in [LAPTOP, "desktop"] {
@@ -30,8 +30,8 @@ priv fn World.new() -> World fails { core.domain.DomainError } {
 }
 
 /// Commits a command, and returns what the coordinator makes of its events.
-priv fn World.run(mut w: World, move cmd: core.domain.Command) -> Vec<Action> fails { core.domain.DomainError } {
-    let place = core.domain.MessageContext { message_exists: false, next_seq: w.seq + 1 }
+pub fn World.run(mut w: World, move cmd: core.domain.Command) -> Vec<Action> fails { core.domain.DomainError } {
+    let place = core.domain.MessageContext { message_exists: false, next_seq: w.seq + 1, parent: .TopLevel }
     let decision = match core.domain.decide_with_message_context(w.snapshot, cmd, .Some(place)) {
         .Ok(done) => done,
         .Err(e) => fail e,
@@ -48,14 +48,14 @@ priv fn World.run(mut w: World, move cmd: core.domain.Command) -> Vec<Action> fa
     out
 }
 
-priv fn World.say(mut w: World, id: str, role: str, text: str) -> Vec<Action> fails { core.domain.DomainError } {
+pub fn World.say(mut w: World, id: str, role: str, text: str) -> Vec<Action> fails { core.domain.DomainError } {
     w.run(.AppendMessage {
         id: core.domain.MessageId.new(id), thread_id: chat(), author_id: .Some(ada()), role: role.clone(), content: text.clone(), parts: [],
     })?
 }
 
 /// Does what the coordinator wants posted, as its runner would, and returns the rest.
-priv fn World.serve(mut w: World, move actions: Vec<Action>) -> Vec<Action> fails { core.domain.DomainError } {
+pub fn World.serve(mut w: World, move actions: Vec<Action>) -> Vec<Action> fails { core.domain.DomainError } {
     let out: Vec<Action> = []
     for action in move actions {
         match move action {
@@ -66,14 +66,14 @@ priv fn World.serve(mut w: World, move actions: Vec<Action>) -> Vec<Action> fail
     out
 }
 
-priv fn World.report(mut w: World, move report: Report) -> Vec<Action> { w.c.report(w.snapshot, chat(), report) }
+pub fn World.report(mut w: World, move report: Report) -> Vec<Action> { w.c.report(w.snapshot, chat(), report) }
 
-priv fn World.status(w: World) -> core.domain.ThreadStatus {
+pub fn World.status(w: World) -> core.domain.ThreadStatus {
     match w.snapshot.threads.get_view(chat()) { .Some(s) => s.status.clone(), .None => .Idle }
 }
 
 /// The state of the chat's turn. Nothing when it has none.
-priv fn World.turn(w: World) -> Option<TurnState> {
+pub fn World.turn(w: World) -> Option<TurnState> {
     for work in w.c.work { if work.thread_id == chat() { return .Some(work.state.clone()) } }
     .None
 }
@@ -595,7 +595,7 @@ test "a question too long to show says how much is missing" {
 }
 
 /// A world where Ben works on Ada's shared laptop.
-priv fn World.shared() -> World fails { core.domain.DomainError } {
+pub fn World.shared() -> World fails { core.domain.DomainError } {
     let w = World.new()?
     let _ = w.run(.CreatePerson { id: ben(), name: "Ben", email: "ben@example.com" })?
     let _ = w.run(share())?
@@ -610,7 +610,7 @@ priv fn share() -> core.domain.Command {
 
 priv fn unshare(device: str) -> core.domain.Command { .UnshareDevice { device_id: core.domain.DeviceId.new(device) } }
 
-priv fn World.say_as(mut w: World, who: core.domain.PersonId, id: str, text: str) -> Vec<Action> fails { core.domain.DomainError } {
+pub fn World.say_as(mut w: World, who: core.domain.PersonId, id: str, text: str) -> Vec<Action> fails { core.domain.DomainError } {
     w.run(.AppendMessage { id: turn_id(id), thread_id: chat(), author_id: .Some(who.clone()), role: "user", content: text.clone(), parts: [] })?
 }
 

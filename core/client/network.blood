@@ -29,6 +29,13 @@ pub struct JoinedNetwork {
     pub inherited_open: Set<core.domain.WorkspaceId>,
     pub connected: bool,
     pub last_error: Option<str>,
+    /// Each channel's messages, replies included.
+    pub channel_messages: Map<core.domain.ChannelId, Vec<core.domain.ChannelMessage>>,
+    /// The `seq` up to which the person has read each channel.
+    pub channel_reads: Map<core.domain.ChannelId, u64>,
+    priv stale_channels: Set<core.domain.ChannelId>,
+    // Channels whose reactions changed while their log was being fetched, so the copy may miss that.
+    priv reacted_channels: Set<core.domain.ChannelId>,
     // Logs that may have missed messages, until the server's copy replaces them.
     priv stale: Set<core.domain.ThreadId>,
     // What `last_error` says while messages couldn't be fetched.
@@ -57,6 +64,10 @@ pub fn JoinedNetwork.new(
         inherited_open: Set.new(),
         connected: false,
         last_error: .None,
+        channel_messages: Map.new(),
+        channel_reads: Map.new(),
+        stale_channels: Set.new(),
+        reacted_channels: Set.new(),
         stale: Set.new(),
         fetch_error: .None,
     }
@@ -112,10 +123,15 @@ pub fn JoinedNetwork.receive(mut net: JoinedNetwork, msg: core.wire.ServerMsg) -
             if !epoch.is_empty() && epoch != net.sync.epoch {
                 net.messages = Map.new()
                 net.stale = Set.new()
+                drop_channel_logs(mut net)
             }
             net.mark_logs_stale()
+            mark_channels_stale(mut net)
         },
-        .EventBatch { events } | .CommandOk { events, .. } => net.append_messages(events, before),
+        .EventBatch { events } | .CommandOk { events, .. } => {
+            net.append_messages(events, before)
+            follow_channels(mut net, events, before)
+        },
         .CommandErr { message, .. } | .ProtocolError { message } => { net.last_error = .Some(message.clone()) },
         .PresenceUpdate { .. } | .Pong { .. } => {},
     }

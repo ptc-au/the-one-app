@@ -1,0 +1,99 @@
+namespace core.domain
+
+/// The `kind` of a Thing that is an AI Agent.
+pub const AGENT_KIND: str = "agent"
+
+@derive(Eq, Show, std.Json)
+pub struct AgentSchedule {
+    pub id: str,
+    /// When it runs, such as "Every Friday 16:00".
+    pub cron_label: str,
+    pub prompt: str,
+    pub channel_id: Option<ChannelId>,
+    pub enabled: bool,
+}
+
+/// What an AI Agent's Thing keeps in its `payload_json`.
+@derive(Eq, Show, std.Json)
+pub struct AgentConfig {
+    /// What people type after the `@`. It may have spaces in it.
+    pub handle: str,
+    pub instructions: str,
+    pub harness: str,
+    pub model: Option<str> = .None,
+    pub effort: Option<str> = .None,
+    /// The device it runs on. Without one, any that the workspace can use.
+    pub device_id: Option<DeviceId> = .None,
+    pub mention_trigger: bool = true,
+    pub schedules: Vec<AgentSchedule> = [],
+}
+
+/// Nothing when the Thing isn't an AI Agent, or its payload can't be read.
+pub fn parse_agent_config(thing: Thing) -> Option<AgentConfig> {
+    if thing.kind != AGENT_KIND { return .None }
+    match try std.json.decode<AgentConfig>(thing.payload_json) {
+        .Ok(config) => .Some(config),
+        .Err(_) => .None,
+    }
+}
+
+priv struct Mentionable { handle: str, thing: Thing, config: AgentConfig }
+
+/// The AI Agents that `text` mentions and the workspace can use, in the order of the text. "@Claims Reviewer" mentions that
+/// agent, and not one called "Claims".
+pub fn find_mentioned_agents(snap: Snapshot, workspace_id: WorkspaceId, text: str) -> Vec<(Thing, AgentConfig)> {
+    let out: Vec<(Thing, AgentConfig)> = []
+    if !text.contains("@") { return out }
+    let known: Vec<Mentionable> = []
+    for thing in effective_things(snap, workspace_id) {
+        let .Some(config) = parse_agent_config(thing) else { continue }
+        let handle = agent_handle(config)
+        if !handle.is_empty() { known.push(Mentionable { handle, thing: thing.clone(), config }) }
+    }
+    let low = std.text.lower(text)
+    for at in 0..low.len() {
+        if low.byte(at) != 64u8 || !starts_word(low, at) { continue }
+        let longest: u64 = 0
+        for agent in known {
+            if agent.handle.len() > longest && low.matches_at(at + 1, agent.handle) && ends_word(low, at + 1 + agent.handle.len()) {
+                longest = agent.handle.len()
+            }
+        }
+        if longest == 0 { continue }
+        for agent in known {
+            if agent.handle.len() != longest || !low.matches_at(at + 1, agent.handle) { continue }
+            if !is_listed(out, agent.thing.id) { out.push((agent.thing.clone(), agent.config.clone())) }
+        }
+    }
+    out
+}
+
+/// The handle in lower case, without the `@` that a person may have typed in front of it.
+priv fn agent_handle(config: AgentConfig) -> str {
+    let handle = std.text.lower(config.handle.trim())
+    if handle.starts_with("@") { handle[1..handle.len()].trim().clone() } else { handle }
+}
+
+priv fn is_listed(found: [(Thing, AgentConfig)], id: ThingId) -> bool {
+    for i in 0..found.len() {
+        if found[i].0.id == id { return true }
+    }
+    false
+}
+
+/// An `@` inside a word belongs to an email address.
+priv fn starts_word(text: str, at: u64) -> bool {
+    at == 0 || std.text.is_whitespace(std.text.decode_char(text, text.char_start_before(at)).c)
+}
+
+/// "@Campus," and "@Campus's" end there. "@Campus2", "@campus.org" and "@Campus-West" go on.
+priv fn ends_word(text: str, at: u64) -> bool {
+    if at >= text.len() { return true }
+    let next = std.text.decode_char(text, at)
+    if is_word(next.c) { return false }
+    let after = at + next.len
+    let joins = text.byte(at) == 45u8 || text.byte(at) == 46u8
+    !joins || after >= text.len() || !is_word(std.text.decode_char(text, after).c)
+}
+
+priv fn is_word(c: std.text.Char) -> bool { c == 95 || std.text.is_alphanumeric(c) }

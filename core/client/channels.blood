@@ -1,0 +1,158 @@
+namespace core.client
+
+/// Puts back the channel logs and read marks that the cache had. The logs count as stale, like the threads' logs do.
+pub fn JoinedNetwork.restore_channels(
+    mut net: JoinedNetwork,
+    move messages: Map<core.domain.ChannelId, Vec<core.domain.ChannelMessage>>,
+    move reads: Map<core.domain.ChannelId, u64>,
+) {
+    net.channel_messages = messages
+    net.channel_reads = reads
+    mark_channels_stale(mut net)
+}
+
+/// Whether the server's copy of a channel's messages has to be fetched.
+pub fn JoinedNetwork.needs_channel_messages(net: JoinedNetwork, id: core.domain.ChannelId) -> bool {
+    net.stale_channels.contains(id) || !net.channel_messages.contains(id)
+}
+
+/// Replaces a channel's log with the server's copy. When something newer came in after the copy was made, the log is
+/// fetched once more.
+pub fn JoinedNetwork.set_channel_messages(mut net: JoinedNetwork, id: core.domain.ChannelId, move fetched: Vec<core.domain.ChannelMessage>) {
+    let behind = last_channel_seq(net.channel_messages.get_cloned(id) ?? []) > last_channel_seq(fetched)
+    let reacted = net.reacted_channels.contains(id)
+    let _ = net.reacted_channels.remove(id)
+    net.channel_messages.insert(id.clone(), fetched)
+    if behind || reacted { let _ = net.stale_channels.insert(id.clone()) } else { let _ = net.stale_channels.remove(id) }
+    if net.fetch_error.is_some() && net.last_error == net.fetch_error { net.last_error = .None }
+    net.fetch_error = .None
+}
+
+/// The messages that `events` changed in this device's logs, as they are now: new ones, the ones they reply to, and the
+/// ones with other reactions.
+pub fn JoinedNetwork.channel_messages_in(net: JoinedNetwork, events: [core.domain.SequencedEvent]) -> Vec<core.domain.ChannelMessage> {
+    let out: Vec<core.domain.ChannelMessage> = []
+    for item in events {
+        let (channel, changed): (core.domain.ChannelId, Vec<core.domain.ChannelMessageId>) = match item.event {
+            .ChannelMessagePosted { id, channel_id, parent_id: .Some(parent), .. } => (channel_id.clone(), [id.clone(), parent.clone()]),
+            .ChannelMessagePosted { id, channel_id, .. } => (channel_id.clone(), [id.clone()]),
+            .ReactionToggled { channel_id, message_id, .. } => (channel_id.clone(), [message_id.clone()]),
+            _ => continue,
+        }
+        let .Some(log) = net.channel_messages.get_view(channel) else { continue }
+        for message in log {
+            if changed.contains(message.id) && !out.contains(message) { out.push(message.clone()) }
+        }
+    }
+    out
+}
+
+/// The channels right inside a workspace, `general` first and then by name.
+pub fn visible_channels(net: JoinedNetwork, workspace_id: core.domain.WorkspaceId) -> Vec<core.domain.Channel> {
+    if !is_listed(net, workspace_id) { return [] }
+    let out = [c.clone() for c in net.snapshot().channels.values_view() if c.workspace_id == workspace_id && !c.archived]
+    out.sort_by { a, b =>
+        let (a_rank, b_rank): (u64, u64) = (if a.name == "general" { 0 } else { 1 }, if b.name == "general" { 0 } else { 1 })
+        a_rank.cmp(b_rank).then(a.name.cmp(b.name)).then(a.id.cmp(b.id))
+    }
+    out
+}
+
+/// The messages in the channel itself, oldest first. Each says how many replies its thread has.
+pub fn channel_top_messages(net: JoinedNetwork, channel_id: core.domain.ChannelId) -> Vec<core.domain.ChannelMessage> {
+    [m.clone() for m in net.channel_messages.get_cloned(channel_id) ?? [] if m.parent_id.is_none()]
+}
+
+/// The replies to a message, oldest first.
+pub fn channel_thread_replies(
+    net: JoinedNetwork,
+    channel_id: core.domain.ChannelId,
+    parent_id: core.domain.ChannelMessageId,
+) -> Vec<core.domain.ChannelMessage> {
+    [m.clone() for m in net.channel_messages.get_cloned(channel_id) ?? [] if m.parent_id == .Some(parent_id.clone())]
+}
+
+pub fn channel_has_unread(net: JoinedNetwork, channel_id: core.domain.ChannelId) -> bool {
+    net.snapshot().channels.get_view(channel_id) is .Some(c) && c.last_seq > (net.channel_reads.get_cloned(channel_id) ?? 0)
+}
+
+/// Marks everything in the channel as read. `save_channel_read` keeps that for the next start.
+pub fn mark_channel_read(mut net: JoinedNetwork, channel_id: core.domain.ChannelId) {
+    let .Some(channel) = net.snapshot().channels.get_cloned(channel_id) else { return }
+    net.channel_reads.insert(channel_id.clone(), channel.last_seq)
+}
+
+/// The AI Agents that a workspace can use, its own and inherited ones, by name.
+pub fn workspace_agents(net: JoinedNetwork, workspace_id: core.domain.WorkspaceId) -> Vec<core.domain.Thing> {
+    let out = [t.clone() for t in core.domain.effective_things(net.snapshot(), workspace_id) if t.kind == core.domain.AGENT_KIND]
+    out.sort_by { a, b => a.name.cmp(b.name).then(a.id.cmp(b.id)) }
+    out
+}
+
+priv fn drop_channel_logs(mut net: JoinedNetwork) {
+    net.channel_messages = Map.new()
+    net.channel_reads = Map.new()
+    net.stale_channels = Set.new()
+    net.reacted_channels = Set.new()
+}
+
+priv fn mark_channels_stale(mut net: JoinedNetwork) {
+    for id in net.channel_messages.keys() { let _ = net.stale_channels.insert(id.clone()) }
+}
+
+priv fn follow_channels(mut net: JoinedNetwork, events: [core.domain.SequencedEvent], before: u64) {
+    for item in events {
+        // The replica skipped this one: it is a repeat, or comes after a gap.
+        if item.seq <= before || item.seq > net.sync.last_seq { continue }
+        match item.event {
+            .ChannelMessagePosted { id, channel_id, parent_id, author_id, agent_thing_id, content, parts, seq, created_at_ms } => {
+                // Whoever was up to date has read what they wrote themselves.
+                let mine = agent_thing_id.is_none() && author_id == .Some(net.person_id.clone())
+                if mine && (net.channel_reads.get_cloned(channel_id) ?? 0) + 1 == seq { net.channel_reads.insert(channel_id.clone(), seq) }
+                net.append_channel_message(core.domain.ChannelMessage {
+                    id: id.clone(),
+                    channel_id: channel_id.clone(),
+                    parent_id: parent_id.clone(),
+                    author_id: author_id.clone(),
+                    agent_thing_id: agent_thing_id.clone(),
+                    content: content.clone(),
+                    parts: parts.clone(),
+                    reactions: [],
+                    seq,
+                    created_at_ms,
+                })
+            },
+            .ReactionToggled { channel_id, message_id, emoji, person_id, added } => {
+                if net.needs_channel_messages(channel_id) { let _ = net.reacted_channels.insert(channel_id.clone()) }
+                let .Some(log) = net.channel_messages.get_cloned(channel_id) else { continue }
+                for message in mut log {
+                    if message.id == message_id { core.domain.react(mut message.reactions, emoji, person_id, added) }
+                }
+                net.channel_messages.insert(channel_id.clone(), log)
+            },
+            _ => {},
+        }
+    }
+}
+
+priv fn JoinedNetwork.append_channel_message(mut net: JoinedNetwork, message: core.domain.ChannelMessage) {
+    let channel = message.channel_id.clone()
+    let log = net.channel_messages.get_cloned(channel) ?? []
+    // Messages that were fetched meanwhile come by again.
+    if message.seq <= last_channel_seq(log) { return }
+    if message.seq != last_channel_seq(log) + 1 {
+        if net.channel_messages.contains(channel) { let _ = net.stale_channels.insert(channel) }
+        return
+    }
+    if message.parent_id is .Some(parent) {
+        for one in mut log {
+            if one.id == parent { one.reply_count += 1 }
+        }
+    }
+    log.push(message.clone())
+    net.channel_messages.insert(channel, log)
+}
+
+priv fn last_channel_seq(log: [core.domain.ChannelMessage]) -> u64 {
+    if log.len() == 0 { 0 } else { log[log.len() - 1].seq }
+}

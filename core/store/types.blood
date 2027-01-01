@@ -180,6 +180,33 @@ priv struct MessageRow {
 }
 
 @derive(sql.Row)
+priv struct ChannelRow {
+    id: str,
+    workspace_id: str,
+    name: str,
+    topic: str,
+    private: i64,
+    archived: i64,
+    updated_at_ms: i64,
+    last_seq: i64,
+}
+
+@derive(sql.Row)
+priv struct ChannelMessageRow {
+    id: str,
+    channel_id: str,
+    parent_id: Option<str>,
+    author_id: Option<str>,
+    agent_thing_id: Option<str>,
+    content: str,
+    parts_json: str,
+    reactions_json: str,
+    reply_count: i64,
+    seq: i64,
+    created_at_ms: i64,
+}
+
+@derive(sql.Row)
 priv struct EventRow {
     seq: i64,
     payload_json: str,

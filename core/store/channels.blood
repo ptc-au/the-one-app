@@ -1,0 +1,240 @@
+namespace core.store
+
+priv fn load_channels_in(tx: sql.Tx) -> Vec<core.domain.Channel> needs { sql.Db } fails { StoreError } {
+    let rows = tx.query_as<ChannelRow>(sql"""
+        SELECT id, workspace_id, name, topic, private, archived, updated_at_ms,
+               COALESCE((SELECT MAX(seq) FROM channel_messages WHERE channel_id = channels.id), 0) AS last_seq
+        FROM channels ORDER BY id
+    """) catch { e => fail StoreError.Sql(e) }
+    [core.domain.Channel {
+        id: core.domain.ChannelId.new(r.id),
+        workspace_id: core.domain.WorkspaceId.new(r.workspace_id),
+        name: r.name.clone(),
+        topic: r.topic.clone(),
+        private: i64_to_bool(r.private),
+        archived: i64_to_bool(r.archived),
+        updated_at_ms: r.updated_at_ms,
+        last_seq: r.last_seq.to_u64(),
+    } for r in rows]
+}
+
+// Only forward, the same as `core.domain.apply_event`.
+priv fn touch_channel(tx: sql.Tx, id: core.domain.ChannelId, at_ms: i64) needs { sql.Db } fails { StoreError } {
+    let _ = tx.exec(sql"""
+        UPDATE channels SET updated_at_ms = ${at_ms}
+        WHERE id = ${id.as_str().to_owned()} AND updated_at_ms < ${at_ms}
+    """) catch { e => fail StoreError.Sql(e) }
+}
+
+priv fn set_channel_archived(tx: sql.Tx, id: core.domain.ChannelId, archived: bool, at_ms: i64) needs { sql.Db } fails { StoreError } {
+    let n = tx.exec(sql"""
+        UPDATE channels SET archived = ${bool_to_i64(archived)} WHERE id = ${id.as_str().to_owned()}
+    """) catch { e => fail StoreError.Sql(e) }
+    require_affected(n, 1i64, "archive or restore channel")?
+    touch_channel(tx, id, at_ms)?
+}
+
+priv fn project_channel_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails { StoreError } {
+    match ev {
+        .ChannelCreated { id, workspace_id, name, topic, private, at_ms } => {
+            let n = tx.exec(sql"""
+                INSERT INTO channels (id, workspace_id, name, topic, private, archived, updated_at_ms)
+                VALUES (${id.as_str().to_owned()}, ${workspace_id.as_str().to_owned()}, ${name}, ${topic}, ${bool_to_i64(private)}, 0, ${at_ms})
+            """) catch { e => fail StoreError.Sql(e) }
+            require_affected(n, 1i64, "insert channel")?
+        },
+
+        .ChannelUpdated { id, name, topic, private, at_ms } => {
+            let n = tx.exec(sql"""
+                UPDATE channels SET name = ${name}, topic = ${topic}, private = ${bool_to_i64(private)}
+                WHERE id = ${id.as_str().to_owned()}
+            """) catch { e => fail StoreError.Sql(e) }
+            require_affected(n, 1i64, "update channel")?
+            touch_channel(tx, id, at_ms)?
+        },
+
+        .ChannelArchived { id, at_ms } => set_channel_archived(tx, id, true, at_ms)?,
+        .ChannelUnarchived { id, at_ms } => set_channel_archived(tx, id, false, at_ms)?,
+
+        .ChannelMessagePosted { id, channel_id, parent_id, author_id, agent_thing_id, content, parts, seq, created_at_ms } => {
+            let parent: Option<str> = match parent_id { .Some(p) => .Some(p.as_str().to_owned()), .None => .None }
+            let author: Option<str> = match author_id { .Some(p) => .Some(p.as_str().to_owned()), .None => .None }
+            let agent: Option<str> = match agent_thing_id { .Some(t) => .Some(t.as_str().to_owned()), .None => .None }
+            let n = tx.exec(sql"""
+                INSERT INTO channel_messages (
+                    id, channel_id, parent_id, author_id, agent_thing_id, content, parts_json, reactions_json, reply_count, seq, created_at_ms
+                )
+                VALUES (
+                    ${id.as_str().to_owned()}, ${channel_id.as_str().to_owned()}, ${parent}, ${author}, ${agent}, ${content},
+                    ${std.json.encode(parts)}, '[]', 0, ${seq.to_i64()}, ${created_at_ms}
+                )
+            """) catch { e => fail StoreError.Sql(e) }
+            require_affected(n, 1i64, "insert channel message")?
+            if parent is .Some(p) {
+                let counted = tx.exec(sql"""
+                    UPDATE channel_messages SET reply_count = reply_count + 1
+                    WHERE id = ${p} AND channel_id = ${channel_id.as_str().to_owned()}
+                """) catch { e => fail StoreError.Sql(e) }
+                require_affected(counted, 1i64, "count reply")?
+            }
+            touch_channel(tx, channel_id, created_at_ms)?
+        },
+
+        .ReactionToggled { channel_id, message_id, emoji, person_id, added } => {
+            let .Some(row) = find_channel_message(tx, channel_id, message_id)? else {
+                fail StoreError.Integrity("reaction on unknown message ${message_id.as_str()}")
+            }
+            let reactions = reactions_of(row)?
+            core.domain.react(mut reactions, emoji, person_id, added)
+            let n = tx.exec(sql"""
+                UPDATE channel_messages SET reactions_json = ${std.json.encode(reactions)} WHERE id = ${message_id.as_str().to_owned()}
+            """) catch { e => fail StoreError.Sql(e) }
+            require_affected(n, 1i64, "set reactions")?
+        },
+
+        _ => fail StoreError.Integrity("not a channel event"),
+    }
+}
+
+/// Postgres can't even look for an ID with a NUL byte in it.
+priv fn require_ids(ids: [(str, str)]) fails { StoreError } {
+    for (value, field) in ids {
+        core.domain.require_id(value, field) catch { e => fail StoreError.Domain(e) }
+    }
+}
+
+/// What `core.domain.decide` has to know about the messages that a command names.
+priv fn channel_message_context(tx: sql.Tx, cmd: core.domain.Command) -> Option<core.domain.MessageContext>
+    needs { sql.Db }
+    fails { StoreError }
+{
+    match cmd {
+        .PostChannelMessage { id, channel_id, parent_id, .. } => {
+            require_ids([(id.as_str().to_owned(), "id"), (channel_id.as_str().to_owned(), "channel_id")])?
+            let same_id = tx.scalar<i64>(sql"""
+                SELECT COUNT(*) FROM channel_messages WHERE id = ${id.as_str().to_owned()}
+            """) catch { e => fail StoreError.Sql(e) }
+            let max_seq = tx.scalar<i64>(sql"""
+                SELECT COALESCE(MAX(seq), 0) FROM channel_messages WHERE channel_id = ${channel_id.as_str().to_owned()}
+            """) catch { e => fail StoreError.Sql(e) }
+            let parent = core.domain.ParentMessage.Missing
+            if parent_id is .Some(pid) {
+                require_ids([(pid.as_str().to_owned(), "parent_id")])?
+                if find_channel_message(tx, channel_id, pid)? is .Some(row) {
+                    parent = if row.parent_id.is_some() { .Reply } else { .TopLevel }
+                }
+            }
+            .Some(core.domain.MessageContext { message_exists: same_id > 0i64, next_seq: (max_seq + 1i64).to_u64(), parent })
+        },
+        .ToggleReaction { channel_id, message_id, emoji, person_id } => {
+            require_ids([(channel_id.as_str().to_owned(), "channel_id"), (message_id.as_str().to_owned(), "message_id")])?
+            let found = find_channel_message(tx, channel_id, message_id)?
+            let has_reacted = match found {
+                .Some(row) => core.domain.has_reacted(reactions_of(row)?, emoji, person_id),
+                .None => false,
+            }
+            .Some(core.domain.MessageContext { message_exists: found.is_some(), next_seq: 0, has_reacted })
+        },
+        _ => .None,
+    }
+}
+
+priv fn find_channel_message(
+    tx: sql.Tx,
+    channel_id: core.domain.ChannelId,
+    id: core.domain.ChannelMessageId,
+) -> Option<ChannelMessageRow> needs { sql.Db } fails { StoreError } {
+    let rows = tx.query_as<ChannelMessageRow>(sql"""
+        SELECT id, channel_id, parent_id, author_id, agent_thing_id, content, parts_json, reactions_json, reply_count, seq, created_at_ms
+        FROM channel_messages
+        WHERE id = ${id.as_str().to_owned()} AND channel_id = ${channel_id.as_str().to_owned()}
+    """) catch { e => fail StoreError.Sql(e) }
+    rows.get_cloned(0)
+}
+
+pub fn channel_exists(id: core.domain.ChannelId) -> bool needs { sql.Db } fails { StoreError } {
+    let n = sql"SELECT COUNT(*) FROM channels WHERE id = ${id.as_str().to_owned()}".scalar<i64>() catch { e => fail StoreError.Sql(e) }
+    n > 0i64
+}
+
+pub struct ChannelMessagePage {
+    pub messages: Vec<core.domain.ChannelMessage>,
+    /// Whether more follow these.
+    pub has_more: bool,
+}
+
+/// The channel's messages after `after_seq`, replies included, or with a `root_id` only that message and its replies. Stops
+/// at `limit`, or when their JSON would take more than `max_bytes`. A message that takes more than that comes alone.
+pub fn channel_messages_page(
+    channel_id: core.domain.ChannelId,
+    root_id: Option<core.domain.ChannelMessageId>,
+    after_seq: u64,
+    limit: u64,
+    max_bytes: u64,
+) -> ChannelMessagePage needs { sql.Db } fails { StoreError } {
+    let out: Vec<core.domain.ChannelMessage> = []
+    if after_seq > std.i64.MAX.to_u64() { return ChannelMessagePage { messages: out, has_more: false } }
+    let after = after_seq.to_i64()
+    let bytes: u64 = 0
+    loop {
+        let rows = next_channel_rows(channel_id, root_id, after)?
+        for r in rows {
+            let message = channel_message_of(r)?
+            bytes += std.json.encode(message).len() + 1
+            if out.len() > 0 && (out.len() >= limit || bytes > max_bytes) { return ChannelMessagePage { messages: out, has_more: true } }
+            after = r.seq
+            out.push(message)
+        }
+        if rows.len().to_i64() < MESSAGE_ROWS { return ChannelMessagePage { messages: out, has_more: false } }
+    }
+}
+
+priv fn next_channel_rows(channel_id: core.domain.ChannelId, root_id: Option<core.domain.ChannelMessageId>, after: i64) -> Vec<ChannelMessageRow>
+    needs { sql.Db }
+    fails { StoreError }
+{
+    let channel = channel_id.as_str().to_owned()
+    let query = match root_id {
+        .Some(root) => sql"""
+            SELECT id, channel_id, parent_id, author_id, agent_thing_id, content, parts_json, reactions_json, reply_count, seq, created_at_ms
+            FROM channel_messages
+            WHERE channel_id = ${channel} AND seq > ${after}
+              AND (id = ${root.as_str().to_owned()} OR parent_id = ${root.as_str().to_owned()})
+            ORDER BY seq
+            LIMIT ${MESSAGE_ROWS}
+        """,
+        .None => sql"""
+            SELECT id, channel_id, parent_id, author_id, agent_thing_id, content, parts_json, reactions_json, reply_count, seq, created_at_ms
+            FROM channel_messages
+            WHERE channel_id = ${channel} AND seq > ${after}
+            ORDER BY seq
+            LIMIT ${MESSAGE_ROWS}
+        """,
+    }
+    query.query_as<ChannelMessageRow>() catch { e => fail StoreError.Sql(e) }
+}
+
+priv fn reactions_of(r: ChannelMessageRow) -> Vec<core.domain.Reaction> fails { StoreError } {
+    std.json.decode<Vec<core.domain.Reaction>>(r.reactions_json) catch {
+        _ => fail StoreError.Codec("failed to decode reactions for ${r.id}"),
+    }
+}
+
+priv fn channel_message_of(r: ChannelMessageRow) -> core.domain.ChannelMessage fails { StoreError } {
+    let parts = std.json.decode<Vec<core.domain.MessagePart>>(r.parts_json) catch {
+        _ => fail StoreError.Codec("failed to decode message parts for ${r.id}"),
+    }
+    core.domain.ChannelMessage {
+        id: core.domain.ChannelMessageId.new(r.id),
+        channel_id: core.domain.ChannelId.new(r.channel_id),
+        parent_id: match r.parent_id { .Some(p) => .Some(core.domain.ChannelMessageId.new(p)), .None => .None },
+        author_id: match r.author_id { .Some(p) => .Some(core.domain.PersonId.new(p)), .None => .None },
+        agent_thing_id: match r.agent_thing_id { .Some(t) => .Some(core.domain.ThingId.new(t)), .None => .None },
+        content: r.content.clone(),
+        parts,
+        reactions: reactions_of(r)?,
+        reply_count: r.reply_count.to_u64(),
+        seq: r.seq.to_u64(),
+        created_at_ms: r.created_at_ms,
+    }
+}

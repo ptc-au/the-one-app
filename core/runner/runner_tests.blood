@@ -67,6 +67,13 @@ for line in sys.stdin:
         elif mode == "stubborn":
             say("Not listening.")
             time.sleep(300)
+        elif mode == "receipts":
+            with open(os.path.join(notes, "prompt"), "w") as f:
+                f.write(params["prompt"][0]["text"])
+            say("Checking.")
+            update(sessionUpdate="tool_call", toolCallId="t1", title="List receipts", kind="read", status="in_progress")
+            update(sessionUpdate="tool_call_update", toolCallId="t1", status="completed")
+            say("None missing. " + model + " " + tools)
         elif mode == "flaky":
             done = os.path.join(notes, "crashed")
             if not os.path.exists(done):
@@ -87,7 +94,7 @@ priv struct LiveFailed { why: str }
 priv struct Started { port: u16, handle: http.ServerHandle }
 
 @derive(Copy, Eq)
-priv enum Scene { FullTurn, Stop, Trouble, Apart, Shared, CutOff, Twice, Unshared }
+priv enum Scene { FullTurn, Stop, Trouble, Apart, Shared, CutOff, Twice, Unshared, Mention }
 
 priv fn release(move late: Started) {
     let Started { handle, .. } = move late
@@ -402,6 +409,48 @@ priv fn trouble(mut net: core.client.JoinedNetwork, mut link: core.client.Link)
     assert answers(net, "again")[0].content == "Better now."
 }
 
+priv fn post_in_general(mut net: core.client.JoinedNetwork, id: str, root: Option<core.domain.ChannelMessageId>, text: str)
+    needs { http.Client }
+    fails { LiveFailed }
+{
+    send(mut net, .PostChannelMessage {
+        id: core.domain.ChannelMessageId.new(id), channel_id: core.domain.ChannelId.new("general"), parent_id: root.clone(),
+        author_id: .Some(net.person_id.clone()), agent_thing_id: .None, content: text.clone(), parts: [],
+    })?
+}
+
+/// Mentions an agent in a channel, and then again in the thread with its answer.
+priv fn mention_agent(mut net: core.client.JoinedNetwork, mut link: core.client.Link, dir: str)
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, tls.Tls }
+    fails { LiveFailed }
+{
+    let (general, root, campus) = (core.domain.ChannelId.new("general"), core.domain.ChannelMessageId.new("c-1"), core.domain.ThingId.new("campus"))
+    send(mut net, .CreateChannel { id: general.clone(), workspace_id: core.domain.WorkspaceId.global(), name: "general", topic: "", private: false })?
+    send(mut net, .CreateThing {
+        id: campus.clone(), workspace_id: core.domain.WorkspaceId.global(), kind: core.domain.AGENT_KIND, name: "Campus",
+        payload_json: std.json.encode(core.domain.AgentConfig {
+            handle: "Campus", instructions: "receipts are what you check.", harness: DEFAULT_HARNESS, model: .Some("big"), device_id: .Some(laptop()),
+        }),
+        override_of: .None, disabled: false,
+    })?
+    post_in_general(mut net, "c-1", .None, "@Campus check receipts")?
+    while core.client.channel_thread_replies(net, general, root).len() == 0 { hear(mut net, mut link, "the agent's reply")? }
+    let reply = core.client.channel_thread_replies(net, general, root)[0].clone()
+    assert reply.agent_thing_id == .Some(campus) && reply.author_id.is_none()
+    assert reply.parts.len() == 3 && reply.parts[1] is .ToolCall { call_id: "t1", name: "read", status: "completed", .. }
+    // It acts as the person who asked, and has no AI thread.
+    assert reply.content == "Checking.\n\nNone missing. big ${net.base_url}/mcp Bearer $TOKEN bo"
+    assert core.client.channel_top_messages(net, general)[0].reply_count == 1
+
+    post_in_general(mut net, "c-2", .Some(root.clone()), "@Campus are you sure?")?
+    while core.client.channel_thread_replies(net, general, root).len() < 3 { hear(mut net, mut link, "the second reply")? }
+    let prompt = shell(r"cat $1/notes/prompt", dir, "")?
+    assert prompt.contains("The thread so far:\n\nBo: @Campus check receipts\n\nCampus: Checking.")
+    assert prompt.ends_with("Bo asks you:\n\n@Campus are you sure?")
+    let stored = core.client.fetch_channel_messages(net.base_url, TOKEN, general) catch { e => fail broken(e) }
+    assert net.channel_messages.get_cloned(general) == .Some(stored)
+}
+
 /// Runs a scene in one network, with a runner of its own.
 priv fn one_network(scene: Scene, url: str, dir: str)
     needs {
@@ -424,6 +473,7 @@ priv fn one_network(scene: Scene, url: str, dir: str)
                 .FullTurn => full_turn(mut net, mut link, "m1")?,
                 .Stop => stop_turns(mut net, mut link, dir)?,
                 .Unshared => lose_device(mut net, mut link, dir)?,
+                .Mention => mention_agent(mut net, mut link, dir)?,
                 .Trouble | .Apart | .Shared | .CutOff | .Twice => trouble(mut net, mut link)?,
             }
         }
@@ -691,7 +741,7 @@ priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, dir: str)
         .Shared => shared_workdir(url, other_url, dir)?,
         .CutOff => cut_off(url, dir)?,
         .Twice => run_twice(url, dir)?,
-        .FullTurn | .Stop | .Trouble | .Unshared => one_network(scene, url, dir)?,
+        .FullTurn | .Stop | .Trouble | .Unshared | .Mention => one_network(scene, url, dir)?,
     }
 }
 
@@ -816,5 +866,14 @@ test "a live agent stops when its person may not use the device any more" {
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
     } {
         play(.Unshared)?
+    }
+}
+
+test "a live mention in a channel gets the agent's steps and answer in its thread" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        play(.Mention)?
     }
 }

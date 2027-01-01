@@ -2,6 +2,7 @@ namespace core.domain
 
 priv const MAX_ID_BYTES: u64 = 256
 priv const MAX_NAME_BYTES: u64 = 4_096
+priv const MAX_EMOJI_BYTES: u64 = 64
 
 @derive(std.Json)
 priv struct DeviceThingPayload {
@@ -38,13 +39,16 @@ priv fn require_non_empty(value: str, field: str) -> Result<(), DomainError> {
 
 priv fn require_short_text(value: str, field: str, max_bytes: u64) -> Result<(), DomainError> {
     require_non_empty(value, field)?
+    require_no_nul(value, field)?
     if value.len() > max_bytes {
         return .Err(DomainError.InvalidPayload { reason: "$field is longer than $max_bytes bytes" })
     }
-    // Postgres can't store one.
-    if value.contains("\0") {
-        return .Err(DomainError.InvalidPayload { reason: "$field contains a NUL byte" })
-    }
+    .Ok(())
+}
+
+/// Postgres can't store a NUL byte.
+priv fn require_no_nul(value: str, field: str) -> Result<(), DomainError> {
+    if value.contains("\0") { return .Err(DomainError.InvalidPayload { reason: "$field contains a NUL byte" }) }
     .Ok(())
 }
 
@@ -77,6 +81,30 @@ priv fn require_active_workspace(snap: Snapshot, id: WorkspaceId) -> Result<(), 
     }
     if is_effectively_archived(snap, id) {
         return .Err(DomainError.WorkspaceArchived { id: id.clone() })
+    }
+    .Ok(())
+}
+
+priv fn require_channel_text(name: str, topic: str) -> Result<(), DomainError> {
+    require_name(name, "name")?
+    if topic.is_empty() { .Ok(()) } else { require_name(topic, "topic") }
+}
+
+/// The channel, when people can write in it.
+priv fn require_open_channel(snap: Snapshot, id: ChannelId) -> Result<Channel, DomainError> {
+    let .Some(channel) = snap.channels.get_cloned(id) else {
+        return .Err(DomainError.ChannelNotFound { id: id.clone() })
+    }
+    if channel.archived { return .Err(DomainError.ChannelArchived { id: id.clone() }) }
+    require_active_workspace(snap, channel.workspace_id)?
+    .Ok(channel)
+}
+
+priv fn require_agent(snap: Snapshot, id: ThingId, ws_id: WorkspaceId) -> Result<(), DomainError> {
+    let .Some(thing) = snap.things.get_view(id) else { return .Err(DomainError.ThingNotFound { id: id.clone() }) }
+    if thing.archived { return .Err(DomainError.ThingArchived { id: id.clone() }) }
+    if thing.kind != AGENT_KIND || !workspace_ancestors(snap, ws_id).contains(thing.workspace_id) {
+        return .Err(DomainError.AgentNotAccessible { id: id.clone(), workspace_id: ws_id.clone() })
     }
     .Ok(())
 }
@@ -922,6 +950,109 @@ pub fn decide_with_message_context(
             let events: Vec<Event> = [Event.ThreadUnarchived { id: id.clone(), at_ms: now_ms }]
             settle_if_busy(mut events, thread, now_ms)
             .Ok(decision_new(move events, [OutboxEffect.NotifyWorkspaceChanged { workspace_id: move ws_id }]))
+        },
+
+        Command.CreateChannel { id, workspace_id, name, topic, private } => {
+            require_id(id.as_str(), "id")?
+            require_channel_text(name, topic)?
+            if snap.channels.contains(id) { return .Err(DomainError.ChannelAlreadyExists { id: id.clone() }) }
+            require_active_workspace(snap, workspace_id)?
+            let events: Vec<Event> = [
+                Event.ChannelCreated {
+                    id: id.clone(),
+                    workspace_id: workspace_id.clone(),
+                    name: name.clone(),
+                    topic: topic.clone(),
+                    private,
+                    at_ms: now_ms,
+                },
+            ]
+            .Ok(decision_new(move events, [OutboxEffect.NotifyWorkspaceChanged { workspace_id: workspace_id.clone() }]))
+        },
+
+        Command.UpdateChannel { id, name, topic, private } => {
+            require_channel_text(name, topic)?
+            let channel = require_open_channel(snap, id)?
+            let events: Vec<Event> = [
+                Event.ChannelUpdated { id: id.clone(), name: name.clone(), topic: topic.clone(), private, at_ms: now_ms },
+            ]
+            .Ok(decision_new(move events, [OutboxEffect.NotifyWorkspaceChanged { workspace_id: channel.workspace_id }]))
+        },
+
+        Command.ArchiveChannel { id } => {
+            let channel = require_open_channel(snap, id)?
+            let events: Vec<Event> = [Event.ChannelArchived { id: id.clone(), at_ms: now_ms }]
+            .Ok(decision_new(move events, [OutboxEffect.NotifyWorkspaceChanged { workspace_id: channel.workspace_id }]))
+        },
+
+        Command.UnarchiveChannel { id } => {
+            let .Some(channel) = snap.channels.get_cloned(id) else {
+                return .Err(DomainError.ChannelNotFound { id: id.clone() })
+            }
+            require_active_workspace(snap, channel.workspace_id)?
+            if !channel.archived { return .Ok(decision_new([], [])) }
+            let events: Vec<Event> = [Event.ChannelUnarchived { id: id.clone(), at_ms: now_ms }]
+            .Ok(decision_new(move events, [OutboxEffect.NotifyWorkspaceChanged { workspace_id: channel.workspace_id }]))
+        },
+
+        Command.PostChannelMessage { id, channel_id, parent_id, author_id, agent_thing_id, content, parts } => {
+            require_id(id.as_str(), "id")?
+            if content.len() == 0 && parts.is_empty() { return .Err(DomainError.EmptyField { field: "content" }) }
+            require_no_nul(content, "content")?
+            for part in parts {
+                if part is MessagePart.ToolCall { payload_json, .. } { require_valid_json(payload_json)? }
+            }
+            let channel = require_open_channel(snap, channel_id)?
+            if author_id.is_none() && agent_thing_id.is_none() { return .Err(DomainError.EmptyField { field: "author_id" }) }
+            if author_id is .Some(pid) && !snap.people.contains(pid) {
+                return .Err(DomainError.PersonNotFound { id: pid.clone() })
+            }
+            if agent_thing_id is .Some(tid) { require_agent(snap, tid, channel.workspace_id)? }
+            let .Some(ctx) = msg_ctx else { return .Err(DomainError.MissingMessageContext) }
+            if ctx.message_exists { return .Err(DomainError.ChannelMessageAlreadyExists { id: id.clone() }) }
+            if parent_id is .Some(parent) {
+                match ctx.parent {
+                    .Missing => return .Err(DomainError.ChannelMessageNotFound { id: parent.clone() }),
+                    .Reply => return .Err(DomainError.ReplyToReply { id: parent.clone() }),
+                    .TopLevel => {},
+                }
+            }
+            let events: Vec<Event> = [
+                Event.ChannelMessagePosted {
+                    id: id.clone(),
+                    channel_id: channel_id.clone(),
+                    parent_id: parent_id.clone(),
+                    author_id: author_id.clone(),
+                    agent_thing_id: agent_thing_id.clone(),
+                    content: content.clone(),
+                    parts: parts.clone(),
+                    seq: ctx.next_seq,
+                    created_at_ms: now_ms,
+                },
+            ]
+            .Ok(decision_new(move events, [
+                OutboxEffect.NotifyChannelMessage { channel_id: channel_id.clone(), message_id: id.clone() },
+            ]))
+        },
+
+        Command.ToggleReaction { channel_id, message_id, emoji, person_id } => {
+            require_short_text(emoji, "emoji", MAX_EMOJI_BYTES)?
+            let _ = require_open_channel(snap, channel_id)?
+            if !snap.people.contains(person_id) { return .Err(DomainError.PersonNotFound { id: person_id.clone() }) }
+            let .Some(ctx) = msg_ctx else { return .Err(DomainError.MissingMessageContext) }
+            if !ctx.message_exists { return .Err(DomainError.ChannelMessageNotFound { id: message_id.clone() }) }
+            let events: Vec<Event> = [
+                Event.ReactionToggled {
+                    channel_id: channel_id.clone(),
+                    message_id: message_id.clone(),
+                    emoji: emoji.clone(),
+                    person_id: person_id.clone(),
+                    added: !ctx.has_reacted,
+                },
+            ]
+            .Ok(decision_new(move events, [
+                OutboxEffect.NotifyChannelMessage { channel_id: channel_id.clone(), message_id: message_id.clone() },
+            ]))
         },
     }
 }

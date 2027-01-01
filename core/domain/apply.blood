@@ -7,6 +7,34 @@ priv fn touch_thread(mut snap: Snapshot, id: ThreadId, at_ms: i64) {
     }
 }
 
+priv fn touch_channel(mut snap: Snapshot, id: ChannelId, at_ms: i64) {
+    if snap.channels.get_cloned(id) is .Some(c) && at_ms > c.updated_at_ms {
+        snap.channels.insert(id.clone(), Channel { updated_at_ms: at_ms, ..c })
+    }
+}
+
+/// Adds or removes one person's reaction. Emojis and people stay in the order they came, and an emoji that nobody has left goes.
+pub fn react(mut reactions: Vec<Reaction>, emoji: str, person_id: PersonId, added: bool) {
+    for r in mut reactions {
+        if r.emoji != emoji { continue }
+        if added {
+            if !r.person_ids.contains(person_id) { r.person_ids.push(person_id.clone()) }
+        } else {
+            r.person_ids.retain { p => p != person_id }
+        }
+        reactions.retain { one => one.person_ids.len() > 0 }
+        return
+    }
+    if added { reactions.push(Reaction { emoji: emoji.clone(), person_ids: [person_id.clone()] }) }
+}
+
+pub fn has_reacted(reactions: [Reaction], emoji: str, person_id: PersonId) -> bool {
+    for r in reactions {
+        if r.emoji == emoji { return r.person_ids.contains(person_id) }
+    }
+    false
+}
+
 pub fn apply_event(mut snap: Snapshot, ev: Event) {
     match ev {
         Event.WorkspaceCreated { id, parent_id, name, private } => {
@@ -265,6 +293,49 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
             }
             touch_thread(mut snap, id, at_ms)
         },
+
+        Event.ChannelCreated { id, workspace_id, name, topic, private, at_ms } => {
+            snap.channels.insert(id.clone(), Channel {
+                id: id.clone(),
+                workspace_id: workspace_id.clone(),
+                name: name.clone(),
+                topic: topic.clone(),
+                private,
+                archived: false,
+                updated_at_ms: at_ms,
+            })
+        },
+
+        Event.ChannelUpdated { id, name, topic, private, at_ms } => {
+            if snap.channels.get_cloned(id) is .Some(c) {
+                snap.channels.insert(id.clone(), Channel { name: name.clone(), topic: topic.clone(), private, ..c })
+            }
+            touch_channel(mut snap, id, at_ms)
+        },
+
+        Event.ChannelArchived { id, at_ms } => {
+            if snap.channels.get_cloned(id) is .Some(c) {
+                snap.channels.insert(id.clone(), Channel { archived: true, ..c })
+            }
+            touch_channel(mut snap, id, at_ms)
+        },
+
+        Event.ChannelUnarchived { id, at_ms } => {
+            if snap.channels.get_cloned(id) is .Some(c) {
+                snap.channels.insert(id.clone(), Channel { archived: false, ..c })
+            }
+            touch_channel(mut snap, id, at_ms)
+        },
+
+        Event.ChannelMessagePosted { channel_id, seq, created_at_ms, .. } => {
+            if snap.channels.get_cloned(channel_id) is .Some(c) {
+                snap.channels.insert(channel_id.clone(), Channel { last_seq: std.num.max(c.last_seq, seq), ..c })
+            }
+            touch_channel(mut snap, channel_id, created_at_ms)
+        },
+
+        // Reactions live on messages, which are queried per channel.
+        Event.ReactionToggled { .. } => {},
     }
 }
 

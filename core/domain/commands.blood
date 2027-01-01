@@ -35,6 +35,13 @@ pub enum DomainError {
     ThreadNotRunning { id: ThreadId },
     MessageAlreadyExists { id: MessageId },
     MissingMessageContext,
+    ChannelNotFound { id: ChannelId },
+    ChannelAlreadyExists { id: ChannelId },
+    ChannelArchived { id: ChannelId },
+    ChannelMessageNotFound { id: ChannelMessageId },
+    ChannelMessageAlreadyExists { id: ChannelMessageId },
+    ReplyToReply { id: ChannelMessageId },
+    AgentNotAccessible { id: ThingId, workspace_id: WorkspaceId },
     LastAdminRequired,
 }
 
@@ -73,7 +80,14 @@ pub fn DomainError.describe(e: DomainError) -> str {
         .ThreadNotRunning { id } => "AI thread ${id.as_str()} isn't running",
         .MessageAlreadyExists { id } => "Message ${id.as_str()} already exists",
         .LastAdminRequired => "This is the network's last Admin. Make someone else an Admin first",
-        .MissingMessageContext => "The server didn't load the message's AI thread",
+        .MissingMessageContext => "The server didn't load what the message belongs to",
+        .ChannelNotFound { id } => "Channel ${id.as_str()} doesn't exist",
+        .ChannelAlreadyExists { id } => "Channel ${id.as_str()} already exists",
+        .ChannelArchived { id } => "Channel ${id.as_str()} is archived",
+        .ChannelMessageNotFound { id } => "Message ${id.as_str()} doesn't exist in this channel",
+        .ChannelMessageAlreadyExists { id } => "Message ${id.as_str()} already exists",
+        .ReplyToReply { id } => "Message ${id.as_str()} is a reply, and a reply can't have a thread of its own",
+        .AgentNotAccessible { id, workspace_id } => "AI Agent ${id.as_str()} isn't in workspace ${workspace_id.as_str()}",
     }
 }
 
@@ -154,6 +168,23 @@ pub enum Command {
     },
     ArchiveThread { id: ThreadId },
     UnarchiveThread { id: ThreadId },
+
+    CreateChannel { id: ChannelId, workspace_id: WorkspaceId, name: str, topic: str, private: bool },
+    UpdateChannel { id: ChannelId, name: str, topic: str, private: bool },
+    ArchiveChannel { id: ChannelId },
+    UnarchiveChannel { id: ChannelId },
+    /// With a `parent_id` it is a reply in that message's thread.
+    PostChannelMessage {
+        id: ChannelMessageId,
+        channel_id: ChannelId,
+        parent_id: Option<ChannelMessageId>,
+        author_id: Option<PersonId>,
+        agent_thing_id: Option<ThingId>,
+        content: str,
+        parts: Vec<MessagePart>,
+    },
+    /// Adds the person's reaction, or takes it back when it is there.
+    ToggleReaction { channel_id: ChannelId, message_id: ChannelMessageId, emoji: str, person_id: PersonId },
 }
 
 @derive(Eq, Show, std.Json)
@@ -234,6 +265,24 @@ pub enum Event {
     },
     ThreadArchived { id: ThreadId, at_ms: i64 = 0i64 },
     ThreadUnarchived { id: ThreadId, at_ms: i64 = 0i64 },
+
+    ChannelCreated { id: ChannelId, workspace_id: WorkspaceId, name: str, topic: str, private: bool, at_ms: i64 = 0i64 },
+    ChannelUpdated { id: ChannelId, name: str, topic: str, private: bool, at_ms: i64 = 0i64 },
+    ChannelArchived { id: ChannelId, at_ms: i64 = 0i64 },
+    ChannelUnarchived { id: ChannelId, at_ms: i64 = 0i64 },
+    ChannelMessagePosted {
+        id: ChannelMessageId,
+        channel_id: ChannelId,
+        parent_id: Option<ChannelMessageId>,
+        author_id: Option<PersonId>,
+        agent_thing_id: Option<ThingId>,
+        content: str,
+        parts: Vec<MessagePart>,
+        seq: u64,
+        created_at_ms: i64 = 0i64,
+    },
+    /// Says what the toggle did, so that seeing it twice changes nothing.
+    ReactionToggled { channel_id: ChannelId, message_id: ChannelMessageId, emoji: str, person_id: PersonId, added: bool },
 }
 
 @derive(Eq, Show, std.Json)
@@ -244,6 +293,7 @@ pub enum OutboxEffect {
     NotifyDevicePresence { device_id: DeviceId, online: bool },
     NotifyThreadMessage { thread_id: ThreadId, message_id: MessageId },
     CancelThread { thread_id: ThreadId },
+    NotifyChannelMessage { channel_id: ChannelId, message_id: ChannelMessageId },
 }
 
 @sealed

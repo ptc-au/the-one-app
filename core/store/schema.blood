@@ -189,6 +189,36 @@ priv fn migration_v7(new_epoch: str) -> str {
     """
 }
 
+priv const MIGRATION_V8: str = """
+CREATE TABLE channels (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    private INTEGER NOT NULL,
+    archived INTEGER NOT NULL,
+    updated_at_ms BIGINT NOT NULL
+);
+
+CREATE TABLE channel_messages (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL,
+    parent_id TEXT,
+    author_id TEXT,
+    agent_thing_id TEXT,
+    content TEXT NOT NULL,
+    parts_json TEXT NOT NULL,
+    reactions_json TEXT NOT NULL,
+    reply_count BIGINT NOT NULL,
+    seq BIGINT NOT NULL,
+    created_at_ms BIGINT NOT NULL
+);
+
+CREATE UNIQUE INDEX idx_channel_messages_seq ON channel_messages (channel_id, seq);
+
+CREATE INDEX idx_channel_messages_thread ON channel_messages (channel_id, parent_id, seq);
+"""
+
 priv const PG_MIGRATE_ADVISORY_LOCK_KEY: i64 = 739_104_211i64
 
 @derive(std.Json)
@@ -339,6 +369,7 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
         sql.Migration { version: 5i64, name: "message_created_at_v5", up: MIGRATION_V5 },
         sql.Migration { version: 6i64, name: "thread_updated_at_v6", up: MIGRATION_V6 },
         sql.Migration { version: 7i64, name: "db_epoch_v7", up: migration_v7(new_epoch) },
+        sql.Migration { version: 8i64, name: "channels_v8", up: MIGRATION_V8 },
     ]
     let applied = if sql.Db.dialect() == sql.Dialect.Postgres {
         sql.tx_write { mut tx =>

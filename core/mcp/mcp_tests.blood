@@ -88,7 +88,7 @@ test "MCP server returns object structuredContent, respects per-thread identity,
             """,
         )?
 
-        // 2. tools/list exposes all 13 tools
+        // 2. tools/list exposes all 16 tools
         let list_val = send_parsed(
             mut srv,
             """
@@ -97,7 +97,7 @@ test "MCP server returns object structuredContent, respects per-thread identity,
         )?
         let list_res = obj_get(list_val, "result") ?? std.json.Value.Null
         let .Some(std.json.Value.List { items: tools }) = obj_get(list_res, "tools") else { assert false }
-        assert tools.len() == 13
+        assert tools.len() == 16
 
         // 3. workspace_create + workspaces_list (object structuredContent + archived parent filtering)
         let ws_val = send_parsed(
@@ -424,5 +424,46 @@ test "a misspelled field doesn't make a workspace" {
         assert call("ed", "workspace_create", "{\"id\":\"desk\",\"parent_id\":\"office\",\"name\":\"Desk\",\"Private\":true}") is .Err(why)
             && why.contains("Private")
         assert !core.store.load_snapshot()?.workspaces.contains(core.domain.WorkspaceId.new("desk"))
+    }
+}
+
+priv fn post_in(channel: str, id: str, rest: str) -> str {
+    "{\"message_id\":\"$id\",\"channel_id\":\"$channel\",\"content\":\"Hi\"$rest}"
+}
+
+test "channels follow the roles of their workspace" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish()?
+        let here = "{\"workspace_id\":\"office\"}"
+        let make = "{\"id\":\"general\",\"workspace_id\":\"office\",\"name\":\"general\"}"
+        for who in ["pat", "vic", "out", ""] { assert call(who, "channel_create", make) is .Err(_) }
+        assert call("ed", "channel_create", "{\"id\":\"general\",\"workspace_id\":\"office\",\"name\":\"general\",\"Private\":true}") is .Err(_)
+        assert call("ed", "channel_create", make) is .Ok(_)
+        for who in ["ed", "pat", "vic"] { assert ids(who, "channels_list", here, "channels") == ["general"] }
+        assert call("out", "channels_list", here) is .Err(why) && why.contains("Workspace office doesn't exist")
+        assert call("", "channels_list", here) is .Err(why) && why.contains("who is asking")
+
+        let general = core.domain.ChannelId.new("general")
+        assert call("vic", "channel_post", post_in("general", "m-1", "")) is .Err(_)
+        assert call("out", "channel_post", post_in("general", "m-1", "")) is .Err(why) && why.contains("Channel general doesn't exist")
+        assert call("", "channel_post", post_in("general", "m-1", "")) is .Err(why) && why.contains("who is asking")
+        assert call("ed", "channel_post", post_in("none", "m-1", "")) is .Err(why) && why.contains("Channel none doesn't exist")
+        assert call("pat", "channel_post", post_in("general", "m-1", "")) is .Ok(_)
+
+        for (id, place) in [("helper", "office"), ("hidden", "attic")] {
+            let _ = core.store.apply(.CreateThing {
+                id: core.domain.ThingId.new(id), workspace_id: core.domain.WorkspaceId.new(place), kind: "agent", name: id.clone(), payload_json: "{}", override_of: .None, disabled: false,
+            })?
+        }
+        // An agent that Pat can't see can't be spoken for, and neither can a Thing that isn't one.
+        for other in ["hidden", "spec", "none"] { assert call("pat", "channel_post", post_in("general", "m-2", ",\"agent_thing_id\":\"$other\"")) is .Err(_) }
+        assert call("pat", "channel_post", post_in("general", "m-2", ",\"parent_id\":\"m-1\",\"agent_thing_id\":\"helper\"")) is .Ok(_)
+        let said = core.store.channel_messages_page(general, .None, 0, 10, 1_000_000)?.messages
+        assert said.len() == 2 && said[0].reply_count == 1 && said[0].agent_thing_id.is_none()
+        assert said[1].author_id == .Some(core.domain.PersonId.new("pat")) && said[1].agent_thing_id == .Some(core.domain.ThingId.new("helper"))
+
+        let _ = core.store.apply(.ArchiveChannel { id: general })?
+        assert ids("ed", "channels_list", here, "channels") == []
+        assert call("ed", "channel_post", post_in("general", "m-3", "")) is .Err(why) && why.contains("archived")
     }
 }

@@ -135,3 +135,39 @@ pub fn MessageId.as_str(id: MessageId) -> view str {
 pub fn MessageId.is_empty(id: MessageId) -> bool {
     id.raw.len() == 0
 }
+
+@sealed
+@derive(Eq, Hash, Ord, Show, std.Json)
+pub struct ChannelId {
+    priv raw: str,
+}
+
+pub fn ChannelId.new(raw: str) -> ChannelId {
+    ChannelId { raw: raw.clone() }
+}
+
+pub fn ChannelId.as_str(id: ChannelId) -> view str {
+    id.raw
+}
+
+pub fn ChannelId.is_empty(id: ChannelId) -> bool {
+    id.raw.len() == 0
+}
+
+@sealed
+@derive(Eq, Hash, Ord, Show, std.Json)
+pub struct ChannelMessageId {
+    priv raw: str,
+}
+
+pub fn ChannelMessageId.new(raw: str) -> ChannelMessageId {
+    ChannelMessageId { raw: raw.clone() }
+}
+
+pub fn ChannelMessageId.as_str(id: ChannelMessageId) -> view str {
+    id.raw
+}
+
+pub fn ChannelMessageId.is_empty(id: ChannelMessageId) -> bool {
+    id.raw.len() == 0
+}

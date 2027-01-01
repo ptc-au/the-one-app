@@ -16,12 +16,15 @@ priv const LOST_SESSION: [str; 3] = ["no conversation found", "resume_target_not
 pub struct Turn {
     /// The message that asked for it.
     pub id: core.domain.MessageId,
+    /// A mention has no AI thread, so there this only repeats the turn's own ID.
     pub thread_id: core.domain.ThreadId,
     pub actor_id: Option<core.domain.PersonId>,
     pub text: str,
     pub harness: Option<str>,
     pub model: Option<str>,
     pub resume_driver_id: Option<str> = .None,
+    /// Set when it answers a mention in a channel.
+    pub mention: Option<Mention> = .None,
 }
 
 @derive(Eq, Show)
@@ -82,6 +85,7 @@ pub struct Coordinator {
     // Every event up to this one was dealt with, so a repeat starts nothing.
     priv seen_seq: u64,
     priv work: Vec<Work>,
+    priv mentions: Vec<MentionWork>,
     // Latest CLI thread/thread ID per One App thread, paired with the harness that produced it.
     priv driver_threads: Map<str, (str, str)>,
     priv synced: bool,
@@ -89,10 +93,10 @@ pub struct Coordinator {
 }
 
 pub fn Coordinator.new(device_id: core.domain.DeviceId) -> Coordinator {
-    Coordinator { device_id: device_id.clone(), seen_seq: 0, work: [], driver_threads: Map.new(), synced: false, stopping: false }
+    Coordinator { device_id: device_id.clone(), seen_seq: 0, work: [], mentions: [], driver_threads: Map.new(), synced: false, stopping: false }
 }
 
-pub fn Coordinator.is_idle(c: Coordinator) -> bool { c.work.len() == 0 }
+pub fn Coordinator.is_idle(c: Coordinator) -> bool { c.work.len() == 0 && c.mentions.len() == 0 }
 
 /// Starts over from a whole snapshot. In the first one, a thread that looks busy was cut off when an earlier runner
 /// died. Later on, its end may still be on the way to the server.
@@ -108,6 +112,7 @@ pub fn Coordinator.synced(mut c: Coordinator, snapshot: core.domain.Snapshot, se
     c.synced = true
     c.cancel_strays(snapshot, mut out)
     c.cancel_locked_out(snapshot, mut out)
+    cancel_unwanted_mentions(mut c, snapshot, mut out)
     out
 }
 
@@ -128,6 +133,14 @@ pub fn Coordinator.observe(
                 let text = prompt_text(content, parts)
                 if text.is_empty() { continue }
                 c.hear(snapshot, thread_id, Prompt { id: id.clone(), actor_id: author_id.clone(), text }, mut out)
+            },
+            // What an AI Agent says starts nothing, or two of them could go on forever.
+            .ChannelMessagePosted { id, channel_id, parent_id, author_id, agent_thing_id: .None, content, parts, .. } => {
+                let text = prompt_text(content, parts)
+                if c.stopping || text.is_empty() { continue }
+                let root_id = match parent_id { .Some(root) => root.clone(), .None => id.clone() }
+                let said = ChannelWords { id: id.clone(), channel_id: channel_id.clone(), root_id, author_id: author_id.clone(), text }
+                hear_in_channel(mut c, snapshot, said, events, mut out)
             },
             .ThreadCancelRequested { thread_id } => {
                 if c.index_of(thread_id) is .Some(i) {
@@ -157,6 +170,7 @@ pub fn Coordinator.observe(
             _ => {},
         }
     }
+    cancel_unwanted_mentions(mut c, snapshot, mut out)
     out
 }
 
@@ -169,6 +183,10 @@ pub fn Coordinator.report(
     move report: Report,
 ) -> Vec<Action> {
     let out: Vec<Action> = []
+    if mention_index(c, thread) is .Some(at) {
+        report_mention(mut c, snapshot, at, report, mut out)
+        return out
+    }
     let .Some(i) = c.index_of(thread) else { return out }
     if !c.runs(snapshot, thread) {
         match report {
@@ -191,13 +209,9 @@ pub fn Coordinator.report(
                 return out
             }
             c.work[i].post_text(mut out)
-            let labels: Vec<str> = []
-            for option in options {
-                if labels.len() < MAX_OPTIONS { labels.push(clip(option.name, MAX_OPTION_BYTES)) }
-            }
             // The question is what a person judges by, so it keeps more than the status does.
             let short = clip(summary, MAX_SUMMARY_BYTES)
-            c.work[i].post([.Question { prompt: clip_question(summary), options: labels }], mut out)
+            c.work[i].post([.Question { prompt: clip_question(summary), options: option_labels(options) }], mut out)
             out.push(set_status(thread, .NeedsYou { summary: short.clone() }))
             c.work[i].state = .WaitingPermission { summary: short, options }
         },
@@ -232,6 +246,7 @@ pub fn Coordinator.stop_all(mut c: Coordinator) -> Vec<Action> {
     let out: Vec<Action> = []
     c.stopping = true
     for i in 0..c.work.len() { c.cancel(i, mut out) }
+    stop_mentions(mut c, mut out)
     out
 }
 
@@ -386,20 +401,29 @@ priv fn Work.post_text(mut w: Work, mut out: Vec<Action>) {
 
 /// Posts a step when people would see a difference. An agent repeats a running step for every line of its output.
 priv fn Work.post_step(mut w: Work, part: core.domain.MessagePart, mut out: Vec<Action>) {
-    let .ToolCall { call_id: full_id, name, status, summary, payload_json } = part else { return }
+    let .Some((call_id, step)) = clip_step(part) else { return }
+    if w.steps.get_view(call_id) is .Some(last) && !is_news(last, step) { return }
+    w.post_text(mut out)
+    w.steps.insert(call_id.clone(), step.clone())
+    w.post([step], mut out)
+}
+
+/// A step with everything in it cut to a size that can be posted, and the ID of its call.
+priv fn clip_step(part: core.domain.MessagePart) -> Option<(str, core.domain.MessagePart)> {
+    let .ToolCall { call_id: full_id, name, status, summary, payload_json } = part else { return .None }
     let call_id = clip(full_id, MAX_ID_BYTES)
-    let step = core.domain.MessagePart.ToolCall {
-        call_id: call_id.clone(),
+    .Some((call_id.clone(), .ToolCall {
+        call_id,
         name: clip(name, MAX_SUMMARY_BYTES),
         status: clip(status, MAX_ID_BYTES),
         summary: clip(summary, MAX_SUMMARY_BYTES),
         // Cut JSON isn't JSON, so an output that is too long becomes a string.
         payload_json: if payload_json.len() > MAX_TEXT_BYTES { std.json.encode(clip(payload_json, MAX_TEXT_BYTES)) } else { payload_json.clone() },
-    }
-    if w.steps.get_view(call_id) is .Some(last) && !is_news(last, step) { return }
-    w.post_text(mut out)
-    w.steps.insert(call_id.clone(), step.clone())
-    w.post([step], mut out)
+    }))
+}
+
+priv fn option_labels(options: [core.harness.PermissionOption]) -> Vec<str> {
+    [clip(options[i].name, MAX_OPTION_BYTES) for i in 0..std.num.min(options.len(), MAX_OPTIONS)]
 }
 
 priv fn is_news(last: core.domain.MessagePart, next: core.domain.MessagePart) -> bool {

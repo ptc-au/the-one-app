@@ -1,0 +1,366 @@
+namespace core.runner
+
+// A longer answer comes as several replies.
+priv const MAX_REPLY_BYTES: u64 = 262_144
+// What a prompt holds of the thread, next to its first message.
+priv const MAX_HISTORY_BYTES: u64 = 65_536
+
+/// Where an AI Agent was mentioned, and what it is told besides the thread.
+@derive(Eq, Show)
+pub struct Mention {
+    pub channel_id: core.domain.ChannelId,
+    /// The first message of the thread that the answer goes in.
+    pub root_id: core.domain.ChannelMessageId,
+    pub message_id: core.domain.ChannelMessageId,
+    /// The agent's own instructions, and where it is.
+    pub briefing: str,
+    pub asked_by: str,
+    /// What to call the people and agents in the thread, by ID.
+    pub names: Map<str, str>,
+}
+
+/// What a person said in a channel.
+priv struct ChannelWords {
+    id: core.domain.ChannelMessageId,
+    channel_id: core.domain.ChannelId,
+    root_id: core.domain.ChannelMessageId,
+    author_id: Option<core.domain.PersonId>,
+    text: str,
+}
+
+/// An AI Agent that answers a mention, or waits until it has answered the one before in the same thread.
+priv struct MentionWork {
+    agent_id: core.domain.ThingId,
+    handle: str,
+    workspace_id: core.domain.WorkspaceId,
+    place: Mention,
+    turn: Turn,
+    started: bool,
+    cancelled: bool,
+    // What the agent's request can be answered with. Empty while it asks nothing.
+    options: Vec<core.harness.PermissionOption>,
+    // Text and steps in order, each step as it is now, until they are posted as one reply.
+    parts: Vec<core.domain.MessagePart>,
+    bytes: u64,
+    posted: u64,
+}
+
+priv fn mention_index(c: Coordinator, thread: core.domain.ThreadId) -> Option<u64> {
+    c.mentions.find_index { w => w.turn.thread_id == thread }
+}
+
+/// Takes what was said as the answer that an agent in the thread waits for, or starts the agents that it mentions and this
+/// device runs.
+priv fn hear_in_channel(
+    mut c: Coordinator,
+    snapshot: core.domain.Snapshot,
+    said: ChannelWords,
+    events: [core.domain.SequencedEvent],
+    mut out: Vec<Action>,
+) {
+    let .Some(channel) = snapshot.channels.get_view(said.channel_id) else { return }
+    if channel.archived || answer_agent(mut c, snapshot, said, mut out) { return }
+    for (agent, config) in core.domain.find_mentioned_agents(snapshot, channel.workspace_id, said.text) {
+        if !config.mention_trigger { continue }
+        let .Some(device) = device_for(snapshot, channel.workspace_id, config, said.author_id) else { continue }
+        if device != c.device_id { continue }
+        let work = mention_work(snapshot, channel, agent, config, said)
+        // Another device took it while this one was away.
+        if was_answered(events, work) { continue }
+        if core.domain.require_device_access(snapshot, device, said.author_id, channel.workspace_id) is .Err(_) {
+            work.parts.push(.Text { text: "I can't run on ${device_name(snapshot, device)}, because it isn't shared with this workspace." })
+            post_reply(mut work, mut out)
+            continue
+        }
+        c.mentions.push(work)
+    }
+    start_mentions(mut c, mut out)
+}
+
+/// The device that an agent runs on. When it has none of its own, every runner has to come to the same one: online before
+/// offline, shared before personal, then by ID.
+priv fn device_for(
+    snapshot: core.domain.Snapshot,
+    workspace: core.domain.WorkspaceId,
+    config: core.domain.AgentConfig,
+    actor: Option<core.domain.PersonId>,
+) -> Option<core.domain.DeviceId> {
+    if config.device_id is .Some(id) { return .Some(id.clone()) }
+    let found: Vec<(u64, core.domain.DeviceId)> = []
+    for device in snapshot.devices.values_view() {
+        if !device.capabilities.run_harness { continue }
+        if core.domain.require_device_access(snapshot, device.id, actor, workspace) is .Err(_) { continue }
+        let personal = core.domain.require_device_access(snapshot, device.id, .None, workspace) is .Err(_)
+        let rank: u64 = (if device.online { 0 } else { 2 }) + (if personal { 1 } else { 0 })
+        found.push((rank, device.id.clone()))
+    }
+    found.sort()
+    if found.len() == 0 { .None } else { .Some(found[0].1.clone()) }
+}
+
+priv fn device_name(snapshot: core.domain.Snapshot, id: core.domain.DeviceId) -> str {
+    match snapshot.devices.get_view(id) { .Some(device) => device.name.clone(), .None => id.as_str().to_owned() }
+}
+
+priv fn mention_work(
+    snapshot: core.domain.Snapshot,
+    channel: core.domain.Channel,
+    agent: core.domain.Thing,
+    config: core.domain.AgentConfig,
+    said: ChannelWords,
+) -> MentionWork {
+    let names: Map<str, str> = Map.new()
+    for person in snapshot.people.values_view() { names.insert(person.id.as_str().to_owned(), person.name.clone()) }
+    for thing in snapshot.things.values_view() {
+        if thing.kind == core.domain.AGENT_KIND { names.insert(thing.id.as_str().to_owned(), thing.name.clone()) }
+    }
+    let asked_by = match said.author_id { .Some(id) => names.get_cloned(id.as_str()) ?? id.as_str().to_owned(), .None => "Someone" }
+    let place = Mention {
+        channel_id: channel.id.clone(),
+        root_id: said.root_id.clone(),
+        message_id: said.id.clone(),
+        briefing: briefing(snapshot, channel, agent, config),
+        asked_by,
+        names,
+    }
+    // The same mention has the same ID on every device, so the server takes its answer only once.
+    let digest = std.crypto.sha256(std.bytes.of_str("${said.id.as_str()}\n${agent.id.as_str()}"))
+    let id = "mention-${std.enc.hex_32(digest)}"
+    MentionWork {
+        agent_id: agent.id.clone(),
+        handle: config.handle.clone(),
+        workspace_id: channel.workspace_id.clone(),
+        place: place.clone(),
+        turn: Turn {
+            id: core.domain.MessageId.new(id),
+            thread_id: core.domain.ThreadId.new(id),
+            actor_id: said.author_id.clone(),
+            text: said.text.clone(),
+            harness: if config.harness.trim().is_empty() { .None } else { .Some(config.harness.clone()) },
+            model: config.model.clone(),
+            mention: .Some(place),
+        },
+        started: false,
+        cancelled: false,
+        options: [],
+        parts: [],
+        bytes: 0,
+        posted: 0,
+    }
+}
+
+priv fn briefing(
+    snapshot: core.domain.Snapshot,
+    channel: core.domain.Channel,
+    agent: core.domain.Thing,
+    config: core.domain.AgentConfig,
+) -> str {
+    let workspace = match snapshot.workspaces.get_view(channel.workspace_id) { .Some(ws) => ws.name.clone(), .None => "" }
+    let topic = if channel.topic.is_empty() { "" } else { " Its topic is: ${channel.topic}" }
+    let place = "You are ${agent.name}, an AI Agent. Someone mentioned you in the channel #${channel.name} of the workspace $workspace.$topic"
+    let rules = "What you answer is posted in the message's thread for you. If you use channel_post to write anywhere else, set agent_thing_id to ${agent.id.as_str()}."
+    "${config.instructions.trim()}\n\n$place\n$rules".trim().clone()
+}
+
+/// The whole prompt: who the agent is, what was said in the thread, and what it is asked.
+priv fn mention_prompt(mention: Mention, text: str, thread: [core.domain.ChannelMessage]) -> str {
+    let first: str = ""
+    let later: Vec<str> = []
+    for message in thread {
+        let words = prompt_text(message.content, message.parts)
+        if message.id == mention.message_id || words.is_empty() { continue }
+        let line = "${author_name(mention, message)}: $words"
+        if message.id == mention.root_id { first = clip(line, MAX_HISTORY_BYTES) } else { later.push(line) }
+    }
+    // The latest replies matter most.
+    let from = later.len()
+    let bytes: u64 = 0
+    while from > 0 && bytes + later[from - 1].len() <= MAX_HISTORY_BYTES {
+        from -= 1
+        bytes += later[from].len()
+    }
+    let lines: Vec<str> = []
+    if !first.is_empty() { lines.push(first) }
+    if from > 0 { lines.push("[$from replies left out]") }
+    for line in later.slice(from, later.len()) { lines.push(line.clone()) }
+    let history = if lines.len() == 0 { "" } else { "The thread so far:\n\n${std.text.join(lines, "\n\n")}\n\n" }
+    "${mention.briefing}\n\n$history${mention.asked_by} asks you:\n\n$text"
+}
+
+priv fn author_name(mention: Mention, message: core.domain.ChannelMessage) -> str {
+    let id = match (message.agent_thing_id, message.author_id) {
+        (.Some(agent), _) => agent.as_str().to_owned(),
+        (.None, .Some(person)) => person.as_str().to_owned(),
+        (.None, .None) => "Someone",
+    }
+    mention.names.get_cloned(id) ?? id
+}
+
+/// Whether the events already have the first reply to this mention.
+priv fn was_answered(events: [core.domain.SequencedEvent], w: MentionWork) -> bool {
+    let first = reply_id(w, 1)
+    for item in events {
+        if item.event is .ChannelMessagePosted { id, .. } && id == first { return true }
+    }
+    false
+}
+
+priv fn reply_id(w: MentionWork, n: u64) -> core.domain.ChannelMessageId {
+    core.domain.ChannelMessageId.new("${w.turn.id.as_str()}-$n")
+}
+
+/// Starts every agent that isn't still answering an earlier mention in the same thread.
+priv fn start_mentions(mut c: Coordinator, mut out: Vec<Action>) {
+    for i in 0..c.mentions.len() {
+        if c.mentions[i].started { continue }
+        let busy = false
+        for at in 0..i {
+            if c.mentions[at].agent_id == c.mentions[i].agent_id && c.mentions[at].place.root_id == c.mentions[i].place.root_id { busy = true }
+        }
+        if busy { continue }
+        c.mentions[i].started = true
+        out.push(.Start(c.mentions[i].turn.clone()))
+    }
+}
+
+/// Passes on a person's choice when an agent in this thread waits for one. Anything else is only talk between people.
+priv fn answer_agent(mut c: Coordinator, snapshot: core.domain.Snapshot, said: ChannelWords, mut out: Vec<Action>) -> bool {
+    for w in mut c.mentions {
+        if w.options.len() == 0 || w.place.channel_id != said.channel_id || w.place.root_id != said.root_id { continue }
+        if core.domain.require_device_access(snapshot, c.device_id, said.author_id, w.workspace_id) is .Err(_) { continue }
+        let chosen = option_named(w.options, said.text)
+        if chosen.is_none() { chosen = option_named(w.options, without_handle(said.text, w.handle)) }
+        if chosen.is_none() { continue }
+        w.options = []
+        out.push(.Answer { turn_id: w.turn.id.clone(), option_id: chosen })
+        return true
+    }
+    false
+}
+
+/// "@Campus Allow once" means "Allow once".
+priv fn without_handle(text: str, handle: str) -> str {
+    let call = if handle.starts_with("@") { handle.clone() } else { "@$handle" }
+    if text.len() < call.len() || !text.is_char_boundary(call.len()) { return text.clone() }
+    if std.text.lower(text[0..call.len()]) != std.text.lower(call) { return text.clone() }
+    text[call.len()..text.len()].trim().clone()
+}
+
+priv fn report_mention(mut c: Coordinator, snapshot: core.domain.Snapshot, i: u64, move report: Report, mut out: Vec<Action>) {
+    let wanted = is_wanted(c, snapshot, c.mentions[i])
+    match move report {
+        .Said { text } => add_text(mut c.mentions[i], text),
+        .Step { part } => add_step(mut c.mentions[i], part),
+        .Asked { summary, options } => {
+            if !wanted || c.mentions[i].cancelled || options.len() == 0 {
+                out.push(.Answer { turn_id: c.mentions[i].turn.id.clone(), option_id: .None })
+                return
+            }
+            c.mentions[i].parts.push(.Question { prompt: clip_question(summary), options: option_labels(options) })
+            post_reply(mut c.mentions[i], mut out)
+            c.mentions[i].options = options
+        },
+        .Ended { outcome, checkpoint, .. } => {
+            if outcome is .Failed { reason } && !c.mentions[i].cancelled { add_failure(mut c.mentions[i], reason) }
+            if checkpoint is .Some(part) { c.mentions[i].parts.push(part.clone()) }
+            if wanted { post_reply(mut c.mentions[i], mut out) }
+            let id = c.mentions[i].turn.id.clone()
+            c.mentions.retain { w => w.turn.id != id }
+            start_mentions(mut c, mut out)
+            return
+        },
+    }
+    if wanted && c.mentions[i].bytes > MAX_REPLY_BYTES { post_reply(mut c.mentions[i], mut out) }
+}
+
+priv fn add_text(mut w: MentionWork, text: str) {
+    w.bytes += text.len()
+    let last = w.parts.len()
+    if last > 0 && w.parts[last - 1] is .Text { text: before } {
+        w.parts[last - 1] = .Text { text: "$before$text" }
+    } else {
+        w.parts.push(.Text { text: text.clone() })
+    }
+}
+
+/// Adds a step, or brings the one from the same call up to date.
+priv fn add_step(mut w: MentionWork, part: core.domain.MessagePart) {
+    let .Some((id, step)) = clip_step(part) else { return }
+    w.bytes += step_bytes(step)
+    for at in 0..w.parts.len() {
+        if w.parts[at] is .ToolCall { call_id, .. } && call_id == id {
+            w.bytes -= step_bytes(w.parts[at])
+            w.parts[at] = step
+            return
+        }
+    }
+    w.parts.push(step)
+}
+
+priv fn step_bytes(part: core.domain.MessagePart) -> u64 {
+    if part is .ToolCall { payload_json, .. } { payload_json.len() } else { 0 }
+}
+
+/// Says why the agent stopped. Some agents have said so themselves by then.
+priv fn add_failure(mut w: MentionWork, reason: str) {
+    let last = w.parts.len()
+    if last > 0 && w.parts[last - 1] is .Text { text } && text.trim() == reason.trim() { w.parts.truncate(last - 1) }
+    w.parts.push(.Text { text: "I couldn't finish this. ${reason.trim()}" })
+}
+
+/// Posts what the agent said and did since its last reply, as one message.
+priv fn post_reply(mut w: MentionWork, mut out: Vec<Action>) {
+    w.bytes = 0
+    let parts: Vec<core.domain.MessagePart> = []
+    let texts: Vec<str> = []
+    for part in std.mem.replace(mut w.parts, []) {
+        if part is .Text { text } {
+            if text.trim().is_empty() { continue }
+            texts.push(text.trim().clone())
+            parts.push(.Text { text: text.trim().clone() })
+        } else {
+            parts.push(part.clone())
+        }
+    }
+    if parts.len() == 0 { return }
+    w.posted += 1
+    out.push(.Post(.PostChannelMessage {
+        id: reply_id(w, w.posted),
+        channel_id: w.place.channel_id.clone(),
+        parent_id: .Some(w.place.root_id.clone()),
+        author_id: .None,
+        agent_thing_id: .Some(w.agent_id.clone()),
+        content: std.text.join(texts, "\n\n"),
+        parts,
+    }))
+}
+
+/// Whether the channel is still open, the agent is still on in it, and the person may still use this device.
+priv fn is_wanted(c: Coordinator, snapshot: core.domain.Snapshot, w: MentionWork) -> bool {
+    let .Some(channel) = snapshot.channels.get_view(w.place.channel_id) else { return false }
+    if channel.archived { return false }
+    if core.domain.require_device_access(snapshot, c.device_id, w.turn.actor_id, channel.workspace_id) is .Err(_) { return false }
+    for thing in core.domain.effective_things(snapshot, channel.workspace_id) {
+        if thing.id == w.agent_id { return true }
+    }
+    false
+}
+
+priv fn cancel_unwanted_mentions(mut c: Coordinator, snapshot: core.domain.Snapshot, mut out: Vec<Action>) {
+    for i in 0..c.mentions.len() {
+        if !c.mentions[i].cancelled && !is_wanted(c, snapshot, c.mentions[i]) { cancel_mention(mut c.mentions[i], mut out) }
+    }
+    c.mentions.retain { w => w.started || !w.cancelled }
+}
+
+/// The runner is about to quit.
+priv fn stop_mentions(mut c: Coordinator, mut out: Vec<Action>) {
+    for w in mut c.mentions { cancel_mention(mut w, mut out) }
+    c.mentions.retain { w => w.started }
+}
+
+priv fn cancel_mention(mut w: MentionWork, mut out: Vec<Action>) {
+    w.cancelled = true
+    w.options = []
+    if w.started { out.push(.Cancel { turn_id: w.turn.id.clone() }) }
+}

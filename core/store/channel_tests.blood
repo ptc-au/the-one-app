@@ -1,0 +1,130 @@
+namespace core.store
+
+priv fn general() -> core.domain.ChannelId { core.domain.ChannelId.new("general") }
+
+priv fn message_id(id: str) -> core.domain.ChannelMessageId { core.domain.ChannelMessageId.new(id) }
+
+priv fn say_in(channel: core.domain.ChannelId, id: str, parent: Option<str>, text: str) -> core.domain.Command {
+    .PostChannelMessage {
+        id: message_id(id), channel_id: channel.clone(), parent_id: match parent { .Some(p) => .Some(message_id(p)), .None => .None },
+        author_id: .Some(core.domain.PersonId.new("ada")), agent_thing_id: .None, content: text.clone(), parts: [],
+    }
+}
+
+priv fn thumb(id: str) -> core.domain.Command {
+    .ToggleReaction { channel_id: general(), message_id: message_id(id), emoji: "👍", person_id: core.domain.PersonId.new("ada") }
+}
+
+priv fn open_general() needs { sql.Db, std.Log } fails { StoreError } {
+    let _ = apply_at(.CreatePerson { id: core.domain.PersonId.new("ada"), name: "Ada", email: "ada@example.com" }, 1i64)?
+    let _ = apply_at(.CreateChannel { id: general(), workspace_id: core.domain.WorkspaceId.global(), name: "general", topic: "All of us", private: false }, 1i64)?
+}
+
+priv fn page(root: Option<str>, after: u64, limit: u64, max_bytes: u64) -> ChannelMessagePage needs { sql.Db } fails { StoreError } {
+    channel_messages_page(general(), match root { .Some(id) => .Some(message_id(id)), .None => .None }, after, limit, max_bytes)?
+}
+
+/// A message, a reply and a reaction, as they are stored. Also used after an upgrade.
+priv fn check_channels() needs { sql.Db, std.Log, std.sys.Clock } fails { StoreError, std.NotFound } {
+    open_general()?
+    for cmd in [
+        say_in(general(), "m-1", .None, "Hi"), say_in(general(), "m-2", .None, "Lunch?"), say_in(general(), "m-3", .Some("m-1"), "Hello"),
+        thumb("m-1"), thumb("m-3"), thumb("m-3"),
+    ] { let _ = apply_at(cmd, 1_700_000_000_000i64)? }
+    assert (try apply(say_in(general(), "m-4", .Some("m-3"), "Deeper"))) is .Err(.Domain(.ReplyToReply { .. }))
+    assert (try apply(say_in(general(), "m-4", .Some("none"), "Lost"))) is .Err(.Domain(.ChannelMessageNotFound { .. }))
+    assert (try apply(say_in(general(), "m-1", .None, "Again"))) is .Err(.Domain(.ChannelMessageAlreadyExists { .. }))
+    assert (try apply(say_in(general(), "m\0", .None, "Hi"))) is .Err(.Domain(.InvalidPayload { .. }))
+    assert (try apply(thumb("none"))) is .Err(.Domain(.ChannelMessageNotFound { .. }))
+
+    let all = page(.None, 0, 100, 1_000_000)?
+    assert !all.has_more && [m.seq for m in all.messages] == [1u64, 2, 3]
+    assert all.messages[0].reply_count == 1 && all.messages[0].reactions[0].person_ids == [core.domain.PersonId.new("ada")]
+    assert all.messages[2].parent_id == .Some(message_id("m-1")) && all.messages[2].reactions.len() == 0
+    assert [m.seq for m in page(.Some("m-1"), 0, 100, 1_000_000)?.messages] == [1u64, 3]
+    let snap = load_snapshot()?
+    let channel = snap.channels.get_cloned(general()) ?? fail std.NotFound {}
+    assert channel.last_seq == 3 && channel.updated_at_ms == 1_700_000_000_000i64
+    assert replayed()? == snap
+}
+
+test "channels keep messages, replies and reactions" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate()?
+        check_channels()?
+    }
+}
+
+test "a parent in another channel is no parent" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate()?
+        open_general()?
+        let side = core.domain.ChannelId.new("side")
+        let _ = apply(.CreateChannel { id: side.clone(), workspace_id: core.domain.WorkspaceId.global(), name: "side", topic: "", private: false })?
+        let _ = apply(say_in(general(), "m-1", .None, "Hi"))?
+        assert (try apply(say_in(side, "m-2", .Some("m-1"), "Hi"))) is .Err(.Domain(.ChannelMessageNotFound { .. }))
+    }
+}
+
+test "a long channel comes in pages that stop at a count or a size" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate()?
+        open_general()?
+        for i in 0..40u64 {
+            let parent: Option<str> = if i % 2 == 1 { .Some("m-0") } else { .None }
+            let _ = apply(say_in(general(), "m-$i", parent, if i == 20 { "\u{1}".repeat(2_000) } else { "hi" }))?
+        }
+        for (root, count) in [(Option<str>.None, 40u64), (.Some("m-0"), 21)] {
+            let whole = page(root, 0, 1_000, 1_000_000)?.messages
+            assert whole.len() == count
+            for (limit, max_bytes) in [(7u64, 1_000_000u64), (1_000, 1_000), (1_000, 1), (16, 1_000_000)] {
+                let got: Vec<core.domain.ChannelMessage> = []
+                let more = true
+                while more {
+                    let next = page(root, if got.len() == 0 { 0 } else { got[got.len() - 1].seq }, limit, max_bytes)?
+                    assert next.messages.len() > 0 && next.messages.len() <= limit
+                    more = next.has_more
+                    got.append_move(next.messages)
+                }
+                assert got == whole
+            }
+        }
+        assert page(.None, std.u64.MAX, 1, 1)?.messages.len() == 0
+    }
+}
+
+/// A network at v7, with a thread that has messages.
+priv fn furnish_v7() needs { sql.Db } fails { sql.Error } {
+    furnish_v5()?
+    let new_epoch = if sql.Db.dialect() == sql.Dialect.Postgres { "gen_random_uuid()::text" } else { "lower(hex(randomblob(16)))" }
+    let migrations: Vec<sql.Migration> = [
+        sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
+        sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
+        sql.Migration { version: 3i64, name: "device_thread_parts_v3", up: MIGRATION_V3 },
+        sql.Migration { version: 4i64, name: "network_config_v4", up: MIGRATION_V4 },
+        sql.Migration { version: 5i64, name: "message_created_at_v5", up: MIGRATION_V5 },
+        sql.Migration { version: 6i64, name: "thread_updated_at_v6", up: MIGRATION_V6 },
+        sql.Migration { version: 7i64, name: "db_epoch_v7", up: migration_v7(new_epoch) },
+    ]
+    let _ = sql.migrate(migrations.view_of())?
+}
+
+/// Upgrades what `furnish_v7` made, and uses channels in it.
+priv fn check_v8_upgrade() needs { sql.Db, std.Log, std.sys.Clock } fails { sql.Error, StoreError, std.NotFound } {
+    assert (try sql"SELECT COUNT(*) FROM channels".scalar<i64>()) is .Err(_)
+    let epoch = db_epoch()?
+    migrate()?
+    migrate()?
+    assert !epoch.is_empty() && db_epoch()? == epoch
+    let before = load_snapshot()?
+    assert before.channels.is_empty() && before.threads.len() == 2 && replayed()? == before
+    assert thread_messages(core.domain.ThreadId.new("s-busy"))?.len() == 2
+    check_channels()?
+}
+
+test "v7 database upgrades to v8 on SQLite, keeps its threads and takes channels" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish_v7()?
+        check_v8_upgrade()?
+    }
+}

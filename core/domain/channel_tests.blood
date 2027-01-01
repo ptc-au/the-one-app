@@ -1,0 +1,166 @@
+namespace core.domain
+
+priv fn bo() -> PersonId { PersonId.new("bo") }
+
+priv fn general() -> ChannelId { ChannelId.new("general") }
+
+priv fn message_id(id: str) -> ChannelMessageId { ChannelMessageId.new(id) }
+
+/// The workspaces "team", "room" in it and "other", Bo, and a channel in the room.
+priv fn channel_world() -> Snapshot fails { DomainError } {
+    let snap = Snapshot.empty()
+    for cmd in [
+        Command.CreatePerson { id: bo(), name: "Bo", email: "bo@example.com" },
+        make_ws("team", "global"),
+        make_ws("room", "team"),
+        make_ws("other", "global"),
+        Command.CreateChannel { id: general(), workspace_id: WorkspaceId.new("room"), name: "general", topic: "", private: false },
+    ] { decide_and_apply(mut snap, cmd)? }
+    snap
+}
+
+priv fn agent_in(ws: str, id: str, handle: str) -> Command {
+    .CreateThing {
+        id: ThingId.new(id), workspace_id: WorkspaceId.new(ws), kind: AGENT_KIND, name: id.clone(),
+        payload_json: std.json.encode(AgentConfig { handle: handle.clone(), instructions: "Help.", harness: "codex" }),
+        override_of: .None, disabled: false,
+    }
+}
+
+priv fn post(id: str, parent: Option<str>, author: Option<PersonId>, agent: Option<str>, content: str) -> Command {
+    .PostChannelMessage {
+        id: message_id(id), channel_id: general(),
+        parent_id: match parent { .Some(p) => .Some(message_id(p)), .None => .None },
+        author_id: author.clone(),
+        agent_thing_id: match agent { .Some(a) => .Some(ThingId.new(a)), .None => .None },
+        content: content.clone(), parts: [],
+    }
+}
+
+priv fn place(parent: ParentMessage) -> Option<MessageContext> {
+    .Some(MessageContext { message_exists: false, next_seq: 1, parent })
+}
+
+priv fn refusal(result: Result<Decision, DomainError>) -> Option<DomainError> {
+    match result { .Ok(_) => .None, .Err(e) => .Some(e.clone()) }
+}
+
+test "a channel is made, changed, archived and restored inside its workspace" {
+    let snap = channel_world()?
+    let again = Command.CreateChannel { id: general(), workspace_id: WorkspaceId.new("room"), name: "general", topic: "", private: false }
+    assert refusal(decide(snap, again)) == .Some(.ChannelAlreadyExists { id: general() })
+    assert refusal(decide(snap, .UpdateChannel { id: general(), name: "", topic: "", private: false })) is .Some(.EmptyField { .. })
+    assert refusal(decide(snap, .UpdateChannel { id: general(), name: "x", topic: "a\0b", private: false })) is .Some(.InvalidPayload { .. })
+    decide_and_apply(mut snap, .UpdateChannel { id: general(), name: "news", topic: "What's new", private: true })?
+    let changed = snap.channels.get(general())?
+    assert changed.name == "news" && changed.topic == "What's new" && changed.private
+
+    decide_and_apply(mut snap, .ArchiveChannel { id: general() })?
+    assert snap.channels.get(general())?.archived
+    assert refusal(decide(snap, .ArchiveChannel { id: general() })) == .Some(.ChannelArchived { id: general() })
+    assert refusal(decide_with_message_context(snap, post("m", .None, .Some(bo()), .None, "Hi"), place(.Missing))) == .Some(.ChannelArchived { id: general() })
+    decide_and_apply(mut snap, .UnarchiveChannel { id: general() })?
+    decide_and_apply(mut snap, .UnarchiveChannel { id: general() })?
+    assert !snap.channels.get(general())?.archived
+
+    // An archived workspace closes its channels too.
+    decide_and_apply(mut snap, .ArchiveWorkspace { id: WorkspaceId.new("team") })?
+    assert refusal(decide_with_message_context(snap, post("m", .None, .Some(bo()), .None, "Hi"), place(.Missing))) is .Some(.WorkspaceArchived { .. })
+}
+
+test "a message needs a writer, words, and a parent that isn't a reply" {
+    let snap = channel_world()?
+    decide_and_apply(mut snap, agent_in("team", "helper", "Helper"))?
+    decide_and_apply(mut snap, agent_in("other", "stranger", "Stranger"))?
+    decide_and_apply(mut snap, make_thing("note", "room", .None))?
+    let cases: Vec<(Command, ParentMessage, Option<DomainError>)> = [
+        (post("m", .None, .Some(bo()), .None, "Hi"), .Missing, .None),
+        (post("m", .None, .None, .Some("helper"), "Hi"), .Missing, .None),
+        (post("m", .Some("root"), .Some(bo()), .None, "Hi"), .TopLevel, .None),
+        (post("m", .Some("root"), .Some(bo()), .None, "Hi"), .Reply, .Some(.ReplyToReply { id: message_id("root") })),
+        (post("m", .Some("root"), .Some(bo()), .None, "Hi"), .Missing, .Some(.ChannelMessageNotFound { id: message_id("root") })),
+        (post("m", .None, .None, .None, "Hi"), .Missing, .Some(.EmptyField { field: "author_id" })),
+        (post("m", .None, .Some(bo()), .None, ""), .Missing, .Some(.EmptyField { field: "content" })),
+        (post("m", .None, .Some(PersonId.new("nobody")), .None, "Hi"), .Missing, .Some(.PersonNotFound { id: PersonId.new("nobody") })),
+        (post("m", .None, .None, .Some("none"), "Hi"), .Missing, .Some(.ThingNotFound { id: ThingId.new("none") })),
+        (post("m", .None, .None, .Some("note"), "Hi"), .Missing, .Some(.AgentNotAccessible { id: ThingId.new("note"), workspace_id: WorkspaceId.new("room") })),
+        (post("m", .None, .None, .Some("stranger"), "Hi"), .Missing, .Some(.AgentNotAccessible { id: ThingId.new("stranger"), workspace_id: WorkspaceId.new("room") })),
+    ]
+    for (cmd, parent, expected) in cases { assert refusal(decide_with_message_context(snap, cmd, place(parent))) == expected }
+    assert refusal(decide(snap, post("m", .None, .Some(bo()), .None, "Hi"))) == .Some(.MissingMessageContext)
+    let taken = MessageContext { message_exists: true, next_seq: 2 }
+    assert refusal(decide_with_message_context(snap, post("m", .None, .Some(bo()), .None, "Hi"), .Some(taken))) is .Some(.ChannelMessageAlreadyExists { .. })
+}
+
+test "toggling says what it did, and a reaction without people goes away" {
+    let snap = channel_world()?
+    let toggle = Command.ToggleReaction { channel_id: general(), message_id: message_id("m"), emoji: "👍", person_id: bo() }
+    for has_reacted in [false, true] {
+        let ctx = MessageContext { message_exists: true, next_seq: 0, has_reacted }
+        let .Ok(done) = decide_with_message_context(snap, toggle, .Some(ctx)) else { assert false }
+        assert done.events[0] is .ReactionToggled { added, .. } && added == !has_reacted
+    }
+    assert refusal(decide_with_message_context(snap, toggle, place(.Missing))) is .Some(.ChannelMessageNotFound { .. })
+
+    let reactions: Vec<Reaction> = []
+    for _ in 0..2 { react(mut reactions, "👍", bo(), true) }
+    react(mut reactions, "👍", PersonId.new("cy"), true)
+    assert reactions == [Reaction { emoji: "👍", person_ids: [bo(), PersonId.new("cy")] }]
+    assert has_reacted(reactions, "👍", bo()) && !has_reacted(reactions, "🎉", bo())
+    for _ in 0..2 { react(mut reactions, "👍", bo(), false) }
+    react(mut reactions, "👍", PersonId.new("cy"), false)
+    assert reactions.len() == 0
+}
+
+priv fn mentioned(snap: Snapshot, text: str) -> Vec<str> {
+    [found.0.id.as_str().to_owned() for found in find_mentioned_agents(snap, WorkspaceId.new("room"), text)]
+}
+
+test "a mention finds the agents of the workspace by their whole handle" {
+    let snap = channel_world()?
+    for cmd in [
+        agent_in("team", "claims", "Claims"), agent_in("room", "reviewer", "@Claims Reviewer"), agent_in("room", "campus", "Campus"),
+        agent_in("other", "stranger", "Stranger"),
+    ] { decide_and_apply(mut snap, cmd)? }
+    let cases: Vec<(str, Vec<str>)> = [
+        ("@Campus check receipts", ["campus"]),
+        ("Hey @campus, and @CLAIMS.", ["campus", "claims"]),
+        ("@Claims Reviewer please", ["reviewer"]),
+        ("@Claims review this", ["claims"]),
+        ("(@Campus) no", []),
+        ("@Campus's turn\n@Campus", ["campus"]),
+        ("mail bo@campus or @campus.example.com", []),
+        ("@Campus2 @Campus-West @Campus_b", []),
+        ("@Stranger @nobody @", []),
+        ("Å @Campus é", ["campus"]),
+    ]
+    for (text, expected) in cases { assert mentioned(snap, text) == expected }
+    decide_and_apply(mut snap, .ArchiveThing { id: ThingId.new("campus") })?
+    assert mentioned(snap, "@Campus") == []
+}
+
+test "an agent's settings are read from its Thing, and broken ones are left out" {
+    let thing = Thing {
+        id: ThingId.new("a"), workspace_id: WorkspaceId.new("room"), kind: AGENT_KIND, name: "A", override_of: .None, disabled: false, archived: false,
+        payload_json: """
+            {"handle":"A","instructions":"Help.","harness":"claude-code","device_id":{"raw":"laptop"},
+             "schedules":[{"id":"s","cron_label":"Every Friday 16:00","prompt":"Sum up","channel_id":{"raw":"general"},"enabled":true}]}
+            """,
+    }
+    let .Some(config) = parse_agent_config(thing) else { assert false }
+    assert config.mention_trigger && config.model.is_none() && config.device_id == .Some(DeviceId.new("laptop"))
+    assert config.schedules[0].channel_id == .Some(general()) && config.schedules[0].enabled
+    assert parse_agent_config(Thing { kind: "doc", ..thing.clone() }).is_none()
+    assert parse_agent_config(Thing { payload_json: "{}", ..thing.clone() }).is_none()
+}
+
+test "a snapshot from before channels still decodes" {
+    let snap = channel_world()?
+    let whole = std.json.encode(snap)
+    assert std.json.decode<Snapshot>(whole)? == snap
+    let channels = std.json.encode([c.clone() for c in snap.channels.values_view()])
+    let old = whole.replace(",\"channels\":$channels", "")
+    assert old != whole
+    let back = std.json.decode<Snapshot>(old)?
+    assert back.channels.is_empty() && back.workspaces == snap.workspaces
+}

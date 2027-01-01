@@ -13,12 +13,32 @@ priv fn work(
     signals: Signals,
     reports: std.sync.Channel<(core.domain.ThreadId, Report)>,
     stopping: std.sync.Atomic<bool>,
-) needs { std.Log, std.sys.Process, std.sys.Env, std.sys.Fs } {
+)
+    needs {
+        http.HostLookup, tls.Tls, std.Log, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll,
+        std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    }
+{
     loop {
         let turn = turns.recv() catch { std.sync.ChannelClosed {} => return }
-        let ended = run_turn(config, turn, signals, reports, stopping)
+        let ended = match try with_thread(config, turn) {
+            .Ok(ready) => run_turn(config, ready, signals, reports, stopping),
+            .Err(e) => Report.Ended { outcome: .Failed { reason: "Couldn't load the thread. ${e.describe()}" }, checkpoint: .None },
+        }
         signals.close(turn.id)
         tell(reports, turn, ended)
+    }
+}
+
+/// The turn with everything its agent has to know in the prompt. A mention gets what was said in its thread so far.
+priv fn with_thread(config: RunnerConfig, turn: Turn) -> Turn
+    needs { http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+    fails { core.client.LinkError }
+{
+    let .Some(mention) = turn.mention else { return turn.clone() }
+    provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let said = core.client.fetch_channel_thread(config.base_url, config.token, mention.channel_id, mention.root_id)?
+        Turn { text: mention_prompt(mention, turn.text, said), ..turn.clone() }
     }
 }
 
@@ -46,7 +66,7 @@ priv fn run_turn(
         cwd: config.workdir.clone(),
         mcp_url: .Some("${config.base_url}/mcp"),
         mcp_token: config.token.clone(),
-        thread_id: .Some(turn.thread_id.as_str().to_owned()),
+        thread_id: if turn.mention.is_some() { .None } else { .Some(turn.thread_id.as_str().to_owned()) },
         actor_id: match turn.actor_id { .Some(id) => .Some(id.as_str().to_owned()), .None => .None },
         model: turn.model.clone(),
         extra_env: [],

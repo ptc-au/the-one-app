@@ -204,10 +204,55 @@ pub struct Message {
     pub created_at_ms: i64 = 0i64,
 }
 
+@derive(Eq, Show, std.Json)
+pub struct Channel {
+    pub id: ChannelId,
+    pub workspace_id: WorkspaceId,
+    pub name: str,
+    pub topic: str,
+    pub private: bool,
+    pub archived: bool,
+    /// When something last happened in it. 0 when that isn't known.
+    pub updated_at_ms: i64 = 0i64,
+    /// The `seq` of its newest message, replies included. Clients compare it with what was read.
+    pub last_seq: u64 = 0u64,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Reaction {
+    pub emoji: str,
+    pub person_ids: Vec<PersonId>,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ChannelMessage {
+    pub id: ChannelMessageId,
+    pub channel_id: ChannelId,
+    /// The top-level message that this one replies to.
+    pub parent_id: Option<ChannelMessageId>,
+    pub author_id: Option<PersonId>,
+    /// Set when an AI Agent wrote it.
+    pub agent_thing_id: Option<ThingId>,
+    pub content: str,
+    pub parts: Vec<MessagePart>,
+    pub reactions: Vec<Reaction>,
+    pub reply_count: u64 = 0u64,
+    /// Counts all messages of the channel, replies included.
+    pub seq: u64,
+    pub created_at_ms: i64 = 0i64,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ParentMessage { Missing, TopLevel, Reply }
+
+/// What the store looked up about the message that a command is about.
 @derive(Copy, Eq, Show)
 pub struct MessageContext {
     pub message_exists: bool,
     pub next_seq: u64,
+    pub parent: ParentMessage = .Missing,
+    /// Whether the person already has this reaction on the message.
+    pub has_reacted: bool = false,
 }
 
 /// A committed event at its position in the global event log.
@@ -227,6 +272,7 @@ pub struct Snapshot {
     pub grants: Vec<RoleGrant>,
     pub devices: Map<DeviceId, Device>,
     pub threads: Map<ThreadId, Thread>,
+    pub channels: Map<ChannelId, Channel>,
 }
 
 pub fn Snapshot.empty() -> Snapshot {
@@ -247,5 +293,6 @@ pub fn Snapshot.empty() -> Snapshot {
         grants: [],
         devices: Map.new(),
         threads: Map.new(),
+        channels: Map.new(),
     }
 }

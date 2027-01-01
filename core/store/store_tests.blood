@@ -203,6 +203,8 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
         let dev = core.domain.DeviceId.new("dev-1")
         let dev_thing = core.domain.ThingId.new("t-dev-1")
         let thread = core.domain.ThreadId.new("s-1")
+        let (channel, root) = (core.domain.ChannelId.new("general"), core.domain.ChannelMessageId.new("c-1"))
+        let helper = core.domain.ThingId.new("helper")
 
         let cmds: Vec<core.domain.Command> = [
             core.domain.Command.CreatePerson { id: alice.clone(), name: "Alice", email: "alice@example.com" },
@@ -271,6 +273,20 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
                     core.domain.MessagePart.Checkpoint { checkpoint_id: "cp-1", label: "Turn 1", added: 12u64, removed: 3u64 },
                 ],
             },
+            core.domain.Command.CreateThing { id: helper.clone(), workspace_id: ws1.clone(), kind: "agent", name: "Helper", payload_json: "{}", override_of: .None, disabled: false },
+            core.domain.Command.CreateChannel { id: channel.clone(), workspace_id: ws1.clone(), name: "general", topic: "", private: false },
+            core.domain.Command.UpdateChannel { id: channel.clone(), name: "general", topic: "All of us", private: true },
+            core.domain.Command.PostChannelMessage {
+                id: root.clone(), channel_id: channel.clone(), parent_id: .None, author_id: .Some(alice.clone()), agent_thing_id: .None, content: "Hello", parts: [],
+            },
+            core.domain.Command.PostChannelMessage {
+                id: core.domain.ChannelMessageId.new("c-2"), channel_id: channel.clone(), parent_id: .Some(root.clone()), author_id: .None,
+                agent_thing_id: .Some(helper.clone()), content: "Hi", parts: [core.domain.MessagePart.Text { text: "Hi" }],
+            },
+            core.domain.Command.ToggleReaction { channel_id: channel.clone(), message_id: root.clone(), emoji: "👍", person_id: alice.clone() },
+            core.domain.Command.ToggleReaction { channel_id: channel.clone(), message_id: root.clone(), emoji: "👍", person_id: alice.clone() },
+            core.domain.Command.ArchiveChannel { id: channel.clone() },
+            core.domain.Command.UnarchiveChannel { id: channel.clone() },
             core.domain.Command.ArchiveThread { id: thread.clone() },
             core.domain.Command.UnshareDevice { device_id: dev.clone() },
             core.domain.Command.ArchiveThing { id: t1.clone() },

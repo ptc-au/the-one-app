@@ -465,3 +465,30 @@ test "v5 database upgrades to v6 on Postgres, and threads get the time of their 
         }
     }
 }
+
+@tag("pg")
+test "v7 database upgrades to v8 on Postgres, keeps its threads and takes channels" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, crypto.Unaudited, tls.Disabled } {
+        let .Some(url) = std.sys.Env.var("ONE_PG_URL") else {
+            std.test.fail_msg("ONE_PG_URL must be set to run @tag(\"pg\") tests")
+            return
+        }
+        let admin_pool = sql.pg.Pool.open_url(url)?
+        defer sql.pg.Pool.close(move admin_pool)
+        provide { sql.pg.Pooled(admin_pool) } {
+            let _ = sql"DROP DATABASE IF EXISTS one_v7_to_v8_upgrade WITH (FORCE)".exec()?
+            let _ = sql"CREATE DATABASE one_v7_to_v8_upgrade".exec()?
+        }
+        {
+            let pool = sql.pg.Pool.open_url(replace_pg_db_name(url, "one_v7_to_v8_upgrade"))?
+            defer sql.pg.Pool.close(move pool)
+            provide { sql.pg.Pooled(pool) } {
+                furnish_v7()?
+                check_v8_upgrade()?
+            }
+        }
+        provide { sql.pg.Pooled(admin_pool) } {
+            let _ = sql"DROP DATABASE IF EXISTS one_v7_to_v8_upgrade WITH (FORCE)".exec()?
+        }
+    }
+}

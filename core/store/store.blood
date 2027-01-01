@@ -195,6 +195,8 @@ priv fn load_snapshot_in(tx: sql.Tx) -> core.domain.Snapshot needs { sql.Db } fa
         })
     }
 
+    for channel in load_channels_in(tx)? { snap.channels.insert(channel.id.clone(), channel.clone()) }
+
     snap
 }
 
@@ -478,6 +480,13 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
             require_affected(n, 1i64, "restore thread")?
             touch_thread(tx, id, at_ms)?
         },
+
+        core.domain.Event.ChannelCreated { .. }
+        | core.domain.Event.ChannelUpdated { .. }
+        | core.domain.Event.ChannelArchived { .. }
+        | core.domain.Event.ChannelUnarchived { .. }
+        | core.domain.Event.ChannelMessagePosted { .. }
+        | core.domain.Event.ReactionToggled { .. } => project_channel_event(tx, ev)?,
     }
 }
 
@@ -509,6 +518,7 @@ priv fn apply_in_locked_tx(tx: sql.Tx, cmd: core.domain.Command, now_ms: i64) ->
                 next_seq: (max_seq + 1i64).to_u64(),
             })
         },
+        core.domain.Command.PostChannelMessage { .. } | core.domain.Command.ToggleReaction { .. } => channel_message_context(tx, cmd)?,
         _ => .None,
     }
 

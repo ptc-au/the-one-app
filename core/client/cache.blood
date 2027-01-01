@@ -42,6 +42,26 @@ ALTER TABLE networks ADD COLUMN server_epoch TEXT NOT NULL DEFAULT '';
 UPDATE networks SET head_seq = 0;
 """
 
+// Snapshots that this app kept before it knew channels have none, so it asks for a whole new one.
+priv const MIGRATION_V5: str = """
+CREATE TABLE channel_messages (
+    network_id TEXT NOT NULL REFERENCES networks (network_id) ON DELETE CASCADE,
+    channel_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    message_json TEXT NOT NULL,
+    PRIMARY KEY (network_id, channel_id, seq)
+);
+
+CREATE TABLE channel_reads (
+    network_id TEXT NOT NULL REFERENCES networks (network_id) ON DELETE CASCADE,
+    channel_id TEXT NOT NULL,
+    last_read_seq INTEGER NOT NULL,
+    PRIMARY KEY (network_id, channel_id)
+);
+
+UPDATE networks SET head_seq = 0;
+"""
+
 @derive(Copy, Eq, Show)
 pub enum CacheError { Sql(sql.Error) }
 
@@ -65,6 +85,12 @@ priv struct NetworkRow {
 priv struct MessageRow { thread_id: str, message_json: str }
 
 @derive(sql.Row)
+priv struct ChannelMessageRow { channel_id: str, message_json: str }
+
+@derive(sql.Row)
+priv struct ChannelReadRow { channel_id: str, last_read_seq: i64 }
+
+@derive(sql.Row)
 priv struct PrefRow { value: str }
 
 pub fn migrate_cache() needs { sql.Db } fails { CacheError } {
@@ -73,6 +99,7 @@ pub fn migrate_cache() needs { sql.Db } fails { CacheError } {
         sql.Migration { version: 2i64, name: "refetch_thread_times", up: MIGRATION_V2 },
         sql.Migration { version: 3i64, name: "client_prefs", up: MIGRATION_V3 },
         sql.Migration { version: 4i64, name: "server_epoch", up: MIGRATION_V4 },
+        sql.Migration { version: 5i64, name: "client_channels", up: MIGRATION_V5 },
     ]
     let _ = sql.migrate(migrations.view_of()) catch { e => fail CacheError.Sql(e) }
 }
@@ -96,19 +123,18 @@ pub fn load_theme() -> Option<ThemeMode> needs { sql.Db } fails { CacheError } {
     }
 }
 
-/// Keeps a network and its snapshot. A new one goes last in the order. When its server has a new database, the messages
-/// from the old one are dropped.
+/// Keeps a network, its snapshot and what was read in its channels. A new one goes last in the order. When its server has
+/// a new database, the messages and read marks from the old one are dropped.
 pub fn save_network(net: JoinedNetwork) needs { sql.Db } fails { CacheError } {
     let id = net.id.as_str().to_owned()
     let show_private = if net.show_private { 1i64 } else { 0i64 }
     let snapshot_json = std.json.encode(net.snapshot())
     let epoch = net.sync.epoch.clone()
     sql.tx_write { mut tx =>
-        let _ = tx.exec(sql"""
-            DELETE FROM messages WHERE network_id IN (
-                SELECT network_id FROM networks WHERE network_id = ${id} AND server_epoch <> '' AND server_epoch <> ${epoch}
-            )
+        let replaced = tx.scalar<i64>(sql"""
+            SELECT COUNT(*) FROM networks WHERE network_id = ${id} AND server_epoch <> '' AND server_epoch <> ${epoch}
         """)?
+        if replaced > 0i64 { drop_logs(mut tx, id)? }
         let _ = tx.exec(sql"""
             INSERT INTO networks (
                 network_id, position, base_url, invite_token, name, icon, iroh_relay_url,
@@ -133,6 +159,7 @@ pub fn save_network(net: JoinedNetwork) needs { sql.Db } fails { CacheError } {
                 server_epoch = excluded.server_epoch,
                 snapshot_json = excluded.snapshot_json
         """)?
+        for channel in net.channel_reads.keys() { put_channel_read(mut tx, net, channel)? }
     } catch { e => fail CacheError.Sql(e) }
 }
 
@@ -162,10 +189,56 @@ priv fn put_message(mut tx: sql.Tx, network: str, message: core.domain.Message) 
     """)?
 }
 
+/// Adds messages to the cache, of any of the network's channels. One that is there already is replaced.
+pub fn save_channel_messages(network: NetworkId, messages: [core.domain.ChannelMessage]) needs { sql.Db } fails { CacheError } {
+    let id = network.as_str().to_owned()
+    sql.tx_write { mut tx =>
+        for message in messages { put_channel_message(mut tx, id, message)? }
+    } catch { e => fail CacheError.Sql(e) }
+}
+
+/// Replaces what the cache has of one channel's messages, after the server's copy was fetched.
+pub fn save_channel_log(net: JoinedNetwork, channel: core.domain.ChannelId) needs { sql.Db } fails { CacheError } {
+    let id = net.id.as_str().to_owned()
+    let channel_id = channel.as_str().to_owned()
+    sql.tx_write { mut tx =>
+        let _ = tx.exec(sql"DELETE FROM channel_messages WHERE network_id = ${id} AND channel_id = ${channel_id}")?
+        for message in net.channel_messages.get_cloned(channel) ?? [] { put_channel_message(mut tx, id, message)? }
+    } catch { e => fail CacheError.Sql(e) }
+}
+
+/// Keeps how far one channel was read, without writing the whole network again.
+pub fn save_channel_read(net: JoinedNetwork, channel: core.domain.ChannelId) needs { sql.Db } fails { CacheError } {
+    sql.tx_write { mut tx => put_channel_read(mut tx, net, channel)? } catch { e => fail CacheError.Sql(e) }
+}
+
+priv fn put_channel_message(mut tx: sql.Tx, network: str, message: core.domain.ChannelMessage) needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"""
+        INSERT INTO channel_messages (network_id, channel_id, seq, message_json)
+        VALUES (${network}, ${message.channel_id.as_str().to_owned()}, ${message.seq.to_i64()}, ${std.json.encode(message)})
+        ON CONFLICT (network_id, channel_id, seq) DO UPDATE SET message_json = excluded.message_json
+    """)?
+}
+
+priv fn put_channel_read(mut tx: sql.Tx, net: JoinedNetwork, channel: core.domain.ChannelId) needs { sql.Db } fails { sql.Error } {
+    let .Some(seq) = net.channel_reads.get_cloned(channel) else { return }
+    let _ = tx.exec(sql"""
+        INSERT INTO channel_reads (network_id, channel_id, last_read_seq)
+        VALUES (${net.id.as_str().to_owned()}, ${channel.as_str().to_owned()}, ${seq.to_i64()})
+        ON CONFLICT (network_id, channel_id) DO UPDATE SET last_read_seq = excluded.last_read_seq
+    """)?
+}
+
+priv fn drop_logs(mut tx: sql.Tx, network: str) needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"DELETE FROM messages WHERE network_id = ${network}")?
+    let _ = tx.exec(sql"DELETE FROM channel_messages WHERE network_id = ${network}")?
+    let _ = tx.exec(sql"DELETE FROM channel_reads WHERE network_id = ${network}")?
+}
+
 pub fn forget_network(id: NetworkId) needs { sql.Db } fails { CacheError } {
     let raw = id.as_str().to_owned()
     sql.tx_write { mut tx =>
-        let _ = tx.exec(sql"DELETE FROM messages WHERE network_id = ${raw}")?
+        drop_logs(mut tx, raw)?
         let _ = tx.exec(sql"DELETE FROM networks WHERE network_id = ${raw}")?
     } catch { e => fail CacheError.Sql(e) }
 }
@@ -202,6 +275,7 @@ pub fn load_networks() -> Vec<JoinedNetwork> needs { sql.Db } fails { CacheError
                 net.last_error = .Some("What this device kept of ${net.info.name} is damaged. It loads again once the server answers")
             },
         }
+        net.restore_channels(load_channel_messages(row.network_id)?, load_channel_reads(row.network_id)?)
         out.push(move net)
     }
     out
@@ -220,5 +294,30 @@ priv fn load_messages(network_id: str) -> Map<core.domain.ThreadId, Vec<core.dom
         let message = std.json.decode<core.domain.Message>(row.message_json) catch { std.json.Bad { .. } => continue }
         out.push_entry(core.domain.ThreadId.new(row.thread_id), move message)
     }
+    out
+}
+
+priv fn load_channel_messages(network_id: str) -> Map<core.domain.ChannelId, Vec<core.domain.ChannelMessage>> needs { sql.Db } fails { CacheError } {
+    let rows = sql"""
+        SELECT channel_id, message_json
+        FROM channel_messages
+        WHERE network_id = ${network_id}
+        ORDER BY channel_id, seq
+    """.query_as<ChannelMessageRow>() catch { e => fail CacheError.Sql(e) }
+    let out: Map<core.domain.ChannelId, Vec<core.domain.ChannelMessage>> = Map.new()
+    for row in rows {
+        // As with threads, the server's copy brings back one that can't be read.
+        let message = std.json.decode<core.domain.ChannelMessage>(row.message_json) catch { std.json.Bad { .. } => continue }
+        out.push_entry(core.domain.ChannelId.new(row.channel_id), move message)
+    }
+    out
+}
+
+priv fn load_channel_reads(network_id: str) -> Map<core.domain.ChannelId, u64> needs { sql.Db } fails { CacheError } {
+    let rows = sql"""
+        SELECT channel_id, last_read_seq FROM channel_reads WHERE network_id = ${network_id}
+    """.query_as<ChannelReadRow>() catch { e => fail CacheError.Sql(e) }
+    let out: Map<core.domain.ChannelId, u64> = Map.new()
+    for row in rows { out.insert(core.domain.ChannelId.new(row.channel_id), row.last_read_seq.to_u64()) }
     out
 }

@@ -8,7 +8,9 @@ pub fn domain_error_status(e: core.domain.DomainError) -> u16 {
         | .PersonNotFound { .. }
         | .GroupNotFound { .. }
         | .DeviceNotFound { .. }
-        | .ThreadNotFound { .. } => 404,
+        | .ThreadNotFound { .. }
+        | .ChannelNotFound { .. }
+        | .ChannelMessageNotFound { .. } => 404,
         .WorkspaceAlreadyExists { .. }
         | .CannotModifyGlobal
         | .WorkspaceCycle { .. }
@@ -32,8 +34,12 @@ pub fn domain_error_status(e: core.domain.DomainError) -> u16 {
         | .ThreadArchived { .. }
         | .ThreadNotRunning { .. }
         | .MessageAlreadyExists { .. }
-        | .LastAdminRequired => 409,
-        .DeviceNotAccessible { .. } => 403,
+        | .LastAdminRequired
+        | .ChannelAlreadyExists { .. }
+        | .ChannelArchived { .. }
+        | .ChannelMessageAlreadyExists { .. }
+        | .ReplyToReply { .. } => 409,
+        .DeviceNotAccessible { .. } | .AgentNotAccessible { .. } => 403,
         .MissingMessageContext => 500,
     }
 }
