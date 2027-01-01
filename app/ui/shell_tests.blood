@@ -266,3 +266,111 @@ test "a page whose Thing was removed says so" {
     assert s.says("Not available")
     assert s.app.back() && s.app.state.view == .Home
 }
+
+fn Screen.happens(mut s: Screen, move event: core.domain.Event) {
+    let seq = s.app.state.networks[0].sync.last_seq + 1
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [core.domain.SequencedEvent { seq, event }] })
+    s.redraw()
+}
+
+test "a page whose workspace is missing says so" {
+    for viewport in [core.client.Viewport.Desktop, core.client.Viewport.Phone] {
+        let s = screen(.Dark, viewport)?
+        defer s.scene.close()
+        s.app.update(.Show(page(acme_id(), "gone")))
+        s.redraw()
+        assert s.says("It was removed, or is no longer shared with you")
+        assert path(s.app) == ["Not available"]
+    }
+}
+
+test "Back and Forward skip what is archived, and its pages say so" {
+    let pages = [
+        page(garden_id(), "product"),
+        page(acme_id(), "mobile"),
+        session_page("s3"),
+        .Tool { network: acme_id(), workspace: ws("mobile"), session: .Some(chat("s3")), tool: .Files },
+    ]
+    // Archiving Product takes the workspaces in it along.
+    for (archived, gone) in [
+        (core.domain.Event.SessionArchived { id: chat("s3") }, 2u64),
+        (core.domain.Event.WorkspaceArchived { id: ws("mobile") }, 1u64),
+        (core.domain.Event.WorkspaceArchived { id: ws("product") }, 1u64),
+    ] {
+        for viewport in [core.client.Viewport.Desktop, core.client.Viewport.Phone] {
+            let s = screen(.Dark, viewport)?
+            defer s.scene.close()
+            for one in pages { s.app.update(.Show(one.clone())) }
+            s.app.update(.Show(.Settings))
+            s.happens(archived.clone())
+
+            s.app.update(.GoBack)
+            assert s.app.state.view == pages[gone - 1]
+            s.app.update(.GoForward)
+            assert s.app.state.view == .Settings
+
+            for i in gone..pages.len() {
+                s.app.update(.Show(pages[i].clone()))
+                s.redraw()
+                assert s.says("It was removed, or is no longer shared with you")
+                assert s.app.open_workspace().is_none() && s.app.open_session().is_none() && s.app.open_workspace_or_session().is_none()
+            }
+        }
+    }
+}
+
+test "a Thing goes away with its workspace" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Show(thing_page("roadmap")))
+    assert s.app.open_page_thing().is_some()
+    s.happens(.WorkspaceArchived { id: ws("product") })
+    assert s.app.open_page_thing().is_none() && s.says("It was removed, or is no longer shared with you")
+}
+
+test "steps opened in a session stay folded in another network's session with the same ID" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Show(session_page("s1")))
+    s.redraw()
+    assert s.click("Read, Check · 2 steps") && s.app.expanded_steps.len() == 1
+
+    s.app.update(.Show(.Session { network: garden_id(), id: chat("s1") }))
+    s.redraw()
+    assert s.says("Read · 1 step") && !s.says("Read: Autumn notes")
+    assert s.click("Read · 1 step") && s.says("Read: Autumn notes")
+    assert s.app.expanded_steps.len() == 2
+}
+
+test "every tab keeps room for its name, however long the front one's is" {
+    for phone in [true, false] {
+        for w in 200..1400 {
+            let room = w.to_f32() - 40.0
+            let fit = tabs_that_fit(room, phone)
+            for shown in 1..fit + 1 {
+                let front = front_tab_most(room, phone, shown)
+                assert front >= std.num.min(room, tab_least(false))
+                let wide = std.num.min(front, tab_frame(true) + TAB_NAME_MAX + 1.0)
+                if shown > 1 { assert (room - wide) / (shown - 1).to_f32() >= tab_least(phone) }
+            }
+        }
+    }
+    assert tabs_that_fit(350.0, true) == 3 && front_tab_most(350.0, true, 3) == 174.0
+
+    let s = screen(.Dark, .Phone)?
+    defer s.scene.close()
+    s.happens(.SessionCreated {
+        id: chat("long"), workspace_id: ws("product"), device_id: .None,
+        title: "Plan the spring release, and everything that has to come before it",
+    })
+    for id in ["s3", "long"] { s.app.update(.Open(session_page(id))) }
+    s.redraw()
+    assert s.app.nav.tabs.len() == 3
+    assert s.find("Product tab") is .Some(one) && s.find("Fix the login crash tab") is .Some(two) && two.x - one.x >= 87.0
+    assert s.find("Add a tab") is .Some(add) && add.x < 390.0
+}
+
+test "only answers that give leave make a permission" {
+    for options in [["Allow once", "Reject"], ["Deny", "Approve"], ["Always allow", "No"]] { assert is_approval(options) }
+    for options in [["Yes, ship Friday", "No, hold until mobile ships"], ["14 March", "21 March"]] { assert !is_approval(options) }
+}

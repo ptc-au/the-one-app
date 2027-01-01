@@ -64,26 +64,36 @@ fn App.close_tab(mut app: App, i: u64) {
 fn App.exists(app: App, page: core.client.ActiveView) -> bool {
     let .Some(id) = page.network() else { return true }
     let .Some(net) = app.state.network(id) else { return false }
+    let snap = net.snapshot()
     match page {
-        .Workspace { id, .. } => net.snapshot().workspaces.contains(id),
-        .Session { id, .. } => net.snapshot().sessions.contains(id),
-        .Thing { id, .. } => net.snapshot().things.get_view(id) is .Some(thing) && !thing.archived,
-        .Tool { workspace, .. } => net.snapshot().workspaces.contains(workspace),
+        .Workspace { id, .. } => has_workspace(snap, id),
+        .Session { id, .. } => has_session(snap, id),
+        .Thing { id, .. } => snap.things.get_view(id) is .Some(thing) && !thing.archived && has_workspace(snap, thing.workspace_id),
+        .Tool { workspace, session, .. } => has_workspace(snap, workspace) && (session is .None || session is .Some(id) && has_session(snap, id)),
         .Home | .JoinNetwork | .Settings => true,
     }
+}
+
+priv fn has_workspace(snap: core.domain.Snapshot, id: core.domain.WorkspaceId) -> bool {
+    snap.workspaces.contains(id) && !core.domain.is_effectively_archived(snap, id)
+}
+
+priv fn has_session(snap: core.domain.Snapshot, id: core.domain.SessionId) -> bool {
+    snap.sessions.get_view(id) is .Some(session) && !session.archived && has_workspace(snap, session.workspace_id)
 }
 
 /// The Thing on screen, with its network.
 pub fn App.open_page_thing(app: App) -> Option<(view core.client.NetworkSession, core.domain.Thing)> {
     let .Thing { network, id } = app.state.view else { return .None }
+    if !app.exists(app.state.view) { return .None }
     let .Some(net) = app.state.network(network) else { return .None }
     let .Some(thing) = net.snapshot().things.get_cloned(id) else { return .None }
-    if thing.archived { return .None }
     .Some((net, thing))
 }
 
 priv fn page_name(app: App, page: core.client.ActiveView) -> str {
     let gone = "Not available"
+    if !app.exists(page) { return gone }
     let name: Option<str> = match page {
         .Home => .Some("the One App"),
         .JoinNetwork => .Some("Join a network"),
@@ -123,17 +133,19 @@ priv const TABS_H: f32 = 40.0
 priv fn draw_tabs(mut v: ui.View<Msg>, app: App, p: Palette, width: f32) {
     let phone = app.state.viewport == .Phone
     let tabs = app.nav.tabs
-    let fit = std.num.max(1u64, ((width - 40.0) / 88.0).to_u64())
+    let room = width - 40.0
+    let fit = tabs_that_fit(room, phone)
     let first = if app.nav.front >= fit { app.nav.front + 1 - fit } else { 0u64 }
     let last = std.num.min(tabs.len(), first + fit)
     let front = app.nav.front
-    let front_w = if front < tabs.len() { tab_width(mut v, app, tabs[front], tabs.len() > 1, width - 40.0) } else { 0.0 }
-    let most = (width - 40.0 - front_w) / std.num.max(1u64, last - first - std.num.min(last - first, 1u64)).to_f32()
+    let front_most = front_tab_most(room, phone, last - first)
+    let front_w = if front < tabs.len() { tab_width(mut v, app, tabs[front], tabs.len() > 1, front_most) } else { 0.0 }
+    let most = (room - front_w) / (std.num.max(last - first, 2u64) - 1).to_f32()
     v.row("tabs", ui.Box { h: .Fixed(TABS_H), style: v.style(ui.Style { bg: .Some(p.sidebar) }) }) { mut v =>
         for i in first..last {
             let on = tabs[i] == app.state.view
             let closes = tabs.len() > 1 && (on || !phone)
-            tab(mut v, app, p, i, on, closes, if i == front { width - 40.0 } else { most })
+            tab(mut v, app, p, i, on, closes, if i == front { front_most } else { most })
         }
         if app.open_workspace_or_session().is_some() {
             v.col("more", ui.Box { w: .Fixed(40.0), h: .Fill }) { mut v =>
@@ -149,6 +161,21 @@ priv fn draw_tabs(mut v: ui.View<Msg>, app: App, p: Palette, width: f32) {
 
 /// Room around a tab's name: the sides, its mark and the gaps, and what closes it.
 priv fn tab_frame(closes: bool) -> f32 { if closes { 89.0 } else { 65.0 } }
+
+/// The room for a few letters of a name.
+priv const TAB_NAME_MIN: f32 = 23.0
+
+/// The narrowest that a tab behind the front one gets. On a phone it has no button to close it.
+priv fn tab_least(phone: bool) -> f32 { tab_frame(!phone) + TAB_NAME_MIN }
+
+priv fn tabs_that_fit(room: f32, phone: bool) -> u64 {
+    1 + (std.num.max(0.0, room - tab_least(false)) / tab_least(phone)).to_u64()
+}
+
+/// The widest that the front tab gets, which leaves the rest of the `shown` ones enough.
+priv fn front_tab_most(room: f32, phone: bool, shown: u64) -> f32 {
+    room - tab_least(phone) * (std.num.max(shown, 1u64) - 1).to_f32()
+}
 
 priv const TAB_NAME_MAX: f32 = 180.0
 

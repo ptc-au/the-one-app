@@ -213,13 +213,14 @@ pub fn App.take_effects(mut app: App) -> Vec<Effect> { std.mem.replace(mut app.e
 pub fn App.open_workspace(app: App) -> Option<(view core.client.NetworkSession, core.domain.WorkspaceId)> {
     let .Workspace { network, id } = app.state.view else { return .None }
     let .Some(net) = app.state.network(network) else { return .None }
-    if !net.snapshot().workspaces.contains(id) { return .None }
+    if !app.exists(app.state.view) { return .None }
     .Some((net, id.clone()))
 }
 
 /// The session on screen, with its network.
 pub fn App.open_session(app: App) -> Option<(view core.client.NetworkSession, core.domain.Session)> {
     let .Session { network, id } = app.state.view else { return .None }
+    if !app.exists(app.state.view) { return .None }
     let .Some(net) = app.state.network(network) else { return .None }
     let .Some(session) = net.snapshot().sessions.get_cloned(id) else { return .None }
     .Some((net, session))

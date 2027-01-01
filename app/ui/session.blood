@@ -76,7 +76,7 @@ priv enum StreamItem {
 @derive(Copy, Hash)
 priv struct ItemRev { item: u64, open: bool, dark: bool, size: f32, room: f32 }
 
-priv fn build_stream(session: core.domain.Session, messages: [core.domain.Message]) -> Vec<StreamItem> {
+priv fn build_stream(network: core.client.NetworkId, session: core.domain.Session, messages: [core.domain.Message]) -> Vec<StreamItem> {
     let out: Vec<StreamItem> = []
     let last_user: u64 = 0
     for i in 0..messages.len() {
@@ -84,6 +84,8 @@ priv fn build_stream(session: core.domain.Session, messages: [core.domain.Messag
     }
     let needs_you = session.status is .NeedsYou { .. }
     let working = session.status == .Working
+    // Networks can use the same session ID.
+    let scope = "${network.as_str()}:${session.id.as_str()}"
     let step_group: u64 = 0
     let pending_steps: Vec<StepEntry> = []
     let pending_live = false
@@ -94,7 +96,7 @@ priv fn build_stream(session: core.domain.Session, messages: [core.domain.Messag
         let msg = messages[i]
         let in_last_turn = i >= last_user
         if msg.role == "user" {
-            flush_steps(mut out, session.id, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
+            flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
             turn_start_ms = msg.created_at_ms
             pending_end_ms = 0i64
             let text = message_plain_text(msg)
@@ -107,7 +109,7 @@ priv fn build_stream(session: core.domain.Session, messages: [core.domain.Messag
         }
         if msg.created_at_ms > pending_end_ms { pending_end_ms = msg.created_at_ms }
         if msg.parts.len() == 0 {
-            flush_steps(mut out, session.id, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
+            flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
             if !msg.content.is_empty() { out.push(.Text { text: msg.content.clone() }) }
             continue
         }
@@ -130,23 +132,23 @@ priv fn build_stream(session: core.domain.Session, messages: [core.domain.Messag
                     if !updated { pending_steps.push(StepEntry { call_id: call_id.clone(), tool: name.clone(), label, failed }) }
                 },
                 .Text { text } => {
-                    flush_steps(mut out, session.id, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
+                    flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
                     if !text.is_empty() { out.push(.Text { text: text.clone() }) }
                 },
                 .ThingRef { thing_id, kind, name } => {
-                    flush_steps(mut out, session.id, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
+                    flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
                     out.push(.ThingRef { thing_id: thing_id.clone(), kind: kind.clone(), name: name.clone() })
                 },
                 .Checkpoint { label, added, removed, .. } => {
-                    flush_steps(mut out, session.id, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
+                    flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
                     out.push(.Checkpoint { label: label.clone(), added, removed })
                 },
                 .Mention { label, .. } => {
-                    flush_steps(mut out, session.id, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
+                    flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
                     out.push(.Mention { label: label.clone() })
                 },
                 .Question { prompt, .. } => {
-                    flush_steps(mut out, session.id, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
+                    flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
                     // When the session is waiting on this question, the composer shows it above the input.
                     if !(needs_you && in_last_turn) && !prompt.is_empty() {
                         out.push(.Text { text: prompt.clone() })
@@ -155,13 +157,13 @@ priv fn build_stream(session: core.domain.Session, messages: [core.domain.Messag
             }
         }
     }
-    flush_steps(mut out, session.id, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
+    flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
     out
 }
 
 priv fn flush_steps(
     mut out: Vec<StreamItem>,
-    session_id: core.domain.SessionId,
+    scope: str,
     mut group: u64,
     mut steps: Vec<StepEntry>,
     start_ms: i64,
@@ -169,7 +171,7 @@ priv fn flush_steps(
     live: bool,
 ) {
     if steps.len() == 0 { return }
-    let key = "${session_id.as_str()}:$group"
+    let key = "$scope:$group"
     group += 1
     let taken = std.mem.replace(mut steps, [])
     let duration_s = elapsed_seconds(start_ms, end_ms)
@@ -205,7 +207,7 @@ priv fn draw_session(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client
     let page_w = if phone { v.vp().w } else { v.vp().w - RAIL_W }
     let room = std.num.min(page_w - side * 2.0, TEXT_W)
     let messages = net.messages_of(session.id)
-    let stream = build_stream(session, messages)
+    let stream = build_stream(net.id, session, messages)
     let dev = session_device(net, session)
     let online = dev is .Online(_)
     let question = active_question(session, messages, app.is_answering(net.id, session.id))

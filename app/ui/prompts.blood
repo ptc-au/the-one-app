@@ -10,7 +10,7 @@ priv fn is_approval(options: [str]) -> bool { options.find_index({ option => all
 
 priv fn allows(option: str) -> bool {
     let word = std.text.lower(option)
-    word.starts_with("allow") || word.starts_with("approve") || word.starts_with("yes") || word.starts_with("always")
+    word.starts_with("allow") || word.starts_with("approve") || word.starts_with("always")
 }
 
 priv fn allows_always(option: str) -> bool { allows(option) && std.text.lower(option).contains("always") }

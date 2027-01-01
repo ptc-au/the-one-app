@@ -59,7 +59,7 @@ priv fn shots() -> Vec<Shot> {
         Shot { name: "desktop-dark-workspace-mention", theme: .Dark, phone: false, msgs: [.Draft("Look at @r")] },
         Shot { name: "desktop-dark-session", theme: .Dark, phone: false, msgs: [session("s3")] },
         Shot { name: "desktop-light-session", theme: .Light, phone: false, msgs: [session("s3")] },
-        Shot { name: "desktop-dark-session-steps", theme: .Dark, phone: false, msgs: [session("s3"), .ToggleSteps("s3:0")] },
+        Shot { name: "desktop-dark-session-steps", theme: .Dark, phone: false, msgs: [session("s3"), .ToggleSteps("${app.ui.ACME_URL}:s3:0")] },
         Shot { name: "desktop-dark-session-question", theme: .Dark, phone: false, msgs: [session("s1")] },
         Shot { name: "desktop-light-session-question", theme: .Light, phone: false, msgs: [session("s1")] },
         Shot { name: "desktop-dark-session-approval", theme: .Dark, phone: false, msgs: [session("s6")] },

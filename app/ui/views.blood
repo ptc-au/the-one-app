@@ -56,7 +56,7 @@ priv fn path(app: App) -> Vec<str> {
         for up in core.domain.workspace_ancestors(net.snapshot(), id) { out.push(core.client.workspace_name(net, up)) }
         out.reverse()
     }
-    if !(app.state.view is .Workspace { .. }) { out.push(page_name(app, app.state.view)) }
+    if out.is_empty() || !(app.state.view is .Workspace { .. }) { out.push(page_name(app, app.state.view)) }
     out
 }
 
@@ -177,7 +177,7 @@ priv fn phone_bar(mut v: ui.View<Msg>, app: App, p: Palette) {
         icon_button(mut v, p, "menu", .Menu, "Menu", p.foreground, false, .Drawer)
         let steps = path(app)
         let room = v.vp().w - 10.0 - 28.0 - 28.0 - 32.0 - 12.0 - 48.0
-        let last = steps[steps.len() - 1]
+        let last = page_name(app, app.state.view)
         if steps.len() > 1 && !(app.state.view is .Workspace { .. }) {
             let up = cut(mut v, steps[steps.len() - 2], room * 0.4, font_for(TEXT_BASE, REGULAR))
             let used = v.measure_text("$up /", font_for(TEXT_BASE, REGULAR)) + 8.0
