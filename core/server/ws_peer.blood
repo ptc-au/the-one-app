@@ -1,0 +1,122 @@
+namespace core.server
+
+pub const MAX_MESSAGE_BYTES: u64 = 1_048_576
+
+/// Server side of one WebSocket connection, without the socket: bytes in, text messages out,
+/// and a buffer of bytes waiting to be sent.
+pub struct WsPeer {
+    priv rx: std.bytes.Bytes,
+    priv tx: std.bytes.Bytes,
+    priv message: std.bytes.Bytes,
+    priv in_message: bool,
+    priv closing: bool,
+}
+
+pub fn WsPeer.new() -> WsPeer {
+    WsPeer {
+        rx: std.bytes.Bytes.new(),
+        tx: std.bytes.Bytes.new(),
+        message: std.bytes.Bytes.new(),
+        in_message: false,
+        closing: false,
+    }
+}
+
+/// Returns the text messages completed by `data`. A protocol violation queues a close frame.
+pub fn WsPeer.receive(mut p: WsPeer, data: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    if p.closing { return out }
+    p.rx.push_bytes(data)
+    let at: u64 = 0
+    while !p.closing {
+        match http.ws_decode_frame(p.rx.view_of()[at..p.rx.len()], MAX_MESSAGE_BYTES) {
+            http.WsDecoded.Incomplete => break,
+            http.WsDecoded.Malformed => p.close(http.WS_CLOSE_PROTOCOL_ERROR),
+            http.WsDecoded.TooLarge { .. } => p.close(http.WS_CLOSE_MESSAGE_TOO_BIG),
+            http.WsDecoded.Frame { frame, consumed } => {
+                at = at + consumed
+                if receive_frame(mut p, frame) is .Some(text) { out.push(text.clone()) }
+            },
+        }
+    }
+    p.rx.consume(at)
+    out
+}
+
+priv fn receive_frame(mut p: WsPeer, frame: http.WsFrame) -> Option<str> {
+    if !frame.masked {
+        p.close(http.WS_CLOSE_PROTOCOL_ERROR)
+        return .None
+    }
+    match frame.opcode {
+        http.WS_OPCODE_PING => {
+            http.ws_encode_frame_into(mut p.tx, true, http.WS_OPCODE_PONG, frame.payload.view_of(), .None)
+            .None
+        },
+        http.WS_OPCODE_PONG => .None,
+        http.WS_OPCODE_CLOSE => {
+            p.close(http.WS_CLOSE_NORMAL)
+            .None
+        },
+        http.WS_OPCODE_BINARY => {
+            p.close(http.WS_CLOSE_UNSUPPORTED_DATA)
+            .None
+        },
+        _ => receive_text_frame(mut p, frame),
+    }
+}
+
+priv fn receive_text_frame(mut p: WsPeer, frame: http.WsFrame) -> Option<str> {
+    let continues = frame.opcode == http.WS_OPCODE_CONTINUATION
+    if continues != p.in_message {
+        p.close(http.WS_CLOSE_PROTOCOL_ERROR)
+        return .None
+    }
+    if p.message.len() + frame.payload.len() > MAX_MESSAGE_BYTES {
+        p.close(http.WS_CLOSE_MESSAGE_TOO_BIG)
+        return .None
+    }
+    p.message.push_bytes(frame.payload.view_of())
+    p.in_message = !frame.fin
+    if p.in_message { return .None }
+    match try p.message.to_str() {
+        .Ok(text) => {
+            p.message.clear()
+            .Some(text)
+        },
+        .Err(_) => {
+            p.close(http.WS_CLOSE_INVALID_PAYLOAD)
+            .None
+        },
+    }
+}
+
+pub fn WsPeer.send_text(mut p: WsPeer, text: str) {
+    if p.closing { return }
+    http.ws_encode_frame_into(mut p.tx, true, http.WS_OPCODE_TEXT, text, .None)
+}
+
+pub fn WsPeer.send_ping(mut p: WsPeer) {
+    if p.closing { return }
+    http.ws_encode_frame_into(mut p.tx, true, http.WS_OPCODE_PING, b"", .None)
+}
+
+/// Queues a close frame. Nothing is sent or received after it.
+pub fn WsPeer.close(mut p: WsPeer, code: u16) {
+    if p.closing { return }
+    http.ws_encode_frame_into(mut p.tx, true, http.WS_OPCODE_CLOSE, [(code >> 8).to_u8(), code.to_u8()], .None)
+    p.closing = true
+}
+
+pub fn WsPeer.pending(p: WsPeer) -> [u8] from { p } {
+    p.tx.view_of()
+}
+
+pub fn WsPeer.sent(mut p: WsPeer, n: u64) {
+    p.tx.consume(n)
+}
+
+/// True once the close frame has left and the socket can go.
+pub fn WsPeer.is_finished(p: WsPeer) -> bool {
+    p.closing && p.tx.len() == 0
+}

@@ -9,12 +9,6 @@ pub enum StoreError {
 }
 
 @derive(Eq, Show)
-pub struct StoredEvent {
-    pub seq: u64,
-    pub event: core.domain.Event,
-}
-
-@derive(Eq, Show)
 pub enum OutboxPayload {
     Effect(core.domain.OutboxEffect),
     Corrupt { raw_json: str, error: str },
@@ -30,7 +24,9 @@ pub struct OutboxItem {
 
 @derive(Eq, Show)
 pub struct ApplyResult {
-    pub events: Vec<StoredEvent>,
+    /// Head of the event log once this command committed.
+    pub seq: u64,
+    pub events: Vec<core.domain.SequencedEvent>,
     pub effects: Vec<OutboxItem>,
 }
 

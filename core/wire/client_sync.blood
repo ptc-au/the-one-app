@@ -1,0 +1,80 @@
+namespace core.wire
+
+@derive(Copy, Eq, Show)
+pub enum SyncAction {
+    /// The local snapshot holds every event this client knows about.
+    Ready,
+    /// Events are missing. Send `Subscribe { after_seq }`.
+    NeedResync { after_seq: u64 },
+}
+
+/// Client-side replica of the server's snapshot. Performs no I/O: feed it every `ServerMsg`
+/// and act on the returned `SyncAction`.
+@derive(Eq, Show)
+pub struct ClientSync {
+    pub last_seq: u64,
+    pub snapshot: core.domain.Snapshot,
+    pub presence: Vec<PresenceEntry>,
+    // Highest sequence the server has mentioned. Ahead of last_seq while events are missing.
+    priv head_seq: u64,
+    priv subscribed: bool,
+}
+
+pub fn ClientSync.new() -> ClientSync {
+    ClientSync.restore(0, core.domain.Snapshot.empty())
+}
+
+/// Resumes from a locally cached snapshot that reflects events up to `last_seq`.
+pub fn ClientSync.restore(last_seq: u64, move snapshot: core.domain.Snapshot) -> ClientSync {
+    ClientSync { last_seq, snapshot, presence: [], head_seq: last_seq, subscribed: false }
+}
+
+pub fn ClientSync.action(s: ClientSync) -> SyncAction {
+    if s.subscribed && s.last_seq == s.head_seq {
+        SyncAction.Ready
+    } else {
+        SyncAction.NeedResync { after_seq: s.last_seq }
+    }
+}
+
+/// Returns what to do next. `NeedResync` repeats until the missing events arrive, so send one
+/// `Subscribe` when it first appears rather than one per message.
+pub fn ClientSync.receive(mut s: ClientSync, msg: ServerMsg) -> SyncAction {
+    match msg {
+        // The server decides what is current, even when its log is behind ours after a restore.
+        ServerMsg.Snapshot { seq, snapshot } => {
+            s.last_seq = seq
+            s.head_seq = seq
+            s.snapshot = snapshot.clone()
+            s.subscribed = true
+        },
+        ServerMsg.EventBatch { events } => {
+            s.subscribed = true
+            apply_sequenced(mut s, events.view_of())
+        },
+        ServerMsg.CommandOk { seq, events, .. } => {
+            apply_sequenced(mut s, events.view_of())
+            s.head_seq = std.num.max(s.head_seq, seq)
+        },
+        ServerMsg.PresenceUpdate { entries } => { s.presence = entries.clone() },
+        ServerMsg.CommandErr { .. } | ServerMsg.Pong { .. } | ServerMsg.ProtocolError { .. } => {},
+    }
+    s.action()
+}
+
+/// Call when the connection drops. The snapshot stays readable offline.
+pub fn ClientSync.disconnected(mut s: ClientSync) {
+    s.subscribed = false
+    s.head_seq = s.last_seq
+    s.presence = []
+}
+
+priv fn apply_sequenced(mut s: ClientSync, events: [core.domain.SequencedEvent]) {
+    for item in events {
+        s.head_seq = std.num.max(s.head_seq, item.seq)
+        if item.seq == s.last_seq + 1 {
+            core.domain.apply_event(mut s.snapshot, item.event)
+            s.last_seq = item.seq
+        }
+    }
+}

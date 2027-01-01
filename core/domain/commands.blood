@@ -1,6 +1,6 @@
 namespace core.domain
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub enum DomainError {
     EmptyField { field: str },
     InvalidPayload { reason: str },

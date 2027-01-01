@@ -1,0 +1,86 @@
+namespace core.server
+
+@derive(cli.Command)
+priv struct Args {
+    @cli.Command(default: "127.0.0.1:8080", value_name: "HOST:PORT", help: "address to listen on") listen: str,
+    @cli.Command(default: "memory", value_name: "DB", help: "SQLite file path, memory, or a postgres:// URL") db: str,
+}
+
+priv struct BadListen { text: str }
+
+priv fn parse_listen(text: str) -> (u32, u16) fails { BadListen } {
+    let parts = text.split(":")
+    if parts.len() != 2 { fail BadListen { text: text.clone() } }
+    let host = if parts[0] == "localhost" { "127.0.0.1" } else { parts[0].clone() }
+    let addr = std.sys.Ipv4Addr.parse(host) catch { std.Malformed { .. } => fail BadListen { text: text.clone() } }
+    let port = std.num.parse_u64(parts[1]) catch { std.Malformed { .. } | std.Overflow { .. } => fail BadListen { text: text.clone() } }
+    if port > 65_535 { fail BadListen { text: text.clone() } }
+    (addr.bits(), port.to_u16())
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, log.Stderr(.{}) } {
+        cli.run_as<Args>("ptc-roam-server", "0.1.0") { args =>
+            let problem = try {
+                run(args)?
+                return 0
+            } catch {
+                BadListen { text } => "--listen needs an IPv4 address and port such as 127.0.0.1:8080, not $text",
+                core.store.StoreError.Domain(e) => "$e",
+                core.store.StoreError.Sql(e) => "database: $e",
+                core.store.StoreError.Codec(e) | core.store.StoreError.Integrity(e) => "database: $e",
+                sql.Error.Connection | sql.Error.Timeout | sql.Error.Busy => "can't open the database, or another process holds it",
+                sql.Error.MigrationMismatch { version } => "the database's migration $version differs from this server's",
+                sql.Error.UniqueViolation
+                | sql.Error.ForeignKeyViolation
+                | sql.Error.Constraint
+                | sql.Error.Syntax { .. }
+                | sql.Error.NotFound
+                | sql.Error.Decode
+                | sql.Error.Transaction
+                | sql.Error.Usage
+                | sql.Error.Internal => "the database couldn't be set up, so it may not be a PTC Roam database",
+                std.sys.IoError { path, kind } => "$path: ${kind.message()}",
+                http.RouteConflict.Duplicate { .. }
+                | http.RouteConflict.AmbiguousParam { .. }
+                | http.RouteConflict.AmbiguousAffix { .. }
+                | http.RouteConflict.DuplicateRouteId { .. }
+                | http.RouteConflict.InvalidPattern { .. }
+                | http.RouteConflict.BacktrackLimitExceeded { .. } => "the server's own routes clash",
+            }
+            std.sys.Stdio.eprintln("ptc-roam-server: $problem")
+            1
+        }
+    }
+}
+
+priv fn run(args: Args)
+    needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Signals, std.sys.TlsRoots, std.tasks.Tasks }
+    fails { BadListen, core.store.StoreError, sql.Error, std.sys.IoError, http.RouteConflict }
+{
+    let (addr, port) = parse_listen(args.listen)?
+    if args.db == "memory" {
+        provide { sql.sqlite.Memory } { listen(addr, port)? }
+    } else if args.db.starts_with("postgres://") || args.db.starts_with("postgresql://") {
+        provide { crypto.Unaudited, tls.Disabled } {
+            let pool = sql.pg.Pool.open_url(args.db)?
+            defer sql.pg.Pool.close(move pool)
+            provide { sql.pg.Pooled(pool) } { listen(addr, port)? }
+        }
+    } else {
+        provide { sql.sqlite.Open(args.db, .{}) } { listen(addr, port)? }
+    }
+}
+
+priv fn listen(addr: u32, port: u16)
+    needs { sql.Db, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks }
+    fails { core.store.StoreError, sql.Error, std.sys.IoError, http.RouteConflict }
+{
+    core.store.migrate()?
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer { let _ = try signals.close() }
+    let (server, handle) = http.BoundServer.bind(.{ addr, port })?
+    defer handle.release()
+    std.Log.info("core.server.listening", [.Uint("port", handle.port().to_u64())])
+    serve(move server, signals)?
+}

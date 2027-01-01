@@ -1,0 +1,109 @@
+namespace core.server
+
+priv fn tell(mut hub: Hub, client_id: u64, msg: core.wire.ClientMsg) needs { sql.Db, std.Log } {
+    hub.receive(client_id, http.ws_encode_frame(true, http.WS_OPCODE_TEXT, std.json.encode(msg), .Some([1u8, 2, 3, 4])).view_of(), 0)
+}
+
+priv fn told(mut hub: Hub, client_id: u64) -> Vec<core.wire.ServerMsg> fails { std.Malformed, std.json.Bad } {
+    let out: Vec<core.wire.ServerMsg> = []
+    while true {
+        let (text, n) = match http.ws_decode_frame(hub.pending(client_id), std.u64.MAX) {
+            http.WsDecoded.Frame { frame, consumed } if frame.opcode == http.WS_OPCODE_TEXT => (std.bytes.to_str(frame.payload.view_of())?, consumed),
+            _ => break,
+        }
+        hub.sent(client_id, n)
+        out.push(std.json.decode<core.wire.ServerMsg>(text)?)
+    }
+    out
+}
+
+priv fn subscribe_from(after_seq: u64) -> core.wire.ClientMsg {
+    core.wire.ClientMsg.Subscribe { after_seq, person_id: .None, device_id: .None }
+}
+
+priv fn add_person(id: str) -> core.domain.Command {
+    core.domain.Command.CreatePerson { id: core.domain.PersonId.new(id), name: id.clone(), email: "$id@ptc.com" }
+}
+
+test "publish sends commits from elsewhere once, in order, and settles the outbox" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        core.store.migrate()?
+        let hub = Hub.open()?
+        let a = hub.attach(0)
+        let idle = hub.attach(0)
+        tell(mut hub, a, subscribe_from(0))
+        let sync = core.wire.ClientSync.new()
+        for m in told(mut hub, a)? { let _ = sync.receive(m) }
+        assert sync.action() == core.wire.SyncAction.Ready
+
+        let _ = core.store.apply(add_person("p-1"))?
+        let _ = core.store.apply(core.domain.Command.CreateWorkspace {
+            id: core.domain.WorkspaceId.new("ws-1"),
+            parent_id: core.domain.WorkspaceId.global(),
+            name: "One",
+            private: false,
+        })?
+        assert core.store.pending_outbox(10)?.len() > 0
+        hub.publish()?
+        hub.publish()?
+        let msgs = told(mut hub, a)?
+        assert msgs.len() == 1
+        let _ = sync.receive(msgs[0])
+        assert sync.last_seq == 2 && sync.snapshot == core.store.load_snapshot()?
+        assert core.store.pending_outbox(10)?.len() == 0
+        assert told(mut hub, idle)?.len() == 0
+    }
+}
+
+test "a client too far behind, or ahead of the log, gets a snapshot" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        core.store.migrate()?
+        for i in 0..=MAX_CATCH_UP_EVENTS { let _ = core.store.apply(add_person("p-$i"))? }
+        let head = core.store.head_seq()?
+        let hub = Hub.open()?
+        let c = hub.attach(0)
+
+        tell(mut hub, c, subscribe_from(head - 2))
+        assert told(mut hub, c)?[0] is core.wire.ServerMsg.EventBatch { events } && events.len() == 2
+        tell(mut hub, c, subscribe_from(head))
+        assert told(mut hub, c)?[0] is core.wire.ServerMsg.EventBatch { events } && events.len() == 0
+        tell(mut hub, c, subscribe_from(1))
+        assert told(mut hub, c)?[0] is core.wire.ServerMsg.EventBatch { events } && events.len() == MAX_CATCH_UP_EVENTS
+        let _ = core.store.apply(add_person("p-last"))?
+        tell(mut hub, c, subscribe_from(1))
+        assert told(mut hub, c)?[0] is core.wire.ServerMsg.EventBatch { .. }
+        tell(mut hub, c, subscribe_from(1))
+        assert told(mut hub, c)?[0] is core.wire.ServerMsg.Snapshot { .. }
+        tell(mut hub, c, subscribe_from(head + 50))
+        assert told(mut hub, c)?[0] is core.wire.ServerMsg.Snapshot { .. }
+    }
+}
+
+test "quiet clients are pinged then dropped, and a store failure closes the connection" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        core.store.migrate()?
+        let hub = Hub.open()?
+        let c = hub.attach(0)
+        hub.check_idle(PING_AFTER_NS - 1)
+        assert hub.pending(c).len() == 0
+        hub.check_idle(PING_AFTER_NS)
+        let one_ping = hub.pending(c).len()
+        assert one_ping > 0
+        hub.check_idle(PING_AFTER_NS + 1)
+        assert hub.pending(c).len() == one_ping
+        assert !hub.is_finished(c)
+        hub.check_idle(DROP_AFTER_NS)
+        assert hub.is_finished(c)
+
+        let d = hub.attach(0)
+        sql.exec_script("DROP TABLE store_meta")?
+        tell(mut hub, d, core.wire.ClientMsg.Command { req_id: "r", cmd: add_person("p-1") })
+        assert told(mut hub, d)?[0] is core.wire.ServerMsg.ProtocolError { .. }
+        // Only the close frame is left, and nothing follows it.
+        let close_len = hub.pending(d).len()
+        tell(mut hub, d, core.wire.ClientMsg.Ping { ts: 1 })
+        assert close_len > 0 && hub.pending(d).len() == close_len
+        hub.sent(d, close_len)
+        assert hub.is_finished(d)
+    }
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "core.wire"
+    caps: []
+    deps: [Dep { name: "core.domain" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

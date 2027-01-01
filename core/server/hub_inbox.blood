@@ -1,0 +1,51 @@
+namespace core.server
+
+/// How the HTTP thread reaches the hub thread: upgraded sockets, wake-ups, and the stop request.
+pub struct HubInbox {
+    priv upgraded: std.sync.Channel<(std.os.Fd, std.bytes.Bytes)>,
+    priv waker: std.sys.Waker,
+    priv stopping: std.sync.Atomic<bool>,
+}
+
+pub fn HubInbox.open(mut poller: std.sys.Poller) -> HubInbox fails { std.sys.IoError } {
+    let waker = poller.waker(std.sys.WAKE_TOKEN)?
+    HubInbox {
+        upgraded: std.sync.Channel.unbounded<(std.os.Fd, std.bytes.Bytes)>(),
+        waker,
+        stopping: std.sync.Atomic.new<bool>(false),
+    }
+}
+
+/// Hands over a WebSocket and any bytes that arrived behind its upgrade request.
+pub fn HubInbox.adopt(inbox: HubInbox, move fd: std.os.Fd, move early: std.bytes.Bytes) needs { std.sys.Net } {
+    match inbox.upgraded.send((move fd, move early)) {
+        .Ok(_) => inbox.waker.wake(),
+        .Err(std.sync.SendError.Closed { item } | std.sync.SendError.Full { item }) => {
+            let (lost, _) = move item
+            std.sys.Net.close_quiet(move lost)
+        },
+    }
+}
+
+/// Tells the hub that new events were committed.
+pub fn HubInbox.wake(inbox: HubInbox) {
+    inbox.waker.wake()
+}
+
+pub fn HubInbox.stop(inbox: HubInbox) {
+    inbox.stopping.store(true, .Release)
+    inbox.waker.wake()
+}
+
+pub fn HubInbox.is_stopping(inbox: HubInbox) -> bool {
+    inbox.stopping.load(.Acquire)
+}
+
+pub fn HubInbox.close(move inbox: HubInbox) needs { std.sys.Net } {
+    let HubInbox { upgraded, waker, stopping: _ } = move inbox
+    std.sync.Channel.close_drain(move upgraded) { move item =>
+        let (fd, _) = move item
+        std.sys.Net.close_quiet(move fd)
+    }
+    waker.release()
+}

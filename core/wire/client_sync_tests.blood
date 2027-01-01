@@ -1,0 +1,158 @@
+namespace core.wire
+
+priv fn created(seq: u64) -> core.domain.SequencedEvent {
+    core.domain.SequencedEvent {
+        seq,
+        event: core.domain.Event.WorkspaceCreated {
+            id: core.domain.WorkspaceId.new("ws-$seq"),
+            parent_id: core.domain.WorkspaceId.global(),
+            name: "W$seq",
+            private: false,
+        },
+    }
+}
+
+priv fn batch(seqs: [u64]) -> ServerMsg {
+    ServerMsg.EventBatch { events: [created(s) for s in seqs] }
+}
+
+priv fn snapshot_at(log: [core.domain.SequencedEvent], seq: u64) -> core.domain.Snapshot {
+    let snap = core.domain.Snapshot.empty()
+    for item in log {
+        if item.seq <= seq { core.domain.apply_event(mut snap, item.event) }
+    }
+    snap
+}
+
+priv fn over_the_wire<T: std.Json>(msg: T) -> T fails { std.json.Bad } {
+    std.json.decode<T>(std.json.encode(msg))?
+}
+
+test "client applies ordered events, drops duplicates, and asks to resync on a gap" {
+    let s = ClientSync.new()
+    assert s.action() == SyncAction.NeedResync { after_seq: 0 }
+    assert s.receive(ServerMsg.Snapshot { seq: 0, snapshot: core.domain.Snapshot.empty() }) == SyncAction.Ready
+
+    assert s.receive(batch([1u64, 2])) == SyncAction.Ready
+    let at_two = s.snapshot.clone()
+    assert s.receive(batch([1u64, 2])) == SyncAction.Ready
+    assert s.last_seq == 2 && s.snapshot == at_two
+
+    assert s.receive(batch([4u64])) == SyncAction.NeedResync { after_seq: 2 }
+    assert s.snapshot == at_two
+    // Filling only part of the gap is not enough.
+    assert s.receive(batch([3u64])) == SyncAction.NeedResync { after_seq: 3 }
+    assert s.receive(batch([4u64, 5])) == SyncAction.Ready
+    assert s.last_seq == 5
+}
+
+test "client treats CommandOk as events and notices a head it has not reached" {
+    let s = ClientSync.new()
+    let _ = s.receive(ServerMsg.Snapshot { seq: 0, snapshot: core.domain.Snapshot.empty() })
+    assert s.receive(ServerMsg.CommandOk { req_id: "r1", seq: 1, events: [created(1)] }) == SyncAction.Ready
+    assert s.receive(batch([1u64])) == SyncAction.Ready
+    assert s.last_seq == 1
+    assert s.receive(ServerMsg.CommandOk { req_id: "r2", seq: 3, events: [] }) == SyncAction.NeedResync { after_seq: 1 }
+}
+
+test "client resumes after a disconnect with an empty catch-up or an older authoritative snapshot" {
+    let s = ClientSync.new()
+    let _ = s.receive(batch([1u64, 2, 3]))
+    let _ = s.receive(ServerMsg.PresenceUpdate { entries: [
+        PresenceEntry { client_id: 1, person_id: .None, device_id: .None, workspace_id: .None, session_id: .None },
+    ] })
+    assert s.presence.len() == 1
+    let _ = s.receive(batch([9u64]))
+
+    s.disconnected()
+    assert s.presence.len() == 0
+    assert s.action() == SyncAction.NeedResync { after_seq: 3 }
+    assert s.receive(ServerMsg.EventBatch { events: [] }) == SyncAction.Ready
+
+    let log: Vec<core.domain.SequencedEvent> = [created(1)]
+    let older = snapshot_at(log, 1)
+    assert s.receive(ServerMsg.Snapshot { seq: 1, snapshot: older.clone() }) == SyncAction.Ready
+    assert s.last_seq == 1 && s.snapshot == older
+}
+
+test "every message shape survives JSON" {
+    let person = core.domain.PersonId.new("p-1")
+    let ws = core.domain.WorkspaceId.new("ws-1")
+    let client_msgs: Vec<ClientMsg> = [
+        ClientMsg.Subscribe { after_seq: 7, person_id: .Some(person.clone()), device_id: .None },
+        ClientMsg.Command { req_id: "r", cmd: core.domain.Command.ArchiveWorkspace { id: ws.clone() } },
+        ClientMsg.Presence { workspace_id: .Some(ws.clone()), session_id: .None },
+        ClientMsg.Ping { ts: std.u64.MAX },
+    ]
+    for m in client_msgs { assert over_the_wire(m)? == m }
+
+    let log: Vec<core.domain.SequencedEvent> = [created(1), created(2)]
+    let server_msgs: Vec<ServerMsg> = [
+        ServerMsg.Snapshot { seq: 2, snapshot: snapshot_at(log, 2) },
+        ServerMsg.EventBatch { events: log.clone() },
+        ServerMsg.CommandOk { req_id: "r", seq: 2, events: log.clone() },
+        ServerMsg.CommandErr {
+            req_id: "r",
+            error: core.domain.DomainError.WorkspaceCycle { workspace_id: ws.clone(), parent_id: ws.clone() },
+            message: "no",
+        },
+        ServerMsg.PresenceUpdate { entries: [
+            PresenceEntry { client_id: 1, person_id: .Some(person.clone()), device_id: .None, workspace_id: .Some(ws.clone()), session_id: .None },
+        ] },
+        ServerMsg.Pong { ts: 1 },
+        ServerMsg.ProtocolError { message: "bad" },
+    ]
+    for m in server_msgs { assert over_the_wire(m)? == m }
+}
+
+priv fn random_event(mut t: std.Tape, seq: u64) -> core.domain.Event {
+    let target = core.domain.WorkspaceId.new("ws-${t.pick(seq) + 1}")
+    match t.pick(4) {
+        0 => core.domain.Event.WorkspaceRenamed { id: target, name: "renamed at $seq" },
+        1 => core.domain.Event.WorkspacePrivacyChanged { id: target, private: t.pick(2) == 1 },
+        2 => core.domain.Event.PersonCreated { id: core.domain.PersonId.new("p-$seq"), name: "P$seq", email: "p$seq@ptc.com" },
+        _ => core.domain.Event.WorkspaceCreated {
+            id: core.domain.WorkspaceId.new("ws-$seq"),
+            parent_id: core.domain.WorkspaceId.global(),
+            name: "W$seq",
+            private: false,
+        },
+    }
+}
+
+/// What the server answers to `Subscribe { after_seq }`.
+priv fn resync_reply(log: [core.domain.SequencedEvent], after_seq: u64, full: bool) -> ServerMsg {
+    if full || after_seq == 0 {
+        return ServerMsg.Snapshot { seq: log.len(), snapshot: snapshot_at(log, log.len()) }
+    }
+    ServerMsg.EventBatch { events: log[after_seq..log.len()].to_vec() }
+}
+
+test "verify property: lost, repeated, and reordered batches never corrupt the replica and one resync converges" {
+    verify.property(seed: 404, trials: 200) { mut t =>
+        let log: Vec<core.domain.SequencedEvent> = []
+        let n = t.uint_span(1, 25)
+        for seq in 1..=n {
+            log.push(core.domain.SequencedEvent { seq, event: random_event(mut t, seq) })
+        }
+
+        let s = ClientSync.new()
+        let steps = t.uint_span(0, 30)
+        for _ in 0..steps {
+            let from = t.pick(n)
+            let to = t.uint_span(from + 1, n)
+            let action = s.receive(ServerMsg.EventBatch { events: log.view_of()[from..to].to_vec() })
+            // The replica is always an exact prefix of the log, and Ready means no known event is missing.
+            if s.snapshot != snapshot_at(log, s.last_seq) { return false }
+            if action == SyncAction.Ready && s.last_seq < to { return false }
+        }
+
+        if t.pick(2) == 1 { s.disconnected() }
+        if s.action() is SyncAction.NeedResync { after_seq } {
+            let _ = s.receive(resync_reply(log, after_seq, t.pick(2) == 1))
+        } else {
+            let _ = s.receive(resync_reply(log, s.last_seq, false))
+        }
+        s.action() == SyncAction.Ready && s.last_seq == n && s.snapshot == snapshot_at(log, n)
+    }
+}

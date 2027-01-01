@@ -104,6 +104,10 @@ VALUES ('global', NULL, 'Global', 0, 0)
 ON CONFLICT (id) DO NOTHING;
 """
 
+priv const MIGRATION_V2: str = """
+CREATE INDEX IF NOT EXISTS idx_outbox_pending ON outbox_effects (done, id);
+"""
+
 priv const PG_MIGRATE_ADVISORY_LOCK_KEY: i64 = 739_104_211i64
 
 priv fn run_migrations(migrations: [sql.Migration]) -> u64 needs { sql.Db } fails { sql.Error } {
@@ -116,6 +120,7 @@ priv fn run_migrations(migrations: [sql.Migration]) -> u64 needs { sql.Db } fail
 pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
     let migrations: Vec<sql.Migration> = [
         sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
+        sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
     ]
     let applied = if sql.Db.dialect() == sql.Dialect.Postgres {
         sql.tx_write { mut tx =>

@@ -1,0 +1,62 @@
+namespace core.server
+
+priv const MASK: Option<[u8; 4]> = .Some([7u8, 1, 9, 3])
+
+priv fn frame(fin: bool, opcode: u8, payload: [u8]) -> Vec<u8> {
+    http.ws_encode_frame(fin, opcode, payload, MASK).into_vec()
+}
+
+priv fn sent_frame(mut p: WsPeer) -> http.WsFrame fails { std.NotFound } {
+    let (out, n) = match http.ws_decode_frame(p.pending(), MAX_MESSAGE_BYTES) {
+        http.WsDecoded.Frame { frame, consumed } => (frame.clone(), consumed),
+        _ => fail std.NotFound {},
+    }
+    p.sent(n)
+    out
+}
+
+priv fn close_code_after(data: [u8]) -> u16 fails { std.NotFound } {
+    let p = WsPeer.new()
+    assert p.receive(data).len() == 0
+    let f = sent_frame(mut p)?
+    assert f.opcode == http.WS_OPCODE_CLOSE
+    assert p.is_finished()
+    (f.payload[0].to_u16() << 8) | f.payload[1].to_u16()
+}
+
+test "messages survive any split, and fragments join around a ping" {
+    let wire: Vec<u8> = []
+    wire.push_bytes(frame(true, http.WS_OPCODE_TEXT, "one"))
+    wire.push_bytes(frame(false, http.WS_OPCODE_TEXT, "tw"))
+    wire.push_bytes(frame(true, http.WS_OPCODE_PING, "hi"))
+    wire.push_bytes(frame(true, http.WS_OPCODE_CONTINUATION, "o"))
+
+    for step in 1..=wire.len() {
+        let p = WsPeer.new()
+        let got: Vec<str> = []
+        let at: u64 = 0
+        while at < wire.len() {
+            let to = std.num.min(at + step, wire.len())
+            for text in p.receive(wire.view_of()[at..to]) { got.push(text.clone()) }
+            at = to
+        }
+        assert got == ["one", "two"]
+        let pong = sent_frame(mut p)?
+        assert pong.opcode == http.WS_OPCODE_PONG && pong.payload.view_of() == b"hi"
+        assert !p.is_finished()
+    }
+}
+
+test "broken frames close with the matching code" {
+    assert close_code_after(http.ws_encode_frame(true, http.WS_OPCODE_TEXT, "x", .None).view_of())? == http.WS_CLOSE_PROTOCOL_ERROR
+    assert close_code_after(frame(true, http.WS_OPCODE_CONTINUATION, "x"))? == http.WS_CLOSE_PROTOCOL_ERROR
+    assert close_code_after(frame(true, http.WS_OPCODE_BINARY, "x"))? == http.WS_CLOSE_UNSUPPORTED_DATA
+    assert close_code_after(frame(true, http.WS_OPCODE_CLOSE, b""))? == http.WS_CLOSE_NORMAL
+    let big: Vec<u8> = Vec.filled(MAX_MESSAGE_BYTES + 1, 97u8)
+    assert close_code_after(frame(true, http.WS_OPCODE_TEXT, big))? == http.WS_CLOSE_MESSAGE_TOO_BIG
+
+    let half: Vec<u8> = Vec.filled(MAX_MESSAGE_BYTES / 2 + 1, 97u8)
+    let fragments = frame(false, http.WS_OPCODE_TEXT, half)
+    fragments.push_bytes(frame(true, http.WS_OPCODE_CONTINUATION, half))
+    assert close_code_after(fragments)? == http.WS_CLOSE_MESSAGE_TOO_BIG
+}

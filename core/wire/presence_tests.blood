@@ -1,0 +1,36 @@
+namespace core.wire
+
+priv fn entry(client_id: u64, person: str, ws: str, session: Option<str>) -> PresenceEntry {
+    PresenceEntry {
+        client_id,
+        person_id: .Some(core.domain.PersonId.new(person)),
+        device_id: .None,
+        workspace_id: .Some(core.domain.WorkspaceId.new(ws)),
+        session_id: match session {
+            .Some(s) => .Some(core.domain.SessionId.new(s)),
+            .None => .None,
+        },
+    }
+}
+
+test "presence tracks each connection and filters by workspace and session" {
+    let p = PresenceState.new()
+    assert p.upsert(entry(2, "ana", "ws-1", .Some("s-1")))
+    assert p.upsert(entry(1, "ben", "ws-1", .None))
+    assert p.upsert(entry(3, "ana", "ws-2", .None))
+    assert !p.upsert(entry(3, "ana", "ws-2", .None))
+    assert [e.client_id for e in p.entries()] == [1u64, 2, 3]
+
+    let ws1 = core.domain.WorkspaceId.new("ws-1")
+    let s1 = core.domain.SessionId.new("s-1")
+    assert [e.client_id for e in p.in_workspace(ws1)] == [1u64, 2]
+    assert [e.client_id for e in p.in_session(s1)] == [2u64]
+
+    assert p.upsert(entry(2, "ana", "ws-2", .None))
+    assert [e.client_id for e in p.in_workspace(ws1)] == [1u64]
+    assert p.in_session(s1).len() == 0
+
+    assert p.remove(1)
+    assert !p.remove(1)
+    assert [e.client_id for e in p.entries()] == [2u64, 3]
+}

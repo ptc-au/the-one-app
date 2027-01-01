@@ -1,0 +1,31 @@
+namespace core.wire
+
+@derive(Eq, Show, std.Json)
+pub enum ClientMsg {
+    /// Starts live updates. `after_seq: 0` asks for a full snapshot.
+    Subscribe {
+        after_seq: u64,
+        person_id: Option<core.domain.PersonId>,
+        device_id: Option<core.domain.DeviceId>,
+    },
+    Command { req_id: str, cmd: core.domain.Command },
+    Presence {
+        workspace_id: Option<core.domain.WorkspaceId>,
+        session_id: Option<core.domain.SessionId>,
+    },
+    Ping { ts: u64 },
+}
+
+@derive(Eq, Show, std.Json)
+pub enum ServerMsg {
+    Snapshot { seq: u64, snapshot: core.domain.Snapshot },
+    /// Contiguous events in sequence order. Empty when a reconnecting client missed nothing.
+    EventBatch { events: Vec<core.domain.SequencedEvent> },
+    /// `seq` is the event log head once the command committed.
+    CommandOk { req_id: str, seq: u64, events: Vec<core.domain.SequencedEvent> },
+    CommandErr { req_id: str, error: core.domain.DomainError, message: str },
+    /// Everyone connected now, replacing any earlier list.
+    PresenceUpdate { entries: Vec<PresenceEntry> },
+    Pong { ts: u64 },
+    ProtocolError { message: str },
+}

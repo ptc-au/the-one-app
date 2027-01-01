@@ -1,0 +1,61 @@
+namespace core.domain
+
+// JSON objects need string keys, so a Snapshot travels as lists and the maps are rebuilt from
+// the ID inside each item.
+@derive(std.Json)
+priv struct SnapshotJson {
+    workspaces: Vec<Workspace>,
+    things: Vec<Thing>,
+    people: Vec<Person>,
+    groups: Vec<Group>,
+    grants: Vec<RoleGrant>,
+    devices: Vec<Device>,
+    sessions: Vec<Session>,
+}
+
+priv fn snapshot_to_json(s: Snapshot) -> SnapshotJson {
+    SnapshotJson {
+        workspaces: s.workspaces.values_view().to_vec(),
+        things: s.things.values_view().to_vec(),
+        people: s.people.values_view().to_vec(),
+        groups: s.groups.values_view().to_vec(),
+        grants: s.grants.clone(),
+        devices: s.devices.values_view().to_vec(),
+        sessions: s.sessions.values_view().to_vec(),
+    }
+}
+
+priv fn snapshot_from_json(move j: SnapshotJson) -> Snapshot {
+    let SnapshotJson { workspaces, things, people, groups, grants, devices, sessions } = move j
+    let snap = Snapshot {
+        workspaces: Map.new(),
+        things: Map.new(),
+        people: Map.new(),
+        groups: Map.new(),
+        grants: move grants,
+        devices: Map.new(),
+        sessions: Map.new(),
+    }
+    for x in move workspaces { snap.workspaces.insert(x.id.clone(), move x) }
+    for x in move things { snap.things.insert(x.id.clone(), move x) }
+    for x in move people { snap.people.insert(x.id.clone(), move x) }
+    for x in move groups { snap.groups.insert(x.id.clone(), move x) }
+    for x in move devices { snap.devices.insert(x.id.clone(), move x) }
+    for x in move sessions { snap.sessions.insert(x.id.clone(), move x) }
+    snap
+}
+
+impl std.Json for Snapshot {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        std.Json.to_json(snapshot_to_json(x), mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Snapshot fails { std.json.Bad } {
+        std.Json.from_json_at<Snapshot>(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Snapshot fails { std.json.Bad } {
+        snapshot_from_json(std.Json.from_json_at<SnapshotJson>(bytes, mut at, depth)?)
+    }
+    fn absent() -> Snapshot fails { std.json.Bad } {
+        snapshot_from_json(std.Json.absent<SnapshotJson>()?)
+    }
+}

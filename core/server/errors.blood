@@ -1,0 +1,75 @@
+namespace core.server
+
+pub fn domain_error_status(e: core.domain.DomainError) -> u16 {
+    match e {
+        .EmptyField { .. } | .InvalidPayload { .. } => 400,
+        .WorkspaceNotFound { .. }
+        | .ThingNotFound { .. }
+        | .PersonNotFound { .. }
+        | .GroupNotFound { .. }
+        | .DeviceNotFound { .. }
+        | .SessionNotFound { .. } => 404,
+        .WorkspaceAlreadyExists { .. }
+        | .CannotModifyGlobal
+        | .WorkspaceCycle { .. }
+        | .WorkspaceArchived { .. }
+        | .MoveStrandsOverride { .. }
+        | .ThingAlreadyExists { .. }
+        | .ThingArchived { .. }
+        | .InvalidOverride { .. }
+        | .DuplicateOverride { .. }
+        | .ReservedDeviceThing { .. }
+        | .PersonAlreadyExists { .. }
+        | .GroupAlreadyExists { .. }
+        | .DeviceAlreadyExists { .. }
+        | .DuplicateIrohEndpoint { .. }
+        | .SessionAlreadyExists { .. }
+        | .SessionArchived { .. }
+        | .MessageAlreadyExists { .. } => 409,
+        .MissingMessageContext => 500,
+    }
+}
+
+pub fn domain_error_message(e: core.domain.DomainError) -> str {
+    match e {
+        .EmptyField { field } => "$field can't be empty",
+        .InvalidPayload { reason } => "Payload isn't valid JSON: $reason",
+        .WorkspaceNotFound { id } => "Workspace ${id.as_str()} doesn't exist",
+        .WorkspaceAlreadyExists { id } => "Workspace ${id.as_str()} already exists",
+        .CannotModifyGlobal => "The Global workspace can't be changed",
+        .WorkspaceCycle { workspace_id, parent_id } => "Workspace ${workspace_id.as_str()} can't move inside ${parent_id.as_str()}, which it contains",
+        .WorkspaceArchived { id } => "Workspace ${id.as_str()} is archived",
+        .MoveStrandsOverride { workspace_id, thing_id, target_id } => "Moving workspace ${workspace_id.as_str()} would separate Thing ${thing_id.as_str()} from ${target_id.as_str()}, which it overrides",
+        .ThingNotFound { id } => "Thing ${id.as_str()} doesn't exist",
+        .ThingAlreadyExists { id } => "Thing ${id.as_str()} already exists",
+        .ThingArchived { id } => "Thing ${id.as_str()} is archived",
+        .InvalidOverride { thing_id, target_id } => "Thing ${thing_id.as_str()} can't override ${target_id.as_str()}",
+        .DuplicateOverride { workspace_id, target_root } => "Workspace ${workspace_id.as_str()} already overrides Thing ${target_root.as_str()}",
+        .ReservedDeviceThing { id } => "Thing ${id.as_str()} belongs to a Device",
+        .PersonNotFound { id } => "Person ${id.as_str()} doesn't exist",
+        .PersonAlreadyExists { id } => "Person ${id.as_str()} already exists",
+        .GroupNotFound { id } => "Group ${id.as_str()} doesn't exist",
+        .GroupAlreadyExists { id } => "Group ${id.as_str()} already exists",
+        .DeviceNotFound { id } => "Device ${id.as_str()} doesn't exist",
+        .DeviceAlreadyExists { id } => "Device ${id.as_str()} already exists",
+        .DuplicateIrohEndpoint { endpoint_id } => "Another Device already uses endpoint $endpoint_id",
+        .SessionNotFound { id } => "Session ${id.as_str()} doesn't exist",
+        .SessionAlreadyExists { id } => "Session ${id.as_str()} already exists",
+        .SessionArchived { id } => "Session ${id.as_str()} is archived",
+        .MessageAlreadyExists { id } => "Message ${id.as_str()} already exists",
+        .MissingMessageContext => "The server didn't load the message's Session",
+    }
+}
+
+priv fn command_err(req_id: str, e: core.domain.DomainError) -> core.wire.ServerMsg {
+    core.wire.ServerMsg.CommandErr {
+        req_id: req_id.clone(),
+        error: e.clone(),
+        message: domain_error_message(e),
+    }
+}
+
+priv fn log_store_error(what: str, e: core.store.StoreError) needs { std.Log } {
+    let text = "$e"
+    std.Log.error("core.server.store_failed", [.Str("during", what), .Str("error", text)])
+}

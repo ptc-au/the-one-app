@@ -134,6 +134,13 @@ pub struct MessageContext {
     pub next_seq: u64,
 }
 
+/// A committed event at its position in the global event log.
+@derive(Eq, Show, std.Json)
+pub struct SequencedEvent {
+    pub seq: u64,
+    pub event: Event,
+}
+
 /// Lean structural snapshot of the domain (messages are queried on demand, not loaded per command).
 @derive(Eq, Show)
 pub struct Snapshot {

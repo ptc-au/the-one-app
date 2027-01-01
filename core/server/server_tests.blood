@@ -1,0 +1,290 @@
+namespace core.server
+
+priv const WAIT_MS: u64 = 5_000
+
+@derive(Copy)
+priv enum Script { Rest, LiveSync }
+
+@derive(Show)
+priv struct ScriptFailed { why: str }
+
+/// Starts a server on a free port, plays `script` against it from another thread, then stops it.
+priv fn serve_script(script: Script)
+    needs { sql.Db, std.Log, http.Client, http.HostLookup, tls.Tls, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Signals }
+    fails { ScriptFailed, sql.Error, core.store.StoreError, std.sys.IoError, http.RouteConflict }
+{
+    core.store.migrate()?
+    let signals = std.sys.Signals.open([.Term])?
+    defer { let _ = try signals.close() }
+    let (server, handle) = http.BoundServer.bind(.{ drain_ms: 200 })?
+    defer handle.release()
+    let port = server.port()
+    scope {
+        let client = fork {
+            defer handle.shutdown()
+            play(script, port)?
+        }
+        serve(move server, signals) catch {
+            e => {
+                client.cancel()
+                fail e
+            },
+        }
+        client.join()?
+    }
+}
+
+priv fn play(script: Script, port: u16)
+    needs { sql.Db, std.Log, http.Client, http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+    fails { ScriptFailed }
+{
+    try {
+        match script {
+            .Rest => use_rest(port)?,
+            .LiveSync => use_live_sync(port)?,
+        }
+    } catch {
+        std.NotFound { .. } => fail ScriptFailed { why: "an expected message never came" },
+        std.json.Bad { .. } => fail ScriptFailed { why: "a message wasn't valid" },
+        http.WsConnError.Protocol(e) => fail ScriptFailed { why: "$e" },
+        http.WsConnError.Transport(e) => fail ScriptFailed { why: "$e" },
+        http.ClientError.Request { kind, .. } => fail ScriptFailed { why: "$kind" },
+        http.ClientError.Response { kind, .. } => fail ScriptFailed { why: "$kind" },
+        core.store.StoreError.Domain(e) => fail ScriptFailed { why: "$e" },
+        core.store.StoreError.Sql(e) => fail ScriptFailed { why: "$e" },
+        core.store.StoreError.Codec(e) | core.store.StoreError.Integrity(e) => fail ScriptFailed { why: e.clone() },
+    }
+}
+
+priv struct TestClient {
+    conn: http.WsConn,
+    sync: core.wire.ClientSync,
+}
+
+priv fn deadline() -> u64 needs { std.sys.Clock } {
+    http.read_deadline(std.sys.Clock.now(), WAIT_MS)
+}
+
+priv fn dial(port: u16, move sync: core.wire.ClientSync) -> TestClient
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls }
+    fails { http.WsConnError }
+{
+    let config = http.WsDialConfig { allow_insecure: true, allow_private_ips: true }
+    TestClient { conn: http.WsConn.connect("ws://127.0.0.1:$port/ws", [], .None, config)?, sync }
+}
+
+priv fn TestClient.send(mut c: TestClient, msg: core.wire.ClientMsg)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { http.WsConnError }
+{
+    c.conn.send_text(std.json.encode(msg), deadline())?
+}
+
+/// Reads the next message and feeds it to the client's replica.
+priv fn TestClient.next(mut c: TestClient) -> core.wire.ServerMsg
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { http.WsConnError, std.json.Bad, std.NotFound }
+{
+    let until = deadline()
+    while std.sys.Clock.now() < until {
+        match c.conn.next_event(until)? {
+            .Some(http.WsEvent.Message(http.WsMessage.Text(text))) => {
+                let msg = std.json.decode<core.wire.ServerMsg>(text)?
+                let _ = c.sync.receive(msg)
+                return msg
+            },
+            .Some(http.WsEvent.Closed(_)) => fail std.NotFound {},
+            _ => {},
+        }
+    }
+    fail std.NotFound {}
+}
+
+priv fn TestClient.subscribe(mut c: TestClient, person: str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { http.WsConnError }
+{
+    c.send(core.wire.ClientMsg.Subscribe {
+        after_seq: c.sync.last_seq,
+        person_id: .Some(core.domain.PersonId.new(person)),
+        device_id: .None,
+    })?
+}
+
+/// Reads until the replica reaches `seq`.
+priv fn TestClient.reach(mut c: TestClient, seq: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { http.WsConnError, std.json.Bad, std.NotFound }
+{
+    while c.sync.last_seq < seq { let _ = c.next()? }
+}
+
+/// Reads until the presence list has `n` entries.
+priv fn TestClient.see_people(mut c: TestClient, n: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { http.WsConnError, std.json.Bad, std.NotFound }
+{
+    while c.sync.presence.len() != n { let _ = c.next()? }
+}
+
+priv fn TestClient.hang_up(move c: TestClient) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
+    let TestClient { conn, sync: _ } = move c
+    conn.abort()
+}
+
+priv fn new_workspace(id: str) -> core.domain.Command {
+    core.domain.Command.CreateWorkspace {
+        id: core.domain.WorkspaceId.new(id),
+        parent_id: core.domain.WorkspaceId.global(),
+        name: id.clone(),
+        private: false,
+    }
+}
+
+priv fn rest_command(base: str, cmd: core.domain.Command) -> http.ClientResponse needs { http.Client } fails { http.ClientError } {
+    http.Client.execute(http.ClientRequest.post("$base/api/commands").with_json(cmd))?
+}
+
+priv fn use_rest(port: u16) needs { http.Client } fails { http.ClientError } {
+    let base = "http://127.0.0.1:$port"
+    let health = http.Client.get("$base/health")?
+    assert health.status == 200 && health.text()? == "{\"ok\":true,\"seq\":0}"
+
+    let made = rest_command(base, new_workspace("ws-1"))?
+    assert made.status == 200
+    assert made.json<core.wire.ServerMsg>()? is core.wire.ServerMsg.CommandOk { seq, events, .. } && seq == 1 && events.len() == 1
+
+    let again = rest_command(base, new_workspace("ws-1"))?
+    assert again.status == 409
+    assert again.json<core.wire.ServerMsg>()? is core.wire.ServerMsg.CommandErr { error, message, .. }
+        && error is core.domain.DomainError.WorkspaceAlreadyExists { .. }
+        && message == "Workspace ws-1 already exists"
+    let lost = rest_command(base, core.domain.Command.ArchiveThing { id: core.domain.ThingId.new("t-none") })?
+    assert lost.status == 404
+    let garbage = http.Client.execute(http.ClientRequest.post("$base/api/commands").with_json_body("{\"Nope\":1}"))?
+    assert garbage.status == 400
+
+    let thing = core.domain.ThingId.new("t-1")
+    let session = core.domain.SessionId.new("s-1")
+    let ws = core.domain.WorkspaceId.new("ws-1")
+    let _ = rest_command(base, core.domain.Command.CreateThing {
+        id: thing.clone(),
+        workspace_id: core.domain.WorkspaceId.global(),
+        kind: "doc",
+        name: "Shared",
+        payload_json: "{}",
+        override_of: .None,
+        disabled: false,
+    })?
+    let _ = rest_command(base, core.domain.Command.CreateSession { id: session.clone(), workspace_id: ws.clone(), device_id: .None, title: "Plan" })?
+    let _ = rest_command(base, core.domain.Command.AppendMessage {
+        id: core.domain.MessageId.new("m-1"),
+        session_id: session.clone(),
+        author_id: .None,
+        role: "user",
+        content: "Hello",
+    })?
+
+    let things = http.Client.get("$base/api/workspaces/ws-1/things")?.json<Vec<core.domain.Thing>>()?
+    assert things.len() == 1 && things[0].id == thing
+    assert http.Client.get("$base/api/workspaces/none/things")?.status == 404
+    let messages = http.Client.get("$base/api/sessions/s-1/messages")?.json<Vec<core.domain.Message>>()?
+    assert messages.len() == 1 && messages[0].content == "Hello"
+    assert http.Client.get("$base/api/sessions/none/messages")?.status == 404
+
+    let events = http.Client.get("$base/api/events?after=2")?.json<Vec<core.domain.SequencedEvent>>()?
+    assert [e.seq for e in events] == [3u64, 4]
+    assert http.Client.get("$base/api/events?after=x")?.status == 400
+    assert http.Client.get("$base/ws")?.status == 426
+    assert http.Client.get("$base/nope")?.status == 404
+
+    let body = http.Client.get("$base/api/snapshot")?.json<SnapshotBody>()?
+    let replayed = core.domain.Snapshot.empty()
+    for e in http.Client.get("$base/api/events")?.json<Vec<core.domain.SequencedEvent>>()? {
+        core.domain.apply_event(mut replayed, e.event)
+    }
+    assert body.seq == 4 && body.snapshot == replayed
+}
+
+test "REST routes read and write the store and report errors cleanly" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, sql.sqlite.Memory, tls.Disabled, http.LiteralLookup, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        serve_script(.Rest)?
+    }
+}
+
+priv fn use_live_sync(port: u16)
+    needs { sql.Db, std.Log, http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls }
+    fails { http.WsConnError, http.ClientError, core.store.StoreError, std.json.Bad, std.NotFound }
+{
+    let a = dial(port, core.wire.ClientSync.new())?
+    defer a.hang_up()
+    let cached = meet_and_leave(mut a, port)?
+
+    // B misses two events, then catches up from its cached replica.
+    a.see_people(1)?
+    assert a.sync.presence[0].person_id == .Some(core.domain.PersonId.new("ana"))
+    a.send(core.wire.ClientMsg.Command { req_id: "r3", cmd: new_workspace("ws-3") })?
+    a.send(core.wire.ClientMsg.Command { req_id: "r4", cmd: core.domain.Command.RenameWorkspace { id: core.domain.WorkspaceId.new("ws-1"), name: "Renamed" } })?
+    a.reach(4)?
+
+    cached.disconnected()
+    let back = dial(port, move cached)?
+    defer back.hang_up()
+    back.subscribe("ben")?
+    assert back.next()? is core.wire.ServerMsg.EventBatch { events } && [e.seq for e in events] == [3u64, 4]
+    assert back.sync.action() == core.wire.SyncAction.Ready
+
+    let (seq, truth) = core.store.load_snapshot_at_head()?
+    assert seq == 4
+    assert a.sync.last_seq == seq && a.sync.snapshot == truth
+    assert back.sync.last_seq == seq && back.sync.snapshot == truth
+    assert core.store.pending_outbox(10)?.len() == 0
+}
+
+/// A second client joins `a`, shares live updates, and drops. Returns the replica it had.
+priv fn meet_and_leave(mut a: TestClient, port: u16) -> core.wire.ClientSync
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls }
+    fails { http.WsConnError, http.ClientError, std.json.Bad, std.NotFound }
+{
+    let b = dial(port, core.wire.ClientSync.new())?
+    defer b.hang_up()
+    a.subscribe("ana")?
+    assert a.next()? is core.wire.ServerMsg.Snapshot { .. }
+    b.subscribe("ben")?
+    assert b.next()? is core.wire.ServerMsg.Snapshot { .. }
+    a.see_people(2)?
+    b.see_people(2)?
+
+    // B hears A's command live. A gets the event before its own CommandOk.
+    a.send(core.wire.ClientMsg.Command { req_id: "r1", cmd: new_workspace("ws-1") })?
+    assert a.next()? is core.wire.ServerMsg.EventBatch { .. }
+    assert a.next()? is core.wire.ServerMsg.CommandOk { req_id, seq, .. } && req_id == "r1" && seq == 1
+    assert b.next()? is core.wire.ServerMsg.EventBatch { events } && events.len() == 1
+
+    a.send(core.wire.ClientMsg.Command { req_id: "r2", cmd: new_workspace("ws-1") })?
+    assert a.next()? is core.wire.ServerMsg.CommandErr { req_id, error, .. }
+        && req_id == "r2" && error is core.domain.DomainError.WorkspaceAlreadyExists { .. }
+    a.conn.send_text("not json", deadline())?
+    assert a.next()? is core.wire.ServerMsg.ProtocolError { .. }
+    a.send(core.wire.ClientMsg.Ping { ts: 42 })?
+    assert a.next()? == core.wire.ServerMsg.Pong { ts: 42 }
+
+    // Commands posted over REST reach WebSocket clients too.
+    assert rest_command("http://127.0.0.1:$port", new_workspace("ws-2"))?.status == 200
+    a.reach(2)?
+    b.reach(2)?
+
+    // Presence follows B around.
+    b.send(core.wire.ClientMsg.Presence { workspace_id: .Some(core.domain.WorkspaceId.new("ws-1")), session_id: .None })?
+    while !a.sync.presence.view_of().find_index({ e => e.workspace_id is .Some(ws) && ws.as_str() == "ws-1" }).is_some() {
+        assert a.next()? is core.wire.ServerMsg.PresenceUpdate { .. }
+    }
+
+    b.sync.clone()
+}
+
+test "WebSocket clients converge through live events, presence, and a reconnect" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, sql.sqlite.Memory, tls.Disabled, http.LiteralLookup, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        serve_script(.LiveSync)?
+    }
+}

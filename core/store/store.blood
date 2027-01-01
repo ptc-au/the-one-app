@@ -384,7 +384,7 @@ pub fn apply(cmd: core.domain.Command) -> ApplyResult needs { sql.Db, std.Log } 
             let next_ev_seq = meta.next_event_seq.to_u64()
             let next_outbox_id = meta.next_outbox_id.to_u64()
 
-            let stored_events: Vec<StoredEvent> = []
+            let stored_events: Vec<core.domain.SequencedEvent> = []
             let last_ev_seq = next_ev_seq
             for ev in dec.events {
                 let seq = next_ev_seq
@@ -396,7 +396,7 @@ pub fn apply(cmd: core.domain.Command) -> ApplyResult needs { sql.Db, std.Log } 
                 """) catch { e => fail StoreError.Sql(e) }
                 require_affected(n, 1i64, "insert event")?
                 project_event(tx, ev)?
-                stored_events.push(StoredEvent { seq, event: ev.clone() })
+                stored_events.push(core.domain.SequencedEvent { seq, event: ev.clone() })
             }
 
             let stored_effects: Vec<OutboxItem> = []
@@ -424,7 +424,7 @@ pub fn apply(cmd: core.domain.Command) -> ApplyResult needs { sql.Db, std.Log } 
             """) catch { e => fail StoreError.Sql(e) }
             require_affected(updated, 1i64, "advance store_meta")?
 
-            ApplyResult { events: move stored_events, effects: move stored_effects }
+            ApplyResult { seq: next_ev_seq - 1u64, events: move stored_events, effects: move stored_effects }
         }?
     } catch {
         StoreError.Domain(e) => {
@@ -444,7 +444,19 @@ pub fn apply(cmd: core.domain.Command) -> ApplyResult needs { sql.Db, std.Log } 
     result
 }
 
-pub fn load_snapshot() -> core.domain.Snapshot needs { sql.Db } fails { StoreError } {
+priv fn head_seq_in(tx: sql.Tx) -> u64 needs { sql.Db } fails { StoreError } {
+    let next = tx.scalar<i64>(sql"SELECT next_event_seq FROM store_meta WHERE id = 1") catch { e => fail StoreError.Sql(e) }
+    (next - 1i64).to_u64()
+}
+
+/// Sequence number of the newest committed event, or 0 for an empty log.
+pub fn head_seq() -> u64 needs { sql.Db } fails { StoreError } {
+    let next = sql"SELECT next_event_seq FROM store_meta WHERE id = 1".scalar<i64>() catch { e => fail StoreError.Sql(e) }
+    (next - 1i64).to_u64()
+}
+
+/// Loads the snapshot and the event sequence it reflects from one consistent read.
+pub fn load_snapshot_at_head() -> (u64, core.domain.Snapshot) needs { sql.Db } fails { StoreError } {
     try {
         sql.tx_with(sql.TxMode.ReadOnly) { mut tx =>
             if sql.Db.dialect() == sql.Dialect.Postgres {
@@ -452,7 +464,7 @@ pub fn load_snapshot() -> core.domain.Snapshot needs { sql.Db } fails { StoreErr
                     e => fail StoreError.Sql(e),
                 }
             }
-            load_snapshot_in(tx)?
+            (head_seq_in(tx)?, load_snapshot_in(tx)?)
         }?
     } catch {
         StoreError.Domain(e) => fail StoreError.Domain(e),
@@ -461,6 +473,11 @@ pub fn load_snapshot() -> core.domain.Snapshot needs { sql.Db } fails { StoreErr
         StoreError.Integrity(msg) => fail StoreError.Integrity(msg),
         e => fail StoreError.Sql(e),
     }
+}
+
+pub fn load_snapshot() -> core.domain.Snapshot needs { sql.Db } fails { StoreError } {
+    let (_, snap) = load_snapshot_at_head()?
+    snap
 }
 
 pub fn workspace_children(parent_id: core.domain.WorkspaceId) -> Vec<core.domain.Workspace> needs { sql.Db } fails { StoreError } {
@@ -515,17 +532,17 @@ pub fn effective_role(
     core.domain.effective_role(snap, person_id, target)
 }
 
-pub fn events_since(seq: u64) -> Vec<StoredEvent> needs { sql.Db } fails { StoreError } {
+pub fn events_since(seq: u64) -> Vec<core.domain.SequencedEvent> needs { sql.Db } fails { StoreError } {
     if seq > std.i64.MAX.to_u64() { return [] }
     let rows = sql"""
         SELECT seq, payload_json FROM events WHERE seq > ${seq.to_i64()} ORDER BY seq
     """.query_as<EventRow>() catch { e => fail StoreError.Sql(e) }
-    let out: Vec<StoredEvent> = []
+    let out: Vec<core.domain.SequencedEvent> = []
     for r in rows {
         let ev = std.json.decode<core.domain.Event>(r.payload_json) catch {
             _ => fail StoreError.Codec("failed to decode event seq ${r.seq}"),
         }
-        out.push(StoredEvent { seq: r.seq.to_u64(), event: move ev })
+        out.push(core.domain.SequencedEvent { seq: r.seq.to_u64(), event: move ev })
     }
     out
 }
@@ -573,4 +590,12 @@ pub fn mark_outbox_done(id: u64) -> bool needs { sql.Db, std.Log } fails { Store
     } else {
         false
     }
+}
+
+/// Marks every pending effect of events up to `seq` as done and returns how many changed.
+pub fn mark_outbox_published(seq: u64) -> u64 needs { sql.Db } fails { StoreError } {
+    let changed = sql"""
+        UPDATE outbox_effects SET done = 1 WHERE done = 0 AND event_seq <= ${seq.to_i64()}
+    """.exec() catch { e => fail StoreError.Sql(e) }
+    changed.to_u64()
 }

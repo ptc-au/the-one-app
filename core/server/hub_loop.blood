@@ -1,0 +1,127 @@
+namespace core.server
+
+// The hub also checks the log this often, which picks up commits made by other processes.
+priv const TURN_NS: u64 = 1_000_000_000
+priv const READ_BYTES: u64 = 65_536
+
+priv linear struct Socket {
+    priv client_id: u64,
+    priv fd: std.os.Fd,
+    priv wants_write: bool,
+}
+
+/// Runs every WebSocket client on the calling thread until `inbox.stop()`.
+pub fn run_hub(move hub: Hub, move poller: std.sys.Poller, inbox: HubInbox) needs { sql.Db, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    let sockets = Vec.new_linear<Socket>()
+    defer {
+        Vec.drain_with<Socket>(move sockets) { move s => s.close() }
+    }
+    let ready: Vec<std.sys.PollEvent> = []
+    while !inbox.is_stopping() {
+        ready.clear()
+        let _ = std.sys.Poll.wait(mut poller, mut ready, .Some(TURN_NS))?
+        let now = std.sys.Clock.now()
+        for ev in ready {
+            if ev.readable || ev.hangup || ev.error { read_socket(mut hub, sockets, ev.token.raw, now) }
+        }
+        adopt_sockets(mut hub, mut poller, mut sockets, inbox, now)
+        hub.publish() catch { e => log_store_error("publish", e) }
+        hub.check_idle(now)
+        flush_sockets(mut hub, mut poller, mut sockets)
+    }
+    hub.close_all(http.WS_CLOSE_GOING_AWAY)
+    flush_sockets(mut hub, mut poller, mut sockets)
+}
+
+priv fn Socket.close(move s: Socket) needs { std.sys.Net } {
+    let Socket { client_id: _, fd, wants_write: _ } = move s
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn log_io_error(what: str, e: std.sys.IoError) needs { std.Log } {
+    let text = "$e"
+    std.Log.error("core.server.socket_failed", [.Str("during", what), .Str("error", text)])
+}
+
+priv fn would_block(e: std.sys.IoError) -> bool {
+    e.kind is .WouldBlock || e.is_interrupted()
+}
+
+priv fn read_socket(mut hub: Hub, sockets: Vec<Socket>, client_id: u64, now: u64) needs { sql.Db, std.Log, std.sys.Net } {
+    let .Some(i) = sockets.find_index { s => s.client_id == client_id } else { return }
+    let data = std.bytes.Bytes.new()
+    match try std.sys.Net.recv_upto(sockets[i].fd, mut data, READ_BYTES) {
+        .Ok(n) => {
+            if n == 0 { hub.detach(client_id) } else { hub.receive(client_id, data.view_of(), now) }
+        },
+        .Err(e) => if !would_block(e) { hub.detach(client_id) },
+    }
+}
+
+priv fn adopt_sockets(
+    mut hub: Hub,
+    mut poller: std.sys.Poller,
+    mut sockets: Vec<Socket>,
+    inbox: HubInbox,
+    now: u64,
+) needs { sql.Db, std.Log, std.sys.Net, std.sys.Poll } {
+    while true {
+        let item = match move (inbox.upgraded.try_recv()) {
+            .Ok(it) => move it,
+            .Err(_) => break,
+        }
+        let (fd, early) = move item
+        let client_id = hub.attach(now)
+        let registered = try {
+            std.sys.Net.set_nonblocking(fd, true)?
+            std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: client_id }, std.sys.Interest.of(.Readable))?
+        }
+        if registered is .Err(e) {
+            log_io_error("adopt", e)
+            hub.detach(client_id)
+            std.sys.Net.close_quiet(move fd)
+            continue
+        }
+        sockets.push_linear(Socket { client_id, fd: move fd, wants_write: false })
+        hub.receive(client_id, early.view_of(), now)
+    }
+}
+
+/// Sends what each client is owed and closes the ones that are done.
+priv fn flush_sockets(mut hub: Hub, mut poller: std.sys.Poller, mut sockets: Vec<Socket>) needs { std.Log, std.sys.Net, std.sys.Poll } {
+    // Dropping a client queues a presence update for the rest, so repeat until nobody leaves.
+    let settled = false
+    while !settled {
+        settled = true
+        let i: u64 = 0
+        while i < sockets.len_linear() {
+            let client_id = sockets[i].client_id
+            if flush_socket(mut hub, mut poller, mut sockets[i]) && !hub.is_finished(client_id) {
+                i = i + 1
+                continue
+            }
+            settled = false
+            hub.detach(client_id)
+            if move (try sockets.swap_remove(i)) is .Ok(gone) {
+                std.sys.Poll.deregister_fd(mut poller, gone.fd.borrow()) catch { e => log_io_error("deregister", e) }
+                gone.close()
+            }
+        }
+    }
+}
+
+/// Returns false when the socket is broken.
+priv fn flush_socket(mut hub: Hub, mut poller: std.sys.Poller, mut s: Socket) -> bool needs { std.sys.Net, std.sys.Poll } {
+    while hub.pending(s.client_id).len() > 0 {
+        match try std.sys.Net.send_vectored2(s.fd, hub.pending(s.client_id), b"") {
+            .Ok(n) => hub.sent(s.client_id, n),
+            .Err(e) => if would_block(e) { break } else { return false },
+        }
+    }
+    let wants_write = hub.pending(s.client_id).len() > 0
+    if wants_write == s.wants_write { return true }
+    s.wants_write = wants_write
+    let interest = if wants_write { std.sys.Interest.of(.Readable).with(.Writable) } else { std.sys.Interest.of(.Readable) }
+    (try std.sys.Poll.modify_fd(mut poller, s.fd.borrow(), std.sys.Token { raw: s.client_id }, interest)) is .Ok(_)
+}

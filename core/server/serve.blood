@@ -1,0 +1,56 @@
+namespace core.server
+
+/// Serves HTTP on the calling thread and WebSocket clients on a second one, until a signal or
+/// the server handle stops it. The schema must already be migrated.
+pub fn serve(move server: http.BoundServer, signals: std.sys.SignalWatcher)
+    needs { sql.Db, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks }
+    fails { core.store.StoreError, std.sys.IoError, http.RouteConflict }
+{
+    let (hub, poller, inbox) = open_hub() catch {
+        e => {
+            server.close()
+            fail e
+        },
+    }
+    defer inbox.close()
+    let handle = server.handle()
+    defer handle.release()
+    // A fork can't take ownership of locals, so the hub thread receives these instead.
+    let start = std.sync.Channel.new<(Hub, std.sys.Poller)>(1)
+    defer std.sync.Channel.release(move start)
+    let _ = start.send((move hub, move poller))
+    scope {
+        let hub_task = fork {
+            defer handle.shutdown()
+            if move (start.try_recv()) is .Ok(owned) {
+                let (hub, poller) = move owned
+                run_hub(move hub, move poller, inbox)?
+            }
+        }
+        serve_http(move server, signals, inbox) catch {
+            e => {
+                hub_task.cancel()
+                fail e
+            },
+        }
+        hub_task.join()?
+    }
+}
+
+priv fn open_hub() -> (Hub, std.sys.Poller, HubInbox) needs { sql.Db, std.sys.Poll } fails { core.store.StoreError, std.sys.IoError } {
+    let hub = Hub.open()?
+    let poller = std.sys.Poll.open()?
+    errdefer { let _ = try std.sys.Poll.close(mut poller) }
+    let inbox = HubInbox.open(mut poller)?
+    (move hub, move poller, move inbox)
+}
+
+priv fn serve_http(move server: http.BoundServer, signals: std.sys.SignalWatcher, inbox: HubInbox)
+    needs { sql.Db, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals }
+    fails { std.sys.IoError, http.RouteConflict }
+{
+    defer inbox.stop()
+    provide { ControlPlane(inbox), http.Ticker.None, http.SseHub.None, http.WorkerLane.None, http.PipeLane.None } {
+        server.run_on_signals(signals)?
+    }
+}

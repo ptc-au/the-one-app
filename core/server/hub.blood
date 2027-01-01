@@ -1,0 +1,238 @@
+namespace core.server
+
+// A reconnecting client further behind than this gets a snapshot instead of every missed event.
+priv const MAX_CATCH_UP_EVENTS: u64 = 1_000
+// A client that lets this much pile up is dropped. It catches up when it reconnects.
+priv const MAX_BACKLOG_BYTES: u64 = 16_777_216
+priv const PING_AFTER_NS: u64 = 20_000_000_000
+priv const DROP_AFTER_NS: u64 = 60_000_000_000
+
+priv struct Peer {
+    priv client_id: u64,
+    priv ws: WsPeer,
+    priv person_id: Option<core.domain.PersonId>,
+    priv device_id: Option<core.domain.DeviceId>,
+    priv subscribed: bool,
+    // Newest event this subscriber has been sent.
+    priv sent_seq: u64,
+    priv heard_ns: u64,
+    priv pinged: bool,
+    priv dropped: bool,
+}
+
+/// Every live WebSocket client and the position in the event log they have all been sent.
+///
+/// Updates are read back from the committed log, never passed along by whoever ran the command,
+/// so clients see one order no matter which route or process committed it. Sockets live in
+/// `hub_loop.blood`.
+pub struct Hub {
+    priv peers: Vec<Peer>,
+    priv presence: core.wire.PresenceState,
+    priv seq: u64,
+    priv next_client_id: u64,
+}
+
+pub fn Hub.open() -> Hub needs { sql.Db } fails { core.store.StoreError } {
+    let seq = core.store.head_seq()?
+    // Clients read anything committed before a restart when they reconnect.
+    let _ = core.store.mark_outbox_published(seq)?
+    Hub { peers: [], presence: core.wire.PresenceState.new(), seq, next_client_id: 1 }
+}
+
+pub fn Hub.attach(mut hub: Hub, now_ns: u64) -> u64 {
+    let client_id = hub.next_client_id
+    hub.next_client_id = client_id + 1
+    hub.peers.push(Peer {
+        client_id,
+        ws: WsPeer.new(),
+        person_id: .None,
+        device_id: .None,
+        subscribed: false,
+        sent_seq: 0,
+        heard_ns: now_ns,
+        pinged: false,
+        dropped: false,
+    })
+    client_id
+}
+
+pub fn Hub.detach(mut hub: Hub, client_id: u64) {
+    hub.peers.retain { p => p.client_id != client_id }
+    if hub.presence.remove(client_id) { broadcast_presence(mut hub) }
+}
+
+pub fn Hub.receive(mut hub: Hub, client_id: u64, data: [u8], now_ns: u64) needs { sql.Db, std.Log } {
+    let .Some(i) = peer_index(hub, client_id) else { return }
+    hub.peers[i].heard_ns = now_ns
+    hub.peers[i].pinged = false
+    let texts = hub.peers[i].ws.receive(data)
+    for text in texts {
+        match try std.json.decode<core.wire.ClientMsg>(text) {
+            .Ok(msg) => handle(mut hub, i, msg),
+            .Err(bad) => hub.peers[i].send(core.wire.ServerMsg.ProtocolError { message: bad.format() }),
+        }
+    }
+}
+
+/// Sends subscribers every event committed since the last call and settles the outbox.
+pub fn Hub.publish(mut hub: Hub) needs { sql.Db } fails { core.store.StoreError } {
+    let events = core.store.events_since(hub.seq)?
+    if events.len() == 0 { return }
+    let first = events[0].seq
+    let last = events[events.len() - 1].seq
+    let shared = std.json.encode(core.wire.ServerMsg.EventBatch { events: events.clone() })
+    for p in mut hub.peers {
+        if !p.subscribed || p.sent_seq >= last { continue }
+        if p.sent_seq < first {
+            p.send_encoded(shared)
+        } else {
+            // A snapshot taken after hub.seq already covers part of this batch.
+            let rest = [e.clone() for e in events if e.seq > p.sent_seq]
+            p.send(core.wire.ServerMsg.EventBatch { events: move rest })
+        }
+        p.sent_seq = last
+    }
+    hub.seq = last
+    let _ = core.store.mark_outbox_published(last)?
+}
+
+/// Pings quiet clients and drops ones that stopped answering.
+pub fn Hub.check_idle(mut hub: Hub, now_ns: u64) {
+    for p in mut hub.peers {
+        let quiet = now_ns - p.heard_ns
+        if quiet >= DROP_AFTER_NS {
+            p.dropped = true
+        } else if quiet >= PING_AFTER_NS && !p.pinged {
+            p.ws.send_ping()
+            p.pinged = true
+        }
+    }
+}
+
+pub fn Hub.close_all(mut hub: Hub, code: u16) {
+    for p in mut hub.peers { p.ws.close(code) }
+}
+
+pub fn Hub.pending(hub: Hub, client_id: u64) -> [u8] from { hub } {
+    match peer_index(hub, client_id) {
+        .Some(i) => hub.peers[i].ws.pending(),
+        .None => b"",
+    }
+}
+
+pub fn Hub.sent(mut hub: Hub, client_id: u64, n: u64) {
+    if peer_index(hub, client_id) is .Some(i) { hub.peers[i].ws.sent(n) }
+}
+
+/// True when the client's socket should be closed.
+pub fn Hub.is_finished(hub: Hub, client_id: u64) -> bool {
+    match peer_index(hub, client_id) {
+        .Some(i) => hub.peers[i].dropped || hub.peers[i].ws.is_finished(),
+        .None => true,
+    }
+}
+
+priv fn peer_index(hub: Hub, client_id: u64) -> Option<u64> {
+    hub.peers.find_index { p => p.client_id == client_id }
+}
+
+priv fn Peer.send(mut p: Peer, msg: core.wire.ServerMsg) {
+    p.send_encoded(std.json.encode(msg))
+}
+
+priv fn Peer.send_encoded(mut p: Peer, text: str) {
+    if p.ws.pending().len() > MAX_BACKLOG_BYTES {
+        p.dropped = true
+        return
+    }
+    p.ws.send_text(text)
+}
+
+// The client can't tell whether its request took effect, so it has to reconnect and catch up.
+priv fn Peer.fail_store(mut p: Peer, what: str, e: core.store.StoreError) needs { std.Log } {
+    log_store_error(what, e)
+    p.send(core.wire.ServerMsg.ProtocolError { message: "The server couldn't use its database" })
+    p.ws.close(http.WS_CLOSE_INTERNAL_ERROR)
+}
+
+priv fn handle(mut hub: Hub, i: u64, msg: core.wire.ClientMsg) needs { sql.Db, std.Log } {
+    match msg {
+        core.wire.ClientMsg.Subscribe { after_seq, person_id, device_id } => {
+            hub.peers[i].person_id = person_id.clone()
+            hub.peers[i].device_id = device_id.clone()
+            subscribe(mut hub, i, after_seq)
+        },
+        core.wire.ClientMsg.Command { req_id, cmd } => run_command(mut hub, i, req_id, cmd),
+        core.wire.ClientMsg.Presence { workspace_id, session_id } => set_presence(mut hub, i, workspace_id, session_id),
+        core.wire.ClientMsg.Ping { ts } => hub.peers[i].send(core.wire.ServerMsg.Pong { ts }),
+    }
+}
+
+priv fn subscribe(mut hub: Hub, i: u64, after_seq: u64) needs { sql.Db, std.Log } {
+    let (seq, reply) = catch_up(mut hub, after_seq) catch {
+        e => {
+            hub.peers[i].fail_store("subscribe", e)
+            return
+        },
+    }
+    hub.peers[i].send(reply)
+    hub.peers[i].sent_seq = seq
+    hub.peers[i].subscribed = true
+
+    // Resubscribing keeps the place the client already said it is in.
+    if hub.presence.get(hub.peers[i].client_id) is .Some(e) {
+        set_presence(mut hub, i, e.workspace_id, e.session_id)
+    } else {
+        set_presence(mut hub, i, .None, .None)
+    }
+}
+
+/// Returns what brings a client from `after_seq` up to date, and the sequence it ends at.
+priv fn catch_up(mut hub: Hub, after_seq: u64) -> (u64, core.wire.ServerMsg) needs { sql.Db } fails { core.store.StoreError } {
+    hub.publish()?
+    if after_seq == 0 || after_seq > hub.seq || hub.seq - after_seq > MAX_CATCH_UP_EVENTS {
+        let (seq, snapshot) = core.store.load_snapshot_at_head()?
+        return (seq, core.wire.ServerMsg.Snapshot { seq, snapshot })
+    }
+    let events = core.store.events_since(after_seq)?
+    (after_seq + events.len(), core.wire.ServerMsg.EventBatch { events })
+}
+
+priv fn run_command(mut hub: Hub, i: u64, req_id: str, cmd: core.domain.Command) needs { sql.Db, std.Log } {
+    match try core.store.apply(cmd) {
+        .Ok(done) => {
+            // Publish first, so events reach the sender in log order before its CommandOk.
+            hub.publish() catch { e => log_store_error("publish", e) }
+            hub.peers[i].send(core.wire.ServerMsg.CommandOk {
+                req_id: req_id.clone(),
+                seq: done.seq,
+                events: done.events.clone(),
+            })
+        },
+        .Err(core.store.StoreError.Domain(e)) => hub.peers[i].send(command_err(req_id, e)),
+        .Err(e) => hub.peers[i].fail_store("command", e),
+    }
+}
+
+priv fn set_presence(
+    mut hub: Hub,
+    i: u64,
+    workspace_id: Option<core.domain.WorkspaceId>,
+    session_id: Option<core.domain.SessionId>,
+) {
+    let changed = hub.presence.upsert(core.wire.PresenceEntry {
+        client_id: hub.peers[i].client_id,
+        person_id: hub.peers[i].person_id.clone(),
+        device_id: hub.peers[i].device_id.clone(),
+        workspace_id: workspace_id.clone(),
+        session_id: session_id.clone(),
+    })
+    if changed { broadcast_presence(mut hub) }
+}
+
+priv fn broadcast_presence(mut hub: Hub) {
+    let text = std.json.encode(core.wire.ServerMsg.PresenceUpdate { entries: hub.presence.entries().to_vec() })
+    for p in mut hub.peers {
+        if p.subscribed { p.send_encoded(text) }
+    }
+}

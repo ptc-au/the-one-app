@@ -1,0 +1,60 @@
+namespace core.wire
+
+/// One live connection. A person with two devices open has two entries.
+@derive(Eq, Show, std.Json)
+pub struct PresenceEntry {
+    pub client_id: u64,
+    pub person_id: Option<core.domain.PersonId>,
+    pub device_id: Option<core.domain.DeviceId>,
+    pub workspace_id: Option<core.domain.WorkspaceId>,
+    pub session_id: Option<core.domain.SessionId>,
+}
+
+/// Live connections, ordered by client ID.
+@derive(Eq, Show)
+pub struct PresenceState {
+    priv entries: Vec<PresenceEntry>,
+}
+
+pub fn PresenceState.new() -> PresenceState {
+    PresenceState { entries: [] }
+}
+
+pub fn PresenceState.entries(p: PresenceState) -> [PresenceEntry] from { p } {
+    p.entries.view_of()
+}
+
+pub fn PresenceState.get(p: PresenceState, client_id: u64) -> Option<PresenceEntry> {
+    for e in p.entries {
+        if e.client_id == client_id { return .Some(e.clone()) }
+    }
+    .None
+}
+
+/// Adds or replaces the entry for `entry.client_id`. Returns false when nothing changed.
+pub fn PresenceState.upsert(mut p: PresenceState, move entry: PresenceEntry) -> bool {
+    for i in 0..p.entries.len() {
+        if p.entries[i].client_id != entry.client_id { continue }
+        if p.entries[i] == entry { return false }
+        p.entries[i] = entry
+        return true
+    }
+    p.entries.push(move entry)
+    p.entries.sort_by { (a: PresenceEntry, b: PresenceEntry) -> std.Ordering => a.client_id.cmp(b.client_id) }
+    true
+}
+
+/// Returns false when `client_id` had no entry.
+pub fn PresenceState.remove(mut p: PresenceState, client_id: u64) -> bool {
+    let before = p.entries.len()
+    p.entries.retain { e => e.client_id != client_id }
+    p.entries.len() != before
+}
+
+pub fn PresenceState.in_workspace(p: PresenceState, id: core.domain.WorkspaceId) -> Vec<PresenceEntry> {
+    [e.clone() for e in p.entries if e.workspace_id is .Some(ws) && ws == id]
+}
+
+pub fn PresenceState.in_session(p: PresenceState, id: core.domain.SessionId) -> Vec<PresenceEntry> {
+    [e.clone() for e in p.entries if e.session_id is .Some(s) && s == id]
+}
