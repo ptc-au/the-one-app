@@ -1,7 +1,6 @@
 namespace core.harness
 
 priv const SIGTERM: i32 = 15i32
-priv const MODE_OWNER_RW: u32 = 384u32
 priv const MAX_DESCRIPTION_BYTES: u64 = 200
 
 @derive(std.Json)
@@ -133,6 +132,27 @@ pub fn encode_claude_user_message(prompt: str) -> str {
     })
 }
 
+/// A `control_request` of ours. Claude answers each one, and goes on without an answer being waited for.
+priv fn encode_claude_request(subtype: str) -> str {
+    "{\"type\":\"control_request\",\"request_id\":\"one-$subtype\",\"request\":{\"subtype\":\"$subtype\"}}"
+}
+
+/// Claude has no such effort. It thinks hardest when the prompt says so.
+priv fn claude_prompt(config: AcpThreadConfig, prompt: str) -> str {
+    let wanted = config.model_options.get_cloned("effort") == .Some("ultrathink")
+    if wanted && !prompt.starts_with("/") && !prompt.starts_with("Ultrathink:") { "Ultrathink:\n$prompt" } else { prompt.clone() }
+}
+
+/// The settings that were chosen for the model, as JSON. Claude's own ones count for the rest.
+priv fn claude_settings(config: AcpThreadConfig) -> Option<str> {
+    let chosen: Map<str, bool> = Map.new()
+    for (option, setting) in [("fastMode", "fastMode"), ("thinking", "alwaysThinkingEnabled")] {
+        let value = config.model_options.get_cloned(option) ?? ""
+        if value == "true" || value == "false" { chosen.insert(setting.clone(), value == "true") }
+    }
+    if chosen.is_empty() { .None } else { .Some(std.json.encode(chosen)) }
+}
+
 /// Encodes a Claude CLI `control_response` for `can_use_tool`.
 pub fn encode_claude_control_response(
     request_id: str,
@@ -171,36 +191,15 @@ pub fn encode_claude_control_response(
     }
 }
 
-/// Writes the temp Claude `--mcp-config` file with mode `0600` (`O_CREAT | O_EXCL`).
+/// Writes the temp Claude `--mcp-config` file, which has the token in it.
 priv fn write_claude_mcp_config(config: AcpThreadConfig) -> Option<str>
     needs { std.sys.Env, std.sys.Fs }
     fails { HarnessError }
 {
     let .Some(url) = config.mcp_url else { return .None }
     if url.len() == 0 { return .None }
-    let tmp_dir = std.sys.Env.var("TMPDIR") ?? "/tmp"
-    let base = if tmp_dir.len() > 0 { tmp_dir } else { "/tmp" }
-    let (pid, seq) = std.sys.Fs.temp_seed("one-claude-mcp")
-    let path = "$base/one-claude-mcp-$pid-$seq.json"
     let body = encode_claude_mcp_config(url, config.thread_id, config.actor_id, config.mcp_token, config.agent_thing_id)
-    let fd = std.sys.Fs.open_mode_os(
-        std.path.OsPath.from_str(path),
-        std.sys.OpenHow.CreateNew,
-        MODE_OWNER_RW,
-    ) catch {
-        e => fail HarnessError.Process("create claude mcp config $path: $e"),
-    }
-    let write_res = try std.sys.Fs.write_all(fd, std.bytes.of_str(body).view_of())
-    let close_res = try std.sys.Fs.close(move fd)
-    if write_res is .Err(e) {
-        remove_file_quiet(path)
-        fail HarnessError.Process("write claude mcp config $path: $e")
-    }
-    if close_res is .Err(e) {
-        remove_file_quiet(path)
-        fail HarnessError.Process("close claude mcp config $path: $e")
-    }
-    .Some(move path)
+    .Some(write_private_file("one-claude-mcp", ".json", body)?)
 }
 
 /// Anything but a known effort is left out, and then the agent's own setting counts.
@@ -234,6 +233,15 @@ priv fn build_claude_args(
         args.push(m.clone())
     }
     push_effort(mut args, config)
+    if claude_settings(config) is .Some(settings) {
+        args.push("--settings")
+        args.push(settings)
+    }
+    // Agents can set a thread's options as well, so a mode that asks people less than this can't be chosen here.
+    if config.model_options.get_cloned("permissionMode") == .Some("plan") {
+        args.push("--permission-mode")
+        args.push("plan")
+    }
     if config.resume_driver_id is .Some(sid) && sid.len() > 0 {
         args.push("--resume")
         args.push(sid.clone())
@@ -476,11 +484,29 @@ priv enum CliPollLine {
 }
 
 priv fn signal_cli_cancel(child: std.sys.IoChild, mut cancel: CancelState) needs { std.sys.Process } {
-    if cancel.sent { return }
-    cancel.sent = true
-    cancel.deadline_ns = std.perf.now_ns() + cancel.grace_ns
+    if !cancel.sent { cancel.start() }
+    if cancel.signalled { return }
+    cancel.signalled = true
     // Best-effort SIGTERM; ESRCH if the child already exited is fine.
     std.sys.Process.kill(child.pid().to_u64(), SIGTERM) catch { std.os.Errno { .. } => return }
+}
+
+/// Signals an agent that hasn't stopped by half of its grace. Its tools can run in groups of their own, and being
+/// killed would leave it no time to end them.
+priv fn terminate_late(child: std.sys.IoChild, mut cancel: CancelState) needs { std.sys.Process } {
+    if cancel.sent && std.perf.now_ns() + cancel.grace_ns / 2 >= cancel.deadline_ns { signal_cli_cancel(child, mut cancel) }
+}
+
+/// Asks Claude to stop, which it does at once unless it is stuck.
+priv fn interrupt_claude(
+    mut child: std.sys.IoChild,
+    mut pending: std.bytes.Bytes,
+    mut stderr_buf: std.bytes.Bytes,
+    mut cancel: CancelState,
+) fails { HarnessError } {
+    if cancel.sent { return }
+    cancel.start()
+    let _ = write_line(mut child, encode_claude_request("interrupt"), mut pending, mut stderr_buf, cancel.grace_ns / 2, { => true })?
 }
 
 priv fn poll_cli_line(
@@ -492,9 +518,8 @@ priv fn poll_cli_line(
     should_cancel: || -> bool,
 ) -> CliPollLine needs { std.sys.Process } fails { HarnessError } {
     while true {
-        if !cancel.sent && should_cancel() {
-            signal_cli_cancel(child, mut cancel)
-        }
+        if !cancel.sent && should_cancel() { interrupt_claude(mut child, mut pending, mut stderr_buf, mut cancel)? }
+        terminate_late(child, mut cancel)
         let now = std.perf.now_ns()
         if cancel.sent && now >= cancel.deadline_ns {
             cancel.grace_expired = true
@@ -611,9 +636,13 @@ pub fn run_claude_stream_json(
         child.close_stdin()
     } else {
         let stream_res = try {
-            if !write_line(mut child, encode_claude_user_message(prompt), mut pending, mut stderr_buf, 0u64, should_cancel)? {
+            // Claude takes these in either order.
+            for line in [encode_claude_user_message(claude_prompt(config, prompt)), encode_claude_request("initialize")] {
+                if write_line(mut child, line, mut pending, mut stderr_buf, 0u64, should_cancel)? { continue }
+                // Half a line is in the way of an interrupt.
                 signal_cli_cancel(child, mut cancel)
                 child.close_stdin()
+                break
             }
             while true {
                 let line = match poll_cli_line(
@@ -637,7 +666,7 @@ pub fn run_claude_stream_json(
                         ClaudeFrame.SessionInit { session_id } => {
                             driver_session_id = .Some(session_id.clone())
                             if !emit_event(.DriverSession { driver_session_id: session_id.clone() }, mut events, on_event) {
-                                signal_cli_cancel(child, mut cancel)
+                                interrupt_claude(mut child, mut pending, mut stderr_buf, mut cancel)?
                             }
                         },
                         ClaudeFrame.MessageStart => {
@@ -647,7 +676,7 @@ pub fn run_claude_stream_json(
                             saw_stream_text_delta = true
                             saw_text = true
                             if !emit_event(HarnessEvent.TextDelta { text: text.clone() }, mut events, on_event) {
-                                signal_cli_cancel(child, mut cancel)
+                                interrupt_claude(mut child, mut pending, mut stderr_buf, mut cancel)?
                             }
                         },
                         ClaudeFrame.AssistantText { text } => {
@@ -655,14 +684,14 @@ pub fn run_claude_stream_json(
                             if !saw_stream_text_delta {
                                 saw_text = true
                                 if !emit_event(HarnessEvent.TextDelta { text: text.clone() }, mut events, on_event) {
-                                    signal_cli_cancel(child, mut cancel)
+                                    interrupt_claude(mut child, mut pending, mut stderr_buf, mut cancel)?
                                 }
                             }
                         },
                         ClaudeFrame.ToolCallUpdate { delta } => {
                             let part = merge_tool_call(mut tool_calls, delta.clone())
                             if !emit_event(HarnessEvent.Part { part: move part }, mut events, on_event) {
-                                signal_cli_cancel(child, mut cancel)
+                                interrupt_claude(mut child, mut pending, mut stderr_buf, mut cancel)?
                             }
                         },
                         ClaudeFrame.ControlRequest { request_id, subtype, summary, input_json, .. } => {
@@ -683,7 +712,7 @@ pub fn run_claude_stream_json(
                                     mut pending, mut stderr_buf, cancel, should_cancel,
                                 )?
                                 if !perm_keep_going {
-                                    signal_cli_cancel(child, mut cancel)
+                                    interrupt_claude(mut child, mut pending, mut stderr_buf, mut cancel)?
                                 }
                             } else {
                                 write_reply(
@@ -721,12 +750,13 @@ pub fn run_claude_stream_json(
                                     })
                                     let _ = emit_event(HarnessEvent.Part { part: move part }, mut events, on_event)
                                 }
-                                if !is_error && !saw_text {
+                                if !is_error && !saw_text && !cancel.sent {
                                     let joined = std.text.join(denied_names, ", ")
                                     turn_error = .Some("Permission denied for tool(s): $joined")
                                 }
                             }
-                            if is_error {
+                            // An interrupted turn ends as an error too.
+                            if is_error && !cancel.sent {
                                 let err_str = match error_message {
                                     .Some(m) => m.clone(),
                                     .None => "Claude turn failed",
@@ -742,9 +772,7 @@ pub fn run_claude_stream_json(
                 }
             }
         }
-        if stream_res is .Err(e) {
-            turn_error = .Some("$e")
-        }
+        if stream_res is .Err(e) && !cancel.sent { turn_error = .Some("$e") }
     }
 
     child.close_stdin()

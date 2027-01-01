@@ -1,0 +1,57 @@
+namespace core.harness
+
+/// Pi has no MCP client and never asks before it uses a tool, so this extension does both. Pi doesn't start when it
+/// can't load it.
+priv const PI_EXTENSION: str = r#"import { Type } from "typebox";
+
+const url = process.env.ONE_MCP_URL;
+const token = process.env.ONE_MCP_TOKEN;
+const READS_ONLY = ["read", "grep", "find", "ls"];
+
+async function ask(method, params, signal) {
+  const headers = { "content-type": "application/json", accept: "application/json", ...JSON.parse(process.env.ONE_MCP_HEADERS || "{}") };
+  if (token) headers.authorization = "Bearer " + token;
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
+  const reply = await fetch(url, { method: "POST", headers, body, signal });
+  if (!reply.ok) throw new Error("the One App answered with HTTP status " + reply.status);
+  const { result, error } = await reply.json();
+  if (error) throw new Error(error.message);
+  return result;
+}
+
+function shown(part) {
+  return part.type === "text" || part.type === "image" ? part : { type: "text", text: JSON.stringify(part) };
+}
+
+async function addTools(pi) {
+  const { tools } = await ask("tools/list", {}, AbortSignal.timeout(10000));
+  for (const tool of tools) {
+    pi.registerTool({
+      name: "mcp__the-one-app__" + tool.name,
+      label: tool.title || tool.name,
+      description: tool.description || tool.name,
+      parameters: Type.Unsafe(tool.inputSchema),
+      async execute(_id, input, signal) {
+        const result = await ask("tools/call", { name: tool.name, arguments: input }, signal);
+        const content = (result.content || []).map(shown);
+        if (result.isError) throw new Error(content.map((part) => part.text || "").join("\n") || tool.name + " failed");
+        return { content, details: {} };
+      },
+    });
+  }
+}
+
+export default async function (pi) {
+  pi.on("tool_call", async (event, ctx) => {
+    if (READS_ONLY.includes(event.toolName)) return;
+    const allowed = await ctx.ui.confirm("Allow " + event.toolName + "?", JSON.stringify(event.input), { signal: ctx.signal });
+    if (!allowed) return { block: true, reason: "Permission denied by user" };
+  });
+  if (!url) return;
+  try {
+    await addTools(pi);
+  } catch (error) {
+    console.error("Error: the One App's tools are missing: " + error.message);
+  }
+}
+"#

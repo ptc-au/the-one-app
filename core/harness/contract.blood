@@ -28,7 +28,8 @@ pub enum ProtocolKind {
     CodexJson,
     /// `opencode serve`: HTTP and server-sent events on this computer.
     OpenCodeHttp,
-    CliJson,
+    /// `pi --mode rpc`: commands and events over the agent's input and output.
+    PiRpc,
 }
 
 @sealed
@@ -85,11 +86,18 @@ pub struct AcpTurnResult {
 @derive(Eq, Show)
 pub enum HarnessError {
     UnknownDriver { id: str },
-    UnsupportedProtocol { driver_id: str, protocol: ProtocolKind },
     Protocol(str),
     Process(str),
     Git(str),
     MalformedFrame(str),
+}
+
+/// What went wrong, in words for people.
+fn HarnessError.why(e: HarnessError) -> str {
+    match e {
+        .Protocol(why) | .Process(why) | .Git(why) | .MalformedFrame(why) => why.clone(),
+        .UnknownDriver { id } => "there is no driver $id",
+    }
 }
 
 priv fn merged_env(overrides: [(str, str)]) -> Vec<str> needs { std.sys.Env } {

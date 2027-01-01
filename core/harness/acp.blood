@@ -764,6 +764,13 @@ priv struct CancelState {
     grace_expired: bool,
     deadline_ns: u64,
     grace_ns: u64,
+    signalled: bool = false,
+}
+
+/// Gives the agent its grace to stop.
+fn CancelState.start(mut c: CancelState) {
+    c.sent = true
+    c.deadline_ns = std.perf.now_ns() + c.grace_ns
 }
 
 priv fn trigger_cancel(
@@ -774,8 +781,7 @@ priv fn trigger_cancel(
     mut cancel: CancelState,
 ) fails { HarnessError } {
     if cancel.sent { return }
-    cancel.sent = true
-    cancel.deadline_ns = std.perf.now_ns() + cancel.grace_ns
+    cancel.start()
     if acp_sid is .Some(sid) {
         // An agent that doesn't take this is killed at the deadline.
         let _ = write_line(mut child, encode_session_cancel(sid)?, mut pending, mut stderr_buf, cancel.grace_ns, { => true })?
@@ -802,11 +808,12 @@ priv fn read_next_line_poll(
     acp_sid: Option<str>,
     mut cancel: CancelState,
     should_cancel: || -> bool,
-) -> PollLine fails { HarnessError } {
+) -> PollLine needs { std.sys.Process } fails { HarnessError } {
     while true {
         if !cancel.sent && should_cancel() {
             trigger_cancel(mut child, mut pending, mut stderr_buf, acp_sid, mut cancel)?
         }
+        terminate_late(child, mut cancel)
         if cancel.sent && std.perf.now_ns() >= cancel.deadline_ns {
             cancel.grace_expired = true
             return PollLine.CancelGraceExpired
@@ -855,7 +862,7 @@ priv fn wait_for_response(
     on_event: HarnessEvent -> bool,
     on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
     should_cancel: || -> bool,
-) -> Option<(Option<str>, Option<jsonrpc.RpcError>)> fails { HarnessError } {
+) -> Option<(Option<str>, Option<jsonrpc.RpcError>)> needs { std.sys.Process } fails { HarnessError } {
     while true {
         let line = match read_next_line_poll(
             mut child, mut pending, mut stderr_buf, acp_sid, mut cancel, should_cancel,
@@ -918,7 +925,7 @@ priv fn wait_for_response(
 }
 
 /// Dispatches a prompt turn across all supported harness protocols (`AcpStdio`,
-/// `ClaudeStreamJson`, `CodexJson` and `OpenCodeHttp`), streaming `HarnessEvent`s live to `on_event`,
+/// `ClaudeStreamJson`, `CodexJson`, `OpenCodeHttp` and `PiRpc`), streaming `HarnessEvent`s live to `on_event`,
 /// handling permission requests via `on_permission` (which gets a check for whether the agent is gone, and then nobody
 /// needs the answer), respecting `should_cancel` and
 /// `cancel_grace_ns`, and preserving streamed events, exit code, and stderr on crash or
@@ -936,10 +943,7 @@ pub fn run_prompt_stream(
         ProtocolKind.ClaudeStreamJson => run_claude_stream_json(driver, config, prompt, on_event, on_permission, should_cancel)?,
         ProtocolKind.CodexJson => run_codex_app_server(driver, config, prompt, on_event, on_permission, should_cancel)?,
         ProtocolKind.OpenCodeHttp => run_opencode_http(driver, config, prompt, on_event, on_permission, should_cancel)?,
-        ProtocolKind.CliJson => fail HarnessError.UnsupportedProtocol {
-            driver_id: driver.id.clone(),
-            protocol: driver.protocol,
-        },
+        ProtocolKind.PiRpc => run_pi_rpc(driver, config, prompt, on_event, on_permission, should_cancel)?,
     }
 }
 
@@ -977,7 +981,7 @@ priv fn open_session(
     mut next_id: i64,
     mut cancel: CancelState,
     should_cancel: || -> bool,
-) -> Result<SessionNewInfo, str> fails { HarnessError } {
+) -> Result<SessionNewInfo, str> needs { std.sys.Process } fails { HarnessError } {
     // A loaded session first repeats everything that was said in it, which people have already seen.
     let (old_calls, old_events): (Map<str, ToolCallState>, Vec<HarnessEvent>) = (Map.new(), [])
     if can_load && config.resume_driver_id is .Some(sid) && sid.len() > 0 {
@@ -1041,7 +1045,7 @@ priv fn set_session_options(
     on_event: HarnessEvent -> bool,
     on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
     should_cancel: || -> bool,
-) -> Option<str> fails { HarnessError } {
+) -> Option<str> needs { std.sys.Process } fails { HarnessError } {
     let offered = info.options.clone()
     let set: Set<str> = Set.new()
     while !cancel.sent {
@@ -1166,7 +1170,7 @@ priv fn run_acp_stdio_stream(
                                 }
                             },
                             .Some((_, .Some(err))) => {
-                                turn_error = .Some(err.message.clone())
+                                if !cancel.sent { turn_error = .Some(err.message.clone()) }
                             },
                             .Some((prompt_res, .None)) => {
                                 stop_reason = extract_stop_reason(prompt_res)

@@ -1,0 +1,79 @@
+namespace core.harness
+
+priv const PI_LIST: str = r#"#!/usr/bin/env python3
+import json, os, sys, time
+if sys.argv[1:] == ["--version"]: sys.exit(print("1.4.0"))
+assert sys.argv[1:] == ["--mode", "rpc", "--no-session", "--offline"]
+mode = os.environ["MODE"]
+if mode == "hangs": time.sleep(60)
+if mode == "broken": sys.exit("Error: Failed to load extension")
+models = [
+    {"provider": "anthropic", "id": "claude-a", "name": "Claude A", "reasoning": True, "thinkingLevelMap": {"off": None, "xhigh": "xhigh"}},
+    {"provider": "router", "id": "maker/plain", "name": "Plain", "reasoning": False},
+    {"provider": "router", "id": "m" * 200, "name": "Its ID is too long"},
+]
+for line in sys.stdin:
+    command = json.loads(line)["type"]
+    print(json.dumps({"type": "extension_ui_request", "id": "x", "method": "setStatus"}), flush=True)
+    data = {"get_state": {"model": models[1], "thinkingLevel": "medium"}, "get_available_models": {"models": [] if mode == "signed out" else models}}
+    print(json.dumps({"type": "response", "command": command, "success": True, "data": data[command]}), flush=True)
+"#
+
+priv const AGY_LIST: str = r#"#!/usr/bin/env python3
+import os, sys, time
+if sys.argv[1:] == ["--version"]: sys.exit(print("1.6.7"))
+assert sys.argv[1:] == ["models"]
+mode = os.environ["MODE"]
+if mode == "hangs": time.sleep(60)
+if mode == "broken": sys.exit("fatal: no such library")
+print("Fetching available models...")
+if mode == "works": print("gemini-a-high\tGemini A (High)\ngemini-a-low\tGemini A (Low)\ngemini-b\tGemini B (Beta)")
+"#
+
+priv fn probe_as(dir: str, mode: str, give_up: || -> bool) -> (core.domain.ServerProvider, core.domain.ServerProvider)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs }
+    fails { std.NotFound, std.Malformed }
+{
+    let env = std.sys.Env.snapshot().set("HOME", dir)?.set("MODE", mode)?
+    provide { NoLocalHttp, std.sys.Env.Fixed(env) } {
+        let found = probe_local_providers(dir, give_up)
+        (provider_named(found, "pi")?, provider_named(found, "antigravity")?)
+    }
+}
+
+test "Pi and Antigravity show the models that they really have, and only when they work" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-probe")?
+        defer temp.close_quiet()
+        let quick = ["claude", "codex", "opencode", "cursor-agent"]
+        write_programs(temp.path(), [(name.clone(), "exit 1") for name in quick])?
+        for (name, script) in [("pi", PI_LIST), ("agy", AGY_LIST)] {
+            std.sys.Fs.write_atomic("${temp.path()}/.local/bin/$name", std.bytes.of_str(script).view_of())?
+        }
+        let _ = run_shell("chmod +x '${temp.path()}'/.local/bin/*")?
+
+        let (pi, agy) = probe_as(temp.path(), "works", { => false })?
+        assert pi.state == .Ready && pi.auth_status == .Authenticated && pi.message.is_none()
+        assert [m.slug.clone() for m in pi.models] == ["anthropic/claude-a", "router/maker/plain"]
+        assert [m.is_default for m in pi.models] == [false, true] && pi.models[1].options.is_empty()
+        assert pi.models[0].options[0] is .Select { id: "thinking", options, current_value, .. }
+            && [o.id.clone() for o in options] == ["minimal", "low", "medium", "high", "xhigh"] && current_value == .Some("medium")
+        assert agy.state == .Ready && [m.slug.clone() for m in agy.models] == ["gemini-a", "gemini-b"]
+        assert [m.name.clone() for m in agy.models] == ["Gemini A", "Gemini B (Beta)"] && agy.models[0].is_default && agy.models[1].options.is_empty()
+        assert agy.models[0].options[0] is .Select { id: "thought_level", options, current_value, .. }
+            && [o.id.clone() for o in options] == ["low", "high"] && current_value.is_none()
+        assert validate_provider_list([pi, agy]) is .Ok(_)
+
+        let (pi, agy) = probe_as(temp.path(), "signed out", { => false })?
+        assert pi.state == .Error && pi.auth_status == .Unauthenticated && pi.message is .Some(why) && why.starts_with("Pi has no usable models.")
+        assert agy.state == .Error && agy.message == .Some("agy doesn't work: it lists no models. Run `agy login` in a terminal.")
+
+        let (pi, agy) = probe_as(temp.path(), "broken", { => false })?
+        assert pi.state == .Error && pi.message == .Some("pi doesn't work: Error: Failed to load extension")
+        assert agy.state == .Error && agy.message == .Some("agy doesn't work: fatal: no such library")
+
+        let began = std.perf.now_ns()
+        let (pi, agy) = probe_as(temp.path(), "hangs", { => std.perf.now_ns() >= began + 1_500_000_000 })?
+        assert pi.state == .Error && agy.state == .Error && std.perf.now_ns() < began + 3_000_000_000
+    }
+}

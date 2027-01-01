@@ -1,0 +1,22 @@
+namespace core.harness
+
+priv const MODE_OWNER_RW: u32 = 384u32
+
+/// Writes a new temporary file that only this user can read, and returns its path. The caller removes it.
+priv fn write_private_file(name: str, ending: str, text: str) -> str needs { std.sys.Env, std.sys.Fs } fails { HarnessError } {
+    let folder = filled_text(std.sys.Env.var("TMPDIR")) ?? "/tmp"
+    let (pid, seq) = std.sys.Fs.temp_seed(name)
+    let path = "$folder/$name-$pid-$seq$ending"
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.CreateNew, MODE_OWNER_RW) catch {
+        e => fail HarnessError.Process("create $path: $e"),
+    }
+    let written = try std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())
+    let closed = try std.sys.Fs.close(move fd)
+    for done in [written, closed] {
+        if done is .Err(e) {
+            remove_file_quiet(path)
+            fail HarnessError.Process("write $path: $e")
+        }
+    }
+    path
+}

@@ -1,0 +1,95 @@
+namespace core.harness
+
+/// Claude Code as version 2.1 answers, for a turn that depends on the prompt's first word.
+priv const CLAUDE: str = r#"
+import json, os, signal, sys, time
+notes = os.environ["NOTES"]
+def note(name, text=""):
+    with open(os.path.join(notes, name), "w") as f: f.write(text)
+def send(kind, **fields): print(json.dumps({"type": kind, **fields}), flush=True)
+def leave(*_):
+    note("terminated")
+    sys.exit(143)
+signal.signal(signal.SIGTERM, leave)
+note("pid", str(os.getpid()))
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg["type"] == "user":
+        prompt = msg["message"]["content"]
+        note("prompt", json.dumps({"text": prompt}))
+        send("system", subtype="init", session_id="ses-1")
+        send("stream_event", event={"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Working."}})
+        if prompt == "stuck": time.sleep(60)
+        if prompt == "deaf":
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            send("stream_event", event={"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Not listening."}})
+            time.sleep(60)
+        if prompt != "wait": send("result", subtype="success", is_error=False, stop_reason="end_turn", result="")
+    else:
+        assert msg["type"] == "control_request"
+        what = msg["request"]["subtype"]
+        note(what)
+        send("control_response", response={"subtype": "success", "request_id": msg["request_id"]})
+        if what == "interrupt":
+            send("user", message={"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]})
+            send("result", subtype="error_during_execution", is_error=True, result="it was interrupted")
+            sys.exit(1)
+"#
+
+priv fn mock_claude(dir: str) -> DriverSpec needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic("$dir/claude.py", std.bytes.of_str(CLAUDE).view_of())?
+    DriverSpec.new("claude-code", "Claude Code", "python3", ["$dir/claude.py"], .ClaudeStreamJson, HarnessCapabilities.minimal())
+}
+
+test "a stop interrupts Claude, and only signals one that doesn't listen" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        for (prompt, last_text, interrupted, terminated) in [
+            ("wait", "Working.", true, false), ("stuck", "Working.", false, true), ("deaf", "Not listening.", false, false),
+        ] {
+            let temp = std.test.TempDir.with_prefix("one-claude")?
+            defer temp.close_quiet()
+            let dir = temp.path().clone()
+            let began = std.perf.now_ns()
+            let done = run_prompt_stream(
+                mock_claude(dir)?, codex_config(dir), prompt, { event => event != .TextDelta { text: last_text.clone() } },
+                { _s, _o, _gone => .None }, { => false },
+            )?
+            // The error that an interrupted turn ends with isn't a failure.
+            let reason = if prompt == "deaf" { "cancelled (killed after grace period)" } else { "cancelled" }
+            assert ending(done) == .TurnCancelled { reason }
+            assert done.driver_session_id == .Some("ses-1") && std.perf.now_ns() < began + 3_000_000_000
+            assert std.sys.Fs.exists("$dir/interrupt")? == interrupted && std.sys.Fs.exists("$dir/terminated")? == terminated
+            assert !is_alive(dir, "pid")?
+        }
+    }
+}
+
+test "Claude's session is known before it says anything" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-claude")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let config = codex_config(dir)
+        config.model_options.insert("effort", "ultrathink")
+        let done = run_acp_prompt(mock_claude(dir)?, config, "hi")?
+        assert done.events == [.TurnStarted, .DriverSession { driver_session_id: "ses-1" }, .TextDelta { text: "Working." }, .TurnCompleted]
+        assert std.sys.Fs.exists("$dir/initialize")? && json_str(noted(dir, "prompt"), "text") == .Some("Ultrathink:\nhi")
+    }
+}
+
+test "what was chosen for Claude's model reaches it, and nothing that would ask people less" {
+    let claude = lookup_driver("claude-code")?
+    for (option, value, flag, wanted) in [
+        ("effort", "xhigh", "--effort", Option<str>.Some("xhigh")), ("effort", "max", "--effort", .Some("max")), ("effort", "ultrathink", "--effort", .None),
+        ("fastMode", "true", "--settings", .Some("{\"fastMode\":true}")), ("thinking", "false", "--settings", .Some("{\"alwaysThinkingEnabled\":false}")),
+        ("fastMode", "{}", "--settings", .None), ("permissionMode", "plan", "--permission-mode", .Some("plan")),
+        ("permissionMode", "bypassPermissions", "--permission-mode", .None), ("permissionMode", "acceptEdits", "--permission-mode", .None),
+    ] {
+        let config = AcpThreadConfig { cwd: "/work", mcp_url: .None, thread_id: .None, extra_env: [] }
+        config.model_options.insert(option.clone(), value.clone())
+        assert flag_value(build_claude_args(claude, config, .None), flag) == wanted
+    }
+    let thinking = AcpThreadConfig { cwd: "/work", mcp_url: .None, thread_id: .None, extra_env: [] }
+    thinking.model_options.insert("effort", "ultrathink")
+    assert claude_prompt(thinking, "/compact") == "/compact" && claude_prompt(thinking, "Ultrathink:\nx") == "Ultrathink:\nx"
+}

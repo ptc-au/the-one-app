@@ -46,6 +46,7 @@ if protocol == "acp":
 elif protocol == "claude":
     if mode == "deaf": time.sleep(20)
     prompt = json.loads(sys.stdin.readline())["message"]["content"]
+    assert json.loads(sys.stdin.readline())["request"]["subtype"] == "initialize"
     if mode == "garble": garble()
     if mode == "ask_and_quit":
         send(type="control_request", request_id="r", request={"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "ls"}})

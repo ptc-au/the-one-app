@@ -342,7 +342,7 @@ priv fn CodexTurn.answer(
     }
     let line = match codex_question(method, params, item) {
         .Person { summary, allow, deny } => {
-            let choice = t.log.ask(mut server.child, summary, on_event, on_permission)
+            let choice = t.log.ask(mut server.child, summary, allow_or_deny(), on_event, on_permission)
             "{\"id\":$id,\"result\":${if choice == .Some("allow") { allow } else { deny }}}"
         },
         .Nobody { answer } => "{\"id\":$id,\"result\":$answer}",

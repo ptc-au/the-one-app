@@ -1,0 +1,292 @@
+namespace core.harness
+
+priv const PI_THINKING_LEVELS: [str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+/// The first line of a session's file has little more than its folder.
+priv const PI_HEADER_BYTES: u64 = 65_536
+
+@derive(std.Json)
+priv struct PiPrompt {
+    @std.Json(rename: "type")
+    kind: str,
+    message: str,
+}
+
+/// The folder that a saved session is for, when its file is still there.
+priv fn pi_session_folder(path: str) -> Option<str> needs { std.sys.Fs } {
+    if !path.starts_with("/") { return .None }
+    let .Ok(fd) = try std.sys.Fs.open(path, .Read) else { return .None }
+    let start = std.bytes.Bytes.new()
+    let read = try std.sys.Fs.read_at(fd, 0, PI_HEADER_BYTES, mut start)
+    std.sys.Fs.close_quiet(move fd)
+    if read is .Err(_) { return .None }
+    let header = std.json.Value.parse(pop_pending_line(mut start) ?? "") ?? std.json.Value.Null
+    if json_str(header, "type") == .Some("session") { json_str(header, "cwd") } else { .None }
+}
+
+/// Goes on with the session of the last turn while its file is there. Pi works in the folder that a session was made
+/// in, so for another folder it gets a copy.
+priv fn pi_session_args(config: AcpThreadConfig) -> Vec<str> needs { std.sys.Fs } {
+    let .Some(file) = filled_text(config.resume_driver_id) else { return [] }
+    let .Some(folder) = pi_session_folder(file) else { return [] }
+    let here = std.sys.Fs.resolve(config.cwd) ?? config.cwd.clone()
+    [if folder == here || folder == config.cwd { "--session" } else { "--fork" }, file]
+}
+
+priv fn pi_thinking(config: AcpThreadConfig) -> Option<str> {
+    let chosen = config.model_options.get_cloned("thinking") ?? ""
+    for level in PI_THINKING_LEVELS { if level == chosen { return .Some(chosen) } }
+    chosen_effort(config)
+}
+
+priv fn pi_args(driver: DriverSpec, config: AcpThreadConfig, session: [str], extension: str) -> Vec<str> {
+    let args = driver.args.clone()
+    for a in session { args.push(a.clone()) }
+    if filled_text(config.model) is .Some(model) {
+        // A model's own ID can have slashes too.
+        if (try model.find("/")) is .Ok(slash) {
+            args.push("--provider")
+            args.push(model[0..slash].clone())
+            model = model[(slash + 1)..model.len()].clone()
+        }
+        args.push("--model")
+        args.push(model)
+    }
+    if pi_thinking(config) is .Some(level) {
+        args.push("--thinking")
+        args.push(level)
+    }
+    args.push("--extension")
+    args.push(extension.clone())
+    args
+}
+
+priv fn pi_env(config: AcpThreadConfig) -> Vec<str> needs { std.sys.Env } {
+    let vars = thread_vars(config)
+    vars.push(("ONE_MCP_HEADERS", std.json.encode(mcp_headers(config))))
+    // This process may have one of its own.
+    if config.mcp_url.is_none() { vars.push(("ONE_MCP_URL", "")) }
+    merged_env(vars)
+}
+
+/// What a step shows for one of Pi's `tool_execution_*` events.
+priv fn pi_step(kind: str, event: std.json.Value) -> ToolCallDelta {
+    let name = json_str(event, "toolName") ?? "tool"
+    let started = kind == "tool_execution_start"
+    let args = json_at(event, "args")
+    let about: Option<str> = match name {
+        "bash" => json_str(args, "command"),
+        "read" | "edit" | "write" | "grep" | "find" | "ls" => json_str(args, "path"),
+        _ => .None,
+    }
+    let payload = match kind {
+        "tool_execution_start" => args,
+        "tool_execution_update" => json_at(json_at(event, "partialResult"), "content"),
+        _ => json_at(json_at(event, "result"), "content"),
+    }
+    let status = if kind != "tool_execution_end" {
+        "in_progress"
+    } else if json_bool(event, "isError") == .Some(true) {
+        "failed"
+    } else {
+        "completed"
+    }
+    ToolCallDelta {
+        call_id: json_str(event, "toolCallId") ?? "",
+        summary: if started { .Some(filled_text(about) ?? name.clone()) } else { .None },
+        name: .Some(name),
+        status: .Some(status),
+        payload_json: if payload is .Null { .None } else { .Some(std.json.encode(payload)) },
+    }
+}
+
+/// One turn, from Pi's side.
+priv struct PiTurn {
+    log: TurnLog,
+    session_file: Option<str>,
+    prompted: bool,
+    told_to_stop: bool,
+    // How many messages the agent began, which tells their text apart.
+    messages: u64,
+    // The texts that came in pieces, which are whole when their message ends.
+    streamed: Set<str>,
+}
+
+/// Runs one turn with `pi --mode rpc`.
+pub fn run_pi_rpc(
+    driver: DriverSpec,
+    config: AcpThreadConfig,
+    prompt: str,
+    on_event: HarnessEvent -> bool,
+    on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
+    should_cancel: || -> bool,
+) -> AcpTurnResult needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { HarnessError } {
+    let extension = write_private_file("one-pi", ".ts", PI_EXTENSION)?
+    defer { remove_file_quiet(extension) }
+    let args = pi_args(driver, config, pi_session_args(config), extension)
+    let server = PiServer.start(driver.command, args, config.cwd, pi_env(config))?
+    let turn = PiTurn {
+        log: TurnLog.new(config),
+        session_file: config.resume_driver_id.clone(),
+        prompted: false,
+        told_to_stop: false,
+        messages: 0,
+        streamed: Set.new(),
+    }
+    let talked = try turn.talk(mut server, prompt, on_event, on_permission, should_cancel)
+    if talked is .Err(e) { turn.log.stopped_by(e, should_cancel()) }
+    let (exit_code, stderr) = server.stop(turn.log.cancel.grace_expired, turn.log.patience(config))
+    let PiTurn { log, session_file, .. } = move turn
+    log.finish("Pi", exit_code, stderr, session_file, on_event)
+}
+
+priv fn PiTurn.talk(
+    mut t: PiTurn,
+    mut server: PiServer,
+    prompt: str,
+    on_event: HarnessEvent -> bool,
+    on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
+    should_cancel: || -> bool,
+) needs { std.sys.Process } fails { HarnessError } {
+    t.log.emit(.TurnStarted, on_event)
+    server.write(PI_GET_STATE, 0, should_cancel)?
+    while !t.log.is_over(should_cancel) {
+        if t.log.cancel.sent {
+            if !t.prompted { return }
+            t.stop(mut server)?
+        }
+        match server.hear()? {
+            .Message(message) => match json_str(message, "type") ?? "" {
+                "response" => t.answered(mut server, message, prompt, on_event, should_cancel)?,
+                "extension_ui_request" => t.answer(mut server, message, on_event, on_permission, should_cancel)?,
+                kind => t.notice(kind, message, on_event),
+            },
+            .Quiet => {},
+            .Gone => return,
+        }
+    }
+}
+
+priv fn PiTurn.stop(mut t: PiTurn, mut server: PiServer) needs { std.sys.Process } fails { HarnessError } {
+    terminate_late(server.child, mut t.log.cancel)
+    if t.told_to_stop { return }
+    t.told_to_stop = true
+    for command in ["{\"type\":\"clear_queue\"}", "{\"type\":\"abort\"}"] {
+        server.write(command, t.log.cancel.grace_ns, { => true })?
+    }
+}
+
+/// Takes the answer to a command. The first one is about the session, and then Pi is ready for the prompt.
+priv fn PiTurn.answered(
+    mut t: PiTurn,
+    mut server: PiServer,
+    message: std.json.Value,
+    prompt: str,
+    on_event: HarnessEvent -> bool,
+    should_cancel: || -> bool,
+) fails { HarnessError } {
+    let command = json_str(message, "command") ?? ""
+    if command != "get_state" && command != "prompt" { return }
+    if json_bool(message, "success") != .Some(true) {
+        fail HarnessError.Protocol("$command failed: ${json_str(message, "error") ?? "Pi didn't say why"}")
+    }
+    let data = json_at(message, "data")
+    if command == "prompt" {
+        // An extension's command took the prompt, and may not have started the agent.
+        if json_str(data, "disposition") == .Some("handled") { server.write(PI_GET_STATE, 0, should_cancel)? }
+        return
+    }
+    if t.prompted {
+        if json_bool(data, "isStreaming") != .Some(true) {
+            t.log.completed = true
+            t.log.over = true
+        }
+        return
+    }
+    if filled_text(json_str(data, "sessionFile")) is .Some(file) {
+        t.session_file = .Some(file.clone())
+        t.log.emit(.DriverSession { driver_session_id: file }, on_event)
+        if t.log.cancel.sent { return }
+    }
+    t.prompted = true
+    server.write(std.json.encode(PiPrompt { kind: "prompt", message: prompt.clone() }), 0, should_cancel)?
+}
+
+priv fn PiTurn.notice(mut t: PiTurn, kind: str, event: std.json.Value, on_event: HarnessEvent -> bool) {
+    let message = json_at(event, "message")
+    let from_agent = json_str(message, "role") == .Some("assistant")
+    match kind {
+        "message_start" => if from_agent { t.messages += 1 },
+        "message_update" => {
+            let piece = json_at(event, "assistantMessageEvent")
+            if json_str(piece, "type") != .Some("text_delta") { return }
+            let text_id = "${t.messages}/${std.json.encode(json_at(piece, "contentIndex"))}"
+            t.log.say(json_str(piece, "delta") ?? "", t.streamed.insert(text_id), on_event)
+        },
+        "message_end" => if from_agent { t.end_message(message, on_event) },
+        "tool_execution_start" | "tool_execution_update" | "tool_execution_end" => t.log.step(pi_step(kind, event), on_event),
+        "auto_retry_end" => if json_bool(event, "success") == .Some(false) {
+            t.log.last_error = .Some(json_str(event, "finalError") ?? t.log.last_error.clone() ?? "Pi turn failed")
+        },
+        "agent_settled" => {
+            t.log.over = true
+            if json_bool(event, "aborted") == .Some(true) { t.log.start_cancel() }
+            t.log.error = t.log.last_error.clone()
+            t.log.completed = !t.log.cancel.sent && t.log.error.is_none()
+        },
+        _ => {},
+    }
+}
+
+/// Pi tries again by itself after some errors, so a later message that is fine takes an error back.
+priv fn PiTurn.end_message(mut t: PiTurn, message: std.json.Value, on_event: HarnessEvent -> bool) {
+    let parts = json_list(message, "content")
+    for i in 0..parts.len() {
+        if json_str(parts[i], "type") == .Some("text") && t.streamed.insert("${t.messages}/$i") {
+            t.log.say(json_str(parts[i], "text") ?? "", true, on_event)
+        }
+    }
+    t.log.last_error = if json_str(message, "stopReason") == .Some("error") {
+        .Some(filled_text(json_str(message, "errorMessage")) ?? "Pi turn failed")
+    } else {
+        .None
+    }
+}
+
+/// Answers an extension that asks a person something. Nobody here can type text for one.
+priv fn PiTurn.answer(
+    mut t: PiTurn,
+    mut server: PiServer,
+    request: std.json.Value,
+    on_event: HarnessEvent -> bool,
+    on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
+    should_cancel: || -> bool,
+) fails { HarnessError } {
+    let method = json_str(request, "method") ?? ""
+    let options: Vec<PermissionOption> = match method {
+        "confirm" => allow_or_deny(),
+        "select" => json_texts(request, "options").map { o => PermissionOption { id: o.clone(), name: o.clone(), kind: "" } },
+        "input" | "editor" => [],
+        // The rest only shows something.
+        _ => return,
+    }
+    let choice: Option<str> = if options.is_empty() {
+        .None
+    } else {
+        t.log.ask(mut server.child, pi_question(request), options, on_event, on_permission)
+    }
+    let answer = match choice {
+        .Some(chosen) => if method == "confirm" { "\"confirmed\":${chosen == "allow"}" } else { "\"value\":${std.json.encode(chosen)}" },
+        .None => "\"cancelled\":true",
+    }
+    let id = std.json.encode(json_at(request, "id"))
+    server.write(
+        "{\"type\":\"extension_ui_response\",\"id\":$id,$answer}", t.log.cancel.grace_ns, { => t.log.cancel.sent || should_cancel() },
+    )?
+}
+
+/// Everything that the extension shows. What a tool gets is JSON, with its command or file first.
+priv fn pi_question(request: std.json.Value) -> str {
+    let message = json_str(request, "message") ?? ""
+    let detail = match try std.json.Value.parse(message) { .Ok(input) => input_text(input), .Err(_) => message }
+    "${json_str(request, "title") ?? ""}\n$detail".trim().clone()
+}

@@ -1,0 +1,255 @@
+namespace core.harness
+
+/// `pi --mode rpc` as version 1.4.0 answers, for a turn that depends on the prompt's first word.
+priv const PI: str = r#"
+import json, os, signal, subprocess, sys, time
+args, notes = sys.argv[1:], os.environ["NOTES"]
+
+def note(name, text=""):
+    with open(os.path.join(notes, name), "w") as f: f.write(text)
+
+def send(kind, **fields): print(json.dumps({"type": kind, **fields}), flush=True)
+def answer(command, **data): send("response", command=command, success=True, data=data)
+def delta(text, index=0): send("message_update", assistantMessageEvent={"type": "text_delta", "contentIndex": index, "delta": text})
+def start(): send("message_start", message={"role": "assistant"})
+def end(*texts, **fields): send("message_end", message={"role": "assistant", "content": [{"type": "text", "text": t} for t in texts], "stopReason": "stop", **fields})
+def settled(aborted=False): send("agent_settled", aborted=aborted)
+
+def ask(method, **fields):
+    send("extension_ui_request", id="q", method=method, **fields)
+    reply = json.loads(sys.stdin.readline())
+    assert reply.pop("type") == "extension_ui_response" and reply.pop("id") == "q"
+    return reply
+
+note("args", json.dumps(args))
+note("env", json.dumps({k: v for k, v in os.environ.items() if k.startswith("ONE_")}))
+extension = args[args.index("--extension") + 1]
+note("extension", json.dumps({"path": extension, "mode": oct(os.stat(extension).st_mode & 0o777), "text": open(extension).read()}))
+session = args[args.index("--session") + 1] if "--session" in args else os.path.join(notes, "new.jsonl")
+working = None
+def leave(*_):
+    note("terminated")
+    if working: working.kill(); working.wait()
+    sys.exit(143)
+signal.signal(signal.SIGTERM, leave)
+if os.environ.get("MODE") == "no start":
+    sys.exit("Error: No API key found for anthropic")
+send("extension_ui_request", id="s", method="setStatus", statusKey="x")
+print("an extension prints this", flush=True)
+sys.stdout.buffer.write(b"\xff\xfe{\n"); sys.stdout.flush()
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    kind = msg["type"]
+    note("last", kind)
+    if kind == "get_state":
+        answer("get_state", sessionFile=session, isStreaming=False)
+    elif kind == "abort":
+        if working is None: continue
+        working.kill()
+        working.wait()
+        end(stopReason="error", errorMessage="it was stopped")
+        settled(True)
+    elif kind == "prompt":
+        mode = msg["message"].split(" ")[0]
+        if mode == "refuse":
+            send("response", command="prompt", success=False, error="No model selected")
+            continue
+        answer("prompt", **({"disposition": "handled"} if mode == "/handled" else {}))
+        if mode == "work":
+            send("message_start", message={"role": "user"})
+            send("message_end", message={"role": "user", "content": [{"type": "text", "text": "not the agent's"}]})
+            start(); delta("Look"); delta("ing."); delta("Second part.", 1); end("Looking.", "Second part.")
+            send("tool_execution_start", toolCallId="c", toolName="bash", args={"command": "touch a", "timeout": 5})
+            replies = [ask("confirm", title="Allow bash?", message=json.dumps({"timeout": 5, "command": "touch a"}))]
+            send("tool_execution_update", toolCallId="c", toolName="bash", args={}, partialResult={"content": [{"type": "text", "text": "ma"}]})
+            send("tool_execution_end", toolCallId="c", toolName="bash", result={"content": [{"type": "text", "text": "made"}]}, isError=False)
+            send("tool_execution_start", toolCallId="w", toolName="write", args={"path": "/etc/x", "content": "y"})
+            replies.append(ask("confirm", title="Allow write?", message=json.dumps({"path": "/etc/x", "content": "y" * 5000})))
+            send("tool_execution_end", toolCallId="w", toolName="write", result={"content": []}, isError=True)
+            replies.append(ask("select", title="Dangerous:\n\n  rm -rf /", options=["Yes", "No"]))
+            replies.append(ask("input", title="Name?"))
+            note("replies", json.dumps(replies))
+            start(); end("Done.")
+            settled()
+        elif mode == "retry":
+            start(); end(stopReason="error", errorMessage="overloaded")
+            start(); end("Fine now.")
+            settled()
+        elif mode == "fail":
+            start(); delta("Half"); end("Half", stopReason="error", errorMessage="rate limit exceeded")
+            send("auto_retry_end", success=False, attempt=3)
+            settled()
+        elif mode == "crash":
+            start(); delta("Half")
+            print("Error: out of cheese", file=sys.stderr, flush=True)
+            sys.exit(4)
+        elif mode in ("wait", "stubborn", "deaf"):
+            working = subprocess.Popen(["sleep", "60"], start_new_session=True)
+            note("working", str(working.pid))
+            note("pid", str(os.getpid()))
+            if mode == "deaf": signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            start(); delta("Waiting.")
+            if mode != "wait": time.sleep(60)
+note("left")
+"#
+
+priv fn mock_pi(dir: str) -> DriverSpec needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic("$dir/pi.py", std.bytes.of_str(PI).view_of())?
+    DriverSpec.new("pi", "Pi CLI", "python3", ["$dir/pi.py", "--mode", "rpc"], .PiRpc, HarnessCapabilities.minimal())
+}
+
+priv fn pi_config(dir: str) -> AcpThreadConfig {
+    AcpThreadConfig { model: .Some("router/maker/model:x"), ..codex_config(dir) }
+}
+
+priv fn pi_flag(dir: str, flag: str) -> Option<str> needs { std.sys.Fs } {
+    let args = std.json.decode<Vec<str>>(std.sys.Fs.read_text("$dir/args") ?? "") ?? []
+    flag_value(args, flag)
+}
+
+priv fn is_alive(dir: str, name: str) -> bool needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.sys.Nonzero } {
+    let pid = std.sys.Fs.read_text("$dir/$name")?
+    run_shell("kill -0 $pid 2>/dev/null && echo alive || echo gone")?.trim() == "alive"
+}
+
+test "a Pi turn streams, shows its steps, and does what people allow" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-pi-test")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let asked: Vec<str> = []
+        let done = run_prompt_stream(
+            mock_pi(dir)?, pi_config(dir), "work -hard", { _ev => true },
+            { summary, options, _gone =>
+                asked.push(summary.clone())
+                // Yes to the command, no to the file.
+                .Some(options[if asked.len() == 2 { 1 } else { 0 }].id.clone())
+            },
+            { => false },
+        )?
+        assert ending(done) == .TurnCompleted && done.exit_code == .Some(0)
+        assert done.events[0] == .TurnStarted && done.events[1] == .DriverSession { driver_session_id: "$dir/new.jsonl" }
+        assert texts(done) == ["Look", "ing.", "\nSecond part.", "\nDone."]
+        assert asked == [
+            "Allow bash?\ntouch a\n{\"timeout\":5}",
+            "Allow write?\n{\"path\":\"/etc/x\",\"content\":\"${"y".repeat(5_000)}\"}",
+            "Dangerous:\n\n  rm -rf /",
+        ]
+        assert std.json.encode(noted(dir, "replies")) == "[{\"confirmed\":true},{\"confirmed\":false},{\"value\":\"Yes\"},{\"cancelled\":true}]"
+        let steps: Vec<str> = []
+        for event in done.events {
+            if event is .Part { part: .ToolCall { name, status, summary, payload_json, .. } } { steps.push("$name $status $summary $payload_json") }
+        }
+        assert steps == [
+            "bash in_progress touch a {\"command\":\"touch a\",\"timeout\":5}",
+            "bash in_progress touch a [{\"type\":\"text\",\"text\":\"ma\"}]",
+            "bash completed touch a [{\"type\":\"text\",\"text\":\"made\"}]",
+            "write in_progress /etc/x {\"path\":\"/etc/x\",\"content\":\"y\"}",
+            "write failed /etc/x []",
+        ]
+    }
+}
+
+test "Pi gets its model, how hard to think, and the One App's tools" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-pi-test")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let driver = mock_pi(dir)?
+        let _ = run_acp_prompt(driver, pi_config(dir), "retry")?
+        assert pi_flag(dir, "--provider") == .Some("router") && pi_flag(dir, "--model") == .Some("maker/model:x")
+        assert pi_flag(dir, "--thinking") == .Some("high")
+        assert pi_flag(dir, "--session").is_none() && pi_flag(dir, "--fork").is_none()
+        let env = noted(dir, "env")
+        assert json_str(env, "ONE_MCP_URL") == .Some("http://127.0.0.1:9/mcp") && json_str(env, "ONE_MCP_TOKEN") == .Some("secret")
+        let headers = std.json.Value.parse(json_str(env, "ONE_MCP_HEADERS") ?? "")?
+        assert json_str(headers, "X-Thread-Id") == .Some("s-2") && json_str(headers, "X-Actor-Id") == .Some("p-ada")
+        assert json_str(headers, "X-Agent-Thing-Id") == .Some("campus")
+        assert !std.json.encode(noted(dir, "args")).contains("secret")
+        // Nobody else can change what Pi runs, and it is gone after the turn.
+        let extension = noted(dir, "extension")
+        assert json_str(extension, "mode") == .Some("0o600") && json_str(extension, "text") == .Some(PI_EXTENSION.clone())
+        assert !std.sys.Fs.exists(json_str(extension, "path") ?? "/")?
+
+        for (level, effort, wanted) in [
+            ("minimal", "low", Option<str>.Some("minimal")), ("--yolo", "max", .Some("max")), ("--yolo", "--yolo", .None),
+        ] {
+            let config = AcpThreadConfig { mcp_url: .None, model: .Some("sonnet"), effort: .Some(effort.clone()), ..pi_config(dir) }
+            config.model_options.insert("thinking", level.clone())
+            let _ = run_acp_prompt(driver, config, "retry")?
+            assert pi_flag(dir, "--thinking") == wanted
+            assert pi_flag(dir, "--provider").is_none() && pi_flag(dir, "--model") == .Some("sonnet")
+            assert json_str(noted(dir, "env"), "ONE_MCP_URL") == .Some("")
+        }
+    }
+}
+
+test "Pi goes on with the last session while its file is there" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-pi-test")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let driver = mock_pi(dir)?
+        for (name, header) in [
+            ("here", "{\"type\":\"session\",\"cwd\":\"$dir\"}\n${"{}\n".repeat(50_000)}"), ("moved", "{\"type\":\"session\",\"cwd\":\"/elsewhere\"}\n"), ("broken", "not a session\n"),
+        ] { std.sys.Fs.write_atomic("$dir/$name", std.bytes.of_str(header).view_of())? }
+        for (name, flag, session) in [("here", "--session", "here"), ("moved", "--fork", "new.jsonl"), ("broken", "", "new.jsonl"), ("gone", "", "new.jsonl")] {
+            let config = AcpThreadConfig { resume_driver_id: .Some("$dir/$name"), ..pi_config(dir) }
+            let done = run_acp_prompt(driver, config, "retry")?
+            for one in ["--session", "--fork"] { assert pi_flag(dir, one) == (if one == flag { .Some("$dir/$name") } else { .None }) }
+            assert ending(done) == .TurnCompleted && done.driver_session_id == .Some("$dir/$session")
+            assert done.events.contains(.DriverSession { driver_session_id: "$dir/$session" })
+        }
+    }
+}
+
+test "a Pi turn that goes wrong says why, unless Pi got over it" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-pi-test")?
+        defer temp.close_quiet()
+        let driver = mock_pi(temp.path())?
+        for (prompt, why) in [
+            ("fail", "rate limit exceeded"), ("refuse", "prompt failed: No model selected"), ("crash", "Pi exited with code 4 before the turn ended"),
+        ] {
+            let done = run_acp_prompt(driver, pi_config(temp.path()), prompt)?
+            assert ending(done) == .TurnFailed { reason: why.clone() }
+            assert texts(done) == (if prompt == "refuse" { [] } else { ["Half"] })
+            if prompt == "crash" { assert error_line(done.stderr) == .Some("Error: out of cheese") }
+        }
+        let signed_out = AcpThreadConfig { extra_env: [("NOTES", temp.path().clone()), ("MODE", "no start")], ..pi_config(temp.path()) }
+        let done = run_acp_prompt(driver, signed_out, "work")?
+        assert ending(done) is .TurnFailed { .. } && error_line(done.stderr) == .Some("Error: No API key found for anthropic")
+
+        let retried = run_acp_prompt(driver, pi_config(temp.path()), "retry")?
+        assert ending(retried) == .TurnCompleted && texts(retried) == ["Fine now."]
+        let handled = run_acp_prompt(driver, pi_config(temp.path()), "/handled")?
+        assert ending(handled) == .TurnCompleted && texts(handled).is_empty()
+    }
+}
+
+test "a stop aborts Pi's turn, and leaves nothing running when Pi doesn't listen" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-pi-test")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let driver = mock_pi(dir)?
+        for prompt in ["wait", "stubborn", "deaf"] {
+            let began = std.perf.now_ns()
+            let done = run_prompt_stream(
+                driver, pi_config(dir), prompt, { event => !(event is .TextDelta { .. }) }, { _s, _o, _gone => .None }, { => false },
+            )?
+            assert ending(done) is .TurnCancelled { .. } && done.driver_session_id == .Some("$dir/new.jsonl")
+            assert std.perf.now_ns() < began + 3_000_000_000
+            assert !is_alive(dir, "pid")?
+            // Only Pi's own way out ends a tool that runs in a group of its own.
+            if prompt == "deaf" { let _ = run_shell("kill $$(cat '$dir/working')")? } else { assert !is_alive(dir, "working")? }
+            assert std.sys.Fs.exists("$dir/left")? && std.sys.Fs.exists("$dir/terminated")? == (prompt != "wait")
+        }
+
+        // Before the prompt there is nothing to abort, and the thread keeps its session.
+        let config = AcpThreadConfig { resume_driver_id: .Some("/gone"), ..pi_config(dir) }
+        let done = run_prompt_stream(driver, config, "work", { _ev => true }, { _s, _o, _gone => .None }, { => true })?
+        assert ending(done) is .TurnCancelled { .. } && done.driver_session_id == .Some("/gone")
+    }
+}

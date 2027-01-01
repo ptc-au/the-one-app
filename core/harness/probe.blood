@@ -120,73 +120,6 @@ pub fn parse_opencode_models(output: str) -> Vec<core.domain.ServerProviderModel
     out
 }
 
-priv fn split_ws_tokens(line: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let cur = std.bytes.Bytes.new()
-    for b in std.bytes.of_str(line) {
-        if b == 32u8 || b == 9u8 || b == 13u8 {
-            if cur.len() > 0 {
-                out.push(cur.into_str_lossy())
-                cur = std.bytes.Bytes.new()
-            }
-        } else if b != 0u8 {
-            cur.push_byte(b)
-        }
-    }
-    if cur.len() > 0 { out.push(cur.into_str_lossy()) }
-    out
-}
-
-/// Parses `pi --list-models` tabular stdout into deduplicated, capped `ServerProviderModel`s.
-/// Rows with `thinking == "yes"` automatically receive a reasoning `effort` option descriptor.
-pub fn parse_pi_models(output: str) -> Vec<core.domain.ServerProviderModel> {
-    let out: Vec<core.domain.ServerProviderModel> = []
-    let seen: Set<str> = Set.new()
-    // What Pi says before the table, such as "No models available", isn't a model.
-    let in_table = false
-    for raw_line in output.lines() {
-        if out.len() >= MAX_MODELS_PER_PROVIDER { break }
-        let line = raw_line.trim()
-        if line.is_empty() || line.starts_with("---") || line.starts_with("===") { continue }
-        let cols = split_ws_tokens(line)
-        if cols.len() < 2 { continue }
-        if std.text.lower(cols[0]) == "provider" && std.text.lower(cols[1]) == "model" {
-            in_table = true
-            continue
-        }
-        if !in_table || cols[0].starts_with("http://") || cols[0].starts_with("https://") { continue }
-        let (sub, model_id) = (cols[0].clone(), cols[1].clone())
-        let slug = "$sub/$model_id"
-        // A cut ID would name another model.
-        if slug.len() > MAX_PROVIDER_STR_BYTES || !seen.insert(slug.clone()) { continue }
-        let thinking = cols.len() >= 5 && {
-            let v = std.text.lower(cols[4])
-            v == "yes" || v == "true"
-        }
-        let short = humanize_model_tail(model_id)
-        let opts: Vec<core.domain.ProviderOptionDescriptor> = if thinking {
-            [effort_option_descriptor([
-                ("low", "Low"),
-                ("medium", "Medium"),
-                ("high", "High"),
-                ("xhigh", "XHigh"),
-            ])]
-        } else {
-            []
-        }
-        let is_default = out.is_empty()
-        out.push(core.domain.ServerProviderModel {
-            slug,
-            name: short.clone(),
-            short_name: .Some(short),
-            sub_provider: .Some(sub),
-            is_default,
-            options: move opts,
-        })
-    }
-    out
-}
-
 /// Runs a command that should end by itself soon, and returns what it printed, or why it didn't work.
 priv fn run_probe_cmd(command: str, args: [str], timeout_ns: u64, give_up: || -> bool) -> Result<str, str>
     needs { std.sys.Env, std.sys.Process }
@@ -296,8 +229,62 @@ priv fn list_opencode_models(mut server: OpenCodeServer, cwd: str, give_up: || -
     opencode_models(models, providers, default_slug)
 }
 
+/// The models that this computer's Pi is signed in for.
+priv fn probe_pi_models(command: str, cwd: str, give_up: || -> bool) -> Vec<core.domain.ServerProviderModel>
+    needs { std.sys.Env, std.sys.Process }
+    fails { HarnessError }
+{
+    let until = std.perf.now_ns() + PROBE_NS
+    let env = merged_env([("PATH", expanded_search_path())])
+    let server = PiServer.start(command, ["--mode", "rpc", "--no-session", "--offline"], cwd, env)?
+    let listed = try list_pi_models(mut server, { => give_up() || std.perf.now_ns() >= until })
+    let (_, stderr) = server.stop(listed is .Err(_), PROBE_STOP_NS)
+    match listed {
+        .Ok(models) => models,
+        // A Pi that left says why on its error output.
+        .Err(.Process(why)) => fail HarnessError.Process(error_line(stderr) ?? why.clone()),
+        .Err(e) => fail e.clone(),
+    }
+}
+
+priv fn list_pi_models(mut server: PiServer, give_up: || -> bool) -> Vec<core.domain.ServerProviderModel> fails { HarnessError } {
+    let state = std.json.Value.Null
+    server.write(PI_GET_STATE, 0, give_up)?
+    server.write("{\"type\":\"get_available_models\"}", 0, give_up)?
+    while !give_up() {
+        match server.hear()? {
+            .Message(message) => {
+                if json_str(message, "type") != .Some("response") { continue }
+                if json_str(message, "error") is .Some(why) { fail HarnessError.Protocol(why) }
+                let data = json_at(message, "data")
+                match json_str(message, "command") ?? "" {
+                    "get_state" => { state = data },
+                    "get_available_models" => return pi_models(json_list(data, "models"), state),
+                    _ => {},
+                }
+            },
+            .Quiet => {},
+            .Gone => fail HarnessError.Process("it stopped before it listed its models"),
+        }
+    }
+    fail HarnessError.Protocol("didn't list its models in time")
+}
+
+/// The models of this computer's Antigravity. Its ACP server lists them too, but saves a session each time.
+priv fn probe_agy_models(command: str, give_up: || -> bool) -> Vec<core.domain.ServerProviderModel>
+    needs { std.sys.Env, std.sys.Process }
+    fails { HarnessError }
+{
+    let models = match run_probe_cmd(command, ["models"], PROBE_NS, give_up) {
+        .Ok(printed) => agy_models(printed),
+        .Err(why) => fail HarnessError.Process(why),
+    }
+    if models.is_empty() { fail HarnessError.Protocol("it lists no models. Run `agy login` in a terminal.") }
+    models
+}
+
 /// Probes locally installed CLIs (`claude`, `codex`, `opencode`, `pi`, `agy`, `cursor-agent`)
-/// and the live model catalogs of Codex and OpenCode. The curated models stand in for a catalog that can't be read.
+/// and the live model catalogs of Codex, OpenCode, Antigravity and Pi. The curated models stand in for a catalog that can't be read.
 /// `cwd` is where the agents work, because OpenCode can have other models there.
 pub fn probe_local_providers(cwd: str, give_up: || -> bool, version_ns: u64 = VERSION_NS) -> Vec<core.domain.ServerProvider>
     needs { LocalHttp, std.sys.Env, std.sys.Fs, std.sys.Process }
@@ -322,31 +309,53 @@ pub fn probe_local_providers(cwd: str, give_up: || -> bool, version_ns: u64 = VE
             })
             continue
         }
-        // Nothing here can talk to Pi yet, whatever state it is in.
-        if id == "pi" {
-            out.push(base)
-            continue
-        }
         // A program can be there and not work, such as a Node.js one whose files are gone.
         if run_probe_cmd(command, ["--version"], version_ns, give_up) is .Err(why) {
             out.push(core.domain.ServerProvider { state: .Error, message: .Some(clip_provider_str("$bin doesn't work: $why")), ..base })
             continue
         }
-        let live: Vec<core.domain.ServerProviderModel> = match id {
-            "codex" => probe_codex_models(command, cwd, give_up) ?? [],
+        let listed: Result<Vec<core.domain.ServerProviderModel>, HarnessError> = match id {
+            "codex" => .Ok(probe_codex_models(command, cwd, give_up) ?? []),
+            "antigravity" => try probe_agy_models(command, give_up),
+            "pi" => try probe_pi_models(command, cwd, give_up),
             "opencode" => {
                 let listed = probe_opencode_models(command, cwd, give_up) ?? []
-                if !listed.is_empty() {
+                .Ok(if !listed.is_empty() {
                     listed
                 } else if run_probe_cmd(command, ["models"], PROBE_NS, give_up) is .Ok(printed) {
                     parse_opencode_models(printed)
                 } else {
                     []
-                }
+                })
             },
-            _ => [],
+            _ => .Ok([]),
+        }
+        let live = match listed {
+            .Ok(models) => models,
+            .Err(e) => {
+                let why = clip_provider_str("$bin doesn't work: ${e.why()}")
+                out.push(core.domain.ServerProvider { state: .Error, message: .Some(why), ..base })
+                continue
+            },
+        }
+        if id == "pi" {
+            out.push(pi_provider(move base, move live))
+            continue
         }
         out.push(core.domain.ServerProvider { models: if live.is_empty() { base.models.clone() } else { live }, ..base })
     }
     core.domain.fit_provider_list(out)
+}
+
+/// Pi only lists models that it has a key or a login for.
+priv fn pi_provider(move base: core.domain.ServerProvider, move models: Vec<core.domain.ServerProviderModel>) -> core.domain.ServerProvider {
+    if models.is_empty() {
+        return core.domain.ServerProvider {
+            state: .Error,
+            auth_status: .Unauthenticated,
+            message: .Some("Pi has no usable models. Run `pi` in a terminal and use /login, or set an API key in ~/.pi/agent."),
+            ..base
+        }
+    }
+    core.domain.ServerProvider { state: .Ready, auth_status: .Authenticated, message: .None, models, ..base }
 }

@@ -1,0 +1,53 @@
+namespace core.harness
+
+/// A running `pi --mode rpc`. It takes commands and gives answers and events, one JSON object on each line.
+priv linear struct PiServer {
+    child: std.sys.IoChild,
+    pending: std.bytes.Bytes,
+    stderr_buf: std.bytes.Bytes,
+}
+
+priv enum PiHeard {
+    Message(std.json.Value),
+    Quiet,
+    Gone,
+}
+
+priv const PI_GET_STATE: str = "{\"type\":\"get_state\"}"
+
+fn PiServer.start(command: str, args: [str], cwd: str, move env: Vec<str>) -> PiServer
+    needs { std.sys.Process }
+    fails { HarnessError }
+{
+    let cmd = std.sys.command(command)
+    for a in args { std.sys.arg(mut cmd, a) }
+    if cwd.len() > 0 { std.sys.in_dir(mut cmd, cwd) }
+    cmd.env = .Some(env)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
+        e => fail HarnessError.Process("spawn $command: $e"),
+    }
+    PiServer { child, pending: std.bytes.Bytes.new(), stderr_buf: std.bytes.Bytes.new() }
+}
+
+/// Pi ends once its input is closed. Returns its exit code, unless it had to be killed, and its error output.
+fn PiServer.stop(move s: PiServer, kill: bool, timeout_ns: u64) -> (Option<i32>, str) needs { std.sys.Process } {
+    let PiServer { child, stderr_buf, .. } = move s
+    child.close_stdin()
+    let code = wait_cli_exit(move child, mut stderr_buf, kill, timeout_ns)
+    (code, stderr_buf.into_str_lossy())
+}
+
+/// What isn't JSON, such as what an extension prints, is nothing.
+fn PiServer.hear(mut s: PiServer) -> PiHeard fails { HarnessError } {
+    match hear_line(mut s.child, mut s.pending, mut s.stderr_buf)? {
+        .Line { text } => match try std.json.Value.parse(text) { .Ok(message) => .Message(message), .Err(_) => .Quiet },
+        .Quiet => .Quiet,
+        .Gone => .Gone,
+    }
+}
+
+fn PiServer.write(mut s: PiServer, line: str, patience_ns: u64, give_up: || -> bool) fails { HarnessError } {
+    if !write_line(mut s.child, line, mut s.pending, mut s.stderr_buf, patience_ns, give_up)? {
+        fail HarnessError.Process("Pi stopped reading its input")
+    }
+}

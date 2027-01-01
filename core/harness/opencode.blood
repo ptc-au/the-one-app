@@ -298,7 +298,7 @@ priv fn OpenCodeTurn.hear(
     match event {
         .Asked { id, action, resources, call_id } => {
             let question = opencode_question(action, resources, t.log.step_of(subagent, call_id))
-            let choice = t.log.ask(mut server.child, question, on_event, on_permission)
+            let choice = t.log.ask(mut server.child, question, allow_or_deny(), on_event, on_permission)
             let decision = opencode_decision(choice == .Some("allow"), action)
             return settle(mut server, .Post, "/api/session/${path_part(from)}/permission/${path_part(id)}/reply", .Some(std.json.encode(decision)))?
         },

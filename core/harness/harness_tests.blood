@@ -43,7 +43,7 @@ test "driver registry exposes honest built-in drivers and rejects unknown IDs" {
     assert opencode.command == "opencode" && opencode.args.is_empty() && opencode.protocol == ProtocolKind.OpenCodeHttp
 
     let pi = lookup_driver("pi")?
-    assert pi.protocol == ProtocolKind.CliJson
+    assert pi.command == "pi" && pi.args == ["--mode", "rpc"] && pi.protocol == ProtocolKind.PiRpc
     assert !pi.capabilities.plan
 
     let generic = lookup_driver("acp")?
@@ -103,7 +103,7 @@ test "a thread's model and effort reach Claude and Codex, in new and resumed thr
     assert flag_value(build_claude_args(claude, chosen, .None), "--effort") == .Some("max")
 }
 
-test "ACP v1 wire format, partial tool_call_update merge, non-model configId, and non-ACP rejection" {
+test "ACP v1 wire format, partial tool_call_update merge, and non-model configId" {
     let init_raw = encode_initialize(jsonrpc.Id.int(1i64))?
     let init_val = std.json.Value.parse(init_raw)?
     let init_params = obj_get(init_val, "params") ?? std.json.Value.Null
@@ -240,23 +240,6 @@ test "ACP v1 wire format, partial tool_call_update merge, non-model configId, an
 
     assert (try decode_frame("{not-json")) is .Err(HarnessError.MalformedFrame(_))
     assert (try decode_frame("   ")) is .Err(HarnessError.MalformedFrame(_))
-
-    // Non-supported driver (pi is CliJson) is rejected explicitly.
-    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
-        let pi = lookup_driver("pi")?
-        let rejected = try run_acp_prompt(
-            pi,
-            AcpThreadConfig {
-                cwd: "/tmp",
-                mcp_url: .None,
-                thread_id: .None,
-                model: .None,
-                extra_env: [],
-            },
-            "hello",
-        )
-        assert rejected is .Err(HarnessError.UnsupportedProtocol { driver_id: "pi", .. })
-    }
 }
 
 test "ACP runner: live stream, custom model configId, unadvertised model error, cancel poll, TurnStarted cancel, grace kill, resilience" {
@@ -266,7 +249,7 @@ test "ACP runner: live stream, custom model configId, unadvertised model error, 
 
         let script_path = "$tmp/mock_acp_v1.py"
         let script = """
-import json, os, sys, time
+import json, os, signal, sys, time
 mode = os.environ.get("MOCK_MODE", "normal")
 selected_cid = ""
 selected_model = ""
@@ -299,8 +282,10 @@ while True:
             assert cmsg["method"] == "session/cancel"
             print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "cancelled"}}), flush=True)
         elif mode == "ignore_cancel":
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
             time.sleep(5)
         elif mode == "talking_ignore_cancel":
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
             for i in range(400):
                 print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "ses_mock_1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "tick"}}}}), flush=True)
                 time.sleep(0.015)
@@ -671,7 +656,7 @@ test "checkpoints preserve ignored files when .gitignore changes, avoid token co
     }
 }
 
-test "Claude stream-json driver: control_request allow/deny, permission_denials, 0600 MCP config, resume, auth error dedupe, SIGTERM cancel" {
+test "Claude stream-json driver: control_request allow/deny, permission_denials, 0600 MCP config, resume, auth error dedupe, SIGTERM cancel when deaf" {
     // Unit-check MCP config encoding.
     let cfg_json = encode_claude_mcp_config("http://127.0.0.1:8080/mcp", .Some("s-1"), .Some("p-ada"), "secret", .Some("campus"))
     let cfg_val = std.json.Value.parse(cfg_json)?
@@ -724,6 +709,9 @@ user_line = sys.stdin.readline()
 user_msg = json.loads(user_line)
 assert user_msg["type"] == "user"
 prompt = user_msg["message"]["content"]
+greeting = json.loads(sys.stdin.readline())
+assert greeting["type"] == "control_request" and greeting["request"] == {"subtype": "initialize"}
+print(json.dumps({"type": "control_response", "response": {"subtype": "success", "request_id": greeting["request_id"], "response": {"commands": []}}}), flush=True)
 
 print("non-json banner line", flush=True)
 print(json.dumps({"type": "system", "subtype": "init", "cwd": os.getcwd(), "session_id": "ses-real-1"}), flush=True)
@@ -889,7 +877,7 @@ elif mode == "crash":
         assert auth_res.events[auth_res.events.len() - 1] is HarnessEvent.TurnFailed { reason }
             && reason.contains("OAuth session expired")
 
-        // 5. Cancel sends SIGTERM so child cleans up its grandchild before grace expires.
+        // 5. A Claude that doesn't take the interrupt gets SIGTERM, so child cleans up its grandchild before grace expires.
         let cancel_at = std.perf.now_ns() + 120_000_000u64
         let cancel_res = run_prompt_stream(
             driver,
@@ -1061,7 +1049,7 @@ for line in sys.stdin:
     }
 }
 
-test "Slice T1: Antigravity driver command, ServerProvider JSON, opencode 260+ models & pi --list-models parsers + caps + dedupe" {
+test "Slice T1: Antigravity driver command, ServerProvider JSON, opencode 260+ models parser + caps + dedupe" {
     // 1. Antigravity built-in driver uses `agy acp`.
     let agy = lookup_driver("antigravity")?
     assert agy.command == "agy" && agy.args == ["acp"]
@@ -1103,23 +1091,7 @@ test "Slice T1: Antigravity driver command, ServerProvider JSON, opencode 260+ m
     let huge: Vec<str> = ["p/m-$i" for i in 0u64..600u64]
     assert parse_opencode_models(std.text.join(huge, "\n")).len() == MAX_MODELS_PER_PROVIDER
 
-    // 4. `pi --list-models` parser: skips header/separators, sets thinking -> effort descriptor, deduplicates.
-    let pi_out = """
-provider    model                  context  max-out  thinking  images
-----------  ---------------------  -------  -------  --------  ------
-anthropic   claude-opus-4-6        200K     32K      yes       yes
-anthropic   claude-opus-4-6        200K     32K      yes       yes
-openai      gpt-5-mini             400K     128K     no        yes
-google      gemini-3-pro           1M       64K      yes       yes
-"""
-    let parsed_pi = parse_pi_models(pi_out)
-    assert parsed_pi.len() == 3
-    assert parsed_pi[0].slug == "anthropic/claude-opus-4-6" && parsed_pi[0].sub_provider == .Some("anthropic")
-    assert reasoning_option_of(parsed_pi[0]) is .Some(.Select { id: "effort", is_reasoning: true, .. })
-    assert parsed_pi[1].slug == "openai/gpt-5-mini" && parsed_pi[1].options.is_empty()
-    assert parsed_pi[2].slug == "google/gemini-3-pro" && reasoning_option_of(parsed_pi[2]).is_some()
-
-    // 5. Validation caps & NUL rejection.
+    // 4. Validation caps & NUL rejection.
     assert validate_provider_list(builtin_provider_snapshots().view_of()) is .Ok(_)
     let bad_nul = core.domain.ServerProvider { id: "bad\0id", driver_kind: "x", display_name: "Bad", installed: true, state: .Ready }
     assert validate_provider_list([bad_nul]) is .Err(_)
@@ -1131,8 +1103,6 @@ google      gemini-3-pro           1M       64K      yes       yes
 }
 
 test "what isn't a model in a tool's list never becomes one" {
-    assert parse_pi_models("No models available. Use /login to log into a provider via OAuth or API key. See:\n  docs/providers.md x").is_empty()
-    assert parse_pi_models("anthropic  claude\n").is_empty()
     assert parse_opencode_models("https://opencode.ai/docs\nhttp://localhost:4096/x\n/model\nprovider/").is_empty()
     for size in [158u64, 159, 160, 161, 400] {
         let provider = "p".repeat(size)
@@ -1140,7 +1110,6 @@ test "what isn't a model in a tool's list never becomes one" {
         let listed = parse_opencode_models("$provider/m")
         assert listed.len() == (if fits { 1 } else { 0 })
         if fits { assert listed[0].slug == "$provider/m" && listed[0].name == "M" }
-        assert parse_pi_models("provider  model  context\n$provider  m  200K").len() == listed.len()
     }
     assert parse_opencode_models("é/${"é".repeat(200)}").is_empty()
     let free = parse_opencode_models("opencode/kimi-k2\nopencode/kimi-k2-free")
@@ -1192,9 +1161,12 @@ test "a tool that hangs or is broken is found out, and the others are still look
             let codex = provider_named(found, "codex")?
             assert codex.state == .Error && codex.message == .Some("codex doesn't work: Error: Cannot find module '/gone/cli.js'")
             assert provider_named(found, "opencode")?.message == .Some("opencode doesn't work: exited with code 3")
-            for id in ["cursor", "antigravity"] { assert provider_named(found, id)?.state == .Ready }
+            assert provider_named(found, "cursor")?.state == .Ready
+            // These can say their version and still do no work.
             let pi = provider_named(found, "pi")?
-            assert pi.installed && pi.state == .Disabled && pi.message == .Some("Pi RPC driver coming soon")
+            assert pi.installed && pi.state == .Error && pi.message == .Some("pi doesn't work: it stopped before it listed its models")
+            let agy = provider_named(found, "antigravity")?
+            assert agy.state == .Error && agy.message == .Some("agy doesn't work: it lists no models. Run `agy login` in a terminal.")
 
             // A runner that stops waits for none of them.
             let stopping = std.perf.now_ns()

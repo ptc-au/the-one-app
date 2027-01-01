@@ -33,8 +33,7 @@ fn TurnLog.new(config: AcpThreadConfig) -> TurnLog {
 /// Gives the agent its grace to stop.
 fn TurnLog.start_cancel(mut l: TurnLog) {
     if l.cancel.sent { return }
-    l.cancel.sent = true
-    l.cancel.deadline_ns = std.perf.now_ns() + l.cancel.grace_ns
+    l.cancel.start()
 }
 
 fn TurnLog.emit(mut l: TurnLog, event: HarnessEvent, on_event: HarnessEvent -> bool) {
@@ -64,17 +63,18 @@ fn TurnLog.step_of(l: TurnLog, subagent: Option<str>, call_id: str) -> Option<To
     match subagent { .Some(from) => l.hidden_steps.get_cloned("$from/$call_id"), .None => l.steps.get_cloned(call_id) }
 }
 
-/// Asks a person to allow something. A stopped turn has no answer.
+/// Asks a person to choose. A stopped turn has no answer.
 fn TurnLog.ask(
     mut l: TurnLog,
     mut child: std.sys.IoChild,
     summary: str,
+    options: [PermissionOption],
     on_event: HarnessEvent -> bool,
     on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
 ) -> Option<str> {
     l.emit(.NeedsYou { summary: summary.clone() }, on_event)
     if l.cancel.sent { return .None }
-    ask_person(mut child, summary, allow_or_deny(), on_permission)
+    ask_person(mut child, summary, options, on_permission)
 }
 
 /// Whether there is nothing left to wait for. Notices a stop, and the end of the grace that it gives.
@@ -93,7 +93,7 @@ fn TurnLog.patience(l: TurnLog, config: AcpThreadConfig) -> u64 {
 /// What goes wrong while a turn stops isn't why it ended.
 fn TurnLog.stopped_by(mut l: TurnLog, e: HarnessError, cancelled: bool) {
     if cancelled { l.start_cancel() }
-    if !l.cancel.sent { l.error = .Some("$e") }
+    if !l.cancel.sent { l.error = .Some(e.why()) }
 }
 
 fn TurnLog.finish(

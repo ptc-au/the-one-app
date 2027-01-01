@@ -146,7 +146,6 @@ priv fn with_error_line(reason: str, stderr: str) -> str {
 priv fn why_not(driver: core.harness.DriverSpec, e: core.harness.HarnessError) -> str {
     match e {
         .Process(why) => "Couldn't run ${driver.name} on this computer: $why",
-        .UnsupportedProtocol { .. } => "${driver.name} can't run threads yet",
         .UnknownDriver { .. } | .Protocol(_) | .MalformedFrame(_) | .Git(_) => "${driver.name} failed: $e",
     }
 }

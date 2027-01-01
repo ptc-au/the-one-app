@@ -50,7 +50,7 @@ pub fn builtin_drivers() -> Vec<DriverSpec> {
             name: "Pi CLI",
             command: "pi",
             args: ["--mode", "rpc"],
-            protocol: ProtocolKind.CliJson,
+            protocol: ProtocolKind.PiRpc,
             capabilities: HarnessCapabilities {
                 fork: true,
                 rollback: true,

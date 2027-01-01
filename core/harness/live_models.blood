@@ -88,6 +88,84 @@ priv fn codex_models(entries: [std.json.Value]) -> Vec<core.domain.ServerProvide
     out
 }
 
+/// What the picker shows for the models of Pi's `get_available_models`. `state` is what it says about a new session.
+priv fn pi_models(entries: [std.json.Value], state: std.json.Value) -> Vec<core.domain.ServerProviderModel> {
+    let first = json_at(state, "model")
+    let first_slug = "${json_str(first, "provider") ?? ""}/${json_str(first, "id") ?? ""}"
+    let out: Vec<core.domain.ServerProviderModel> = []
+    for entry in entries {
+        if out.len() == MAX_MODELS_PER_PROVIDER { break }
+        let (.Some(provider), .Some(id)) = (json_str(entry, "provider"), json_str(entry, "id")) else { continue }
+        let slug = "$provider/$id"
+        // A cut ID would name another model.
+        if slug.len() > MAX_PROVIDER_STR_BYTES { continue }
+        let name = clip_provider_str(json_str(entry, "name") ?? id)
+        let levels = pi_levels(entry)
+        out.push(core.domain.ServerProviderModel {
+            is_default: slug == first_slug,
+            slug,
+            short_name: .Some(name.clone()),
+            name,
+            sub_provider: .Some(provider),
+            options: if levels.is_empty() { [] } else { [reasoning_option("thinking", levels, json_str(state, "thinkingLevel") ?? "")] },
+        })
+    }
+    out
+}
+
+/// How hard a model can think. Its map hides a level with null, and has to name the two highest ones.
+priv fn pi_levels(model: std.json.Value) -> Vec<str> {
+    if json_bool(model, "reasoning") != .Some(true) { return [] }
+    let map = json_at(model, "thinkingLevelMap")
+    let out: Vec<str> = []
+    for level in PI_THINKING_LEVELS {
+        let has = match json_field(map, level) { .Some(.Null) => false, .Some(_) => true, .None => level != "xhigh" && level != "max" }
+        if has { out.push(level.clone()) }
+    }
+    out
+}
+
+/// What the picker shows for what `agy models` prints. Each line is a model with one of its thought levels, as in
+/// `gemini-4-neon-high` and `Gemini Neon (High)`, and its ACP server takes the two apart.
+priv fn agy_models(printed: str) -> Vec<core.domain.ServerProviderModel> {
+    let names: Map<str, str> = Map.new()
+    let levels: Map<str, Vec<str>> = Map.new()
+    let slugs: Vec<str> = []
+    for line in printed.lines() {
+        let columns = line.split("\t")
+        if columns.len() != 2 { continue }
+        let (slug, name, level) = (columns[0].trim().clone(), columns[1].trim().clone(), "")
+        for one in ["low", "medium", "high", "xhigh", "max"] {
+            if !slug.ends_with("-$one") || !name.ends_with(")") { continue }
+            slug = slug[0..slug.len() - one.len() - 1].clone()
+            name = name[0..(name.rfind(" (") ?? name.len())].clone()
+            level = one.clone()
+            break
+        }
+        if slug.is_empty() || slug.len() > MAX_PROVIDER_STR_BYTES { continue }
+        if !slugs.contains(slug) { slugs.push(slug.clone()) }
+        names.insert(slug.clone(), name)
+        let known = levels.get_cloned(slug) ?? []
+        if !level.is_empty() { known.push(level) }
+        levels.insert(slug, known)
+    }
+    let out: Vec<core.domain.ServerProviderModel> = []
+    for slug in slugs {
+        if out.len() == MAX_MODELS_PER_PROVIDER { break }
+        let name = clip_provider_str(names.get_cloned(slug) ?? slug.clone())
+        let offered = levels.get_cloned(slug) ?? []
+        let ordered = [one.clone() for one in ["low", "medium", "high", "xhigh", "max"] if offered.contains(one)]
+        out.push(core.domain.ServerProviderModel {
+            is_default: out.is_empty(),
+            slug: slug.clone(),
+            short_name: .Some(name.clone()),
+            name,
+            options: if ordered.is_empty() { [] } else { [reasoning_option("thought_level", ordered, "")] },
+        })
+    }
+    out
+}
+
 priv fn reasoning_option(id: str, ids: Vec<str>, chosen: str) -> core.domain.ProviderOptionDescriptor {
     let options: Vec<core.domain.ProviderOptionChoice> = []
     for i in 0..std.num.min(ids.len(), core.domain.MAX_CHOICES_PER_OPTION) {
