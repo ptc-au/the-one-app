@@ -1,7 +1,7 @@
 // JNI bridge for app.theone.android: registers BloodView and OneBridge,
 // manages owner-scoped non-blocking activity/worker lifecycles (zero pthread_join on UI thread),
-// spawns detached Bionic pthreads for HTTP/WS jobs, provides POSIX atomic file I/O for SQLite,
-// logs to logcat, and wakes BloodView.
+// spawns detached Bionic pthreads pinned to their OwnerSlot for HTTP/WS jobs,
+// provides owner-fenced POSIX atomic file I/O for SQLite, logs to logcat, and wakes BloodView.
 #include <errno.h>
 #include <fcntl.h>
 #include <jni.h>
@@ -38,14 +38,20 @@ typedef struct OwnerSlot {
     uint64_t owner_id;
     _Atomic uint64_t hub_id;
     _Atomic bool stopped;
-    _Atomic int refs;
+    int refs; // Protected exclusively by g_lock.
     pthread_mutex_t cmd_lock;
     pthread_cond_t cmd_cond;
     bool cmd_pending;
 } OwnerSlot;
 
+typedef struct JobLaunch {
+    OwnerSlot *slot;
+    uint64_t job_id;
+} JobLaunch;
+
 static JavaVM *g_vm = NULL;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_file_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_next_owner = 0;
 static OwnerSlot *g_active = NULL;
 static OwnerSlot *g_slots[ONE_MAX_SLOTS];
@@ -63,22 +69,32 @@ static OwnerSlot *slot_find_locked(uint64_t owner_id) {
 static OwnerSlot *slot_pin(uint64_t owner_id) {
     pthread_mutex_lock(&g_lock);
     OwnerSlot *s = slot_find_locked(owner_id);
-    if (s) atomic_fetch_add_explicit(&s->refs, 1, memory_order_relaxed);
+    if (s && s->refs > 0) {
+        s->refs += 1;
+    } else {
+        s = NULL;
+    }
     pthread_mutex_unlock(&g_lock);
     return s;
 }
 
 static void slot_release(OwnerSlot *s) {
     if (!s) return;
-    if (atomic_fetch_sub_explicit(&s->refs, 1, memory_order_acq_rel) == 1) {
-        pthread_mutex_lock(&g_lock);
+    bool should_free = false;
+    pthread_mutex_lock(&g_lock);
+    s->refs -= 1;
+    if (s->refs == 0) {
         for (int i = 0; i < ONE_MAX_SLOTS; i++) {
             if (g_slots[i] == s) {
                 g_slots[i] = NULL;
                 break;
             }
         }
-        pthread_mutex_unlock(&g_lock);
+        should_free = true;
+    }
+    pthread_mutex_unlock(&g_lock);
+
+    if (should_free) {
         uint64_t hub = atomic_exchange_explicit(&s->hub_id, 0, memory_order_acq_rel);
         if (hub != 0) one_android_drop_hub(hub);
         pthread_cond_destroy(&s->cmd_cond);
@@ -195,20 +211,40 @@ void one_android_wake(uint64_t owner_id) {
 }
 
 static void *job_entry(void *arg) {
-    uint64_t job_id = (uint64_t)(uintptr_t)arg;
+    JobLaunch *launch = (JobLaunch *)arg;
+    OwnerSlot *slot = launch->slot;
+    uint64_t job_id = launch->job_id;
+    free(launch);
     one_android_run_job(job_id);
+    slot_release(slot);
     return NULL;
 }
 
-bool one_android_spawn_job(uint64_t job_id) {
+bool one_android_spawn_job(uint64_t owner_id, uint64_t job_id) {
+    OwnerSlot *slot = slot_pin(owner_id);
+    if (!slot) return false;
+    JobLaunch *launch = malloc(sizeof(*launch));
+    if (!launch) {
+        slot_release(slot);
+        return false;
+    }
+    launch->slot = slot;
+    launch->job_id = job_id;
+
     pthread_attr_t attr;
-    if (pthread_attr_init(&attr) != 0) return false;
+    if (pthread_attr_init(&attr) != 0) {
+        free(launch);
+        slot_release(slot);
+        return false;
+    }
     (void)pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     pthread_t t;
-    int rc = pthread_create(&t, &attr, job_entry, (void *)(uintptr_t)job_id);
+    int rc = pthread_create(&t, &attr, job_entry, launch);
     pthread_attr_destroy(&attr);
     if (rc != 0) {
         __android_log_print(ANDROID_LOG_ERROR, ONE_LOG_TAG, "failed to spawn detached job thread: %d", rc);
+        free(launch);
+        slot_release(slot);
         return false;
     }
     return true;
@@ -228,17 +264,23 @@ static char *copy_path_cstr(const uint8_t *path, uint64_t len) {
 uint64_t one_android_read_file(const uint8_t *path, uint64_t path_len, uint8_t *out, uint64_t out_cap) {
     char *cpath = copy_path_cstr(path, path_len);
     if (!cpath) return 0;
+    pthread_mutex_lock(&g_file_lock);
     int fd = open(cpath, O_RDONLY | O_CLOEXEC);
     free(cpath);
-    if (fd < 0) return 0;
+    if (fd < 0) {
+        pthread_mutex_unlock(&g_file_lock);
+        return 0;
+    }
     struct stat st;
     if (fstat(fd, &st) != 0 || st.st_size <= 0) {
         close(fd);
+        pthread_mutex_unlock(&g_file_lock);
         return 0;
     }
     uint64_t size = (uint64_t)st.st_size;
     if (!out || out_cap < size) {
         close(fd);
+        pthread_mutex_unlock(&g_file_lock);
         return size;
     }
     uint64_t got = 0;
@@ -247,32 +289,50 @@ uint64_t one_android_read_file(const uint8_t *path, uint64_t path_len, uint8_t *
         if (n < 0) {
             if (errno == EINTR) continue;
             close(fd);
+            pthread_mutex_unlock(&g_file_lock);
             return 0;
         }
         if (n == 0) break;
         got += (uint64_t)n;
     }
     close(fd);
+    pthread_mutex_unlock(&g_file_lock);
     return got;
 }
 
-bool one_android_write_file_atomic(const uint8_t *path, uint64_t path_len, const uint8_t *data, uint64_t data_len) {
+bool one_android_write_file_atomic(
+    uint64_t owner_id,
+    const uint8_t *path, uint64_t path_len,
+    const uint8_t *data, uint64_t data_len
+) {
     char *cpath = copy_path_cstr(path, path_len);
     if (!cpath) return false;
-    size_t tmp_len = (size_t)path_len + 5;
-    char *tmp = malloc(tmp_len);
+
+    pthread_mutex_lock(&g_file_lock);
+    pthread_mutex_lock(&g_lock);
+    bool is_current = g_active && g_active->owner_id == owner_id;
+    pthread_mutex_unlock(&g_lock);
+    if (!is_current) {
+        pthread_mutex_unlock(&g_file_lock);
+        free(cpath);
+        return true;
+    }
+
+    size_t tmp_cap = (size_t)path_len + 32;
+    char *tmp = malloc(tmp_cap);
     if (!tmp) {
+        pthread_mutex_unlock(&g_file_lock);
         free(cpath);
         return false;
     }
-    memcpy(tmp, cpath, (size_t)path_len);
-    memcpy(tmp + path_len, ".tmp", 5);
+    snprintf(tmp, tmp_cap, "%s.%llu.tmp", cpath, (unsigned long long)owner_id);
 
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0) {
         __android_log_print(ANDROID_LOG_WARN, ONE_LOG_TAG, "open(%s) failed: errno=%d", tmp, errno);
         free(tmp);
         free(cpath);
+        pthread_mutex_unlock(&g_file_lock);
         return false;
     }
     uint64_t written = 0;
@@ -285,11 +345,20 @@ bool one_android_write_file_atomic(const uint8_t *path, uint64_t path_len, const
             unlink(tmp);
             free(tmp);
             free(cpath);
+            pthread_mutex_unlock(&g_file_lock);
             return false;
         }
         written += (uint64_t)n;
     }
-    (void)fsync(fd);
+    if (fsync(fd) != 0) {
+        __android_log_print(ANDROID_LOG_WARN, ONE_LOG_TAG, "fsync(%s) failed: errno=%d", tmp, errno);
+        close(fd);
+        unlink(tmp);
+        free(tmp);
+        free(cpath);
+        pthread_mutex_unlock(&g_file_lock);
+        return false;
+    }
     close(fd);
 
     bool ok = rename(tmp, cpath) == 0;
@@ -299,6 +368,7 @@ bool one_android_write_file_atomic(const uint8_t *path, uint64_t path_len, const
     }
     free(tmp);
     free(cpath);
+    pthread_mutex_unlock(&g_file_lock);
     return ok;
 }
 
@@ -343,7 +413,7 @@ static jlong jni_configure(
     pthread_cond_init(&slot->cmd_cond, NULL);
     atomic_init(&slot->hub_id, 0);
     atomic_init(&slot->stopped, false);
-    atomic_init(&slot->refs, 1);
+    slot->refs = 1;
 
     pthread_mutex_lock(&g_lock);
     OwnerSlot *prev = g_active;
@@ -422,7 +492,7 @@ static void jni_start_worker(JNIEnv *env, jclass cls, jlong owner_id, jobject vi
         }
         g_view = (*env)->NewGlobalRef(env, view);
     }
-    atomic_fetch_add_explicit(&s->refs, 1, memory_order_relaxed);
+    s->refs += 1;
     pthread_mutex_unlock(&g_lock);
 
     if (old_view) {

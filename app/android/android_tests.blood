@@ -137,3 +137,42 @@ test "in-flight fetch deduplication tracks and clears per session and per networ
     assert(!is_fetching(fetching.view_of(), net_a, s2))
     assert(is_fetching(fetching.view_of(), net_b, s1))
 }
+
+test "bootstrap_identity checks person, global role, and device independently and fails on transport error" {
+    let info = core.store.NetworkInfo { name: "Acme", icon: "ring", iroh_relay_url: "" }
+    let person = core.domain.PersonId.new("person-ef875c41")
+    let device = core.domain.DeviceId.new("android-7df3badf")
+    let net = core.client.NetworkSession.new("http://127.0.0.1:8080", "tok", move info, person, device)
+
+    // 1. Fresh snapshot: emits CreatePerson (with distinct display name), SetRoleGrant, EnrollDevice
+    let cmds = bootstrap_commands(net)
+    assert(cmds.len() == 3u64)
+    assert(android_display_name(person.as_str()) == "Android (ef87)")
+    assert(android_display_name(device.as_str()) == "Android (7df3)")
+
+    // 2. Existing person without role grant: skips CreatePerson, still repairs SetRoleGrant + EnrollDevice
+    let p_created = core.domain.decide(net.snapshot(), cmds[0].clone())
+    if p_created is .Ok(dec) {
+        for ev in dec.events {
+            let seq = net.sync.last_seq + 1u64
+            let _ = net.receive(.EventBatch { events: [core.domain.SequencedEvent { seq, event: ev.clone() }] })
+        }
+    }
+    let repair_cmds = bootstrap_commands(net)
+    assert(repair_cmds.len() == 2u64)
+
+    // 3. Partial transport failure must fail the join instead of silently succeeding
+    let failed = bootstrap_identity_with(mut net) { mut _, cmd =>
+        match cmd {
+            .SetRoleGrant { .. } => .Err(.Unreachable { why: "connection reset" }),
+            _ => .Ok(()),
+        }
+    }
+    assert(failed is .Err(_))
+
+    // 4. Idempotent "already exists" refusal is tolerated cleanly
+    let ok = bootstrap_identity_with(mut net) { mut _, _ =>
+        .Err(.Refused { status: 409u16, why: "PersonAlreadyExists: already exists" })
+    }
+    assert(ok is .Ok(()))
+}

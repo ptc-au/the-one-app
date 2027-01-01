@@ -112,10 +112,10 @@ priv fn tell(owner: u64, move news: Said) needs { Bridge } {
     }
 }
 
-priv fn spawn_detached(move job: Job) needs { Bridge } {
+priv fn spawn_detached(owner: u64, move job: Job) needs { Bridge } {
     match std.hot.try_box_new_shared<Job>(move job) {
         .Ok(id) => {
-            if !Bridge.spawn_job(id) {
+            if !Bridge.spawn_job(owner, id) {
                 if std.hot.try_box_into_inner<Job>(id) is .Some(j) { drop_job(move j) }
             }
         },
@@ -123,40 +123,87 @@ priv fn spawn_detached(move job: Job) needs { Bridge } {
     }
 }
 
-/// Registers a fresh Android install's person, global workspace role, and mobile device on the server
-/// if they are not already present in the network snapshot.
-priv fn bootstrap_identity(mut net: core.client.NetworkSession) needs { http.Client, Bridge } {
+priv fn has_global_role(snap: core.domain.Snapshot, person: core.domain.PersonId) -> bool {
+    let global = core.domain.GrantTarget.Workspace(core.domain.WorkspaceId.global())
+    let subject = core.domain.GrantSubject.Person(person.clone())
+    for g in snap.grants {
+        if g.target == global && g.subject == subject && g.role != .None {
+            return true
+        }
+    }
+    false
+}
+
+priv fn android_display_name(raw_id: str) -> str {
+    let trimmed = if raw_id.starts_with("person-") {
+        raw_id[7u64..raw_id.len()]
+    } else if raw_id.starts_with("android-") {
+        raw_id[8u64..raw_id.len()]
+    } else {
+        raw_id
+    }
+    if trimmed.is_empty() { return "Android" }
+    let n = std.num.min<u64>(trimmed.len(), 4u64)
+    let end = trimmed.floor_char_boundary(n)
+    let tag = trimmed[0u64..end]
+    if tag.is_empty() { "Android" } else { "Android ($tag)" }
+}
+
+priv fn is_already_exists(err: core.client.LinkError) -> bool {
+    match err {
+        .Refused { why, .. } => why.contains("already exists") || why.contains("AlreadyExists"),
+        _ => false,
+    }
+}
+
+priv fn bootstrap_commands(net: core.client.NetworkSession) -> Vec<core.domain.Command> {
+    let cmds: Vec<core.domain.Command> = []
     if !net.snapshot().people.contains(net.person_id) {
         let email = "${net.person_id.as_str()}@android.local"
-        if (try core.client.send_command(mut net, .CreatePerson {
+        cmds.push(.CreatePerson {
             id: net.person_id.clone(),
-            name: "Android",
+            name: android_display_name(net.person_id.as_str()),
             email,
-        })) is .Err(e) {
-            log_warn("bootstrap CreatePerson: ${e.describe()}")
-        }
-        if (try core.client.send_command(mut net, .SetRoleGrant {
+        })
+    }
+    if !has_global_role(net.snapshot(), net.person_id) {
+        cmds.push(.SetRoleGrant {
             target: .Workspace(core.domain.WorkspaceId.global()),
             subject: .Person(net.person_id.clone()),
             role: .Editor,
-        })) is .Err(e) {
-            log_warn("bootstrap SetRoleGrant: ${e.describe()}")
-        }
+        })
     }
     if !net.snapshot().devices.contains(net.device_id) {
-        if (try core.client.send_command(mut net, .EnrollDevice {
+        cmds.push(.EnrollDevice {
             id: net.device_id.clone(),
             owner_id: .Some(net.person_id.clone()),
             workspace_id: .None,
             thing_id: .None,
-            name: "Android",
+            name: android_display_name(net.device_id.as_str()),
             platform: .Android,
             capabilities: core.domain.DeviceCapabilities.mobile(),
             iroh_endpoint_id: "android-${net.device_id.as_str()}",
-        })) is .Err(e) {
-            log_warn("bootstrap EnrollDevice: ${e.describe()}")
+        })
+    }
+    cmds
+}
+
+/// Registers any missing person, global workspace role, or mobile device independently.
+/// Tolerates only idempotent "already exists" refusals; fails the join on transport/server errors
+/// so re-joining cleanly repairs any missing step.
+priv fn bootstrap_identity_with(
+    mut net: core.client.NetworkSession,
+    run: |mut core.client.NetworkSession, core.domain.Command| -> Result<(), core.client.LinkError>,
+) -> Result<(), str> {
+    for cmd in bootstrap_commands(net) {
+        match run(mut net, cmd) {
+            .Ok(_) => {},
+            .Err(e) => {
+                if !is_already_exists(e) { return .Err(e.describe()) }
+            },
         }
     }
+    .Ok(())
 }
 
 priv const FIRST_RETRY_MS: u64 = 1_000
@@ -176,8 +223,11 @@ priv fn execute_job(move job: Job)
                 .Join { owner, base_url, token, person, device } => {
                     let result: Result<core.client.NetworkSession, str> = match try core.client.join_network(base_url, token, person, device) {
                         .Ok(net) => {
-                            bootstrap_identity(mut net)
-                            .Ok(net)
+                            let booted = bootstrap_identity_with(mut net) { mut n, cmd => try core.client.send_command(mut n, cmd) }
+                            match booted {
+                                .Ok(_) => .Ok(net),
+                                .Err(why) => .Err(why),
+                            }
                         },
                         .Err(e) => .Err(e.describe()),
                     }
@@ -282,11 +332,11 @@ priv fn read_db_bytes(path: str) -> Vec<u8> needs { Bridge } {
     buf
 }
 
-priv fn flush_db_bytes(path: str) needs { sql.sqlite.Sqlite, Bridge } {
+priv fn flush_db_bytes(owner: u64, path: str) needs { sql.sqlite.Sqlite, Bridge } {
     if path.is_empty() { return }
     match try sql.sqlite.Sqlite.export_bytes() {
         .Ok(bytes) => {
-            if !Bridge.write_file_atomic(std.bytes.of_str(path).view_of(), bytes.view_of()) {
+            if !Bridge.write_file_atomic(owner, std.bytes.of_str(path).view_of(), bytes.view_of()) {
                 log_warn("failed to persist networks.db atomically")
             }
         },
@@ -355,7 +405,7 @@ priv fn run_worker_db(owner: u64, db_path: str, cmds: std.sync.Channel<NetCmd>)
             match cmds.try_recv() {
                 .Ok(.Join { base_url, token, person, device }) => {
                     got_any = true
-                    spawn_detached(.Join {
+                    spawn_detached(owner, .Join {
                         owner,
                         base_url: base_url.clone(),
                         token: token.clone(),
@@ -365,7 +415,7 @@ priv fn run_worker_db(owner: u64, db_path: str, cmds: std.sync.Channel<NetCmd>)
                 },
                 .Ok(.Fetch { network, base_url, session }) => {
                     got_any = true
-                    spawn_detached(.Fetch {
+                    spawn_detached(owner, .Fetch {
                         owner,
                         base_url: base_url.clone(),
                         network: network.clone(),
@@ -378,7 +428,7 @@ priv fn run_worker_db(owner: u64, db_path: str, cmds: std.sync.Channel<NetCmd>)
                         let asks = std.sync.Channel.unbounded<Ask>()
                         let sink = asks.sink()
                         sinks.push_linear(NetSinkEntry { network: network.clone(), sink: move sink })
-                        spawn_detached(.NetLink {
+                        spawn_detached(owner, .NetLink {
                             owner,
                             base_url: base_url.clone(),
                             network: network.clone(),
@@ -418,7 +468,7 @@ priv fn run_worker_db(owner: u64, db_path: str, cmds: std.sync.Channel<NetCmd>)
             }
         }
         if dirty {
-            flush_db_bytes(db_path)
+            flush_db_bytes(owner, db_path)
         }
         if !got_any {
             Bridge.wait_cmd(owner, 50u32)
