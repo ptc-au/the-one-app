@@ -6,12 +6,17 @@ cd "$root"
 
 BLOOD="${BLOOD:-blood}"
 RUST_TARGET="${RUST_TARGET:-aarch64-apple-darwin}"
+case "$RUST_TARGET" in
+    aarch64-apple-darwin) BLOOD_TARGET="${BLOOD_TARGET:-macos-arm64}" ;;
+    x86_64-apple-darwin) BLOOD_TARGET="${BLOOD_TARGET:-macos-x64}" ;;
+    *) echo "unsupported macOS RUST_TARGET: $RUST_TARGET" >&2; exit 2 ;;
+esac
 OUT_DIR="${OUT_DIR:-$root/dist/macos/the One App.app}"
 
 ./core/native/build.sh --target "$RUST_TARGET"
 mkdir -p "$OUT_DIR/Contents/MacOS" "$OUT_DIR/Contents/Resources/fonts"
-"$BLOOD" build app/desktop --release -o "$OUT_DIR/Contents/MacOS/the-one-app"
-cp app/fonts/*.ttf "$OUT_DIR/Contents/Resources/fonts/"
+"$BLOOD" build app/desktop --release --target "$BLOOD_TARGET" -o "$OUT_DIR/Contents/MacOS/the-one-app"
+cp app/fonts/*.ttf app/fonts/*-LICENSE.txt "$OUT_DIR/Contents/Resources/fonts/"
 
 cat > "$OUT_DIR/Contents/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>

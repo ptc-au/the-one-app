@@ -57,7 +57,7 @@ pub fn Hub.detach(mut hub: Hub, client_id: u64) {
     if hub.presence.remove(client_id) { broadcast_presence(mut hub) }
 }
 
-pub fn Hub.receive(mut hub: Hub, client_id: u64, data: [u8], now_ns: u64) needs { sql.Db, std.Log } {
+pub fn Hub.receive(mut hub: Hub, client_id: u64, data: [u8], now_ns: u64) needs { sql.Db, std.Log, std.sys.Clock } {
     let .Some(i) = peer_index(hub, client_id) else { return }
     hub.peers[i].heard_ns = now_ns
     hub.peers[i].pinged = false
@@ -143,7 +143,7 @@ priv fn Peer.fail_store(mut p: Peer, what: str, e: core.store.StoreError) needs 
     p.ws.close(http.WS_CLOSE_INTERNAL_ERROR)
 }
 
-priv fn handle(mut hub: Hub, i: u64, msg: core.wire.ClientMsg) needs { sql.Db, std.Log } {
+priv fn handle(mut hub: Hub, i: u64, msg: core.wire.ClientMsg) needs { sql.Db, std.Log, std.sys.Clock } {
     match msg {
         core.wire.ClientMsg.Subscribe { after_seq, person_id, device_id } => {
             hub.peers[i].person_id = person_id.clone()
@@ -193,7 +193,7 @@ priv fn catch_up(mut hub: Hub, after_seq: u64) -> (u64, core.wire.ServerMsg) nee
     (after_seq + events.len(), core.wire.ServerMsg.EventBatch { events })
 }
 
-priv fn run_command(mut hub: Hub, i: u64, req_id: str, cmd: core.domain.Command) needs { sql.Db, std.Log } {
+priv fn run_command(mut hub: Hub, i: u64, req_id: str, cmd: core.domain.Command) needs { sql.Db, std.Log, std.sys.Clock } {
     match try core.store.apply(cmd) {
         .Ok(done) => {
             // Publish first, so events reach the sender in log order before its CommandOk.

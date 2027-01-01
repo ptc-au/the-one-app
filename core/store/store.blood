@@ -420,15 +420,15 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
             require_affected(n, 1i64, "set session status")?
         },
 
-        core.domain.Event.MessageAppended { id, session_id, author_id, role, content, parts, seq } => {
+        core.domain.Event.MessageAppended { id, session_id, author_id, role, content, parts, seq, created_at_ms } => {
             let author: Option<str> = match author_id {
                 .Some(a) => .Some(a.as_str().to_owned()),
                 .None => .None,
             }
             let parts_json = std.json.encode(parts)
             let n = tx.exec(sql"""
-                INSERT INTO messages (id, session_id, author_id, role, content, parts_json, seq)
-                VALUES (${id.as_str().to_owned()}, ${session_id.as_str().to_owned()}, ${author}, ${role}, ${content}, ${parts_json}, ${seq.to_i64()})
+                INSERT INTO messages (id, session_id, author_id, role, content, parts_json, seq, created_at_ms)
+                VALUES (${id.as_str().to_owned()}, ${session_id.as_str().to_owned()}, ${author}, ${role}, ${content}, ${parts_json}, ${seq.to_i64()}, ${created_at_ms})
             """) catch { e => fail StoreError.Sql(e) }
             require_affected(n, 1i64, "insert message")?
         },
@@ -451,7 +451,7 @@ priv fn lock_store_meta(tx: sql.Tx) needs { sql.Db } fails { StoreError } {
     require_affected(locked, 1i64, "lock store_meta")?
 }
 
-priv fn apply_in_locked_tx(tx: sql.Tx, cmd: core.domain.Command) -> ApplyResult needs { sql.Db } fails { StoreError } {
+priv fn apply_in_locked_tx(tx: sql.Tx, cmd: core.domain.Command, now_ms: i64) -> ApplyResult needs { sql.Db } fails { StoreError } {
     let snap = load_snapshot_in(tx)?
     let msg_ctx: Option<core.domain.MessageContext> = match cmd {
         core.domain.Command.AppendMessage { id, session_id, .. } => {
@@ -464,6 +464,7 @@ priv fn apply_in_locked_tx(tx: sql.Tx, cmd: core.domain.Command) -> ApplyResult 
             .Some(core.domain.MessageContext {
                 message_exists: exists_count > 0i64,
                 next_seq: (max_seq + 1i64).to_u64(),
+                now_ms,
             })
         },
         _ => .None,
@@ -526,11 +527,16 @@ priv fn apply_in_locked_tx(tx: sql.Tx, cmd: core.domain.Command) -> ApplyResult 
 /// Validates and applies `cmd` in one serialized write transaction: acquires the
 /// `store_meta` row lock before reading state, allocates monotonic event/outbox
 /// sequences from `store_meta`, projects events, and enqueues outbox effects atomically.
-pub fn apply(cmd: core.domain.Command) -> ApplyResult needs { sql.Db, std.Log } fails { StoreError } {
+pub fn apply(cmd: core.domain.Command) -> ApplyResult needs { sql.Db, std.Log, std.sys.Clock } fails { StoreError } {
+    let now_ms = std.sys.Clock.wall().ns / 1_000_000i64
+    apply_at(cmd, now_ms)?
+}
+
+pub fn apply_at(cmd: core.domain.Command, now_ms: i64) -> ApplyResult needs { sql.Db, std.Log } fails { StoreError } {
     let result = try {
         sql.tx_write { mut tx =>
             lock_store_meta(tx)?
-            apply_in_locked_tx(tx, cmd)?
+            apply_in_locked_tx(tx, cmd, now_ms)?
         }?
     } catch {
         StoreError.Domain(e) => {
@@ -607,7 +613,7 @@ pub fn session_exists(id: core.domain.SessionId) -> bool needs { sql.Db } fails 
 
 pub fn session_messages(session_id: core.domain.SessionId) -> Vec<core.domain.Message> needs { sql.Db } fails { StoreError } {
     let rows = sql"""
-        SELECT id, session_id, author_id, role, content, parts_json, seq
+        SELECT id, session_id, author_id, role, content, parts_json, seq, created_at_ms
         FROM messages
         WHERE session_id = ${session_id.as_str().to_owned()}
         ORDER BY seq
@@ -629,6 +635,7 @@ pub fn session_messages(session_id: core.domain.SessionId) -> Vec<core.domain.Me
             content: r.content.clone(),
             parts: move parts,
             seq: r.seq.to_u64(),
+            created_at_ms: r.created_at_ms,
         })
     }
     out
@@ -849,7 +856,7 @@ pub fn init_network(req: InitNetworkRequest) -> InitNetworkResult needs { sql.Db
                             id: chosen.clone(),
                             name: move norm_name,
                             email: move norm_email,
-                        })?
+                        }, req.updated_at_ms)?
                         admin_created = true
                         chosen
                     },
@@ -859,7 +866,7 @@ pub fn init_network(req: InitNetworkRequest) -> InitNetworkResult needs { sql.Db
                         target: core.domain.GrantTarget.Workspace(core.domain.WorkspaceId.global()),
                         subject: core.domain.GrantSubject.Person(pid.clone()),
                         role: core.domain.Role.Admin,
-                    })?
+                    }, req.updated_at_ms)?
                 }
                 admin_person_id = .Some(move pid)
             }

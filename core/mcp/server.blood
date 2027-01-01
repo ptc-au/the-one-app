@@ -18,7 +18,7 @@ pub fn McpServer.new(ctx: McpContext = McpContext {}) -> McpServer fails { mcp.E
 pub fn McpServer.handle_message(
     mut s: McpServer,
     body: [u8],
-) -> Vec<std.bytes.Bytes> needs { sql.Db, std.Log } {
+) -> Vec<std.bytes.Bytes> needs { sql.Db, std.Log, std.sys.Clock } {
     if s.session.feed(body) is .Some(ev) {
         if ev is mcp.Event.CallTool { call } {
             let result = dispatch_tool(call.name, call.arguments_raw, s.ctx)
@@ -56,7 +56,7 @@ priv fn is_handshake_method(body: [u8]) -> bool {
 pub fn handle_jsonrpc(
     body: [u8],
     ctx: McpContext = McpContext {},
-) -> std.bytes.Bytes needs { sql.Db, std.Log } {
+) -> std.bytes.Bytes needs { sql.Db, std.Log, std.sys.Clock } {
     let srv = McpServer.new(ctx) catch {
         e => {
             std.Log.error("core.mcp.init_failed", [.Str("error", e.message)])

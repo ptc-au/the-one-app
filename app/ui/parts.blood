@@ -1,7 +1,7 @@
 namespace app.ui
 
 priv fn ink(mut v: ui.View<Msg>, size: f32, face: u8, color: ui.Color) -> ui.StyleId {
-    v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color) })
+    v.style(ui.Style { font: font_for(size, face), color: .Some(color) })
 }
 
 /// A line of text in one color.
@@ -47,7 +47,7 @@ priv fn row_style(mut v: ui.View<Msg>, p: Palette, on: bool) -> ui.StyleId {
 
 priv fn quiet_button(mut v: ui.View<Msg>, key: str, label: str, size: f32, color: ui.Color, hover: ui.Color, move msg: Msg) {
     let style = v.style(ui.Style {
-        font: ui.Font.sized(size, MEDIUM),
+        font: font_for(size, MEDIUM),
         color: .Some(color),
         hover_color: .Some(hover),
         bg: .Some(ui.Color.clear()),
@@ -61,7 +61,7 @@ priv struct FieldLook { h: f32, size: f32, pad: f32 = 12.0, boxed: bool = true, 
 
 /// A field that shows `hint` while it is empty.
 priv fn typed(mut v: ui.View<Msg>, p: Palette, key: str, hint: str, value: str, look: FieldLook, send: |move str| -> Msg) {
-    let font = ui.Font.sized(look.size, REGULAR)
+    let font = font_for(look.size, REGULAR)
     // The hint takes the color of the text.
     let color = if value.is_empty() { p.muted_foreground } else { p.foreground }
     let style = ui.Style { font, color: .Some(color), caret_ink: .Some(p.foreground), bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(look.pad, 0.0) }

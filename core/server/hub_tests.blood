@@ -4,7 +4,7 @@ priv fn text_frame(msg: core.wire.ClientMsg) -> std.bytes.Bytes {
     http.ws_encode_frame(true, http.WS_OPCODE_TEXT, std.json.encode(msg), .Some([1u8, 2, 3, 4]))
 }
 
-priv fn tell(mut hub: Hub, client_id: u64, msg: core.wire.ClientMsg) needs { sql.Db, std.Log } {
+priv fn tell(mut hub: Hub, client_id: u64, msg: core.wire.ClientMsg) needs { sql.Db, std.Log, std.sys.Clock } {
     hub.receive(client_id, text_frame(msg).view_of(), 0)
 }
 

@@ -11,7 +11,7 @@ priv fn obj_get(val: std.json.Value, key: str) -> Option<std.json.Value> {
     .None
 }
 
-priv fn send_parsed(mut srv: McpServer, raw: str) -> std.json.Value needs { sql.Db, std.Log } fails { std.Malformed, std.json.Bad } {
+priv fn send_parsed(mut srv: McpServer, raw: str) -> std.json.Value needs { sql.Db, std.Log, std.sys.Clock } fails { std.Malformed, std.json.Bad } {
     let replies = srv.handle_message(std.bytes.of_str(raw).view_of())
     if replies.len() == 0 { return std.json.Value.Null }
     let text = std.bytes.to_str(replies[0].view_of())?
@@ -218,6 +218,17 @@ test "MCP server returns object structuredContent, respects per-session identity
         let post_val = send_parsed(mut srv, post_req)?
         assert !is_tool_error(post_val)
 
+        let q_part = core.domain.MessagePart.Question {
+            prompt: "Which target?",
+            options: ["Staging", "Production"],
+        }
+        let q_json = std.json.encode(q_part)
+        let q_req = """
+            {"jsonrpc":"2.0","id":160,"method":"tools/call","params":{"name":"session_post_part","arguments":{"message_id":"m-part-q","role":"assistant","content":"","part":$q_json}}}
+            """
+        let q_val = send_parsed(mut srv, q_req)?
+        assert !is_tool_error(q_val)
+
         let sg_val = send_parsed(
             mut srv,
             """
@@ -226,7 +237,11 @@ test "MCP server returns object structuredContent, respects per-session identity
         )?
         let sg_sc = result_structured(sg_val)
         assert sg_sc is std.json.Value.Object { .. }
-        assert obj_get(sg_sc, "messages") is .Some(std.json.Value.List { items }) && items.len() == 1
+        assert obj_get(sg_sc, "messages") is .Some(std.json.Value.List { items }) && items.len() == 2
+
+        let stored_msgs = core.store.session_messages(sess)?
+        assert stored_msgs.len() == 2
+        assert stored_msgs[1].parts == [q_part]
 
         let snap = core.store.load_snapshot()?
         let .Some(saved_sess) = snap.sessions.get_cloned(sess) else { assert false }

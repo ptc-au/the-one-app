@@ -76,9 +76,9 @@ priv fn session_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
     v.row_ix(ix, box) { mut v =>
         v.on_click(.Show(page.clone()))
         v.describe_label(session.title)
-        draw_mark(mut v, app, session.harness ?? "", 14.0)
+        draw_mark(mut v, app, session.harness ?? "", ICON_SIZE)
         let rail = if app.state.viewport == .Phone { v.vp().w } else { RAIL_W }
-        let room = rail - 24.0 - l.left - 14.0 - 8.0 - 8.0 - 8.0 - v.measure_text(status_word(session.status), ui.Font.sized(l.side, MEDIUM)) - 4.0
+        let room = rail - 24.0 - l.left - ICON_SIZE - 8.0 - 8.0 - 8.0 - v.measure_text(status_word(session.status), font_for(l.side, MEDIUM)) - 4.0
         say_within(mut v, "title", session.title, room, l.size, if on { MEDIUM } else { REGULAR }, p.sidebar_foreground)
         v.space()
         status(mut v, p, session.status, l.side)
@@ -110,7 +110,7 @@ priv fn draw_admin_menu(mut v: ui.View<Msg>, app: App, p: Palette) {
     let .Some(net) = app.state.network(id) else { return }
     floating(mut v, p, app.spot, 192.0, ui.Insets.all(4.0), 8.0) { mut v =>
         v.row("label", ui.Box { pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 4.0 } }) { mut v =>
-            say(mut v, "text", "Admins only", 11.0, MEDIUM, p.muted_foreground)
+            say(mut v, "text", "Admins only", TEXT_2XS, MEDIUM, p.muted_foreground)
         }
         let label = if net.show_private { "Hide private workspaces" } else { "Show private workspaces" }
         let style = v.style(ui.Style { overlay: true, radius: 5.0, hover_bg: .Some(p.accent), pressed_bg: .Some(p.accent) })

@@ -3,7 +3,7 @@ namespace app.ui
 /// Draws the whole window.
 pub fn draw(app: App, mut v: ui.View<Msg>) {
     let p = palette(app.state.theme)
-    let ground = v.style(ui.Style { bg: .Some(p.background), color: .Some(p.foreground), font: ui.Font.sized(14.0, REGULAR) })
+    let ground = v.style(ui.Style { bg: .Some(p.background), color: .Some(p.foreground), font: font_for(body_size(app.state.viewport), REGULAR) })
     v.stack("root", ui.Box { h: .Fill, style: ground }) { mut v =>
         if app.state.viewport == .Phone { draw_phone(mut v, app, p) } else { draw_desktop(mut v, app, p) }
         draw_share(mut v, app, p)
@@ -80,8 +80,8 @@ priv fn title_bar(mut v: ui.View<Msg>, app: App, p: Palette) {
             if !last { say(mut v, "slash$i", "/", TEXT_SM, REGULAR, p.muted_foreground) }
         }
         v.space()
-        if app.open_workspace().is_some() {
-            quiet_button(mut v, "share", "Share", 12.0, if app.state.share_open { p.foreground } else { p.muted_foreground }, p.foreground, .Share)
+        if app.open_workspace_or_session().is_some() {
+            quiet_button(mut v, "share", "Share", TEXT_XS, if app.state.share_open { p.foreground } else { p.muted_foreground }, p.foreground, .Share)
         }
     }
 }
@@ -105,7 +105,7 @@ priv fn phone_home(mut v: ui.View<Msg>, app: App, p: Palette) {
     v.row("nav", ui.Box { h: .Fixed(96.0), gap: 10.0, align: .End, pad: ui.Insets { left: 20.0, right: 20.0, bottom: 14.0 } }) { mut v =>
         v.image("ring", ui.Size.new(24.0, 24.0), app.art.ring_small)
         v.decorative()
-        say(mut v, "title", "the One App", 20.0, SEMIBOLD, p.foreground)
+        say(mut v, "title", "the One App", TEXT_XL, SEMIBOLD, p.foreground)
         v.describe_heading()
     }
     v.scroll("scroll", ui.Box { h: .Fill }) { mut v =>
@@ -120,7 +120,7 @@ priv fn phone_home(mut v: ui.View<Msg>, app: App, p: Palette) {
 priv fn phone_nav(mut v: ui.View<Msg>, app: App, p: Palette) {
     let steps = path(app)
     let (back, back_to) = phone_back(app)
-    let font = ui.Font.sized(TEXT_BASE, MEDIUM)
+    let font = font_for(TEXT_BASE, MEDIUM)
     let back_label = cut(mut v, "‹ $back", v.vp().w / 3.0, font)
     // The title is centered, so both sides keep clear of the wider button.
     let side = std.num.max(v.measure_text(back_label, font), 48.0) + 32.0
@@ -132,7 +132,7 @@ priv fn phone_nav(mut v: ui.View<Msg>, app: App, p: Palette) {
         v.row("ends", ui.Box { h: .Fixed(96.0), align: .End, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 14.0 } }) { mut v =>
             quiet_button(mut v, "back", back_label, TEXT_BASE, p.primary, p.primary, .Show(back_to.clone()))
             v.space()
-            if app.open_workspace().is_some() { quiet_button(mut v, "share", "Share", TEXT_BASE, p.primary, p.primary, .Share) }
+            if app.open_workspace_or_session().is_some() { quiet_button(mut v, "share", "Share", TEXT_BASE, p.primary, p.primary, .Share) }
         }
     }
     rule(mut v, "line", over(p.background, p.border))

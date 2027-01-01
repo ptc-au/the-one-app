@@ -8,7 +8,7 @@ priv fn draw_workspace(mut v: ui.View<Msg>, app: App, p: Palette, net: core.clie
             v.col("column", ui.Box { max_w: 720.0 }) { mut v =>
                 if !phone {
                     v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                        say(mut v, "title", core.client.workspace_name(net, id), 20.0, SEMIBOLD, p.foreground)
+                        say(mut v, "title", core.client.workspace_name(net, id), TEXT_XL, SEMIBOLD, p.foreground)
                         v.describe_heading()
                         private_tag(mut v, p, net, id)
                     }
@@ -26,7 +26,7 @@ priv fn draw_workspace(mut v: ui.View<Msg>, app: App, p: Palette, net: core.clie
 }
 
 priv fn private_tag(mut v: ui.View<Msg>, p: Palette, net: core.client.NetworkSession, id: core.domain.WorkspaceId) {
-    if core.client.workspace_is_private(net, id) { say(mut v, "private", "Private", 11.0, REGULAR, p.muted_foreground) }
+    if core.client.workspace_is_private(net, id) { say(mut v, "private", "Private", TEXT_2XS, REGULAR, p.muted_foreground) }
 }
 
 /// Starts a session: what to do, what does it, and where it runs.
@@ -34,13 +34,13 @@ priv fn start_composer(mut v: ui.View<Msg>, app: App, p: Palette, net: core.clie
     let style = v.style(ui.Style { border: .Some(over(p.background, p.input)), border_w: 1.0, radius: 12.0 })
     let device = app.run_device(net, id)
     v.col("composer", ui.Box { gap: 16.0, style, pad: ui.Insets { left: 16.0, top: 12.0, right: 12.0, bottom: 12.0 } }) { mut v =>
-        typed(mut v, p, "prompt", "Start a session...", app.draft(), FieldLook { h: 28.0, size: 14.0, pad: 0.0, boxed: false }) { move text => .Draft(text) }
+        typed(mut v, p, "prompt", "Start a session...", app.draft(), FieldLook { h: 28.0, size: body_size(app.state.viewport), pad: 0.0, boxed: false }) { move text => .Draft(text) }
         v.key(.Enter, ui.Mods {}, .Send)
         v.row("bar", ui.Box { gap: 16.0, align: .Center }) { mut v =>
             chip(mut v, app, p, "harness", harness_name(app.harness), .Harness)
             match device {
                 .Some(d) => chip(mut v, app, p, "device", d.name, .Device),
-                .None => say(mut v, "device", "No usable device online", 12.0, MEDIUM, p.muted_foreground),
+                .None => say(mut v, "device", "No usable device online", TEXT_XS, MEDIUM, p.muted_foreground),
             }
             v.space()
             send_button(mut v, app, p, device.is_some() && !app.draft().trim().is_empty())
@@ -54,8 +54,8 @@ priv fn chip(mut v: ui.View<Msg>, app: App, p: Palette, key: str, label: str, pi
         // A screen reader activates it without saying where it is, so the picker opens in the middle.
         v.on_click(.OpenPicker { picker, at: Spot { x: v.vp().w / 2.0 - 132.0, y: v.vp().h / 3.0 } })
         v.describe_label(label)
-        if picker == .Harness { draw_mark(mut v, app, app.harness, 14.0) } else { dot(mut v, "online", p.success) }
-        say(mut v, "name", label, 12.0, MEDIUM, p.muted_foreground)
+        if picker == .Harness { draw_mark(mut v, app, app.harness, ICON_SIZE) } else { dot(mut v, "online", p.success) }
+        say(mut v, "name", label, TEXT_XS, MEDIUM, p.muted_foreground)
     }
     v.on_input_masked(ui.InputMask.of(.Down).with(.Key)) { move e =>
         match e.kind {
@@ -66,11 +66,11 @@ priv fn chip(mut v: ui.View<Msg>, app: App, p: Palette, key: str, label: str, pi
 }
 
 priv fn send_button(mut v: ui.View<Msg>, app: App, p: Palette, ready: bool) {
-    let style = v.style(ui.Style { bg: .Some(p.primary), radius: 14.0, opacity: if ready { 1.0 } else { 0.4 } })
+    let style = v.style(ui.Style { bg: .Some(p.primary), radius: 14.0, opacity: if ready { 1.0 } else { 0.35 } })
     v.row("send", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style }) { mut v =>
         v.on_click(.Send)
         v.describe_label("Send")
-        v.image("arrow", ui.Size.new(14.0, 14.0), send_picture(app))
+        v.image("arrow", ui.Size.new(ICON_SIZE, ICON_SIZE), send_picture(app))
         v.decorative()
     }
 }
@@ -83,7 +83,7 @@ priv fn draw_picker(mut v: ui.View<Msg>, app: App, p: Palette) {
             for i in 0..HARNESSES.len() {
                 let harness = HARNESSES[i]
                 option_row(mut v, p, i, harness.name, harness.id == app.harness, .PickHarness(harness.id.clone())) { mut v =>
-                    draw_mark(mut v, app, harness.id, 14.0)
+                    draw_mark(mut v, app, harness.id, ICON_SIZE)
                 }
             }
             return
@@ -103,7 +103,7 @@ priv fn device_group(mut v: ui.View<Msg>, p: Palette, key: str, label: str, devi
     if devices.len() == 0 { return }
     v.col(key, ui.Box { gap: 2.0 }) { mut v =>
         v.row("label", ui.Box { pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 4.0 } }) { mut v =>
-            say(mut v, "text", label, 11.0, MEDIUM, p.muted_foreground)
+            say(mut v, "text", label, TEXT_2XS, MEDIUM, p.muted_foreground)
         }
         for i in 0..devices.len() {
             option_row(mut v, p, i, devices[i].name, chosen == .Some(devices[i].clone()), .PickDevice(devices[i].id.clone())) { mut v =>
@@ -151,7 +151,7 @@ priv fn draw_things(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
             for n in 0..group.things.len() {
                 let thing = group.things[n]
                 let action: Option<(str, Msg)> = if here { .None } else { .Some(("Turn off here", Msg.TurnOffHere(thing.id.clone()))) }
-                thing_row(mut v, p, net, n, thing, action)
+                thing_row(mut v, app, p, net, n, thing, action)
             }
         }
     }
@@ -159,24 +159,30 @@ priv fn draw_things(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
     if off.len() == 0 { return }
     v.col("off", ui.Box {}) { mut v =>
         section(mut v, p, "Off here")
-        for n in 0..off.len() { thing_row(mut v, p, net, n, off[n], .Some(("Turn on", Msg.TurnOnHere(off[n].id.clone())))) }
+        for n in 0..off.len() { thing_row(mut v, app, p, net, n, off[n], .Some(("Turn on", Msg.TurnOnHere(off[n].id.clone())))) }
     }
 }
 
 priv fn section(mut v: ui.View<Msg>, p: Palette, label: str) {
     v.row("label", ui.Box { pad: ui.Insets { top: 32.0, bottom: 8.0 } }) { mut v =>
-        say(mut v, "text", label, 11.0, MEDIUM, p.muted_foreground)
+        say(mut v, "text", label, TEXT_2XS, MEDIUM, p.muted_foreground)
     }
 }
 
-priv fn thing_row(mut v: ui.View<Msg>, p: Palette, net: core.client.NetworkSession, ix: u64, thing: core.domain.Thing, move action: Option<(str, Msg)>) {
+priv fn thing_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, ix: u64, thing: core.domain.Thing, move action: Option<(str, Msg)>) {
+    let selected = app.selected_thing == .Some(thing.id.clone())
+    let row_st = if selected {
+        v.style(ui.Style { bg: .Some(p.accent), radius: 6.0 })
+    } else {
+        v.style(ui.Style {})
+    }
     v.col_ix(ix, ui.Box {}) { mut v =>
-        v.row("row", ui.Box { h: .Fixed(40.0), gap: 8.0, align: .Center }) { mut v =>
-            say(mut v, "name", thing.name, 14.0, MEDIUM, if thing.disabled { p.muted_foreground } else { p.foreground })
+        v.row("row", ui.Box { h: .Fixed(40.0), gap: 8.0, align: .Center, style: row_st, pad: ui.Insets.xy(if selected { 8.0 } else { 0.0 }, 0.0) }) { mut v =>
+            say(mut v, "name", thing.name, TEXT_SM, MEDIUM, if thing.disabled { p.muted_foreground } else { p.foreground })
             if device_is_online(net, thing) { dot(mut v, "online", p.success) }
             v.space()
             if action is .Some((label, msg)) {
-                quiet_button(mut v, "toggle", label, 12.0, p.muted_foreground, p.foreground, msg.clone())
+                quiet_button(mut v, "toggle", label, TEXT_XS, p.muted_foreground, p.foreground, msg.clone())
                 v.spacer("between", .Fixed(0.0), .Fixed(1.0))
             }
             say(mut v, "kind", thing.kind, TEXT_SM, REGULAR, p.muted_foreground)

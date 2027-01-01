@@ -199,12 +199,14 @@ pub struct Message {
     pub content: str,
     pub parts: Vec<MessagePart>,
     pub seq: u64,
+    pub created_at_ms: i64 = 0i64,
 }
 
 @derive(Copy, Eq, Show)
 pub struct MessageContext {
     pub message_exists: bool,
     pub next_seq: u64,
+    pub now_ms: i64 = 0i64,
 }
 
 /// A committed event at its position in the global event log.

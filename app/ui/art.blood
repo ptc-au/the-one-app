@@ -25,40 +25,60 @@ pub fn Art.load(mut window: ui.Window) -> Art needs { ui.WindowHost } fails { Ba
     Art {
         ring: upload(mut window, decode(RING_PNG)?),
         ring_small: upload(mut window, decode(RING_SMALL_PNG)?),
-        dark: load_marks(mut window, marks, dark()),
-        light: load_marks(mut window, marks, light()),
+        dark: load_marks(mut window, marks, .Dark),
+        light: load_marks(mut window, marks, .Light),
     }
 }
 
-priv fn load_marks(mut window: ui.Window, marks: image.Image, p: Palette) -> Marks needs { ui.WindowHost } {
+priv fn load_marks(mut window: ui.Window, marks: image.Image, mode: core.client.ThemeMode) -> Marks needs { ui.WindowHost } {
     let harnesses: Vec<ui.ImageId> = []
     for i in 0..HARNESSES.len() {
-        let id = HARNESSES[i].id
-        let pixels = if id == "opencode" {
-            opencode_cell(marks, i, color_rgb(p.provider_opencode), color_rgb(p.provider_opencode_inner))
-        } else {
-            tinted_cell(marks, i, color_rgb(provider_color(p, id)))
-        }
+        let pixels = rasterize_mark_cell(marks, i, HARNESSES[i].id, mode)
         harnesses.push(window.upload_image(pixels, CELL, CELL))
     }
-    Marks { harnesses, send: window.upload_image(tinted_cell(marks, HARNESSES.len(), color_rgb(p.primary_foreground)), CELL, CELL) }
+    let send_srgb: u32 = match mode { .Dark => 0x18181b, .Light => 0xfafafa }
+    Marks { harnesses, send: window.upload_image(tinted_cell(marks, HARNESSES.len(), send_srgb), CELL, CELL) }
 }
 
-priv fn provider_color(p: Palette, id: str) -> ui.Color {
-    if id == "claude-code" { p.provider_claude }
-    else if id == "codex" { p.provider_codex }
-    else if id == "antigravity" { p.provider_antigravity }
-    else if id == "opencode" { p.provider_opencode }
-    else if id == "cursor" { p.provider_cursor }
-    else if id == "pi" { p.provider_pi }
-    else { p.foreground }
+/// Exact sRGB hex for each provider icon (RGBA8 textures are sRGB, never linear `ui.Color` floats).
+pub fn provider_srgb(mode: core.client.ThemeMode, id: str) -> u32 {
+    if id == "claude-code" { return 0xd97757 }
+    if id == "antigravity" { return 0x5b87bf }
+    match mode {
+        .Dark => {
+            if id == "codex" { 0xffffff }
+            else if id == "opencode" { 0xf1ecec }
+            else if id == "cursor" { 0xedecec }
+            else if id == "pi" { 0xf5f5f5 }
+            else { 0xfafafa }
+        },
+        .Light => {
+            if id == "codex" { 0x000000 }
+            else if id == "opencode" { 0x211e1e }
+            else if id == "cursor" { 0x26251e }
+            else if id == "pi" { 0x0f0f0f }
+            else { 0x09090b }
+        },
+    }
 }
 
-priv fn color_rgb(c: ui.Color) -> u32 {
-    let r = std.num.clamp((c.r * 255.0 + 0.5).to_i64(), 0, 255).to_u32()
-    let g = std.num.clamp((c.g * 255.0 + 0.5).to_i64(), 0, 255).to_u32()
-    let b = std.num.clamp((c.b * 255.0 + 0.5).to_i64(), 0, 255).to_u32()
-    (r << 16) | (g << 8) | b
+pub fn opencode_inner_srgb(mode: core.client.ThemeMode) -> u32 {
+    match mode { .Dark => 0x4b4646, .Light => 0xcfcecd }
+}
+
+priv fn rasterize_mark_cell(marks: image.Image, cell: u64, id: str, mode: core.client.ThemeMode) -> Vec<u8> {
+    if id == "opencode" {
+        opencode_cell(marks, cell, provider_srgb(mode, id), opencode_inner_srgb(mode))
+    } else {
+        tinted_cell(marks, cell, provider_srgb(mode, id))
+    }
+}
+
+/// Rasterizes one provider mark cell into sRGB RGBA8 pixels (28x28), used by tests and window upload.
+pub fn rasterize_provider_mark(mode: core.client.ThemeMode, id: str) -> Vec<u8> fails { BadArt } {
+    let marks = decode(MARKS_PNG)?
+    let .Some(i) = harness_at(id) else { return [] }
+    rasterize_mark_cell(marks, i, id, mode)
 }
 
 /// OpenCode has a two-tone mark: outer frame + inner square.

@@ -1078,3 +1078,30 @@ test "verify property: JSON-encoded event log replay reproduces identical projec
         live == replayed
     }
 }
+
+test "SetSessionStatus from Working to Idle emits OutboxEffect.CancelSession" {
+    let snap = Snapshot.empty()
+    let p = PersonId.new("p-stop")
+    let d = DeviceId.new("d-stop")
+    let s = SessionId.new("s-stop")
+    for cmd in [
+        Command.CreatePerson { id: p.clone(), name: "Ada", email: "ada@example.com" },
+        Command.EnrollDevice {
+            id: d.clone(), owner_id: .Some(p.clone()), workspace_id: .None, thing_id: .None,
+            name: "Laptop", platform: .MacOS, capabilities: DeviceCapabilities.desktop(), iroh_endpoint_id: "ep-stop",
+        },
+        Command.SetDeviceOnline { id: d.clone(), online: true },
+        Command.CreateSession { id: s.clone(), workspace_id: WorkspaceId.global(), actor_id: p.clone(), device_id: .Some(d.clone()), title: "Run" },
+        Command.SetSessionStatus { session_id: s.clone(), status: .Working },
+    ] {
+        let .Ok(dec) = decide(snap, cmd) else { assert false }
+        for ev in dec.events { apply_event(mut snap, ev) }
+    }
+    let .Ok(stop_dec) = decide(snap, Command.SetSessionStatus { session_id: s.clone(), status: .Idle }) else { assert false }
+    assert stop_dec.effects.contains(OutboxEffect.CancelSession { session_id: s.clone() })
+    for ev in stop_dec.events { apply_event(mut snap, ev) }
+
+    // Already Idle -> Idle does not emit CancelSession.
+    let .Ok(idle_dec) = decide(snap, Command.SetSessionStatus { session_id: s.clone(), status: .Idle }) else { assert false }
+    assert !idle_dec.effects.contains(OutboxEffect.CancelSession { session_id: s.clone() })
+}

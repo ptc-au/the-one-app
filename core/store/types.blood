@@ -175,6 +175,7 @@ priv struct MessageRow {
     content: str,
     parts_json: str,
     seq: i64,
+    created_at_ms: i64,
 }
 
 @derive(sql.Row)

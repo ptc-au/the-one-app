@@ -678,6 +678,9 @@ pub fn decide_with_message_context(
             let effects: Vec<OutboxEffect> = [
                 OutboxEffect.NotifyWorkspaceChanged { workspace_id: move ws_id },
             ]
+            if sess.status == SessionStatus.Working && status == SessionStatus.Idle {
+                effects.push(OutboxEffect.CancelSession { session_id: session_id.clone() })
+            }
             .Ok(decision_new(move events, move effects))
         },
 
@@ -717,6 +720,7 @@ pub fn decide_with_message_context(
                     content: content.clone(),
                     parts: parts.clone(),
                     seq: ctx.next_seq,
+                    created_at_ms: ctx.now_ms,
                 },
             ]
             let effects: Vec<OutboxEffect> = [

@@ -48,7 +48,7 @@ priv fn would_block(e: std.sys.IoError) -> bool {
     e.kind is .WouldBlock || e.is_interrupted()
 }
 
-priv fn read_socket(mut hub: Hub, sockets: Vec<Socket>, client_id: u64, now: u64) needs { sql.Db, std.Log, std.sys.Net } {
+priv fn read_socket(mut hub: Hub, sockets: Vec<Socket>, client_id: u64, now: u64) needs { sql.Db, std.Log, std.sys.Net, std.sys.Clock } {
     let .Some(i) = sockets.find_index { s => s.client_id == client_id } else { return }
     let data = std.bytes.Bytes.new()
     match try std.sys.Net.recv_upto(sockets[i].fd, mut data, READ_BYTES) {
@@ -65,7 +65,7 @@ priv fn adopt_sockets(
     mut sockets: Vec<Socket>,
     inbox: HubInbox,
     now: u64,
-) needs { sql.Db, std.Log, std.sys.Net, std.sys.Poll } {
+) needs { sql.Db, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     while true {
         let item = match move (inbox.upgraded.try_recv()) {
             .Ok(it) => move it,

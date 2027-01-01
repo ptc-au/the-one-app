@@ -12,6 +12,6 @@ OUT_DIR="${OUT_DIR:-$root/dist/windows}"
 ./core/native/build.sh --target "$RUST_TARGET"
 mkdir -p "$OUT_DIR/fonts"
 "$BLOOD" build app/desktop --release --target "$BLOOD_TARGET" -o "$OUT_DIR/the-one-app.exe"
-cp app/fonts/*.ttf "$OUT_DIR/fonts/"
+cp app/fonts/*.ttf app/fonts/*-LICENSE.txt "$OUT_DIR/fonts/"
 
 echo "$OUT_DIR/the-one-app.exe"

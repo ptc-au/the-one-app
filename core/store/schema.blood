@@ -167,6 +167,10 @@ VALUES (1, 'the One App', 'ring', '', '', 0)
 ON CONFLICT (id) DO NOTHING;
 """
 
+priv const MIGRATION_V5: str = """
+ALTER TABLE messages ADD COLUMN created_at_ms BIGINT NOT NULL DEFAULT 0;
+"""
+
 priv const PG_MIGRATE_ADVISORY_LOCK_KEY: i64 = 739_104_211i64
 
 @derive(std.Json)
@@ -308,11 +312,12 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
         sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
         sql.Migration { version: 3i64, name: "device_session_parts_v3", up: MIGRATION_V3 },
     ]
-    let with_v4: Vec<sql.Migration> = [
+    let with_v5: Vec<sql.Migration> = [
         sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
         sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
         sql.Migration { version: 3i64, name: "device_session_parts_v3", up: MIGRATION_V3 },
         sql.Migration { version: 4i64, name: "network_config_v4", up: MIGRATION_V4 },
+        sql.Migration { version: 5i64, name: "message_created_at_v5", up: MIGRATION_V5 },
     ]
     let applied = if sql.Db.dialect() == sql.Dialect.Postgres {
         sql.tx_write { mut tx =>
@@ -323,8 +328,8 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
                 if n_v3 > 0u64 {
                     let _ = upgrade_legacy_events_paged(tx, EVENT_UPGRADE_PAGE_SIZE)?
                 }
-                let n_v4 = run_migrations(with_v4.view_of())?
-                n_pre + n_v3 + n_v4
+                let n_v5 = run_migrations(with_v5.view_of())?
+                n_pre + n_v3 + n_v5
             }
         }?
     } else {
@@ -335,8 +340,8 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
                 let _ = upgrade_legacy_events_paged(tx, EVENT_UPGRADE_PAGE_SIZE)?
             }?
         }
-        let n_v4 = sql.migrate(with_v4.view_of())?
-        n_pre + n_v3 + n_v4
+        let n_v5 = sql.migrate(with_v5.view_of())?
+        n_pre + n_v3 + n_v5
     }
     std.Log.info("core.store.migrate.ok", [.Uint("applied", applied)])
 }

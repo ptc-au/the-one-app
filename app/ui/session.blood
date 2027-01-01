@@ -6,8 +6,12 @@ priv enum SessionDevice {
 }
 
 priv fn session_device(net: core.client.NetworkSession, session: core.domain.Session) -> SessionDevice {
-    if session.device_id is .Some(id) && net.snapshot().devices.get_view(id) is .Some(device) && device.online {
-        return .Online(device.name.clone())
+    if session.device_id is .Some(id) {
+        if core.domain.is_device_usable(net.snapshot(), id, .Some(net.person_id.clone()), session.workspace_id) is .Ok(())
+            && net.snapshot().devices.get_view(id) is .Some(device) {
+            return .Online(device.name.clone())
+        }
+        return .Offline
     }
     let usable = core.client.usable_devices_for_workspace(net, session.workspace_id)
     if usable.get_cloned(0) is .Some(device) { return .Online(device.name.clone()) }
@@ -25,6 +29,7 @@ priv struct ActiveQuestion {
 
 priv fn active_question(session: core.domain.Session, messages: [core.domain.Message]) -> Option<ActiveQuestion> {
     let .NeedsYou { summary } = session.status else { return .None }
+    if messages.len() > 0 && messages[messages.len() - 1].role == "user" { return .None }
     let i = messages.len()
     while i > 0 {
         i -= 1
@@ -41,9 +46,14 @@ priv fn active_question(session: core.domain.Session, messages: [core.domain.Mes
     .Some(ActiveQuestion { prompt: summary.clone(), options: [] })
 }
 
+priv struct StepEntry {
+    label: str,
+    failed: bool,
+}
+
 priv enum StreamItem {
     User { text: str },
-    Steps { key: str, live: bool, duration_s: u64, steps: Vec<str> },
+    Steps { key: str, live: bool, duration_s: u64, steps: Vec<StepEntry> },
     Text { text: str },
     ThingRef { thing_id: core.domain.ThingId, kind: str, name: str },
     Checkpoint { label: str, added: u64, removed: u64 },
@@ -59,50 +69,54 @@ priv fn build_stream(session: core.domain.Session, messages: [core.domain.Messag
     let needs_you = session.status is .NeedsYou { .. }
     let working = session.status == .Working
     let step_group: u64 = 0
-    let pending_steps: Vec<str> = []
-    let pending_secs: u64 = 0
+    let pending_steps: Vec<StepEntry> = []
     let pending_live = false
+    let turn_start_ms: i64 = 0i64
+    let pending_end_ms: i64 = 0i64
 
     for i in 0..messages.len() {
         let msg = messages[i]
         let in_last_turn = i >= last_user
         if msg.role == "user" {
-            flush_steps(mut out, session.id, mut step_group, mut pending_steps, mut pending_secs, pending_live)
+            flush_steps(mut out, session.id, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
+            turn_start_ms = msg.created_at_ms
+            pending_end_ms = 0i64
             let text = message_plain_text(msg)
             if !text.is_empty() { out.push(.User { text }) }
             continue
         }
+        if msg.created_at_ms > pending_end_ms { pending_end_ms = msg.created_at_ms }
         if msg.parts.len() == 0 {
-            flush_steps(mut out, session.id, mut step_group, mut pending_steps, mut pending_secs, pending_live)
+            flush_steps(mut out, session.id, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
             if !msg.content.is_empty() { out.push(.Text { text: msg.content.clone() }) }
             continue
         }
         for part in msg.parts {
             match part {
-                .ToolCall { name, summary, payload_json, .. } => {
+                .ToolCall { name, status, summary, .. } => {
                     if pending_steps.len() == 0 { pending_live = working && in_last_turn }
                     let label = if summary.is_empty() { name.clone() } else { "$name: $summary" }
-                    pending_steps.push(label)
-                    pending_secs += tool_duration_s(payload_json)
+                    let failed = status == "failed" || status == "error"
+                    pending_steps.push(StepEntry { label, failed })
                 },
                 .Text { text } => {
-                    flush_steps(mut out, session.id, mut step_group, mut pending_steps, mut pending_secs, pending_live)
+                    flush_steps(mut out, session.id, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
                     if !text.is_empty() { out.push(.Text { text: text.clone() }) }
                 },
                 .ThingRef { thing_id, kind, name } => {
-                    flush_steps(mut out, session.id, mut step_group, mut pending_steps, mut pending_secs, pending_live)
+                    flush_steps(mut out, session.id, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
                     out.push(.ThingRef { thing_id: thing_id.clone(), kind: kind.clone(), name: name.clone() })
                 },
                 .Checkpoint { label, added, removed, .. } => {
-                    flush_steps(mut out, session.id, mut step_group, mut pending_steps, mut pending_secs, pending_live)
+                    flush_steps(mut out, session.id, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
                     out.push(.Checkpoint { label: label.clone(), added, removed })
                 },
                 .Mention { label, .. } => {
-                    flush_steps(mut out, session.id, mut step_group, mut pending_steps, mut pending_secs, pending_live)
+                    flush_steps(mut out, session.id, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
                     out.push(.Mention { label: label.clone() })
                 },
                 .Question { prompt, .. } => {
-                    flush_steps(mut out, session.id, mut step_group, mut pending_steps, mut pending_secs, pending_live)
+                    flush_steps(mut out, session.id, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
                     // When the session is waiting on this question, the composer shows it above the input.
                     if !(needs_you && in_last_turn) && !prompt.is_empty() {
                         out.push(.Text { text: prompt.clone() })
@@ -111,7 +125,7 @@ priv fn build_stream(session: core.domain.Session, messages: [core.domain.Messag
             }
         }
     }
-    flush_steps(mut out, session.id, mut step_group, mut pending_steps, mut pending_secs, pending_live)
+    flush_steps(mut out, session.id, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
     out
 }
 
@@ -119,40 +133,28 @@ priv fn flush_steps(
     mut out: Vec<StreamItem>,
     session_id: core.domain.SessionId,
     mut group: u64,
-    mut steps: Vec<str>,
-    mut secs: u64,
+    mut steps: Vec<StepEntry>,
+    start_ms: i64,
+    end_ms: i64,
     live: bool,
 ) {
     if steps.len() == 0 { return }
     let key = "${session_id.as_str()}:$group"
     group += 1
     let taken = std.mem.replace(mut steps, [])
-    let duration_s = secs
-    secs = 0
+    let duration_s = elapsed_seconds(start_ms, end_ms)
     out.push(.Steps { key, live, duration_s, steps: taken })
 }
 
-@derive(std.Json)
-priv struct StepTiming {
-    duration_s: Option<u64> = .None,
-    elapsed_s: Option<u64> = .None,
-    duration_ms: Option<u64> = .None,
-    started_ms: Option<u64> = .None,
-    ended_ms: Option<u64> = .None,
-}
-
-priv fn tool_duration_s(payload_json: str) -> u64 {
-    if payload_json.is_empty() || payload_json == "{}" { return 0 }
-    let .Ok(t) = try std.json.decode<StepTiming>(payload_json) else { return 0 }
-    if t.duration_s is .Some(s) { return s }
-    if t.elapsed_s is .Some(s) { return s }
-    if t.duration_ms is .Some(ms) { return (ms + 500) / 1000 }
-    if t.started_ms is .Some(a) && t.ended_ms is .Some(b) && b >= a { return (b - a + 500) / 1000 }
-    0
+pub fn elapsed_seconds(start_ms: i64, end_ms: i64) -> u64 {
+    if start_ms <= 0i64 || end_ms <= start_ms { return 0u64 }
+    let delta_ms = (end_ms - start_ms).to_u64()
+    let rounded = (delta_ms + 500u64) / 1000u64
+    if rounded == 0u64 { 1u64 } else { rounded }
 }
 
 pub fn format_duration(seconds: u64) -> str {
-    if seconds == 0 { return "<1s" }
+    if seconds == 0 { return "" }
     if seconds < 60 { return "${seconds}s" }
     let mins = seconds / 60
     let rem = seconds % 60
@@ -166,6 +168,7 @@ priv fn draw_session(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client
     let messages = net.messages_of(session.id)
     let stream = build_stream(session, messages)
     let dev = session_device(net, session)
+    let online = dev is .Online(_)
     let question = active_question(session, messages)
 
     v.col("session", ui.Box { h: .Fill }) { mut v =>
@@ -174,7 +177,7 @@ priv fn draw_session(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client
                 v.col("column", ui.Box { max_w: 720.0, gap: 16.0 }) { mut v =>
                     for i in 0..stream.len() { draw_stream_item(mut v, app, p, size, i, stream[i]) }
                     if session.status is .Failed { reason } {
-                        draw_failed(mut v, p, size, reason)
+                        draw_failed(mut v, p, size, reason, online)
                     }
                 }
             }
@@ -205,17 +208,18 @@ priv fn draw_stream_item(mut v: ui.View<Msg>, app: App, p: Palette, size: f32, i
             if live {
                 v.col_ix(ix, ui.Box { gap: 6.0 }) { mut v =>
                     for s in 0..steps.len() {
-                        v.item_styled(s, steps[s], ink(mut v, size, REGULAR, p.muted_foreground))
+                        let color = if steps[s].failed { p.destructive } else { p.muted_foreground }
+                        v.item_styled(s, steps[s].label, ink(mut v, size, REGULAR, color))
                     }
                 }
                 return
             }
             let open = app.steps_expanded(key)
-            let label = "Worked for ${format_duration(duration_s)}"
+            let label = if duration_s > 0 { "Worked for ${format_duration(duration_s)}" } else { "Worked" }
             let arrow = if open { "⌄" } else { "›" }
             v.col_ix(ix, ui.Box { gap: 8.0 }) { mut v =>
                 let style = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.accent) })
-                v.row("toggle", ui.Box { w: .Hug, gap: 6.0, align: .Center, style, pad: ui.Insets.xy(2.0, 2.0) }) { mut v =>
+                v.row("toggle", ui.Box { w: .Hug, gap: 6.0, align: .Center, style, pad: ui.Insets.zero() }) { mut v =>
                     v.on_click(.ToggleSteps(key.clone()))
                     v.describe_label("$label $arrow")
                     say(mut v, "worked", label, size, REGULAR, p.muted_foreground)
@@ -224,7 +228,8 @@ priv fn draw_stream_item(mut v: ui.View<Msg>, app: App, p: Palette, size: f32, i
                 if open {
                     v.col("expanded", ui.Box { gap: 6.0, pad: ui.Insets { left: 12.0 } }) { mut v =>
                         for s in 0..steps.len() {
-                            v.item_styled(s, steps[s], ink(mut v, size, REGULAR, p.muted_foreground))
+                            let color = if steps[s].failed { p.destructive } else { p.muted_foreground }
+                            v.item_styled(s, steps[s].label, ink(mut v, size, REGULAR, color))
                         }
                     }
                 }
@@ -236,7 +241,7 @@ priv fn draw_stream_item(mut v: ui.View<Msg>, app: App, p: Palette, size: f32, i
             }
         },
         .ThingRef { thing_id, kind, name } => {
-            let style = v.style(ui.Style { border: .Some(over(p.background, p.border)), border_w: 1.0, radius: 8.0 })
+            let style = v.style(ui.Style { border: .Some(over(p.background, p.border)), border_w: 1.0, radius: 10.0 })
             v.row_ix(ix, ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center, style, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
                 say(mut v, "name", name, size, MEDIUM, p.foreground)
                 say(mut v, "kind", kind, size, REGULAR, p.muted_foreground)
@@ -261,20 +266,21 @@ priv fn draw_stream_item(mut v: ui.View<Msg>, app: App, p: Palette, size: f32, i
     }
 }
 
-priv fn draw_failed(mut v: ui.View<Msg>, p: Palette, size: f32, reason: str) {
+priv fn draw_failed(mut v: ui.View<Msg>, p: Palette, size: f32, reason: str, online: bool) {
     v.col("failed", ui.Box { gap: 14.0 }) { mut v =>
         v.text_box("reason", reason, .Fill, .Hug, ink(mut v, size, REGULAR, p.foreground))
         let btn = v.style(ui.Style {
             border: .Some(over(p.background, p.border)),
             border_w: 1.0,
             radius: 8.0,
-            hover_bg: .Some(p.accent),
-            pressed_bg: .Some(p.accent),
+            opacity: if online { 1.0 } else { 0.4 },
+            hover_bg: if online { .Some(p.accent) } else { .None },
+            pressed_bg: if online { .Some(p.accent) } else { .None },
         })
         v.row("retry", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, justify: .Center, style: btn, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
             v.on_click(.RetrySession)
             v.describe_label("Try again")
-            say(mut v, "label", "Try again", size, MEDIUM, p.foreground)
+            say(mut v, "label", "Try again", size, MEDIUM, if online { p.foreground } else { p.muted_foreground })
         }
     }
 }
@@ -314,7 +320,7 @@ priv fn draw_session_composer(
         }
         v.row("bar", ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center }) { mut v =>
             if session.harness is .Some(harness) {
-                draw_mark(mut v, app, harness, 14.0)
+                draw_mark(mut v, app, harness, ICON_SIZE)
                 say(mut v, "harness", harness_name(harness), TEXT_XS, MEDIUM, p.muted_foreground)
                 v.spacer("sep", .Fixed(4.0), .Fixed(1.0))
             }
