@@ -1,0 +1,21 @@
+{
+  "format": "blood-design",
+  "format_version": 1,
+  "id": "proj_1",
+  "name": "PTC Roam",
+  "folder_name": "Drafts",
+  "peer_id": 1,
+  "next_seq": 274,
+  "next_local_id": 231,
+  "color_space": "srgb",
+  "pages": [
+    {"id":"n_1:1","name":"Desktop","order_key":"a0Q0u","file":"pages/01-desktop.jsonl"},
+    {"id":"n_1:2","name":"iPhone","order_key":"a0Q0v","file":"pages/02-iphone.jsonl"},
+    {"id":"n_1:3","name":"Tokens","order_key":"a0Q0w","file":"pages/03-tokens.jsonl"}
+  ],
+  "active_modes": [],
+  "assets": {},
+  "snapshots": [],
+  "created_ms": 0,
+  "updated_ms": 1798765301745
+}
