@@ -1,7 +1,7 @@
 //! Blocking operations over iroh, addressed by handle. Every wait runs on the shared runtime.
 
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use iroh::endpoint::{
@@ -9,7 +9,7 @@ use iroh::endpoint::{
 };
 use iroh::{Endpoint, EndpointAddr, RelayUrl, SecretKey};
 use tokio::runtime::Runtime;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::{Error, Result};
@@ -20,12 +20,18 @@ static ENDPOINTS: Table<EndpointEntry> = Table::new("endpoint");
 static CONNECTIONS: Table<ConnectionEntry> = Table::new("connection");
 static STREAMS: Table<StreamEntry> = Table::new("stream");
 
-// Handshaken connections waiting for `accept`. Further peers wait until one is taken.
+const RELAY_PUBLIC: u8 = 0;
+const RELAY_DIRECT: u8 = 1;
+const RELAY_CUSTOM: u8 = 2;
+
+// Limits the connections waiting for `accept`, and separately those still handshaking or waiting
+// for room among them. Further peers wait their turn.
 const ACCEPT_BACKLOG: usize = 64;
 
 struct EndpointEntry {
     endpoint: Endpoint,
     incoming: Mutex<mpsc::Receiver<Connection>>,
+    stopping: CancellationToken,
 }
 
 struct ConnectionEntry {
@@ -48,7 +54,7 @@ async fn with_timeout<T>(timeout_ms: u64, work: impl Future<Output = Result<T>>)
         .unwrap_or_else(|_| Err(Error::timeout()))
 }
 
-pub fn start(secret_hex: &str, relay_url: &str, alpn: &[u8]) -> Result<u64> {
+pub fn start(secret_hex: &str, relay_mode: u8, relay_url: &str, alpn: &[u8]) -> Result<u64> {
     let secret = match secret_hex {
         "" => SecretKey::generate(),
         hex => hex
@@ -57,15 +63,16 @@ pub fn start(secret_hex: &str, relay_url: &str, alpn: &[u8]) -> Result<u64> {
     };
     // The N0 preset adds the public relays and DNS lookup by endpoint ID. Otherwise peers are
     // reachable only through the addresses in their `EndpointAddr`.
-    let builder = match relay_url {
-        "" => Endpoint::builder(presets::N0),
-        "none" => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled),
-        url => {
-            let relay: RelayUrl = url
+    let builder = match relay_mode {
+        RELAY_PUBLIC => Endpoint::builder(presets::N0),
+        RELAY_DIRECT => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled),
+        RELAY_CUSTOM => {
+            let relay: RelayUrl = relay_url
                 .parse()
                 .map_err(|e| Error::protocol(format!("bad relay URL: {e}")))?;
             Endpoint::builder(presets::Minimal).relay_mode(RelayMode::custom([relay]))
         }
+        mode => return Err(Error::protocol(format!("unknown relay mode {mode}"))),
     };
     RUNTIME.block_on(async {
         let endpoint = builder
@@ -75,25 +82,37 @@ pub fn start(secret_hex: &str, relay_url: &str, alpn: &[u8]) -> Result<u64> {
             .await
             .map_err(|e| Error::native(format!("bind: {e:#}")))?;
         let (accepted, incoming) = mpsc::channel(ACCEPT_BACKLOG);
-        tokio::spawn(accept_loop(endpoint.clone(), accepted));
+        let stopping = CancellationToken::new();
+        tokio::spawn(accept_loop(endpoint.clone(), accepted, stopping.clone()));
         Ok(ENDPOINTS.insert(EndpointEntry {
             endpoint,
             incoming: Mutex::new(incoming),
+            stopping,
         }))
     })
 }
 
 /// Handshakes run here rather than in `accept`, so a short accept timeout never drops a peer
 /// halfway and a slow peer never holds up the others.
-async fn accept_loop(endpoint: Endpoint, accepted: mpsc::Sender<Connection>) {
-    while let Some(incoming) = endpoint.accept().await {
+async fn accept_loop(
+    endpoint: Endpoint,
+    accepted: mpsc::Sender<Connection>,
+    stopping: CancellationToken,
+) {
+    let slots = Arc::new(Semaphore::new(ACCEPT_BACKLOG));
+    while let Ok(slot) = slots.clone().acquire_owned().await {
+        let Some(incoming) = endpoint.accept().await else {
+            return;
+        };
         let accepted = accepted.clone();
-        tokio::spawn(async move {
+        let stopping = stopping.clone();
+        tokio::spawn(stopping.run_until_cancelled_owned(async move {
+            let _slot = slot;
             // A failed handshake is the dialing peer's error, and it is told about it.
             if let Ok(connection) = incoming.await {
                 let _ = accepted.send(connection).await;
             }
-        });
+        }));
     }
 }
 
@@ -157,11 +176,12 @@ fn register_connection(ep: u64, connection: Connection) -> Result<u64> {
     Ok(key)
 }
 
-pub fn open_bi(conn: u64) -> Result<u64> {
+/// Waits only when the peer's limit on open streams is reached.
+pub fn open_bi(conn: u64, timeout_ms: u64) -> Result<u64> {
     let entry = CONNECTIONS.get(conn)?;
-    let (send, recv) = RUNTIME
-        .block_on(entry.connection.open_bi())
-        .map_err(Error::closed)?;
+    let (send, recv) = RUNTIME.block_on(with_timeout(timeout_ms, async {
+        entry.connection.open_bi().await.map_err(Error::closed)
+    }))?;
     register_stream(conn, send, recv)
 }
 
@@ -286,6 +306,7 @@ pub fn stop(ep: u64) {
     let Some(entry) = ENDPOINTS.remove(ep) else {
         return;
     };
+    entry.stopping.cancel();
     for (conn, connection) in CONNECTIONS.remove_where(|c| c.endpoint == ep) {
         release_connection(conn, &connection);
     }

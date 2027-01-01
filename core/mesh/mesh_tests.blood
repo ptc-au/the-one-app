@@ -125,14 +125,14 @@ priv fn accept_error(ep: Endpoint) -> Option<MeshError> needs { Mesh } {
 
 priv fn open_bi_error(conn: Connection) -> Option<MeshError> needs { Mesh } {
     try {
-        Mesh.close_stream(Mesh.open_bi(conn)?)
+        Mesh.close_stream(Mesh.open_bi(conn, WAIT_MS)?)
         .None
     } catch { e => .Some(e) }
 }
 
-priv fn accept_bi_error(conn: Connection) -> Option<MeshError> needs { Mesh } {
+priv fn accept_bi_error(conn: Connection, timeout_ms: u64) -> Option<MeshError> needs { Mesh } {
     try {
-        Mesh.close_stream(Mesh.accept_bi(conn, 0)?)
+        Mesh.close_stream(Mesh.accept_bi(conn, timeout_ms)?)
         .None
     } catch { e => .Some(e) }
 }
@@ -153,6 +153,8 @@ priv fn exercise_mesh() needs { Mesh, std.test.Asserts } fails { MeshError } {
     defer Mesh.close_connection(move b_conn)
     exchange_frames(a, a_conn, b_conn)?
     close_unfinished(a_conn, b_conn)?
+    open_without_writing(a_conn, b_conn)?
+    interleave_streams(a_conn, b_conn)?
 }
 
 priv fn exchange_frames(
@@ -160,9 +162,9 @@ priv fn exchange_frames(
     a_conn: Connection,
     b_conn: Connection,
 ) needs { Mesh, std.test.Asserts } fails { MeshError } {
-    let a_stream = Mesh.open_bi(a_conn)?
+    let a_stream = Mesh.open_bi(a_conn, WAIT_MS)?
     defer Mesh.close_stream(move a_stream)
-    assert accept_bi_error(b_conn) is .Some(.Timeout)
+    assert accept_bi_error(b_conn, 0) is .Some(.Timeout)
 
     for f in every_kind() { send_frame(a_stream, f)? }
     let b_stream = Mesh.accept_bi(b_conn, WAIT_MS)?
@@ -192,7 +194,7 @@ priv fn close_unfinished(
     a_conn: Connection,
     b_conn: Connection,
 ) needs { Mesh, std.test.Asserts } fails { MeshError } {
-    let a_stream = Mesh.open_bi(a_conn)?
+    let a_stream = Mesh.open_bi(a_conn, WAIT_MS)?
     errdefer Mesh.close_stream(move a_stream)
     send_frame(a_stream, MeshFrame.Ping { nonce: 1 })?
     let b_stream = Mesh.accept_bi(b_conn, WAIT_MS)?
@@ -201,6 +203,69 @@ priv fn close_unfinished(
     assert recv_frame(b_stream, mut decoder, WAIT_MS)? == .Some(.Ping { nonce: 1 })
     Mesh.close_stream(move a_stream)
     assert (try recv_frame(b_stream, mut decoder, WAIT_MS)) is .Err(.Closed { .. })
+}
+
+/// The peer sees a stream once it carries data or closes, and not for an empty write.
+priv fn open_without_writing(
+    a_conn: Connection,
+    b_conn: Connection,
+) needs { Mesh, std.test.Asserts } fails { MeshError } {
+    write_nothing(a_conn, b_conn)?
+    expect_closed_stream(b_conn)?
+}
+
+priv fn write_nothing(
+    a_conn: Connection,
+    b_conn: Connection,
+) needs { Mesh, std.test.Asserts } fails { MeshError } {
+    let stream = Mesh.open_bi(a_conn, WAIT_MS)?
+    defer Mesh.close_stream(move stream)
+    Mesh.write(stream, b"")?
+    assert accept_bi_error(b_conn, 100) is .Some(.Timeout)
+}
+
+priv fn expect_closed_stream(conn: Connection) needs { Mesh, std.test.Asserts } fails { MeshError } {
+    let stream = Mesh.accept_bi(conn, WAIT_MS)?
+    defer Mesh.close_stream(move stream)
+    let decoder = FrameDecoder.new()
+    assert (try recv_frame(stream, mut decoder, WAIT_MS)) is .Err(.Closed { .. })
+}
+
+priv fn close_all(move streams: Vec<BiStream>) needs { Mesh } {
+    streams.drain_with { move s => Mesh.close_stream(move s) }
+}
+
+/// Many streams share a connection, and answering them in reverse order mixes nothing up.
+priv fn interleave_streams(
+    a_conn: Connection,
+    b_conn: Connection,
+) needs { Mesh, std.test.Asserts } fails { MeshError } {
+    let count = 16u64
+    let asking = Vec.new_linear<BiStream>()
+    defer close_all(move asking)
+    let answering = Vec.new_linear<BiStream>()
+    defer close_all(move answering)
+
+    for _ in 0..count { asking.push_linear(Mesh.open_bi(a_conn, WAIT_MS)?) }
+    for round in 0u64..2 {
+        for i in 0..count { send_frame(asking[i], MeshFrame.Ping { nonce: round * count + i })? }
+    }
+    for _ in 0..count { answering.push_linear(Mesh.accept_bi(b_conn, WAIT_MS)?) }
+    for n in 0..count {
+        let stream = answering[count - 1 - n]
+        let decoder = FrameDecoder.new()
+        for _ in 0..2 {
+            let .Some(.Ping { nonce }) = recv_frame(stream, mut decoder, WAIT_MS)? else { fail malformed("expected a ping") }
+            send_frame(stream, MeshFrame.Pong { nonce })?
+        }
+        Mesh.finish(stream)?
+    }
+    for i in 0..count {
+        let decoder = FrameDecoder.new()
+        assert recv_frame(asking[i], mut decoder, WAIT_MS)? == .Some(.Pong { nonce: i })
+        assert recv_frame(asking[i], mut decoder, WAIT_MS)? == .Some(.Pong { nonce: count + i })
+        assert recv_frame(asking[i], mut decoder, WAIT_MS)? == .None
+    }
 }
 
 /// Stops an endpoint that has a live connection, and returns its ID and key.
@@ -212,7 +277,7 @@ priv fn stop_while_connected(a: Endpoint) -> (str, str) needs { Mesh, std.test.A
     defer Mesh.close_connection(move a_conn)
     let b_conn = Mesh.accept(b, WAIT_MS)?
     defer Mesh.close_connection(move b_conn)
-    let a_stream = Mesh.open_bi(a_conn)?
+    let a_stream = Mesh.open_bi(a_conn, WAIT_MS)?
     defer Mesh.close_stream(move a_stream)
 
     Mesh.stop(move b)
@@ -246,14 +311,30 @@ test "two iroh endpoints exchange frames directly and release everything" {
     }
 }
 
-test "iroh reports bad keys, relays and addresses as protocol errors" {
+priv fn exercise_bad_config() needs { Mesh, std.test.Asserts } {
+    for hex in ["", "nope", "zz"] {
+        let config = EndpointConfig { alpn: ALPN, secret_hex: .Some(hex.clone()), relay: .Direct }
+        assert start_error(config) is .Some(.Protocol { .. })
+    }
+    for url in ["", "none", "not a url"] {
+        let config = EndpointConfig { alpn: ALPN, relay: .Custom { url: url.clone() } }
+        assert start_error(config) is .Some(.Protocol { .. })
+    }
+}
+
+test "both meshes refuse bad keys and relay URLs" {
+    provide { Mesh.Memory } { exercise_bad_config() }
+    provide { Iroh, Mesh.Live } { exercise_bad_config() }
+}
+
+test "a long native error arrives whole" {
     provide { Iroh, Mesh.Live } {
-        let bad_key = EndpointConfig { alpn: ALPN, secret_hex: .Some("nope"), relay: .Direct }
-        assert start_error(bad_key) is .Some(.Protocol { .. })
-        let bad_relay = EndpointConfig { alpn: ALPN, relay: .Custom { url: "not a url" } }
-        assert start_error(bad_relay) is .Some(.Protocol { .. })
         let ep = start()?
         defer Mesh.stop(move ep)
-        assert connect_error(ep, "{}", ALPN) is .Some(.Protocol { .. })
+        let id = Mesh.endpoint_id(ep)?
+        let kind = "x".repeat(5000)
+        let addr = "{\"id\":\"$id\",\"addrs\":[{\"$kind\":1}]}"
+        let .Some(.Protocol { message }) = connect_error(ep, addr, ALPN) else { fail malformed("expected a protocol error") }
+        assert message.contains(kind)
     }
 }

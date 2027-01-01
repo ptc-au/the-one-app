@@ -18,5 +18,4 @@ tokio-util = "0.7"
 iroh-relay = { version = "1.7", features = ["server"] }
 
 [profile.release]
-panic = "abort"
 strip = "debuginfo"

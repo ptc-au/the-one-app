@@ -4,6 +4,9 @@ namespace core.mesh
 pub const MAX_FRAME_BYTES: u64 = 1_048_576
 
 priv const PREFIX_BYTES: u64 = 4
+priv const KIND_BYTES: u64 = 1
+priv const OFFSET_BYTES: u64 = 8
+priv const NONCE_BYTES: u64 = 8
 priv const READ_BYTES: u64 = 16_384
 
 priv const KIND_HARNESS_RPC: u8 = 1
@@ -25,8 +28,10 @@ pub enum MeshFrame {
 
 /// Appends the frame to `out`. Fails, leaving `out` as it was, when the frame is over the limit.
 pub fn MeshFrame.encode_into(frame: MeshFrame, mut out: std.bytes.Bytes) fails { MeshError } {
-    let start = out.len()
-    out.push_u32_be(0)
+    let len = KIND_BYTES + frame.body_len()
+    if len > MAX_FRAME_BYTES { fail too_large(len) }
+    out.reserve(PREFIX_BYTES + len)
+    out.push_u32_be(len.to_u32())
     match frame {
         .HarnessRpc { json } => {
             out.push_byte(KIND_HARNESS_RPC)
@@ -50,12 +55,15 @@ pub fn MeshFrame.encode_into(frame: MeshFrame, mut out: std.bytes.Bytes) fails {
             out.push_u64_be(nonce)
         },
     }
-    let len = out.len() - start - PREFIX_BYTES
-    if len > MAX_FRAME_BYTES {
-        out.truncate(start)
-        fail too_large(len)
+}
+
+priv fn MeshFrame.body_len(frame: MeshFrame) -> u64 {
+    match frame {
+        .HarnessRpc { json } => json.len(),
+        .PtyData { bytes } => bytes.len(),
+        .FileChunk { bytes, .. } => OFFSET_BYTES + bytes.len(),
+        .Ping { .. } | .Pong { .. } => NONCE_BYTES,
     }
-    out.put_u32_be(start, len.to_u32())
 }
 
 /// Splits a byte stream into frames. Performs no I/O.
@@ -104,8 +112,8 @@ priv fn decode(payload: [u8]) -> MeshFrame fails { MeshError } {
         KIND_HARNESS_RPC => .HarnessRpc { json: decode_text(body)? },
         KIND_PTY_DATA => .PtyData { bytes: body.to_vec() },
         KIND_FILE_CHUNK => {
-            if body.len() < 8 { fail malformed("file chunk without an offset") }
-            .FileChunk { offset: std.bytes.load_u64_be(body, 0), bytes: body[8..body.len()].to_vec() }
+            if body.len() < OFFSET_BYTES { fail malformed("file chunk without an offset") }
+            .FileChunk { offset: std.bytes.load_u64_be(body, 0), bytes: body[OFFSET_BYTES..body.len()].to_vec() }
         },
         KIND_PING => .Ping { nonce: decode_nonce(body)? },
         KIND_PONG => .Pong { nonce: decode_nonce(body)? },
@@ -118,7 +126,7 @@ priv fn decode_text(body: [u8]) -> str fails { MeshError } {
 }
 
 priv fn decode_nonce(body: [u8]) -> u64 fails { MeshError } {
-    if body.len() != 8 { fail malformed("nonce isn't 8 bytes") }
+    if body.len() != NONCE_BYTES { fail malformed("nonce isn't 8 bytes") }
     std.bytes.load_u64_be(body, 0)
 }
 
@@ -143,14 +151,15 @@ pub fn recv_frame(
     mut decoder: FrameDecoder,
     timeout_ms: u64,
 ) -> Option<MeshFrame> needs { Mesh } fails { MeshError } {
+    if decoder.next()? is .Some(frame) { return .Some(move frame) }
     let chunk = std.bytes.Bytes.zeroed(READ_BYTES)
     loop {
-        if decoder.next()? is .Some(frame) { return .Some(move frame) }
         let n = Mesh.read(stream, mut chunk.slice_mut(0, READ_BYTES), timeout_ms)?
         if n == 0 {
             if decoder.has_partial() { fail malformed("stream ended inside a frame") }
             return .None
         }
         decoder.receive(chunk.view_range(0, n))
+        if decoder.next()? is .Some(frame) { return .Some(move frame) }
     }
 }

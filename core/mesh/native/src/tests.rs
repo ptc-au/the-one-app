@@ -1,23 +1,30 @@
 use std::thread;
 use std::time::Duration;
 
+use iroh::{EndpointAddr, TransportAddr};
+
 use crate::error::Code;
 use crate::*;
 
 const ALPN: &[u8] = b"ptc-test/1";
 const WAIT_MS: u64 = 10_000;
 
-fn start(secret: &str, relay: &str) -> u64 {
+fn start(secret: &str, relay_mode: u8, relay: &str) -> u64 {
     unsafe {
         ptc_iroh_start(
             secret.as_ptr(),
             secret.len(),
+            relay_mode,
             relay.as_ptr(),
             relay.len(),
             ALPN.as_ptr(),
             ALPN.len(),
         )
     }
+}
+
+fn start_direct() -> u64 {
+    start("", 1, "")
 }
 
 fn connect(ep: u64, addr: &str, alpn: &[u8], timeout_ms: u64) -> u64 {
@@ -78,7 +85,7 @@ struct Pair {
 
 impl Pair {
     fn new() -> Self {
-        let (a, b) = (start("", "none"), start("", "none"));
+        let (a, b) = (start_direct(), start_direct());
         let a_conn = connect(a, &addr(b), ALPN, WAIT_MS);
         assert_ne!(a_conn, 0, "{}", last_error());
         let b_conn = ptc_iroh_accept(b, WAIT_MS);
@@ -92,7 +99,7 @@ impl Pair {
     }
 
     fn streams(&self) -> (u64, u64) {
-        let a = ptc_iroh_open_bi(self.a_conn);
+        let a = ptc_iroh_open_bi(self.a_conn, WAIT_MS);
         assert_eq!(write(a, b"!"), 0);
         let b = ptc_iroh_accept_bi(self.b_conn, WAIT_MS);
         assert_ne!(b, 0, "{}", last_error());
@@ -110,13 +117,13 @@ impl Drop for Pair {
 
 #[test]
 fn a_secret_key_keeps_its_endpoint_id_across_restarts() {
-    let first = start("", "none");
+    let first = start_direct();
     let id = get_text(|ptr, cap| unsafe { ptc_iroh_endpoint_id(first, ptr, cap) });
     let secret = get_text(|ptr, cap| unsafe { ptc_iroh_secret_hex(first, ptr, cap) });
     assert_eq!(secret.len(), 64);
     ptc_iroh_stop(first);
 
-    let second = start(&secret, "none");
+    let second = start(&secret, 1, "");
     assert_ne!(second, first);
     assert_eq!(
         get_text(|ptr, cap| unsafe { ptc_iroh_endpoint_id(second, ptr, cap) }),
@@ -152,38 +159,170 @@ fn traffic_continues_after_a_network_change() {
     assert_eq!(read(b, &mut [0; 8], WAIT_MS), 5);
 }
 
+/// A relay server on localhost, running until dropped.
+struct Relay {
+    url: String,
+    _server: iroh_relay::server::Server,
+    _runtime: tokio::runtime::Runtime,
+}
+
+impl Relay {
+    fn new() -> Self {
+        use iroh_relay::server::{RelayConfig, Server, ServerConfig};
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let mut config = ServerConfig::default();
+        config.relay = Some(RelayConfig::new(([127, 0, 0, 1], 0)));
+        let server = runtime.block_on(Server::spawn(config)).unwrap();
+        let url = format!("http://{}", server.http_addr().unwrap());
+        Self {
+            url,
+            _server: server,
+            _runtime: runtime,
+        }
+    }
+}
+
+/// The endpoint's address without its direct IPs, once it has reached its relay.
+fn relay_addr(ep: u64) -> EndpointAddr {
+    for _ in 0..200 {
+        let mut full: EndpointAddr = serde_json::from_str(&addr(ep)).unwrap();
+        full.addrs.retain(TransportAddr::is_relay);
+        if !full.addrs.is_empty() {
+            return full;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    panic!("never reached the relay");
+}
+
+fn to_json(addr: &EndpointAddr) -> String {
+    serde_json::to_string(addr).unwrap()
+}
+
 #[test]
-fn peers_reach_each_other_through_their_own_relay() {
-    use iroh::{EndpointAddr, TransportAddr};
-    use iroh_relay::server::{RelayConfig, Server, ServerConfig};
+fn endpoints_on_different_relays_work_side_by_side() {
+    let relays = [Relay::new(), Relay::new()];
+    let pairs = relays
+        .each_ref()
+        .map(|relay| (start("", 2, &relay.url), start("", 2, &relay.url)));
+    let addrs = pairs.map(|(_, b)| relay_addr(b));
+    for (addr, relay) in addrs.iter().zip(&relays) {
+        let urls: Vec<String> = addr.relay_urls().map(|u| u.to_string()).collect();
+        assert_eq!(urls, [format!("{}/", relay.url)]);
+    }
 
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let mut config = ServerConfig::default();
-    config.relay = Some(RelayConfig::new(([127, 0, 0, 1], 0)));
-    let relay = runtime.block_on(Server::spawn(config)).unwrap();
-    let url = format!("http://{}", relay.http_addr().unwrap());
+    // The second pair's endpoint isn't known to the first pair's relay.
+    let wrong_relay = EndpointAddr::from_parts(addrs[1].id, addrs[0].addrs.clone());
+    assert_eq!(connect(pairs[0].0, &to_json(&wrong_relay), ALPN, 1_000), 0);
 
-    let (a, b) = (start("", &url), start("", &url));
-    let relay_only = (0..200)
-        .find_map(|_| {
-            let mut full: EndpointAddr = serde_json::from_str(&addr(b)).unwrap();
-            full.addrs.retain(TransportAddr::is_relay);
-            if full.addrs.is_empty() {
-                thread::sleep(Duration::from_millis(50));
-                return None;
-            }
-            serde_json::to_string(&full).ok()
-        })
-        .expect("relay address");
-    assert_ne!(
-        connect(a, &relay_only, ALPN, WAIT_MS),
-        0,
-        "{}",
-        last_error()
-    );
-    assert_ne!(ptc_iroh_accept(b, WAIT_MS), 0, "{}", last_error());
-    ptc_iroh_stop(a);
+    thread::scope(|scope| {
+        for (i, ((a, b), addr)) in pairs.into_iter().zip(&addrs).enumerate() {
+            scope.spawn(move || {
+                let a_conn = connect(a, &to_json(addr), ALPN, WAIT_MS);
+                assert_ne!(a_conn, 0, "{}", last_error());
+                let b_conn = ptc_iroh_accept(b, WAIT_MS);
+                let sent = vec![i as u8 + 1; 100_000];
+                let a_stream = ptc_iroh_open_bi(a_conn, WAIT_MS);
+                assert_eq!(write(a_stream, &sent), 0);
+                assert_eq!(ptc_iroh_stream_finish(a_stream), 0);
+                let b_stream = ptc_iroh_accept_bi(b_conn, WAIT_MS);
+                assert!(read_to_end(b_stream) == sent);
+                assert_eq!(write(b_stream, &sent), 0);
+                assert_eq!(ptc_iroh_stream_finish(b_stream), 0);
+                assert!(read_to_end(a_stream) == sent);
+            });
+        }
+    });
+    for (a, b) in pairs {
+        ptc_iroh_stop(a);
+        ptc_iroh_stop(b);
+    }
+}
+
+#[test]
+fn streams_on_one_connection_run_in_parallel() {
+    let pair = Pair::new();
+    thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                let stream = ptc_iroh_accept_bi(pair.b_conn, WAIT_MS);
+                let data = read_to_end(stream);
+                assert_eq!(write(stream, &data), 0);
+                assert_eq!(ptc_iroh_stream_finish(stream), 0);
+            });
+        }
+        for i in 0..8 {
+            let conn = pair.a_conn;
+            scope.spawn(move || {
+                let stream = ptc_iroh_open_bi(conn, WAIT_MS);
+                let sent = vec![i; 200_000];
+                assert_eq!(write(stream, &sent), 0);
+                assert_eq!(ptc_iroh_stream_finish(stream), 0);
+                assert!(read_to_end(stream) == sent);
+            });
+        }
+    });
+}
+
+#[test]
+fn opening_past_the_stream_limit_times_out() {
+    let pair = Pair::new();
+    let opened = (0..1000)
+        .take_while(|_| ptc_iroh_open_bi(pair.a_conn, 50) != 0)
+        .count();
+    assert!((1..1000).contains(&opened));
+    assert_eq!(ptc_iroh_last_error_code(), Code::Timeout as i32);
+}
+
+#[test]
+fn peers_past_the_accept_backlog_wait_and_stop_lets_them_go() {
+    let (a, b) = (start_direct(), start_direct());
+    let b_addr = addr(b);
+    let first = connect(a, &b_addr, ALPN, WAIT_MS);
+    // 64 connections fit in the queue and 64 more may wait for room in it.
+    for _ in 1..128 {
+        assert_ne!(connect(a, &b_addr, ALPN, WAIT_MS), 0, "{}", last_error());
+    }
+    assert_eq!(connect(a, &b_addr, ALPN, 200), 0);
+    assert_eq!(ptc_iroh_last_error_code(), Code::Timeout as i32);
+    assert_ne!(ptc_iroh_accept(b, WAIT_MS), 0);
+    assert_ne!(connect(a, &b_addr, ALPN, WAIT_MS), 0, "{}", last_error());
+
     ptc_iroh_stop(b);
+    assert_eq!(ptc_iroh_accept_bi(first, WAIT_MS), 0);
+    assert_eq!(ptc_iroh_last_error_code(), Code::Closed as i32);
+    ptc_iroh_stop(a);
+}
+
+#[test]
+fn stopping_an_endpoint_wakes_its_accept() {
+    let ep = start_direct();
+    thread::scope(|scope| {
+        let accept = scope.spawn(|| (ptc_iroh_accept(ep, WAIT_MS), ptc_iroh_last_error_code()));
+        thread::sleep(Duration::from_millis(50));
+        ptc_iroh_stop(ep);
+        assert_eq!(accept.join().unwrap(), (0, Code::Closed as i32));
+    });
+}
+
+#[test]
+fn null_and_oversized_buffers_are_protocol_errors() {
+    let pair = Pair::new();
+    let (a, _) = pair.streams();
+    let protocol = Code::Protocol as i32;
+    let (null, null_mut) = (std::ptr::null(), std::ptr::null_mut());
+    let mut byte = 0u8;
+    unsafe {
+        assert_eq!(ptc_iroh_stream_write(a, null, 1), protocol);
+        assert_eq!(ptc_iroh_stream_write(a, &byte, usize::MAX), protocol);
+        assert_eq!(ptc_iroh_stream_write(a, null, 0), 0);
+        assert_eq!(ptc_iroh_stream_read(a, null_mut, 1, 0), protocol);
+        assert_eq!(ptc_iroh_stream_read(a, &mut byte, usize::MAX, 0), protocol);
+        assert_eq!(ptc_iroh_endpoint_id(pair.a, null_mut, 64), protocol);
+        assert_eq!(ptc_iroh_endpoint_id(pair.a, null_mut, 0), 64);
+        assert_eq!(ptc_iroh_start(null, 64, 1, null, 0, null, 0), 0);
+        assert_eq!(ptc_iroh_last_error_code(), protocol);
+    }
 }
 
 #[test]
@@ -246,14 +385,14 @@ fn stopping_an_endpoint_releases_its_connections_and_tells_peers() {
     ] {
         assert_eq!(status, Code::NotFound as i32);
     }
-    assert_eq!(ptc_iroh_open_bi(pair.a_conn), 0);
+    assert_eq!(ptc_iroh_open_bi(pair.a_conn, 0), 0);
     assert_eq!(ptc_iroh_last_error_code(), Code::NotFound as i32);
     assert_eq!(read(b, &mut [0; 8], WAIT_MS), Code::Closed as i32);
 }
 
 #[test]
 fn a_peer_with_another_alpn_is_refused_and_the_next_one_gets_in() {
-    let (a, b) = (start("", "none"), start("", "none"));
+    let (a, b) = (start_direct(), start_direct());
     assert_eq!(connect(a, &addr(b), b"other/1", WAIT_MS), 0);
     assert_eq!(ptc_iroh_last_error_code(), Code::Native as i32);
     assert_ne!(connect(a, &addr(b), ALPN, WAIT_MS), 0);
@@ -264,12 +403,14 @@ fn a_peer_with_another_alpn_is_refused_and_the_next_one_gets_in() {
 
 #[test]
 fn bad_input_is_a_protocol_error() {
-    assert_eq!(start("not hex", "none"), 0);
+    assert_eq!(start("not hex", 1, ""), 0);
     assert_eq!(ptc_iroh_last_error_code(), Code::Protocol as i32);
-    assert_eq!(start("", "not a url"), 0);
-    assert_eq!(ptc_iroh_last_error_code(), Code::Protocol as i32);
+    for (mode, url) in [(2, ""), (2, "none"), (2, "not a url"), (3, "")] {
+        assert_eq!(start("", mode, url), 0);
+        assert_eq!(ptc_iroh_last_error_code(), Code::Protocol as i32);
+    }
 
-    let ep = start("", "none");
+    let ep = start_direct();
     assert_eq!(connect(ep, "{}", ALPN, WAIT_MS), 0);
     assert_eq!(ptc_iroh_last_error_code(), Code::Protocol as i32);
     assert!(last_error().starts_with("bad endpoint address"));
@@ -289,7 +430,7 @@ fn handles_that_were_never_issued_are_not_found() {
 
 #[test]
 fn a_short_buffer_gets_the_length_and_no_bytes() {
-    let ep = start("", "none");
+    let ep = start_direct();
     let mut out = [7; 8];
     assert_eq!(
         unsafe { ptc_iroh_endpoint_id(ep, out.as_mut_ptr(), out.len()) },

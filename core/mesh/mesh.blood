@@ -30,6 +30,18 @@ pub struct EndpointConfig {
     pub relay: Relay = .Public,
 }
 
+/// Checks what can be checked without starting. An empty key file must not turn into a new key.
+priv fn check_config(config: EndpointConfig) fails { MeshError } {
+    if config.secret_hex is .Some(hex) && (hex.len() != 64 || !std.enc.is_lower_hex(hex)) {
+        fail .Protocol { message: "secret key isn't 64 lowercase hex digits" }
+    }
+    if config.relay is .Custom { url } {
+        let _ = std.url.parse(url) catch {
+            std.Malformed { .. } => fail MeshError.Protocol { message: "bad relay URL: $url" },
+        }
+    }
+}
+
 /// This device on the mesh.
 @sealed
 pub linear struct Endpoint { priv raw: u64 }
@@ -69,7 +81,8 @@ pub shareable service Mesh {
     fn close_connection(move conn: Connection)
 
     /// The peer's `accept_bi` returns only once something has been written.
-    fn open_bi(conn: Connection) -> BiStream fails { MeshError }
+    /// Waits only while the peer's limit on open streams is reached.
+    fn open_bi(conn: Connection, timeout_ms: u64) -> BiStream fails { MeshError }
 
     fn accept_bi(conn: Connection, timeout_ms: u64) -> BiStream fails { MeshError }
 

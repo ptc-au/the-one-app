@@ -146,6 +146,7 @@ priv fn MemoryNet.announce(mut net: MemoryNet, stream: u64) {
 
 priv fn MemoryNet.write(mut net: MemoryNet, stream: u64, data: [u8]) fails { MeshError } {
     let peer = net.check_sendable(stream)?
+    if data.len() == 0 { return }
     net.announce(stream)
     let delivered = net.streams.modify(peer) { mut s => s.rx.push_bytes(data) }
     if !delivered { fail .Closed { message: "stream closed by peer" } }
@@ -185,6 +186,7 @@ pub layer Mesh.Memory: Mesh {
     defer drop_net(move net)
 
     fn start(config: EndpointConfig) -> Endpoint fails { MeshError } {
+        check_config(config)?
         Endpoint { raw: net.with { mut n => n.start(config) } }
     }
 
@@ -222,7 +224,7 @@ pub layer Mesh.Memory: Mesh {
         net.with { mut n => n.close_connection(raw) }
     }
 
-    fn open_bi(conn: Connection) -> BiStream fails { MeshError } {
+    fn open_bi(conn: Connection, _timeout_ms: u64) -> BiStream fails { MeshError } {
         BiStream { raw: net.with { mut n => n.open_bi(conn.raw)? } }
     }
 

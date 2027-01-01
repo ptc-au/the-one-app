@@ -34,10 +34,11 @@ case "$target" in
 esac
 
 if [[ $platform == android ]]; then
-    ndk_bin="$(echo "${ANDROID_NDK_HOME:?}"/toolchains/llvm/prebuilt/*/bin)"
-    clang="$ndk_bin/${target}26-clang"
+    ndk_bin=("${ANDROID_NDK_HOME:?}"/toolchains/llvm/prebuilt/*/bin)
+    clang="${ndk_bin[0]}/${target}26-clang"
     env_target="${target//-/_}"
-    export "CC_$env_target=$clang" "AR_$env_target=$ndk_bin/llvm-ar" "CARGO_TARGET_${env_target^^}_LINKER=$clang"
+    cargo_target="$(printf '%s' "$env_target" | tr '[:lower:]' '[:upper:]')"
+    export "CC_$env_target=$clang" "AR_$env_target=${ndk_bin[0]}/llvm-ar" "CARGO_TARGET_${cargo_target}_LINKER=$clang"
 fi
 cargo build --release --locked --target "$target"
 
