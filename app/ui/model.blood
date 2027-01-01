@@ -1101,6 +1101,7 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
             app.refused_channel(network, req_id)
         },
         .CommandOk { req_id, events } => {
+            app.retrying.retain { one => one.network != network || !one.req_ids.contains(req_id) }
             app.configuring.retain { one => one.network != network || !one.req_ids.contains(req_id) }
             app.answering_channel.retain { one => one.network != network || one.req_id != req_id }
             app.settle_thing_pending(network, req_id)
@@ -1152,6 +1153,9 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                     app.retrying.retain { one => one.network != network || one.thread != thread_id }
                     app.answering.retain { one => one.network != network || one.thread != thread_id }
                     app.cancelling.retain { one => one.network != network || one.thread != thread_id }
+                }
+                if item.event is .ThreadRetried { thread_id, .. } {
+                    app.retrying.retain { one => one.network != network || one.thread != thread_id }
                 }
                 if item.event is .ThingUpdated { id, .. } {
                     if app.revealed_secret is .Some((rn, rt, _)) && rn == network && rt == id { app.clear_revealed_secret() }
@@ -1208,6 +1212,9 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                     app.retrying.retain { one => one.network != network || one.thread != thread_id }
                     app.answering.retain { one => one.network != network || one.thread != thread_id }
                     app.cancelling.retain { one => one.network != network || one.thread != thread_id }
+                }
+                if item.event is .ThreadRetried { thread_id, .. } {
+                    app.retrying.retain { one => one.network != network || one.thread != thread_id }
                 }
                 if item.event is .ThreadConfigured { thread_id, .. } {
                     app.configuring.retain { one => one.network != network || one.thread != thread_id }
@@ -2788,6 +2795,17 @@ priv fn App.retry_thread(mut app: App) {
     app.retry_thread_for(net.id.clone(), thread.id.clone())
 }
 
+priv fn has_retryable_user_message(messages: [core.domain.Message]) -> bool {
+    let idx = messages.len()
+    while idx > 0 {
+        idx -= 1
+        if messages[idx].role == "user" && (!messages[idx].content.trim().is_empty() || messages[idx].parts.len() > 0) {
+            return true
+        }
+    }
+    false
+}
+
 priv fn App.retry_thread_for(mut app: App, network: core.client.NetworkId, thread_id: core.domain.ThreadId) {
     let .Some(i) = app.state.index_of(network) else { return }
     let .Some(thread) = app.state.networks[i].snapshot().threads.get_cloned(thread_id) else { return }
@@ -2797,32 +2815,10 @@ priv fn App.retry_thread_for(mut app: App, network: core.client.NetworkId, threa
         return
     }
     let messages = app.state.networks[i].messages_of(thread.id)
-    let found: Option<core.domain.Message> = .None
-    let idx = messages.len()
-    while idx > 0 {
-        idx -= 1
-        if messages[idx].role == "user" && (!messages[idx].content.trim().is_empty() || messages[idx].parts.len() > 0) {
-            found = .Some(messages[idx].clone())
-            break
-        }
+    if (messages.len() > 0 || !thread.has_prompt) && !has_retryable_user_message(messages) { return }
+    if app.run(network, .RetryThread { thread_id: thread.id.clone() }) is .Some(req_id) {
+        app.retrying.push(Waiting { network: network.clone(), thread: thread.id.clone(), req_ids: [req_id] })
     }
-    let .Some(last_user) = found else { return }
-    let author = app.state.networks[i].person_id.clone()
-    let message = core.domain.MessageId.new(app.fresh_id("m"))
-    let parts: Vec<core.domain.MessagePart> = if last_user.parts.len() > 0 { last_user.parts.clone() } else { [.Text { text: last_user.content.clone() }] }
-    let content = if !last_user.content.is_empty() { last_user.content.clone() } else { message_plain_text(last_user) }
-    let draft_key = draft_of(.Thread { network: network.clone(), id: thread.id.clone() })
-    let req_ids = app.submit_for(network, thread.id, message, draft_key, content, [
-        .AppendMessage {
-            id: message.clone(),
-            thread_id: thread.id.clone(),
-            author_id: .Some(author),
-            role: "user",
-            content: content.clone(),
-            parts,
-        },
-    ], false)
-    if req_ids.len() > 0 { app.retrying.push(Waiting { network: network.clone(), thread: thread.id.clone(), req_ids }) }
 }
 
 priv fn App.toggle_steps(mut app: App, key: str) {

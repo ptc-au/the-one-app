@@ -14,9 +14,12 @@ pub struct NewForm {
     pub waiting: Option<(str, core.client.ActiveView)>,
 }
 
-/// Where something new goes: the workspace on screen, or else the first network.
+/// Where something new goes: the workspace on screen, the selected Settings network, or else the first network.
 priv fn App.target(app: App) -> Option<(core.client.NetworkId, core.domain.WorkspaceId)> {
     if app.open_workspace_or_thread() is .Some((net, id)) { return .Some((net.id.clone(), id)) }
+    if app.state.view == .Settings && app.settings.network is .Some(id) && app.state.network(id) is .Some(net) {
+        return .Some((net.id.clone(), core.domain.WorkspaceId.global()))
+    }
     if app.state.networks.len() == 0 { return .None }
     .Some((app.state.networks[0].id.clone(), core.domain.WorkspaceId.global()))
 }

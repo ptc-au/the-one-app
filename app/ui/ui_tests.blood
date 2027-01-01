@@ -132,10 +132,27 @@ fn Screen.serve(mut s: Screen) -> Vec<core.domain.Command> fails { core.domain.D
         let .Some(i) = s.app.state.index_of(network) else { continue }
         let next_seq = match command {
             .AppendMessage { thread_id, .. } => s.app.state.networks[i].messages_of(thread_id).len() + 1,
+            .RetryThread { thread_id } => s.app.state.networks[i].messages_of(thread_id).len() + 1,
             _ => 1,
         }
         let place = core.domain.MessageContext { message_exists: false, next_seq }
-        let decision = match core.domain.decide_with_message_context(s.app.state.networks[i].snapshot(), command, .Some(place)) {
+        let prompt: Option<core.domain.Message> = match command {
+            .RetryThread { thread_id } => {
+                let msgs = s.app.state.networks[i].messages_of(thread_id)
+                let found: Option<core.domain.Message> = .None
+                let idx = msgs.len()
+                while idx > 0 {
+                    idx -= 1
+                    if msgs[idx].role == "user" && (!msgs[idx].content.trim().is_empty() || msgs[idx].parts.len() > 0) {
+                        found = .Some(msgs[idx].clone())
+                        break
+                    }
+                }
+                found
+            },
+            _ => .None,
+        }
+        let decision = match core.domain.decide_with_message_context(s.app.state.networks[i].snapshot(), command, .Some(place), 0, prompt) {
             .Ok(done) => done,
             .Err(e) => fail e,
         }
@@ -683,6 +700,7 @@ test "Failed thread Retry checks online device, preserves ThingRef parts, preser
     assert s.says("Cursor is signed out on Ada's laptop. Sign in there, then try again.")
     assert s.says("Run · 1 step")
 
+    let before_count = s.app.state.networks[0].messages_of(chat("s5")).len()
     assert s.click("Retry")
     // Second click before server replies must not duplicate commands.
     assert s.click("Retry")
@@ -690,11 +708,10 @@ test "Failed thread Retry checks online device, preserves ThingRef parts, preser
 
     let commands = s.serve()?
     assert commands.len() == 1
-    assert commands[0] is .AppendMessage { thread_id, parts, .. }
-        && thread_id == chat("s5")
-        && parts.len() == 2
-        && parts[1] is .ThingRef { name: "Roadmap", .. }
-    // The server has the message, and the device hasn't started yet.
+    assert commands[0] is .RetryThread { thread_id } && thread_id == chat("s5")
+    // Retrying re-runs the existing user message in place without appending duplicates.
+    assert s.app.state.networks[0].messages_of(chat("s5")).len() == before_count
+    // The server has accepted the retry, and the device hasn't started yet.
     s.app.update(.RetryThread)
     assert s.asked().len() == 0
     s.device_says("s5", .Working)
@@ -2178,7 +2195,7 @@ test "Slice 12B sign-off: split-pane Approval/Question and Retry target ONLY the
     assert s.click("Retry")
     let retry_cmds = s.asked()
     assert retry_cmds.len() == 1
-    assert retry_cmds[0].1 is .AppendMessage { thread_id, .. } && thread_id == s5
+    assert retry_cmds[0].1 is .RetryThread { thread_id } && thread_id == s5
 
     // 3. Deep 9-level subagent chain (d1 -> d2 -> ... -> d9) caps indent instead of dropping levels > 7.
     let parent_id = chat("s-orch")
@@ -3774,4 +3791,43 @@ test "Post-review P1-3, P1-4, P2-1, P2-3: Claude Bash payload copy, split-pane d
     assert sp.app.model == .Some("pi-b")
     assert sp.app.model_options.get_cloned("effort") == .Some("xhigh")
     assert sp.app.effort == .Some("xhigh")
+}
+
+test "New AI thread from Settings targets the selected Settings network, and narrow Devices & Shortcuts stay readable" {
+    // 1. P2-2: New AI thread from Settings targets the selected Settings network (Garden), not always network 0 (Acme).
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Show(.Settings))
+    s.app.update(.SettingsNetwork(garden_id()))
+    s.app.update(.NewThread)
+    assert s.app.state.view == .Workspace { network: garden_id(), id: core.domain.WorkspaceId.global() }
+    assert s.app.focus == .Some(.Composer)
+
+    // Without an explicit Settings network selected, New AI thread still falls back to network 0 (Acme).
+    let s_default = screen(.Dark, .Desktop)?
+    defer s_default.scene.close()
+    s_default.app.update(.Show(.Settings))
+    s_default.app.settings.network = .None
+    s_default.app.update(.NewThread)
+    assert s_default.app.state.view == .Workspace { network: acme_id(), id: core.domain.WorkspaceId.global() }
+
+    // 2. P2-1: Narrow Settings Devices stacks details/status below device name without truncating "Runner".
+    let phone = screen(.Dark, .Phone)?
+    defer phone.scene.close()
+    phone.app.update(.Show(.Settings))
+    phone.app.update(.SettingsSection(.Devices))
+    phone.redraw()
+    assert phone.says("Ada's laptop")
+    assert phone.says("This device · Online · macOS · Runner")
+    assert phone.says("Usable")
+
+    // 3. P2-1: Narrow Settings Shortcuts keeps "Changes" and keycap pills intact without mid-word wrapping.
+    phone.app.update(.SettingsSection(.Shortcuts))
+    phone.redraw()
+    assert phone.says("Changes")
+    assert phone.says("Cmd + Shift + G")
+    if phone.find("Changes") is .Some(lbl) {
+        let .Some(r) = phone.scene.rect_of(lbl.id) else { assert false }
+        assert r.h < 28.0
+    }
 }

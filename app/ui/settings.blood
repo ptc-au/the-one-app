@@ -775,27 +775,44 @@ priv fn platform_label(plat: core.domain.DevicePlatform) -> str {
 
 priv fn draw_device_row(mut v: ui.View<Msg>, p: Palette, net: core.client.JoinedNetwork, d: core.domain.Device, ix: u64, pane_w: f32) {
     if ix > 0 { rule(mut v, "dr$ix", p.border) }
-    let text_room = std.num.max(100.0, pane_w - 130.0)
-    v.row_at("dev", ix, ui.Box { gap: 10.0, align: .Center }) { mut v =>
-        dot(mut v, "dot", if d.online { p.success } else { p.muted_foreground })
-        draw_icon(mut v, "ic", .Laptop, 16.0, p.muted_foreground)
-        v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
-            say_within(mut v, "name", d.name, text_room, TEXT_SM, MEDIUM, p.foreground)
-            let here = if d.id == net.device_id { "This device · " } else { "" }
-            let state = if d.online { "Online" } else { "Offline" }
-            let runner = if d.capabilities.run_harness { "Runner" } else { "Client only" }
-            let extra = match d.workspace_id {
-                .Some(wid) => " · ${core.client.workspace_name(net, wid)}",
-                .None => match d.owner_id {
-                    .Some(pid) if pid != net.person_id => " · ${core.client.subject_name(net, .Person(pid.clone()))}",
-                    _ => "",
-                },
+    let here = if d.id == net.device_id { "This device · " } else { "" }
+    let state = if d.online { "Online" } else { "Offline" }
+    let runner = if d.capabilities.run_harness { "Runner" } else { "Client only" }
+    let extra = match d.workspace_id {
+        .Some(wid) => " · ${core.client.workspace_name(net, wid)}",
+        .None => match d.owner_id {
+            .Some(pid) if pid != net.person_id => " · ${core.client.subject_name(net, .Person(pid.clone()))}",
+            _ => "",
+        },
+    }
+    let details = "$here$state · ${platform_label(d.platform)} · $runner$extra"
+    let status = if d.online && d.capabilities.run_harness { "Usable" } else if d.online { "Online" } else { "Offline" }
+    let status_color = if d.online { p.success } else { p.muted_foreground }
+    if pane_w < 420.0 {
+        let name_room = std.num.max(100.0, pane_w - 86.0)
+        v.col_at("dev", ix, ui.Box { gap: 4.0 }) { mut v =>
+            v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                dot(mut v, "dot", status_color)
+                draw_icon(mut v, "ic", .Laptop, 16.0, p.muted_foreground)
+                say_within(mut v, "name", d.name, name_room, TEXT_SM, MEDIUM, p.foreground)
             }
-            say_within(mut v, "sub", "$here$state · ${platform_label(d.platform)} · $runner$extra", text_room, TEXT_XS, REGULAR, p.muted_foreground)
+            v.col("meta", ui.Box { gap: 2.0, pad: ui.Insets { left: 24.0 } }) { mut v =>
+                say(mut v, "sub", details, TEXT_XS, REGULAR, p.muted_foreground)
+                say(mut v, "st", status, TEXT_XS, MEDIUM, status_color)
+            }
         }
-        v.space()
-        let status = if d.online && d.capabilities.run_harness { "Usable" } else if d.online { "Online" } else { "Offline" }
-        say(mut v, "st", status, TEXT_XS, MEDIUM, if d.online { p.success } else { p.muted_foreground })
+    } else {
+        let text_room = std.num.max(180.0, pane_w - 140.0)
+        v.row_at("dev", ix, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            dot(mut v, "dot", status_color)
+            draw_icon(mut v, "ic", .Laptop, 16.0, p.muted_foreground)
+            v.col("meta", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+                say_within(mut v, "name", d.name, text_room, TEXT_SM, MEDIUM, p.foreground)
+                say_within(mut v, "sub", details, text_room, TEXT_XS, REGULAR, p.muted_foreground)
+            }
+            v.space()
+            say(mut v, "st", status, TEXT_XS, MEDIUM, status_color)
+        }
     }
 }
 
@@ -976,6 +993,9 @@ priv fn draw_settings_shortcuts(mut v: ui.View<Msg>, app: App, p: Palette, pane_
     typed(mut v, p, "filter", "Search shortcuts", app.settings.shortcuts_query, FieldLook { h: 36.0, size: TEXT_SM }) { move text => .SettingsShortcutsQuery(text) }
     let q = app.settings.shortcuts_query.trim().lower()
     let kbd_font = font_for(TEXT_XS, MONO_MEDIUM)
+    let label_font = font_for(TEXT_SM, MEDIUM)
+    let group_font = font_for(TEXT_XS, REGULAR)
+    let inner_w = std.num.max(120.0, pane_w - 34.0)
     settings_card(mut v, p, "table") { mut v =>
         let shown: u64 = 0
         for i in 0..SHORTCUTS.len() {
@@ -985,16 +1005,32 @@ priv fn draw_settings_shortcuts(mut v: ui.View<Msg>, app: App, p: Palette, pane_
             }
             if shown > 0 { rule(mut v, "sr$i", p.border) }
             shown += 1
-            let kbd_w = std.f32.ceil(v.measure_text(item.keys, kbd_font)) + 20.0
-            let left_room = std.num.max(80.0, pane_w - 44.0 - kbd_w)
-            v.row_at("sc", i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                v.col("left", ui.Box { gap: 2.0 }) { mut v =>
-                    say_within(mut v, "l", item.label, left_room, TEXT_SM, MEDIUM, p.foreground)
-                    say_within(mut v, "g", item.group, left_room, TEXT_XS, REGULAR, p.muted_foreground)
+            let kbd_w = std.f32.ceil(v.measure_text(item.keys, kbd_font)) + 18.0
+            let left_need = std.num.max(
+                std.f32.ceil(v.measure_text(item.label, label_font)),
+                std.f32.ceil(v.measure_text(item.group, group_font)),
+            )
+            let kbd_style = v.style(ui.Style { bg: .Some(p.background), border: .Some(p.border), border_w: 1.0, radius: 4.0 })
+            if left_need + 12.0 + kbd_w > inner_w {
+                v.col_at("sc", i, ui.Box { gap: 6.0 }) { mut v =>
+                    v.col("left", ui.Box { gap: 2.0 }) { mut v =>
+                        say(mut v, "l", item.label, TEXT_SM, MEDIUM, p.foreground)
+                        say(mut v, "g", item.group, TEXT_XS, REGULAR, p.muted_foreground)
+                    }
+                    v.row("kbd", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, style: kbd_style, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                        say(mut v, "k", item.keys, TEXT_XS, MONO_MEDIUM, p.foreground)
+                    }
                 }
-                v.space()
-                v.row("kbd", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, style: v.style(ui.Style { bg: .Some(p.background), border: .Some(p.border), border_w: 1.0, radius: 4.0 }), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-                    say(mut v, "k", item.keys, TEXT_XS, MONO_MEDIUM, p.foreground)
+            } else {
+                v.row_at("sc", i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.col("left", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+                        say(mut v, "l", item.label, TEXT_SM, MEDIUM, p.foreground)
+                        say(mut v, "g", item.group, TEXT_XS, REGULAR, p.muted_foreground)
+                    }
+                    v.space()
+                    v.row("kbd", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, style: kbd_style, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                        say(mut v, "k", item.keys, TEXT_XS, MONO_MEDIUM, p.foreground)
+                    }
                 }
             }
         }

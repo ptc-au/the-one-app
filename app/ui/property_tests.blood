@@ -51,9 +51,29 @@ priv fn Ride.serve_next(mut r: Ride, at: u64) {
     let .Some(i) = r.asked.find_index { one => one.at == at } else { return }
     if !r.app.state.networks[at].connected { return }
     let one = r.asked.remove(i) catch { std.NotFound {} => return }
-    let next_seq = match one.cmd { .AppendMessage { thread_id, .. } => r.app.state.networks[at].messages_of(thread_id).len() + 1, _ => 1 }
+    let next_seq = match one.cmd {
+        .AppendMessage { thread_id, .. } => r.app.state.networks[at].messages_of(thread_id).len() + 1,
+        .RetryThread { thread_id } => r.app.state.networks[at].messages_of(thread_id).len() + 1,
+        _ => 1,
+    }
     let place = core.domain.MessageContext { message_exists: false, next_seq }
-    match core.domain.decide_with_message_context(r.app.state.networks[at].snapshot(), one.cmd, .Some(place)) {
+    let prompt: Option<core.domain.Message> = match one.cmd {
+        .RetryThread { thread_id } => {
+            let msgs = r.app.state.networks[at].messages_of(thread_id)
+            let found: Option<core.domain.Message> = .None
+            let idx = msgs.len()
+            while idx > 0 {
+                idx -= 1
+                if msgs[idx].role == "user" && (!msgs[idx].content.trim().is_empty() || msgs[idx].parts.len() > 0) {
+                    found = .Some(msgs[idx].clone())
+                    break
+                }
+            }
+            found
+        },
+        _ => .None,
+    }
+    match core.domain.decide_with_message_context(r.app.state.networks[at].snapshot(), one.cmd, .Some(place), 0, prompt) {
         .Ok(done) => {
             if one.cmd is .AppendMessage { content, .. } { r.got.push((at, content.clone())) }
             r.hear(at, done.events)
