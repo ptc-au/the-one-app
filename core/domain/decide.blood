@@ -265,13 +265,14 @@ pub fn decide_with_message_context(
                 return .Err(DomainError.ReservedDeviceThing { id: id.clone() })
             }
             let ws_id = existing.workspace_id.clone()
+            let next_disabled = disabled ?? existing.disabled
             require_active_workspace(snap, ws_id)?
             let events: Vec<Event> = [
                 Event.ThingUpdated {
                     id: id.clone(),
                     name: name.clone(),
                     payload_json: payload_json.clone(),
-                    disabled,
+                    disabled: next_disabled,
                 },
             ]
             let effects: Vec<OutboxEffect> = [

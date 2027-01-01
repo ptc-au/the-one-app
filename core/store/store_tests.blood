@@ -215,7 +215,7 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
             core.domain.Command.SetWorkspacePrivate { id: ws2.clone(), private: true },
             core.domain.Command.CreateThing { id: t1.clone(), workspace_id: ws1.clone(), kind: "doc", name: "Spec", payload_json: "{\"v\":1}", override_of: .None, disabled: false },
             core.domain.Command.CreateThing { id: t_ov.clone(), workspace_id: ws2.clone(), kind: "doc", name: "Spec Override", payload_json: "{\"v\":2}", override_of: .Some(t1.clone()), disabled: false },
-            core.domain.Command.UpdateThing { id: t1.clone(), name: "Spec v2", payload_json: "{\"v\":3}", disabled: false },
+            core.domain.Command.UpdateThing { id: t1.clone(), name: "Spec v2", payload_json: "{\"v\":3}", disabled: .Some(false) },
             core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Workspace(ws2.clone()), subject: core.domain.GrantSubject.Group(team.clone()), role: core.domain.Role.Admin },
             core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Thing(t1.clone()), subject: core.domain.GrantSubject.Person(andre.clone()), role: core.domain.Role.Viewer },
             core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Thing(t1.clone()), subject: core.domain.GrantSubject.Person(andre.clone()), role: core.domain.Role.None },
@@ -378,5 +378,52 @@ test "populated v2 database upgrades cleanly to v3 on SQLite with replay parity"
         assert msgs.len() == 1
         assert msgs[0].content == "Hello v2"
         assert msgs[0].parts.is_empty()
+
+        // Verify a second migrate() does NOT re-scan/rewrite events when already at v3.
+        let sentinel = """
+            {"MessageAppended":{"id":{"raw":"m-sentinel"},"session_id":{"raw":"s-v2"},"author_id":null,"role":"user","content":"untouched","seq":99}}
+            """
+        let _ = sql"INSERT INTO events (seq, payload_json) VALUES (99, ${sentinel})".exec()?
+        migrate()?
+        let after_row = sql"SELECT payload_json FROM events WHERE seq = 99".scalar<str>()?
+        assert after_row == sentinel
+    }
+}
+
+test "v3 migration normalizes iPadOS/iPhone/iOS/Windows/Android variants and upgrades events across multiple pages" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        let v2_migs: Vec<sql.Migration> = [
+            sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
+            sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
+        ]
+        let _ = sql.migrate(v2_migs.view_of())?
+
+        let _ = sql"INSERT INTO people (id, name, email, active) VALUES ('p-1', 'Andre', 'a@ptc.com', 1)".exec()?
+        let _ = sql"INSERT INTO devices (id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id, online) VALUES ('d-ipad', 't-ipad', 'global', 'p-1', 'iPad', 'iPadOS', 'ep-1', 1)".exec()?
+        let _ = sql"INSERT INTO devices (id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id, online) VALUES ('d-iphone', 't-iphone', 'global', 'p-1', 'iPhone', 'iPhone 15', 'ep-2', 1)".exec()?
+        let _ = sql"INSERT INTO devices (id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id, online) VALUES ('d-ios', 't-ios', 'global', 'p-1', 'iOS', 'iOS 18', 'ep-3', 1)".exec()?
+        let _ = sql"INSERT INTO devices (id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id, online) VALUES ('d-win', 't-win', 'global', 'p-1', 'Win', 'Windows 11', 'ep-4', 1)".exec()?
+        let _ = sql"INSERT INTO devices (id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id, online) VALUES ('d-and', 't-and', 'global', 'p-1', 'Pixel', 'Android 15', 'ep-5', 1)".exec()?
+
+        migrate()?
+
+        let snap = load_snapshot()?
+        assert snap.devices.get_cloned(core.domain.DeviceId.new("d-ipad")) is .Some(d) && d.platform == core.domain.DevicePlatform.IOS && !d.capabilities.run_harness
+        assert snap.devices.get_cloned(core.domain.DeviceId.new("d-iphone")) is .Some(d) && d.platform == core.domain.DevicePlatform.IOS && !d.capabilities.run_harness
+        assert snap.devices.get_cloned(core.domain.DeviceId.new("d-ios")) is .Some(d) && d.platform == core.domain.DevicePlatform.IOS && !d.capabilities.run_harness
+        assert snap.devices.get_cloned(core.domain.DeviceId.new("d-and")) is .Some(d) && d.platform == core.domain.DevicePlatform.Android && !d.capabilities.run_harness
+        assert snap.devices.get_cloned(core.domain.DeviceId.new("d-win")) is .Some(d) && d.platform == core.domain.DevicePlatform.Windows && d.capabilities.run_harness
+
+        // Verify paginated upgrade crosses >1 page cleanly with page_size = 2 across 5 legacy rows.
+        for i in 1i64..6i64 {
+            let raw = "{\"MessageAppended\":{\"id\":{\"raw\":\"mp-$i\"},\"session_id\":{\"raw\":\"s-1\"},\"author_id\":null,\"role\":\"user\",\"content\":\"msg-$i\",\"seq\":$i}}"
+            let _ = sql"INSERT INTO events (seq, payload_json) VALUES (${i}, ${raw})".exec()?
+        }
+        let upgraded = sql.tx_write { mut tx =>
+            upgrade_legacy_events_paged(tx, 2i64)?
+        }?
+        assert upgraded == 5u64
+        let decoded = events_since(0)?
+        assert decoded.len() == 5
     }
 }

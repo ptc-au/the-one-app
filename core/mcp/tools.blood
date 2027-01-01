@@ -247,10 +247,10 @@ pub fn builtin_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
         ),
         mcp.Tool.new(
             "session_post_part",
-            "Append a structured MessagePart (ThingRef, Checkpoint, ToolCall, etc.) to a session.",
+            "Append a structured MessagePart (Text, ThingRef, Checkpoint, ToolCall, or Mention) to a session.",
             schema(
                 """
-                {"type":"object","required":["message_id","part"],"properties":{"message_id":{"type":"string"},"session_id":{"type":"string"},"author_id":{"type":"string"},"role":{"type":"string"},"content":{"type":"string"},"part":{"type":"object"}}}
+                {"type":"object","required":["message_id","part"],"properties":{"message_id":{"type":"string"},"session_id":{"type":"string"},"author_id":{"type":"string"},"role":{"type":"string"},"content":{"type":"string"},"part":{"type":"object","oneOf":[{"type":"object","required":["Text"],"properties":{"Text":{"type":"object","required":["text"],"properties":{"text":{"type":"string"}}}}},{"type":"object","required":["ThingRef"],"properties":{"ThingRef":{"type":"object","required":["thing_id","kind","name"],"properties":{"thing_id":{"type":"object","required":["raw"],"properties":{"raw":{"type":"string"}}},"kind":{"type":"string"},"name":{"type":"string"}}}}},{"type":"object","required":["Checkpoint"],"properties":{"Checkpoint":{"type":"object","required":["checkpoint_id","label","added","removed"],"properties":{"checkpoint_id":{"type":"string"},"label":{"type":"string"},"added":{"type":"integer"},"removed":{"type":"integer"}}}}},{"type":"object","required":["ToolCall"],"properties":{"ToolCall":{"type":"object","required":["call_id","name","status","summary","payload_json"],"properties":{"call_id":{"type":"string"},"name":{"type":"string"},"status":{"type":"string"},"summary":{"type":"string"},"payload_json":{"type":"string"}}}}},{"type":"object","required":["Mention"],"properties":{"Mention":{"type":"object","required":["kind","id","label"],"properties":{"kind":{"type":"string"},"id":{"type":"string"},"label":{"type":"string"}}}}}]}}}
                 """
             )?,
         ),
@@ -408,22 +408,11 @@ pub fn dispatch_tool(
         let args = std.json.decode<ThingUpdateArgs>(raw) catch {
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
         }
-        let tid = core.domain.ThingId.new(args.id)
-        let next_disabled = match args.disabled {
-            .Some(b) => b,
-            .None => {
-                let snap = core.store.load_snapshot() catch { e => return err_store(e) }
-                let .Some(existing) = snap.things.get_view(tid) else {
-                    return mcp.Tool.Result.error(format_domain_error(.ThingNotFound { id: tid }))
-                }
-                existing.disabled
-            },
-        }
         let res = core.store.apply(core.domain.Command.UpdateThing {
-            id: move tid,
+            id: core.domain.ThingId.new(args.id),
             name: args.name,
             payload_json: args.payload_json,
-            disabled: next_disabled,
+            disabled: args.disabled,
         }) catch { e => return err_store(e) }
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }

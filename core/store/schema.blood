@@ -129,21 +129,16 @@ INSERT INTO devices_v3 (
 )
 SELECT
     id, owner_id, workspace_id, thing_id, name,
-    CASE LOWER(platform)
-        WHEN 'macos' THEN 'macos'
-        WHEN 'mac' THEN 'macos'
-        WHEN 'darwin' THEN 'macos'
-        WHEN 'windows' THEN 'windows'
-        WHEN 'win' THEN 'windows'
-        WHEN 'linux' THEN 'linux'
-        WHEN 'ios' THEN 'ios'
-        WHEN 'iphone' THEN 'ios'
-        WHEN 'android' THEN 'android'
+    CASE
+        WHEN LOWER(platform) LIKE '%ipad%' OR LOWER(platform) LIKE '%iphone%' OR LOWER(platform) LIKE 'ios%' THEN 'ios'
+        WHEN LOWER(platform) LIKE '%android%' THEN 'android'
+        WHEN LOWER(platform) LIKE '%mac%' OR LOWER(platform) LIKE '%darwin%' THEN 'macos'
+        WHEN LOWER(platform) LIKE '%win%' THEN 'windows'
         ELSE 'linux'
     END,
-    CASE WHEN LOWER(platform) IN ('ios', 'iphone', 'android') THEN 0 ELSE 1 END,
-    CASE WHEN LOWER(platform) IN ('ios', 'iphone', 'android') THEN 0 ELSE 1 END,
-    CASE WHEN LOWER(platform) IN ('ios', 'iphone', 'android') THEN 0 ELSE 1 END,
+    CASE WHEN LOWER(platform) LIKE '%ipad%' OR LOWER(platform) LIKE '%iphone%' OR LOWER(platform) LIKE 'ios%' OR LOWER(platform) LIKE '%android%' THEN 0 ELSE 1 END,
+    CASE WHEN LOWER(platform) LIKE '%ipad%' OR LOWER(platform) LIKE '%iphone%' OR LOWER(platform) LIKE 'ios%' OR LOWER(platform) LIKE '%android%' THEN 0 ELSE 1 END,
+    CASE WHEN LOWER(platform) LIKE '%ipad%' OR LOWER(platform) LIKE '%iphone%' OR LOWER(platform) LIKE 'ios%' OR LOWER(platform) LIKE '%android%' THEN 0 ELSE 1 END,
     iroh_endpoint_id, online
 FROM devices;
 
@@ -190,19 +185,31 @@ priv struct LegacyMessageAppendedWrap {
     MessageAppended: LegacyMessageAppended,
 }
 
+priv const EVENT_UPGRADE_PAGE_SIZE: i64 = 500i64
+
+priv fn ascii_lower(raw: str) -> str {
+    let bytes = std.bytes.of_str(raw)
+    let out = std.bytes.Bytes.new()
+    for b in bytes {
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.into_str_lossy()
+}
+
 priv fn normalize_platform(raw: str) -> core.domain.DevicePlatform {
-    if std.text.eq_ignore_ascii_case(raw, "macos")
-        || std.text.eq_ignore_ascii_case(raw, "mac")
-        || std.text.eq_ignore_ascii_case(raw, "darwin") {
-        core.domain.DevicePlatform.MacOS
-    } else if std.text.eq_ignore_ascii_case(raw, "windows")
-        || std.text.eq_ignore_ascii_case(raw, "win") {
-        core.domain.DevicePlatform.Windows
-    } else if std.text.eq_ignore_ascii_case(raw, "ios")
-        || std.text.eq_ignore_ascii_case(raw, "iphone") {
+    let lower = ascii_lower(raw)
+    if lower.contains("ipad") || lower.contains("iphone") || lower.starts_with("ios") {
         core.domain.DevicePlatform.IOS
-    } else if std.text.eq_ignore_ascii_case(raw, "android") {
+    } else if lower.contains("android") {
         core.domain.DevicePlatform.Android
+    } else if lower.contains("mac") || lower.contains("darwin") {
+        core.domain.DevicePlatform.MacOS
+    } else if lower.contains("win") {
+        core.domain.DevicePlatform.Windows
     } else {
         core.domain.DevicePlatform.Linux
     }
@@ -242,14 +249,30 @@ priv fn try_upgrade_legacy_event(raw: str) -> Option<core.domain.Event> {
     .None
 }
 
-priv fn upgrade_legacy_events_in(tx: sql.Tx) needs { sql.Db } fails { sql.Error } {
-    let rows = tx.query_as<EventRow>(sql"SELECT seq, payload_json FROM events ORDER BY seq")?
-    for r in rows {
-        if try_upgrade_legacy_event(r.payload_json) is .Some(ev) {
-            let encoded = std.json.encode(ev)
-            let _ = tx.exec(sql"UPDATE events SET payload_json = ${encoded} WHERE seq = ${r.seq}")?
+priv fn upgrade_legacy_events_paged(tx: sql.Tx, page_size: i64) -> u64 needs { sql.Db } fails { sql.Error } {
+    let cursor = 0i64
+    let upgraded = 0u64
+    while true {
+        let rows = tx.query_as<EventRow>(sql"""
+            SELECT seq, payload_json
+            FROM events
+            WHERE seq > ${cursor}
+            ORDER BY seq
+            LIMIT ${page_size}
+        """)?
+        let count = rows.len()
+        if count == 0 { break }
+        for r in rows {
+            cursor = r.seq
+            if try_upgrade_legacy_event(r.payload_json) is .Some(ev) {
+                let encoded = std.json.encode(ev)
+                let _ = tx.exec(sql"UPDATE events SET payload_json = ${encoded} WHERE seq = ${r.seq}")?
+                upgraded = upgraded + 1u64
+            }
         }
+        if count.to_i64() < page_size { break }
     }
+    upgraded
 }
 
 priv fn run_migrations(migrations: [sql.Migration]) -> u64 needs { sql.Db } fails { sql.Error } {
@@ -259,6 +282,7 @@ priv fn run_migrations(migrations: [sql.Migration]) -> u64 needs { sql.Db } fail
 /// Runs embedded forward-only schema migrations tracked in `schema_migrations`.
 /// Uses dialect-neutral SQL compatible with both `sql.sqlite` and `sql.pg`, and
 /// serializes first-run DDL on Postgres with a transaction-scoped advisory lock.
+/// Legacy v2 event upgrading runs strictly once when Migration v3 applies, in bounded pages.
 pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
     let migrations: Vec<sql.Migration> = [
         sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
@@ -270,15 +294,19 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
             let _ = tx.exec(sql"SELECT pg_advisory_xact_lock(${PG_MIGRATE_ADVISORY_LOCK_KEY})")?
             provide { sql.InTx(tx.id()) } {
                 let n = run_migrations(migrations.view_of())?
-                upgrade_legacy_events_in(tx)?
+                if n > 0u64 {
+                    let _ = upgrade_legacy_events_paged(tx, EVENT_UPGRADE_PAGE_SIZE)?
+                }
                 n
             }
         }?
     } else {
         let n = sql.migrate(migrations.view_of())?
-        sql.tx_write { mut tx =>
-            upgrade_legacy_events_in(tx)?
-        }?
+        if n > 0u64 {
+            sql.tx_write { mut tx =>
+                let _ = upgrade_legacy_events_paged(tx, EVENT_UPGRADE_PAGE_SIZE)?
+            }?
+        }
         n
     }
     std.Log.info("core.store.migrate.ok", [.Uint("applied", applied)])

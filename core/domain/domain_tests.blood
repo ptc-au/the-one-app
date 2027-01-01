@@ -371,7 +371,7 @@ test "device enrollment guards reserved Device Thing and RenameDevice keeps both
         id: dev_thing.clone(),
         name: "Drift",
         payload_json: "{}",
-        disabled: false,
+        disabled: .Some(false),
     }) == .Err(DomainError.ReservedDeviceThing { id: dev_thing.clone() })
     assert decide(snap, Command.ArchiveThing {
         id: dev_thing.clone(),

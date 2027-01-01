@@ -53,7 +53,7 @@ pub enum Command {
         override_of: Option<ThingId>,
         disabled: bool,
     },
-    UpdateThing { id: ThingId, name: str, payload_json: str, disabled: bool },
+    UpdateThing { id: ThingId, name: str, payload_json: str, disabled: Option<bool> },
     ArchiveThing { id: ThingId },
 
     CreatePerson { id: PersonId, name: str, email: str },

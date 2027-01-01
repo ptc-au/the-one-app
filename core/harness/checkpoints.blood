@@ -45,8 +45,8 @@ pub struct CheckpointSpec {
     pub prev_ref: Option<str> = .None,
 }
 
-/// Hex-encodes arbitrary strings into a Git-ref-safe and filename-safe token so spaces,
-/// slashes, `..`, or control characters in session/turn IDs can never break refs or paths.
+/// Hex-encodes arbitrary strings into a collision-free Git-ref-safe and filename-safe token.
+/// Escapes `_` as `_x5f` so `"a b"` (`a_x20b`) and `"a_x20b"` (`a_x5fx20b`) never collide.
 pub fn safe_ref_token(raw: str) -> str {
     let bytes = std.bytes.of_str(raw)
     let out = std.bytes.Bytes.new()
@@ -55,7 +55,6 @@ pub fn safe_ref_token(raw: str) -> str {
             || (b >= 65u8 && b <= 90u8)
             || (b >= 48u8 && b <= 57u8)
             || b == 45u8
-            || b == 95u8
         if ok {
             out.push_byte(b)
         } else {
@@ -213,8 +212,9 @@ pub fn capture_checkpoint(
     }
 }
 
-/// Restores the working tree to the exact state stored in `ref_name` without moving `HEAD`
-/// or touching the user's real staged Git index. Safe to invoke from any subdirectory.
+/// Restores the working tree to the exact state stored in `ref_name` without moving `HEAD`,
+/// without touching the user's real staged Git index, and without deleting files that were
+/// ignored under the checkpoint's `.gitignore` rules. Safe to invoke from any subdirectory.
 pub fn restore_checkpoint(
     worktree_dir: str,
     ref_name: str,
@@ -229,8 +229,29 @@ pub fn restore_checkpoint(
     defer remove_file_quiet(tmp_index)
 
     let idx_env: Vec<(str, str)> = [("GIT_INDEX_FILE", tmp_index.clone())]
-    // Snapshot current working tree into the temp index so `read-tree --reset -u` removes
-    // any files added after the checkpoint while leaving the user's real index untouched.
+
+    // Restore checkpoint's `.gitignore` files first (into the temp index + working tree) so
+    // `git add -A` and `git clean -fd` evaluate ignore rules from the checkpoint and never
+    // delete ignored files (e.g. `.env`, `node_modules`) even if `.gitignore` was edited.
+    let tree_paths = git_run(toplevel, ["ls-tree", "-r", "--name-only", tree_ref.clone()])?
+    let gitignore_paths: Vec<str> = []
+    for line in tree_paths.split("\n") {
+        let p = line.trim()
+        if p == ".gitignore" || p.ends_with("/.gitignore") {
+            gitignore_paths.push(p.clone())
+        }
+    }
+    if gitignore_paths.len() > 0 {
+        let checkout_args: Vec<str> = ["checkout", tree_ref.clone(), "--"]
+        for p in gitignore_paths {
+            checkout_args.push(p.clone())
+        }
+        let _ = git_run_env(toplevel, checkout_args.view_of(), idx_env.view_of())?
+        let _ = git_run_env(toplevel, ["read-tree", "--empty"], idx_env.view_of())?
+    }
+
+    // Snapshot current unignored working tree into the temp index so `read-tree --reset -u`
+    // removes files added after the checkpoint while leaving ignored files and the real index intact.
     let _ = git_run_env(toplevel, ["add", "-A"], idx_env.view_of())?
     let _ = git_run_env(toplevel, ["read-tree", "--reset", "-u", tree_ref], idx_env.view_of())?
     let _ = git_run_env(toplevel, ["clean", "-fd"], idx_env.view_of())?

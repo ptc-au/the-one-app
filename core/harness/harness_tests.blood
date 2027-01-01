@@ -25,7 +25,7 @@ test "driver registry exposes honest built-in drivers and rejects unknown IDs" {
     assert lookup_driver("nonexistent") is .Err(HarnessError.UnknownDriver { .. })
 }
 
-test "ACP v1 wire format matches real opencode acp schema and rejects non-ACP drivers" {
+test "ACP v1 wire format, partial tool_call_update merge, non-model configId, and non-ACP rejection" {
     let init_raw = encode_initialize(jsonrpc.Id.int(1i64))?
     let init_val = std.json.Value.parse(init_raw)?
     let init_params = obj_get(init_val, "params") ?? std.json.Value.Null
@@ -56,40 +56,50 @@ test "ACP v1 wire format matches real opencode acp schema and rejects non-ACP dr
     let cancel_raw = encode_session_cancel("ses_abc")?
     assert jsonrpc.parse_message(cancel_raw)? is jsonrpc.Message.Notification { notification } && notification.method == "session/cancel"
 
-    // Real OpenCode 2.7.0 session/new fixture with configOptions advertising model.
-    let opencode_new_fixture = """
-        {"sessionId":"ses_d310ee87","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"opencode-go/deepseek-v4.1-flash","options":[]},{"id":"mode","category":"mode","type":"select","currentValue":"build","options":[]}]}
+    // Real OpenCode 2.7.0 fixture + non-"model" configId ("llm_model").
+    let custom_model_fixture = """
+        {"sessionId":"ses_d310ee87","configOptions":[{"id":"llm_model","name":"Model","category":"model","type":"select","currentValue":"m1","options":[]}]}
         """
-    let info = parse_session_new_result(opencode_new_fixture)?
+    let info = parse_session_new_result(custom_model_fixture)?
     assert info.session_id == "ses_d310ee87"
-    assert info.has_model_config
+    assert info.model_config_id == .Some("llm_model")
 
-    // Real ACP v1 session/update frames.
-    let chunk = decode_frame(
+    // No model config option advertised -> model_config_id is None.
+    let no_model_info = parse_session_new_result("""
+        {"sessionId":"ses_nomodel","configOptions":[{"id":"mode","category":"mode","type":"select","currentValue":"build","options":[]}]}
+        """)?
+    assert no_model_info.model_config_id == .None
+
+    // Partial tool_call followed by partial tool_call_update preserves name/title and merges content.
+    let tc_state: Map<str, ToolCallState> = Map.new()
+    let f1 = decode_frame(
         """
-        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_d310ee87","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi "}}}}
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_d310ee87","update":{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"Read main.blood","kind":"read","status":"in_progress","rawInput":{"path":"main.blood"}}}}
         """
     )?
-    assert chunk == AcpFrame.Event { event: HarnessEvent.TextDelta { text: "hi " } }
+    let AcpFrame.ToolCallUpdate { delta: d1 } = f1 else { assert false }
+    let p1 = merge_tool_call(mut tc_state, move d1)
+    assert p1 is core.domain.MessagePart.ToolCall { call_id: "call_1", name: "read", status: "in_progress", summary: "Read main.blood", .. }
 
-    let tool = decode_frame(
+    let f2 = decode_frame(
         """
-        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_d310ee87","update":{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"Read main.blood","kind":"read","status":"completed","rawInput":{"path":"main.blood"}}}}
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_d310ee87","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed","content":[{"type":"text","text":"fn main() {}"}]}}}
         """
     )?
-    assert tool is AcpFrame.Event {
-        event: HarnessEvent.Part {
-            part: core.domain.MessagePart.ToolCall {
-                call_id: "call_1",
-                name: "read",
-                status: "completed",
-                summary: "Read main.blood",
-                ..
-            },
-        },
-    }
+    let AcpFrame.ToolCallUpdate { delta: d2 } = f2 else { assert false }
+    let p2 = merge_tool_call(mut tc_state, move d2)
+    assert p2 is core.domain.MessagePart.ToolCall { call_id: "call_1", name: "read", status: "completed", summary: "Read main.blood", payload_json }
+        && payload_json.contains("fn main()")
 
-    // Agent-to-client session/request_permission is decoded as PermissionRequest, NOT a fatal error.
+    // Unknown agent-to-client request decodes as UnknownRequest (replied -32601 in runner).
+    let unk = decode_frame(
+        """
+        {"jsonrpc":"2.0","id":88,"method":"fs/read_text_file","params":{"path":"x"}}
+        """
+    )?
+    assert unk == AcpFrame.UnknownRequest { id: jsonrpc.Id.int(88i64), method: "fs/read_text_file" }
+
+    // Agent-to-client session/request_permission decodes as PermissionRequest.
     let perm = decode_frame(
         """
         {"jsonrpc":"2.0","id":99,"method":"session/request_permission","params":{"sessionId":"ses_d310ee87","toolCall":{"toolCallId":"call_2","title":"Run git push"},"options":[{"optionId":"allow_once","name":"Allow once","kind":"allow_once"}]}}
@@ -122,7 +132,7 @@ test "ACP v1 wire format matches real opencode acp schema and rejects non-ACP dr
     }
 }
 
-test "ACP stdio runner streams live events, handles permission request, model config, cancel, and crashes" {
+test "ACP runner: live stream, custom model configId, unadvertised model error, cancel poll, TurnStarted cancel, grace kill, resilience" {
     provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
         let tmp = run_shell("mktemp -d")?.trim().clone()
         defer { let _: Option<str> = try run_shell("rm -rf '$tmp'") }
@@ -131,6 +141,7 @@ test "ACP stdio runner streams live events, handles permission request, model co
         let script = """
 import json, os, sys, time
 mode = os.environ.get("MOCK_MODE", "normal")
+selected_cid = ""
 selected_model = ""
 while True:
     line = sys.stdin.readline()
@@ -143,28 +154,37 @@ while True:
     method = msg.get("method")
     mid = msg.get("id")
     if method == "initialize":
+        print("non-json startup banner", flush=True)
         print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {"mcpCapabilities": {"http": True}}}}), flush=True)
     elif method == "session/new":
-        assert msg["params"]["mcpServers"][0]["type"] == "http"
-        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "ses_mock_1", "configOptions": [{"id": "model", "category": "model", "type": "select", "currentValue": "default", "options": []}]}}), flush=True)
+        cfg_opts = [] if mode == "no_model" else [{"id": "llm_model", "category": "model", "type": "select", "currentValue": "default", "options": []}]
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "ses_mock_1", "configOptions": cfg_opts}}), flush=True)
     elif method == "session/set_config_option":
+        selected_cid = msg["params"]["configId"]
         selected_model = msg["params"]["value"]
         print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"configOptions": []}}), flush=True)
     elif method == "session/prompt":
-        assert msg["params"]["prompt"][0]["type"] == "text"
-        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "ses_mock_1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "model=" + selected_model}}}}), flush=True)
-        if mode == "permission":
+        if mode == "silent_cancel":
+            cancel_line = sys.stdin.readline()
+            cmsg = json.loads(cancel_line)
+            assert cmsg["method"] == "session/cancel"
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "cancelled"}}), flush=True)
+        elif mode == "ignore_cancel":
+            time.sleep(5)
+        elif mode == "refusal":
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "refusal"}}), flush=True)
+        elif mode == "permission_and_unknown":
+            print(json.dumps({"jsonrpc": "2.0", "id": 55, "method": "custom/unsupported", "params": {}}), flush=True)
+            unk_reply = json.loads(sys.stdin.readline())
+            assert unk_reply["error"]["code"] == -32601
+            print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "ses_mock_1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": selected_cid + "=" + selected_model}}}}), flush=True)
             print(json.dumps({"jsonrpc": "2.0", "id": 77, "method": "session/request_permission", "params": {"sessionId": "ses_mock_1", "toolCall": {"toolCallId": "tc-p", "title": "Approve tool"}, "options": [{"optionId": "allow_once", "name": "Allow", "kind": "allow_once"}]}}), flush=True)
             reply = json.loads(sys.stdin.readline())
             chosen = reply["result"]["outcome"]["optionId"]
             print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "ses_mock_1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "perm=" + chosen}}}}), flush=True)
             print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}), flush=True)
-        elif mode == "cancel":
-            cancel_line = sys.stdin.readline()
-            cmsg = json.loads(cancel_line)
-            assert cmsg["method"] == "session/cancel"
-            print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "cancelled"}}), flush=True)
         elif mode == "crash":
+            print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "ses_mock_1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "partial"}}}}), flush=True)
             print("fatal mock crash", file=sys.stderr, flush=True)
             sys.exit(2)
         else:
@@ -181,7 +201,7 @@ while True:
             HarnessCapabilities.minimal(),
         )
 
-        // 1. Live streaming + model selection + permission request round-trip.
+        // 1. Custom model configId ("llm_model"), stray non-JSON banner skipped, unknown request replied -32601, permission approved.
         let streamed: Vec<HarnessEvent> = []
         let perm_res = run_acp_prompt_stream(
             driver.clone(),
@@ -191,7 +211,7 @@ while True:
                 session_id: .Some("s-1"),
                 actor_id: .Some("p-andre"),
                 model: .Some("claude-sonnet"),
-                extra_env: [("MOCK_MODE", "permission")],
+                extra_env: [("MOCK_MODE", "permission_and_unknown")],
             },
             "Run tool",
             { ev =>
@@ -199,52 +219,132 @@ while True:
                 true
             },
             { _summary, opts => if opts.len() > 0 { .Some(opts[0].clone()) } else { .None } },
+            { => false },
         )?
         assert perm_res.exit_code == .Some(0i32)
         assert perm_res.stop_reason == .Some("end_turn")
         assert streamed == perm_res.events
-        assert perm_res.events.contains(HarnessEvent.TextDelta { text: "model=claude-sonnet" })
+        assert perm_res.events.contains(HarnessEvent.TextDelta { text: "llm_model=claude-sonnet" })
         assert perm_res.events.contains(HarnessEvent.NeedsYou { summary: "Approve tool" })
         assert perm_res.events.contains(HarnessEvent.TextDelta { text: "perm=allow_once" })
         assert perm_res.events[perm_res.events.len() - 1] == HarnessEvent.TurnCompleted
 
-        // 2. Cancellation distinguishes TurnCancelled from TurnCompleted.
-        let cancel_res = run_acp_prompt_stream(
+        // 2. Requesting a model when agent advertises none fails explicitly.
+        let no_model_res = run_acp_prompt(
+            driver,
+            AcpSessionConfig {
+                cwd: tmp.clone(),
+                mcp_url: .None,
+                session_id: .None,
+                model: .Some("claude-sonnet"),
+                extra_env: [("MOCK_MODE", "no_model")],
+            },
+            "Should fail",
+        )?
+        assert no_model_res.events[no_model_res.events.len() - 1] is HarnessEvent.TurnFailed { reason }
+            && reason.contains("does not advertise a model config option")
+
+        // 3. Silent agent cancelled via should_cancel poll.
+        let polls = 0u64
+        let silent_res = run_acp_prompt_stream(
             driver.clone(),
             AcpSessionConfig {
                 cwd: tmp.clone(),
-                mcp_url: .Some("http://127.0.0.1:9999/mcp"),
-                session_id: .Some("s-2"),
-                model: .Some("m1"),
-                extra_env: [("MOCK_MODE", "cancel")],
+                mcp_url: .None,
+                session_id: .None,
+                model: .None,
+                extra_env: [("MOCK_MODE", "silent_cancel")],
             },
-            "Long run",
-            { ev => !(ev is HarnessEvent.TextDelta { .. }) },
+            "Silent wait",
+            { _ev => true },
             { _s, _o => .None },
+            { =>
+                polls = polls + 1u64
+                polls >= 6u64
+            },
         )?
-        assert cancel_res.stop_reason == .Some("cancelled")
-        assert cancel_res.events[cancel_res.events.len() - 1] == HarnessEvent.TurnCancelled { reason: "cancelled" }
+        assert silent_res.stop_reason == .Some("cancelled")
+        assert silent_res.events[silent_res.events.len() - 1] is HarnessEvent.TurnCancelled { .. }
 
-        // 3. Mid-turn crash preserves streamed events, exit code, and stderr (never TurnCompleted).
+        // 4. Returning false on TurnStarted cancels immediately without running prompt.
+        let start_cancel_res = run_acp_prompt_stream(
+            driver.clone(),
+            AcpSessionConfig {
+                cwd: tmp.clone(),
+                mcp_url: .None,
+                session_id: .None,
+                model: .None,
+                extra_env: [("MOCK_MODE", "normal")],
+            },
+            "Cancel on start",
+            { ev => !(ev is HarnessEvent.TurnStarted) },
+            { _s, _o => .None },
+            { => false },
+        )?
+        assert start_cancel_res.events[start_cancel_res.events.len() - 1] is HarnessEvent.TurnCancelled { .. }
+
+        // 5. Agent ignoring session/cancel is killed after grace period and reports TurnCancelled (never TurnCompleted).
+        let grace_polls = 0u64
+        let grace_res = run_acp_prompt_stream(
+            driver.clone(),
+            AcpSessionConfig {
+                cwd: tmp.clone(),
+                mcp_url: .None,
+                session_id: .None,
+                model: .None,
+                extra_env: [("MOCK_MODE", "ignore_cancel")],
+                cancel_grace_ns: 150_000_000u64,
+                shutdown_timeout_ns: 150_000_000u64,
+            },
+            "Ignore cancel",
+            { _ev => true },
+            { _s, _o => .None },
+            { =>
+                grace_polls = grace_polls + 1u64
+                grace_polls >= 6u64
+            },
+        )?
+        assert grace_res.events[grace_res.events.len() - 1] is HarnessEvent.TurnCancelled { reason }
+            && reason.contains("grace period")
+
+        // 6. stopReason: "refusal" maps to TurnFailed (not TurnCompleted).
+        let ref_res = run_acp_prompt(
+            driver,
+            AcpSessionConfig {
+                cwd: tmp.clone(),
+                mcp_url: .None,
+                session_id: .None,
+                model: .None,
+                extra_env: [("MOCK_MODE", "refusal")],
+            },
+            "Refuse",
+        )?
+        assert ref_res.events[ref_res.events.len() - 1] is HarnessEvent.TurnFailed { reason }
+            && reason.contains("refusal")
+
+        // 7. Mid-turn crash preserves streamed events, exit code, and stderr.
         let crash_res = run_acp_prompt(
             driver,
             AcpSessionConfig {
                 cwd: tmp.clone(),
-                mcp_url: .Some("http://127.0.0.1:9999/mcp"),
-                session_id: .Some("s-3"),
-                model: .Some("m1"),
+                mcp_url: .None,
+                session_id: .None,
+                model: .None,
                 extra_env: [("MOCK_MODE", "crash")],
             },
             "Crash mid turn",
         )?
         assert crash_res.exit_code == .Some(2i32)
         assert crash_res.stderr.contains("fatal mock crash")
-        assert crash_res.events.contains(HarnessEvent.TextDelta { text: "model=m1" })
+        assert crash_res.events.contains(HarnessEvent.TextDelta { text: "partial" })
         assert crash_res.events[crash_res.events.len() - 1] is HarnessEvent.TurnFailed { .. }
     }
 }
 
-test "checkpoints handle multi-turn diffs, staged edits, spaces/slashes, unborn HEAD, subdir, and error cleanup" {
+test "checkpoints preserve ignored files when .gitignore changes, avoid token collisions, and handle edge cases" {
+    // P2: safe_ref_token escapes `_` so "a b" and "a_x20b" never collide.
+    assert safe_ref_token("a b") != safe_ref_token("a_x20b")
+
     provide { std.sys.SystemProcess, std.sys.SystemEnv } {
         let tmp = run_shell("mktemp -d")?.trim().clone()
         defer { let _: Option<str> = try run_shell("rm -rf '$tmp'") }
@@ -259,7 +359,7 @@ test "checkpoints handle multi-turn diffs, staged edits, spaces/slashes, unborn 
         })?
         assert fresh_cp.added == 2u64 && fresh_cp.removed == 0u64
 
-        // 2. Real repo with worktree, multi-turn per-turn diffs, staged edits preserved, and subdir restore.
+        // 2. Real repo with .gitignore ignoring .env, multi-turn diffs, staged edits, subdir restore.
         let repo = "$tmp/repo"
         let wt = "$tmp/wt-1"
         let _ = run_shell("""
@@ -268,6 +368,7 @@ test "checkpoints handle multi-turn diffs, staged edits, spaces/slashes, unborn 
             git init -q &&
             git config user.name 'Test' &&
             git config user.email 'test@ptc.local' &&
+            printf '.env\n' > .gitignore &&
             printf 'line1\nline2\n' > notes.txt &&
             printf 'sub\n' > sub/f.txt &&
             git add -A &&
@@ -283,8 +384,8 @@ test "checkpoints handle multi-turn diffs, staged edits, spaces/slashes, unborn 
         assert wt_info.path == wt
         let head_before = run_shell("git -C '$wt' rev-parse HEAD")?.trim().clone()
 
-        // Turn 1: modify tracked file and add untracked file.
-        let _ = run_shell("printf 'line1\nline2-edited\nline3\n' > '$wt/notes.txt' && printf 'extra\n' > '$wt/new.txt'")?
+        // Create ignored .env file, modify tracked file, add untracked file.
+        let _ = run_shell("printf 'SECRET=42\n' > '$wt/.env' && printf 'line1\nline2-edited\nline3\n' > '$wt/notes.txt' && printf 'extra\n' > '$wt/new.txt'")?
         let cp1 = capture_checkpoint(wt, CheckpointSpec {
             session_id: "ws/1 with spaces",
             turn_id: "turn-1",
@@ -293,7 +394,7 @@ test "checkpoints handle multi-turn diffs, staged edits, spaces/slashes, unborn 
         assert cp1.added == 3u64 && cp1.removed == 1u64
         assert run_shell("git -C '$wt' rev-parse HEAD")?.trim().clone() == head_before
 
-        // Turn 2: add 1 line to new.txt; per-turn diff against cp1 must be +1/-0 (not cumulative!).
+        // Turn 2: add 1 line to new.txt; per-turn diff against cp1 must be +1/-0.
         let _ = run_shell("printf 'extra\nsecond\n' > '$wt/new.txt'")?
         let cp2 = capture_checkpoint(wt, CheckpointSpec {
             session_id: "ws/1 with spaces",
@@ -303,14 +404,16 @@ test "checkpoints handle multi-turn diffs, staged edits, spaces/slashes, unborn 
         })?
         assert cp2.added == 1u64 && cp2.removed == 0u64
 
-        // Stage an edit in the user's real index, add a junk untracked dir, then restore cp1 from a subdirectory.
-        let _ = run_shell("printf 'staged-v\n' > '$wt/staged.txt' && git -C '$wt' add staged.txt && mkdir -p '$wt/junkdir' && printf 'x\n' > '$wt/junkdir/j.txt'")?
+        // Agent edits .gitignore to STOP ignoring .env, stages a file, and adds junkdir;
+        // restoring cp1 from a subdirectory must keep .env AND staged.txt intact!
+        let _ = run_shell("printf '' > '$wt/.gitignore' && printf 'staged-v\n' > '$wt/staged.txt' && git -C '$wt' add staged.txt && mkdir -p '$wt/junkdir' && printf 'x\n' > '$wt/junkdir/j.txt'")?
         restore_checkpoint("$wt/sub", cp1.ref_name)?
 
+        assert run_shell("cat '$wt/.env'")? == "SECRET=42\n"
+        assert run_shell("cat '$wt/.gitignore'")? == ".env\n"
         assert run_shell("cat '$wt/notes.txt'")? == "line1\nline2-edited\nline3\n"
         assert run_shell("cat '$wt/new.txt'")? == "extra\n"
         assert run_shell("test -e '$wt/junkdir/j.txt' && echo yes || echo no")?.trim().clone() == "no"
-        // User's staged index entry must still be intact in the real index!
         let cached = run_shell("git -C '$wt' diff --cached --name-only")?.trim().clone()
         assert cached == "staged.txt"
         assert run_shell("git -C '$wt' rev-parse HEAD")?.trim().clone() == head_before
