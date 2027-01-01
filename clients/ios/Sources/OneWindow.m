@@ -20,6 +20,31 @@
 
 /// `ui.ios.EV_SELECT`: UTF-16 selection ends in `a` and `b`.
 static const uint32_t kBloodIosEvSelect = 256;
+/// Matches `EDITOR_BYTES` in `app/ios/phone.blood`.
+static const NSUInteger kEditorMaxBytes = 65536;
+
+/// Trims leading/trailing newlines and collapses internal newline runs into a single space,
+/// matching Blood's single-line field normalization.
+static NSString *sanitizeSingleLinePaste(NSString *raw) {
+    NSCharacterSet *newlines = NSCharacterSet.newlineCharacterSet;
+    NSString *trimmed = [raw stringByTrimmingCharactersInSet:newlines];
+    if (!trimmed.length) return @"";
+    NSMutableString *out = [NSMutableString stringWithCapacity:trimmed.length];
+    BOOL inNewlineRun = NO;
+    for (NSUInteger i = 0; i < trimmed.length; i++) {
+        unichar ch = [trimmed characterAtIndex:i];
+        if ([newlines characterIsMember:ch]) {
+            if (!inNewlineRun) {
+                [out appendString:@" "];
+                inNewlineRun = YES;
+            }
+        } else {
+            [out appendFormat:@"%C", ch];
+            inNewlineRun = NO;
+        }
+    }
+    return out;
+}
 
 static __weak OneWindow *window;
 static dispatch_source_t bell;
@@ -190,30 +215,34 @@ uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_
 
 - (UIStatusBarStyle)preferredStatusBarStyle { return UIStatusBarStyleLightContent; }
 
+- (UIAccessibilityElement *)editableFieldAtPoint:(CGPoint)point inSurface:(UIView *)s {
+    for (id item in s.accessibilityElements) {
+        if (![item isKindOfClass:UIAccessibilityElement.class]) continue;
+        UIAccessibilityElement *el = (UIAccessibilityElement *)item;
+        if (!CGRectContainsPoint(el.accessibilityFrameInContainerSpace, point)) continue;
+        if (el.accessibilityTraits & UIAccessibilityTraitNotEnabled) continue;
+        if ([el respondsToSelector:@selector(role)] && [el respondsToSelector:@selector(readOnly)] &&
+            el.role == UI_A11Y_ROLE_TEXT_FIELD && !el.readOnly) {
+            return el;
+        }
+    }
+    return nil;
+}
+
 - (void)longPress:(UILongPressGestureRecognizer *)press {
     if (press.state != UIGestureRecognizerStateBegan) return;
     UIView *s = surface();
     if (!s) return;
     CGPoint point = [press locationInView:s];
+    // Always require an editable field directly under the press point so long-pressing
+    // empty space (or sidebar network headers) never pops up a dead Paste menu.
+    UIAccessibilityElement *field = [self editableFieldAtPoint:point inSurface:s];
+    if (!field) return;
     UITextField *input = s.input;
-    BOOL editable = input.isFirstResponder || s.wantsKeyboard;
-    if (!editable) {
-        // Focus an unfocused editable text field directly under the long-press point.
-        // Sidebar network-header long-presses hit non-field elements, so they pass through untouched.
-        for (id item in s.accessibilityElements) {
-            if (![item isKindOfClass:UIAccessibilityElement.class]) continue;
-            UIAccessibilityElement *el = (UIAccessibilityElement *)item;
-            if (!CGRectContainsPoint(el.accessibilityFrameInContainerSpace, point)) continue;
-            if (el.accessibilityTraits & UIAccessibilityTraitNotEnabled) continue;
-            if ([el respondsToSelector:@selector(role)] && [el respondsToSelector:@selector(readOnly)] &&
-                el.role == UI_A11Y_ROLE_TEXT_FIELD && !el.readOnly) {
-                [el accessibilityActivate];
-                editable = s.wantsKeyboard || input.isFirstResponder;
-                break;
-            }
-        }
+    if (!input.isFirstResponder && !s.wantsKeyboard) {
+        [field accessibilityActivate];
     }
-    if (!editable) return;
+    if (!input.isFirstResponder && !s.wantsKeyboard) return;
     UIEditMenuConfiguration *config = [UIEditMenuConfiguration configurationWithIdentifier:nil sourcePoint:point];
     [_editMenu presentEditMenuWithConfiguration:config];
 }
@@ -231,28 +260,32 @@ uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_
 }
 
 - (void)pasteIntoFocusedField {
-    NSString *pasted = UIPasteboard.generalPasteboard.string;
-    if (!pasted.length) return;
-    NSString *clean = [[pasted stringByReplacingOccurrencesOfString:@"\r" withString:@""]
-                       stringByReplacingOccurrencesOfString:@"\n" withString:@""];
-    if (!clean.length) return;
     UIView *s = surface();
     UITextField *input = s.input;
-    if (!s || !input) return;
+    if (!s || !input || (!input.isFirstResponder && !s.wantsKeyboard)) return;
+    NSString *pasted = UIPasteboard.generalPasteboard.string;
+    if (!pasted.length) return;
+    NSString *clean = sanitizeSingleLinePaste(pasted);
+    if (!clean.length) return;
     NSString *current = input.isFirstResponder ? (input.text ?: @"") : (s.fieldText ?: input.text ?: @"");
     NSRange sel = [self selectionInInput:input currentLength:current.length];
     NSString *next = [current stringByReplacingCharactersInRange:sel withString:clean];
+    NSUInteger oldBytes = [current lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    NSUInteger newBytes = [next lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    if (newBytes > kEditorMaxBytes && newBytes >= oldBytes) return;
     input.text = next;
     NSUInteger caret = sel.location + clean.length;
     UITextPosition *pos = [input positionFromPosition:input.beginningOfDocument offset:(NSInteger)caret];
     if (pos) input.selectedTextRange = [input textRangeFromPosition:pos toPosition:pos];
     [s send:UI_EV_COMMIT mods:0 a:0 b:0 text:utf8(next)];
+    // Restore the post-paste caret position in Blood so mid-text paste does not jump to the end.
+    [s send:kBloodIosEvSelect mods:0 a:(int32_t)caret b:(int32_t)caret text:nil];
 }
 
 - (void)copyFromFocusedField {
     UIView *s = surface();
     UITextField *input = s.input;
-    if (!s || !input) return;
+    if (!s || !input || (!input.isFirstResponder && !s.wantsKeyboard)) return;
     NSString *current = input.isFirstResponder ? (input.text ?: @"") : (s.fieldText ?: input.text ?: @"");
     if (!current.length) return;
     NSRange sel = [self selectionInInput:input currentLength:current.length];
@@ -263,7 +296,7 @@ uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_
 - (void)selectAllInFocusedFieldAt:(CGPoint)point {
     UIView *s = surface();
     UITextField *input = s.input;
-    if (!s || !input) return;
+    if (!s || !input || (!input.isFirstResponder && !s.wantsKeyboard)) return;
     NSString *current = input.isFirstResponder ? (input.text ?: @"") : (s.fieldText ?: input.text ?: @"");
     if (!current.length) return;
     if (!input.isFirstResponder) [input becomeFirstResponder];

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.view.View
 import android.view.WindowInsetsController
 import org.bloodlang.ui.BloodView
@@ -83,7 +84,8 @@ class MainActivity : Activity() {
                 tmp.copyTo(target, overwrite = true)
                 tmp.delete()
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(LOG_TAG, "failed to copy bundled cacert.pem", e)
             tmp.delete()
         }
     }
@@ -138,6 +140,7 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        private const val LOG_TAG = "the-one-app"
         private const val VIEW_ID = 0x544F4E45
         private const val IDENTITY_PREFS = "one_app_identity"
         private const val KEY_DEVICE_ID = "device_id"

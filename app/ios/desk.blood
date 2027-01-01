@@ -129,7 +129,7 @@ priv fn serve(jobs: std.sync.Channel<Job>, said: std.sync.Sink<app.links.Said>)
     let joins = std.sync.Channel.unbounded<app.links.JoinAsk>()
     defer std.sync.Channel.release(move joins)
     scope {
-        let joiner = fork { app.links.join_loop_logged(joins, said) }
+        let joiner = fork { app.links.join_loop(joins, said) }
         let workers = Vec.new_linear<Worker>()
         defer {
             joins.close()
@@ -149,7 +149,7 @@ priv fn serve(jobs: std.sync.Channel<Job>, said: std.sync.Sink<app.links.Said>)
                         .Ok(_) => {},
                         .Err(.Full { item } | .Closed { item }) => app.links.drop_line(move item),
                     }
-                    let task = fork { app.links.work_logged(lines, said) }
+                    let task = fork { app.links.work(lines, said) }
                     workers.push_linear(Worker { network: network.clone(), asks, task })
                 },
                 .Ask { network, what } => {

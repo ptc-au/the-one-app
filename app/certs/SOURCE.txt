@@ -1,0 +1,3 @@
+Source: Debian/Ubuntu Mozilla NSS CA root bundle (/etc/ssl/certs/ca-certificates.crt, MPL-2.0)
+Updated: 2027-01-01 (112 root certificates, including ISRG Root X1)
+Refresh: cp /etc/ssl/certs/ca-certificates.crt app/certs/cacert.pem

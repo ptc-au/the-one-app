@@ -64,19 +64,7 @@ priv fn log_link_error(op: str, url: str, err: core.client.LinkError) needs { st
 }
 
 /// Joins one server after the other.
-pub fn join_loop(asks: std.sync.Channel<JoinAsk>, said: std.sync.Sink<Said>) needs { http.Client, Wake } {
-    loop {
-        let ask = asks.recv() catch { std.sync.ChannelClosed {} => return }
-        let result: Result<core.client.NetworkSession, str> = match try join(ask) {
-            .Ok(net) => .Ok(net),
-            .Err(e) => .Err(e.describe()),
-        }
-        tell(said, .Joined(result))
-    }
-}
-
-/// Joins one server after the other, logging any link errors to stderr.
-pub fn join_loop_logged(asks: std.sync.Channel<JoinAsk>, said: std.sync.Sink<Said>) needs { http.Client, Wake, std.sys.Stdio } {
+pub fn join_loop(asks: std.sync.Channel<JoinAsk>, said: std.sync.Sink<Said>) needs { http.Client, Wake, std.sys.Stdio } {
     loop {
         let ask = asks.recv() catch { std.sync.ChannelClosed {} => return }
         let result: Result<core.client.NetworkSession, str> = match try join(ask) {
@@ -98,7 +86,7 @@ priv fn join(ask: JoinAsk) -> core.client.NetworkSession needs { http.Client } f
 
 /// Takes one line and keeps it.
 pub fn work(lines: std.sync.Channel<Line>, said: std.sync.Sink<Said>)
-    needs { http.Client, http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, Wake }
+    needs { http.Client, http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, Wake, std.sys.Stdio }
 {
     let line = lines.recv() catch { std.sync.ChannelClosed {} => return }
     let Line { base_url, network, asks } = move line
@@ -106,17 +94,8 @@ pub fn work(lines: std.sync.Channel<Line>, said: std.sync.Sink<Said>)
     std.sync.Channel.release(move asks)
 }
 
-/// Takes one line and keeps it, logging any link errors to stderr.
-pub fn work_logged(lines: std.sync.Channel<Line>, said: std.sync.Sink<Said>)
-    needs { http.Client, http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, Wake, std.sys.Stdio }
-{
-    let line = lines.recv() catch { std.sync.ChannelClosed {} => return }
-    let Line { base_url, network, asks } = move line
-    link_loop_logged(base_url, network, asks, said)
-    std.sync.Channel.release(move asks)
-}
-
-priv fn link_loop_logged(base_url: str, network: core.client.NetworkId, asks: std.sync.Channel<Ask>, said: std.sync.Sink<Said>)
+/// Keeps one network connected until `asks` closes. A server that is down or slow holds up no other network.
+priv fn link_loop(base_url: str, network: core.client.NetworkId, asks: std.sync.Channel<Ask>, said: std.sync.Sink<Said>)
     needs { http.Client, http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, Wake, std.sys.Stdio }
 {
     let backoff = Backoff.new()
@@ -124,10 +103,11 @@ priv fn link_loop_logged(base_url: str, network: core.client.NetworkId, asks: st
         match try core.client.connect_ws(base_url) {
             .Ok(link) => {
                 backoff.reset()
+                // Whatever was asked before now was for the last connection. The app took it back when that ended.
                 let old: Vec<Ask> = []
                 let _ = asks.drain(mut old)
                 tell(said, .Up(network.clone()))
-                let ended = try talk_logged(base_url, network, mut link, asks, said)
+                let ended = try talk(base_url, network, mut link, asks, said)
                 link.close()
                 if ended is .Err(e) { log_link_error("ws", base_url, e) }
                 let why: Option<str> = match ended {
@@ -151,7 +131,14 @@ priv fn link_loop_logged(base_url: str, network: core.client.NetworkId, asks: st
     }
 }
 
-priv fn talk_logged(base_url: str, network: core.client.NetworkId, mut link: core.client.Link, asks: std.sync.Channel<Ask>, said: std.sync.Sink<Said>) -> bool
+/// The longest that something to send waits for the next look at the connection.
+priv const LISTEN_MS: u64 = 50
+priv const PING_NS: u64 = 20_000_000_000
+/// A server that says nothing for this long is gone, though the connection may not know yet.
+priv const SILENT_NS: u64 = 50_000_000_000
+
+/// Says whether to connect again at once.
+priv fn talk(base_url: str, network: core.client.NetworkId, mut link: core.client.Link, asks: std.sync.Channel<Ask>, said: std.sync.Sink<Said>) -> bool
     needs { http.Client, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, Wake, std.sys.Stdio }
     fails { core.client.LinkError }
 {
@@ -168,85 +155,6 @@ priv fn talk_logged(base_url: str, network: core.client.NetworkId, mut link: cor
                             log_link_error("fetch", base_url, e)
                             .FetchFailed { network: network.clone(), why: e.describe() }
                         },
-                    }
-                    tell(said, news)
-                },
-                .Ok(.Reconnect) => return true,
-                .Err(.Empty) => break,
-                .Err(.Closed) => return false,
-            }
-        }
-        let heard = link.poll(LISTEN_MS)?
-        let now = std.sys.Clock.now()
-        if heard is .Some(msg) {
-            heard_ns = now
-            tell(said, .Heard { network: network.clone(), msg: msg.clone() })
-        }
-        if now > heard_ns + SILENT_NS { fail core.client.LinkError.Closed }
-        if now > pinged_ns + PING_NS {
-            pinged_ns = now
-            link.send(.Ping { ts: now / 1_000_000 })?
-        }
-    }
-}
-
-/// Keeps one network connected until `asks` closes. A server that is down or slow holds up no other network.
-priv fn link_loop(base_url: str, network: core.client.NetworkId, asks: std.sync.Channel<Ask>, said: std.sync.Sink<Said>)
-    needs { http.Client, http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, Wake }
-{
-    let backoff = Backoff.new()
-    while !asks.is_closed() {
-        match try core.client.connect_ws(base_url) {
-            .Ok(link) => {
-                backoff.reset()
-                // Whatever was asked before now was for the last connection. The app took it back when that ended.
-                let old: Vec<Ask> = []
-                let _ = asks.drain(mut old)
-                tell(said, .Up(network.clone()))
-                let ended = try talk(base_url, network, mut link, asks, said)
-                link.close()
-                let why: Option<str> = match ended {
-                    .Ok(_) | .Err(.Closed | .Unreachable { .. }) => .None,
-                    .Err(e) => .Some(e.describe()),
-                }
-                tell(said, .Down { network: network.clone(), why })
-                if ended == .Ok(true) { continue }
-            },
-            .Err(_) => {},
-        }
-        let until = backoff.next_at()
-        while !asks.is_closed() {
-            let now = std.sys.Clock.now()
-            if now >= until { break }
-            if asks.recv_timeout(until - now) is .Ok(.Reconnect) {
-                backoff.reset()
-                break
-            }
-        }
-    }
-}
-
-/// The longest that something to send waits for the next look at the connection.
-priv const LISTEN_MS: u64 = 50
-priv const PING_NS: u64 = 20_000_000_000
-/// A server that says nothing for this long is gone, though the connection may not know yet.
-priv const SILENT_NS: u64 = 50_000_000_000
-
-/// Says whether to connect again at once.
-priv fn talk(base_url: str, network: core.client.NetworkId, mut link: core.client.Link, asks: std.sync.Channel<Ask>, said: std.sync.Sink<Said>) -> bool
-    needs { http.Client, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, Wake }
-    fails { core.client.LinkError }
-{
-    let heard_ns = std.sys.Clock.now()
-    let pinged_ns = heard_ns
-    loop {
-        loop {
-            match asks.try_recv() {
-                .Ok(.Send(msg)) => link.send(msg)?,
-                .Ok(.Fetch(session)) => {
-                    let news: Said = match try core.client.fetch_messages(base_url, session) {
-                        .Ok(messages) => .Fetched { network: network.clone(), session: session.clone(), messages: messages.clone() },
-                        .Err(e) => .FetchFailed { network: network.clone(), why: e.describe() },
                     }
                     tell(said, news)
                 },
