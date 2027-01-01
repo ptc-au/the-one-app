@@ -5,6 +5,7 @@ pub enum StoreError {
     Domain(core.domain.DomainError),
     Sql(sql.Error),
     Codec(str),
+    Integrity(str),
 }
 
 @derive(Eq, Show)
@@ -14,10 +15,16 @@ pub struct StoredEvent {
 }
 
 @derive(Eq, Show)
+pub enum OutboxPayload {
+    Effect(core.domain.OutboxEffect),
+    Corrupt { raw_json: str, error: str },
+}
+
+@derive(Eq, Show)
 pub struct OutboxItem {
     pub id: u64,
     pub event_seq: u64,
-    pub effect: core.domain.OutboxEffect,
+    pub payload: OutboxPayload,
     pub done: bool,
 }
 
@@ -25,6 +32,12 @@ pub struct OutboxItem {
 pub struct ApplyResult {
     pub events: Vec<StoredEvent>,
     pub effects: Vec<OutboxItem>,
+}
+
+@derive(Copy, sql.Row)
+priv struct StoreMetaRow {
+    next_event_seq: i64,
+    next_outbox_id: i64,
 }
 
 @derive(sql.Row)

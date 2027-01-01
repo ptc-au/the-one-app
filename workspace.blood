@@ -3,5 +3,7 @@ Workspace {
     members: ["core/domain", "core/store"]
     grants: [
         Grant { via: ["sql.sqlite", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Grant { via: ["sql.pg", "pg"], source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Grant { via: ["sql.pg", "pg", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
     ]
 }

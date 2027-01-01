@@ -1,10 +1,26 @@
 namespace core.domain
 
+/// Follows `override_of` links (including through archived intermediate Things)
+/// to find the root Thing ID that an override chain targets.
+pub fn root_thing_id(snap: Snapshot, thing_id: ThingId) -> ThingId {
+    let cur = thing_id.clone()
+    let limit = snap.things.len()
+    for _ in 0..limit {
+        let .Some(t) = snap.things.get_view(cur) else { break }
+        let .Some(base) = t.override_of else { break }
+        cur = base.clone()
+    }
+    cur
+}
+
 /// Resolves the effective active Things visible in `ws_id`, walking from root
-/// down to `ws_id`. Descendant Things with `override_of` replace the targeted
-/// ancestor Thing (including chained overrides) or suppress it when `disabled`.
+/// down to `ws_id`. Effectively archived workspaces yield no Things. Descendant
+/// Things with `override_of` replace the targeted root Thing (even when an
+/// intermediate override is archived) or suppress it when `disabled`.
 pub fn effective_things(snap: Snapshot, ws_id: WorkspaceId) -> Vec<Thing> {
     if !snap.workspaces.contains(ws_id) { return [] }
+    if is_effectively_archived(snap, ws_id) { return [] }
+
     let up = workspace_ancestors(snap, ws_id)
     let down: Vec<WorkspaceId> = []
     let i = up.len()
@@ -14,10 +30,10 @@ pub fn effective_things(snap: Snapshot, ws_id: WorkspaceId) -> Vec<Thing> {
     }
 
     let resolved: Map<ThingId, Thing> = Map.new()
-    let root_of: Map<ThingId, ThingId> = Map.new()
     let order: Vec<ThingId> = []
 
     for cur_ws in down {
+        if is_effectively_archived(snap, cur_ws) { continue }
         let local: Vec<Thing> = []
         for tid in snap.things.keys_view() {
             let .Some(t) = snap.things.get_view(tid) else { continue }
@@ -28,11 +44,7 @@ pub fn effective_things(snap: Snapshot, ws_id: WorkspaceId) -> Vec<Thing> {
         local.sort_by { (a: Thing, b: Thing) -> std.Ordering => a.id.cmp(b.id) }
 
         for t in move local {
-            let slot_key = match t.override_of {
-                .Some(base_id) => root_of.get_cloned(base_id) ?? base_id.clone(),
-                .None => t.id.clone(),
-            }
-            root_of.insert(t.id.clone(), slot_key.clone())
+            let slot_key = root_thing_id(snap, t.id)
             if !resolved.contains(slot_key) {
                 order.push(slot_key.clone())
             }

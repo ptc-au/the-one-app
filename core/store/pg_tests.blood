@@ -1,0 +1,118 @@
+namespace core.store
+
+@tag("pg")
+test "postgres concurrent writers serialize without UniqueViolation or workspace cycles" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, crypto.Unaudited, tls.Disabled } {
+        assert core.domain.WorkspaceId.global().is_global()
+        let .Some(url) = std.sys.Env.var("PTC_ROAM_TEST_PG_URL") else { return }
+        let pool = sql.pg.Pool.open_url(url)?
+        defer sql.pg.Pool.close(move pool)
+        provide { sql.pg.Pooled(pool) } {
+            migrate()?
+            let a = core.domain.WorkspaceId.new("pg-ws-a")
+            let b = core.domain.WorkspaceId.new("pg-ws-b")
+            let sess = core.domain.SessionId.new("pg-sess-1")
+
+            let _ = apply(core.domain.Command.CreateWorkspace {
+                id: a.clone(),
+                parent_id: core.domain.WorkspaceId.global(),
+                name: "A",
+                private: false,
+            })?
+            let _ = apply(core.domain.Command.CreateWorkspace {
+                id: b.clone(),
+                parent_id: core.domain.WorkspaceId.global(),
+                name: "B",
+                private: false,
+            })?
+            let _ = apply(core.domain.Command.CreateSession {
+                id: sess.clone(),
+                workspace_id: core.domain.WorkspaceId.global(),
+                device_id: .None,
+                title: "Race",
+            })?
+
+            let (ok1, ok2) = scope {
+                let t1 = fork {
+                    let count: u64 = 0
+                    for i in 0..10u64 {
+                        let target = if i % 2 == 0 {
+                            core.domain.WorkspaceId.new("pg-ws-b")
+                        } else {
+                            core.domain.WorkspaceId.global()
+                        }
+                        match try apply(core.domain.Command.MoveWorkspace {
+                            id: core.domain.WorkspaceId.new("pg-ws-a"),
+                            new_parent_id: move target,
+                        }) {
+                            .Ok(_) => { count = count + 1 },
+                            .Err(StoreError.Domain(core.domain.DomainError.WorkspaceCycle { .. })) => {},
+                            .Err(e) => fail e,
+                        }
+                        let _ = apply(core.domain.Command.AppendMessage {
+                            id: core.domain.MessageId.new("pg-m-1-$i"),
+                            session_id: core.domain.SessionId.new("pg-sess-1"),
+                            author_id: .None,
+                            role: "user",
+                            content: "worker1-$i",
+                        })?
+                    }
+                    count
+                }
+                let t2 = fork {
+                    let count: u64 = 0
+                    for i in 0..10u64 {
+                        let target = if i % 2 == 0 {
+                            core.domain.WorkspaceId.new("pg-ws-a")
+                        } else {
+                            core.domain.WorkspaceId.global()
+                        }
+                        match try apply(core.domain.Command.MoveWorkspace {
+                            id: core.domain.WorkspaceId.new("pg-ws-b"),
+                            new_parent_id: move target,
+                        }) {
+                            .Ok(_) => { count = count + 1 },
+                            .Err(StoreError.Domain(core.domain.DomainError.WorkspaceCycle { .. })) => {},
+                            .Err(e) => fail e,
+                        }
+                        let _ = apply(core.domain.Command.AppendMessage {
+                            id: core.domain.MessageId.new("pg-m-2-$i"),
+                            session_id: core.domain.SessionId.new("pg-sess-1"),
+                            author_id: .None,
+                            role: "user",
+                            content: "worker2-$i",
+                        })?
+                    }
+                    count
+                }
+                let r1 = std.tasks.Task.join(move t1)
+                let r2 = std.tasks.Task.join(move t2)
+                (r1?, r2?)
+            }
+
+            assert ok1 + ok2 > 0
+
+            // Verify zero workspace cycles in persisted state.
+            let snap = load_snapshot()?
+            let chain_a = core.domain.workspace_ancestors(snap, a)
+            let chain_b = core.domain.workspace_ancestors(snap, b)
+            assert chain_a[chain_a.len() - 1] == core.domain.WorkspaceId.global()
+            assert chain_b[chain_b.len() - 1] == core.domain.WorkspaceId.global()
+
+            // Verify all 20 concurrent messages landed with strictly contiguous seq 1..=20.
+            let msgs = session_messages(sess)?
+            assert msgs.len() == 20
+            for i in 0..20u64 {
+                assert msgs[i].seq == i + 1
+            }
+
+            // Verify event replay matches load_snapshot() on Postgres too.
+            let stored = events_since(0)?
+            let replayed = core.domain.Snapshot.empty()
+            for item in stored {
+                core.domain.apply_event(mut replayed, item.event)
+            }
+            assert replayed == snap
+        }
+    }
+}

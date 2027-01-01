@@ -3,15 +3,19 @@ namespace core.domain
 @derive(Eq, Show)
 pub enum DomainError {
     EmptyField { field: str },
+    InvalidPayload { reason: str },
     WorkspaceNotFound { id: WorkspaceId },
     WorkspaceAlreadyExists { id: WorkspaceId },
     CannotModifyGlobal,
     WorkspaceCycle { workspace_id: WorkspaceId, parent_id: WorkspaceId },
     WorkspaceArchived { id: WorkspaceId },
+    MoveStrandsOverride { workspace_id: WorkspaceId, thing_id: ThingId, target_id: ThingId },
     ThingNotFound { id: ThingId },
     ThingAlreadyExists { id: ThingId },
     ThingArchived { id: ThingId },
     InvalidOverride { thing_id: ThingId, target_id: ThingId },
+    DuplicateOverride { workspace_id: WorkspaceId, target_root: ThingId },
+    ReservedDeviceThing { id: ThingId },
     PersonNotFound { id: PersonId },
     PersonAlreadyExists { id: PersonId },
     GroupNotFound { id: GroupId },
@@ -49,6 +53,7 @@ pub enum Command {
     CreateGroup { id: GroupId, name: str },
     AddGroupMember { group_id: GroupId, person_id: PersonId },
     RemoveGroupMember { group_id: GroupId, person_id: PersonId },
+    // Setting `role` to `Role.None` revokes the grant.
     SetRoleGrant { target: GrantTarget, subject: GrantSubject, role: Role },
 
     EnrollDevice {
@@ -60,6 +65,7 @@ pub enum Command {
         platform: str,
         iroh_endpoint_id: str,
     },
+    RenameDevice { id: DeviceId, name: str },
     SetDeviceOnline { id: DeviceId, online: bool },
 
     CreateSession { id: SessionId, workspace_id: WorkspaceId, device_id: Option<DeviceId>, title: str },
@@ -102,6 +108,7 @@ pub enum Event {
         platform: str,
         iroh_endpoint_id: str,
     },
+    DeviceRenamed { id: DeviceId, thing_id: ThingId, name: str },
     DeviceOnlineChanged { id: DeviceId, online: bool },
 
     SessionCreated { id: SessionId, workspace_id: WorkspaceId, device_id: Option<DeviceId>, title: str },
@@ -119,6 +126,7 @@ pub enum Event {
 @derive(Eq, Show, std.Json)
 pub enum OutboxEffect {
     NotifyWorkspaceChanged { workspace_id: WorkspaceId },
+    NotifyGroupChanged { group_id: GroupId },
     NotifyDeviceEnrolled { device_id: DeviceId, iroh_endpoint_id: str },
     NotifyDevicePresence { device_id: DeviceId, online: bool },
     NotifySessionMessage { session_id: SessionId, message_id: MessageId },

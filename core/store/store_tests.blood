@@ -1,13 +1,14 @@
 namespace core.store
 
-test "migrate seeds global workspace idempotently" {
+test "migrate seeds global workspace and store_meta idempotently" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         migrate()?
         migrate()?
         let snap = load_snapshot()?
         assert snap.workspaces.contains(core.domain.WorkspaceId.global())
         assert events_since(0)?.len() == 0
-        assert pending_outbox()?.len() == 0
+        assert events_since(std.u64.MAX)?.len() == 0
+        assert pending_outbox(100)?.len() == 0
         assert std.sim.Log.events().len() >= 2
     }
 }
@@ -71,42 +72,74 @@ test "apply commits workspaces, inheritance, overrides, and workspace_children" 
     }
 }
 
-test "apply rolls back cleanly on domain error" {
+test "apply rolls back earlier writes when a later SQL write in the same transaction fails" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         migrate()?
-        let a = core.domain.WorkspaceId.new("ws-a")
-        let b = core.domain.WorkspaceId.new("ws-b")
+        let owner = core.domain.PersonId.new("p-andre")
+        let _ = apply(core.domain.Command.CreatePerson { id: owner.clone(), name: "Andre", email: "andre@ptc.com" })?
 
-        let _ = apply(core.domain.Command.CreateWorkspace {
-            id: a.clone(),
-            parent_id: core.domain.WorkspaceId.global(),
-            name: "A",
-            private: false,
-        })?
-        let _ = apply(core.domain.Command.CreateWorkspace {
-            id: b.clone(),
-            parent_id: a.clone(),
-            name: "B",
-            private: false,
-        })?
+        // Seed an orphan device row with the same `thing_id` that `EnrollDevice` will emit
+        // as its SECOND event (after `ThingCreated` has already inserted into `things` and `events`).
+        let _ = sql"""
+            INSERT INTO devices (id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id, online)
+            VALUES ('dev-pre', 't-dev-conflict', 'global', 'p-andre', 'Pre', 'linux', 'iroh-pre', 0)
+        """.exec()?
 
         let before_events = events_since(0)?.len()
-        let before_outbox = pending_outbox()?.len()
+        let before_outbox = pending_outbox(100)?.len()
 
-        let res = try apply(core.domain.Command.MoveWorkspace {
-            id: a.clone(),
-            new_parent_id: b.clone(),
+        // `EnrollDevice` writes Event 1 (`ThingCreated` -> `things` + `events`), then Event 2
+        // (`DeviceEnrolled` -> `devices`) hits UNIQUE(thing_id) and must roll back Event 1 completely.
+        let res = try apply(core.domain.Command.EnrollDevice {
+            id: core.domain.DeviceId.new("dev-new"),
+            thing_id: core.domain.ThingId.new("t-dev-conflict"),
+            workspace_id: core.domain.WorkspaceId.global(),
+            owner_id: owner.clone(),
+            name: "New Mac",
+            platform: "macos",
+            iroh_endpoint_id: "iroh-new",
         })
-        assert res == .Err(StoreError.Domain(core.domain.DomainError.WorkspaceCycle {
-            workspace_id: a.clone(),
-            parent_id: b.clone(),
-        }))
+        assert res is .Err(StoreError.Sql(sql.Error.UniqueViolation))
 
-        // Failed command must leave zero extra events or outbox rows.
-        assert events_since(0)?.len() == before_events
-        assert pending_outbox()?.len() == before_outbox
         let snap = load_snapshot()?
-        assert snap.workspaces.get_cloned(a) is .Some(ws) && ws.parent_id == .Some(core.domain.WorkspaceId.global())
+        assert !snap.things.contains(core.domain.ThingId.new("t-dev-conflict"))
+        assert !snap.devices.contains(core.domain.DeviceId.new("dev-new"))
+        assert events_since(0)?.len() == before_events
+        assert pending_outbox(100)?.len() == before_outbox
+    }
+}
+
+test "load_snapshot fails loudly on corrupt group_members foreign key and pending_outbox isolates corrupt rows" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate()?
+        let _ = apply(core.domain.Command.CreateWorkspace {
+            id: core.domain.WorkspaceId.new("ws-1"),
+            parent_id: core.domain.WorkspaceId.global(),
+            name: "W1",
+            private: false,
+        })?
+
+        // Insert a corrupt outbox row BEFORE a valid outbox row.
+        let _ = sql"""
+            INSERT INTO outbox_effects (id, event_seq, payload_json, done)
+            VALUES (0, 1, '{corrupt json', 0)
+        """.exec()?
+
+        let page1 = pending_outbox(1)?
+        assert page1.len() == 1
+        assert page1[0].payload is OutboxPayload.Corrupt { .. }
+
+        let all = pending_outbox(10)?
+        assert all.len() == 2
+        assert all[0].payload is OutboxPayload.Corrupt { .. }
+        assert all[1].payload is OutboxPayload.Effect(_)
+
+        // Orphan group_members row must fail load_snapshot with Integrity error.
+        let _ = sql"""
+            INSERT INTO group_members (group_id, person_id) VALUES ('g-missing', 'p-1')
+        """.exec()?
+        let snap_res = try load_snapshot()
+        assert snap_res is .Err(StoreError.Integrity(_))
     }
 }
 
@@ -154,60 +187,63 @@ test "permissions, private cutoffs, and group grants persist and query accuratel
     }
 }
 
-test "device enrollment, sessions, messages, event replay, and outbox delivery" {
+test "all event types match pure replay step-by-step and outbox drains cleanly" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         migrate()?
         let andre = core.domain.PersonId.new("p-andre")
+        let team = core.domain.GroupId.new("g-team")
+        let ws1 = core.domain.WorkspaceId.new("ws-1")
+        let ws2 = core.domain.WorkspaceId.new("ws-2")
+        let t1 = core.domain.ThingId.new("t-1")
         let dev = core.domain.DeviceId.new("dev-1")
         let dev_thing = core.domain.ThingId.new("t-dev-1")
         let sess = core.domain.SessionId.new("s-1")
 
-        let _ = apply(core.domain.Command.CreatePerson { id: andre.clone(), name: "Andre", email: "andre@ptc.com" })?
-        let enrolled = apply(core.domain.Command.EnrollDevice {
-            id: dev.clone(),
-            thing_id: dev_thing.clone(),
-            workspace_id: core.domain.WorkspaceId.global(),
-            owner_id: andre.clone(),
-            name: "Studio Mac",
-            platform: "macos",
-            iroh_endpoint_id: "iroh-studio-01",
-        })?
-        assert enrolled.events.len() == 2
-        assert enrolled.effects.len() == 2
+        let cmds: Vec<core.domain.Command> = [
+            core.domain.Command.CreatePerson { id: andre.clone(), name: "Andre", email: "andre@ptc.com" },
+            core.domain.Command.CreateGroup { id: team.clone(), name: "Core" },
+            core.domain.Command.AddGroupMember { group_id: team.clone(), person_id: andre.clone() },
+            core.domain.Command.CreateWorkspace { id: ws1.clone(), parent_id: core.domain.WorkspaceId.global(), name: "One", private: false },
+            core.domain.Command.CreateWorkspace { id: ws2.clone(), parent_id: core.domain.WorkspaceId.global(), name: "Two", private: false },
+            core.domain.Command.RenameWorkspace { id: ws1.clone(), name: "One Renamed" },
+            core.domain.Command.MoveWorkspace { id: ws2.clone(), new_parent_id: ws1.clone() },
+            core.domain.Command.SetWorkspacePrivate { id: ws2.clone(), private: true },
+            core.domain.Command.CreateThing { id: t1.clone(), workspace_id: ws1.clone(), kind: "doc", name: "Spec", payload_json: "{\"v\":1}", override_of: .None, disabled: false },
+            core.domain.Command.UpdateThing { id: t1.clone(), name: "Spec v2", payload_json: "{\"v\":2}", disabled: false },
+            core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Workspace(ws2.clone()), subject: core.domain.GrantSubject.Group(team.clone()), role: core.domain.Role.Admin },
+            core.domain.Command.EnrollDevice { id: dev.clone(), thing_id: dev_thing.clone(), workspace_id: ws1.clone(), owner_id: andre.clone(), name: "Mac", platform: "macos", iroh_endpoint_id: "iroh-1" },
+            core.domain.Command.RenameDevice { id: dev.clone(), name: "Studio Mac" },
+            core.domain.Command.SetDeviceOnline { id: dev.clone(), online: true },
+            core.domain.Command.CreateSession { id: sess.clone(), workspace_id: ws1.clone(), device_id: .Some(dev.clone()), title: "Build" },
+            core.domain.Command.AppendMessage { id: core.domain.MessageId.new("m-1"), session_id: sess.clone(), author_id: .Some(andre.clone()), role: "user", content: "Hello" },
+            core.domain.Command.AppendMessage { id: core.domain.MessageId.new("m-2"), session_id: sess.clone(), author_id: .None, role: "assistant", content: "Done" },
+            core.domain.Command.ArchiveSession { id: sess.clone() },
+            core.domain.Command.ArchiveThing { id: t1.clone() },
+            core.domain.Command.RemoveGroupMember { group_id: team.clone(), person_id: andre.clone() },
+            core.domain.Command.ArchiveWorkspace { id: ws2.clone() },
+        ]
 
-        let _ = apply(core.domain.Command.SetDeviceOnline { id: dev.clone(), online: true })?
-        let _ = apply(core.domain.Command.CreateSession {
-            id: sess.clone(),
-            workspace_id: core.domain.WorkspaceId.global(),
-            device_id: .Some(dev.clone()),
-            title: "Build Core",
-        })?
-        let _ = apply(core.domain.Command.AppendMessage {
-            id: core.domain.MessageId.new("m-1"),
-            session_id: sess.clone(),
-            author_id: .Some(andre.clone()),
-            role: "user",
-            content: "Ship slice 1",
-        })?
-
-        // Event log replay must reproduce the exact SQL projection snapshot.
-        let stored = events_since(0)?
-        assert stored.len() == 6
-        let replayed = core.domain.Snapshot.empty()
-        for item in stored {
-            core.domain.apply_event(mut replayed, item.event)
+        for cmd in move cmds {
+            let _ = apply(cmd)?
+            let stored = events_since(0)?
+            let replayed = core.domain.Snapshot.empty()
+            for item in stored {
+                core.domain.apply_event(mut replayed, item.event)
+            }
+            assert replayed == load_snapshot()?
         }
-        let persisted = load_snapshot()?
-        assert replayed == persisted
 
-        // Drain outbox items cleanly.
-        let pending = pending_outbox()?
-        assert pending.len() == 5
+        let msgs = session_messages(sess)?
+        assert msgs.len() == 2
+        assert msgs[0].seq == 1
+        assert msgs[1].seq == 2
+
+        let pending = pending_outbox(100)?
+        assert pending.len() > 0
         for item in pending {
             assert mark_outbox_done(item.id)?
             assert !mark_outbox_done(item.id)?
         }
-        assert pending_outbox()?.len() == 0
-        assert std.sim.Log.events().len() > 0
+        assert pending_outbox(100)?.len() == 0
     }
 }

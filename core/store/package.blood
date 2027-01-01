@@ -1,10 +1,10 @@
 Package {
     name: "core.store"
     caps: [.Clock]
-    test_caps: [.Clock, .Fs, .Random, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "core.domain" }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
     ]
-    test_deps: [Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }]
+    test_deps: [Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }, Dep { name: "crypto", source: .Blood }, Dep { name: "tls", source: .Blood, caps: [.Fs] }, Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }, Dep { name: "verify", source: .Blood }]
 }

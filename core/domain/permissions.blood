@@ -26,12 +26,20 @@ pub fn workspace_ancestors(snap: Snapshot, ws_id: WorkspaceId) -> Vec<WorkspaceI
         let .Some(id) = cur else { break }
         let .Some(ws) = snap.workspaces.get_view(id) else { break }
         chain.push(id.clone())
-        cur = match ws.parent_id {
-            .Some(pid) => .Some(pid.clone()),
-            .None => .None,
-        }
+        cur = ws.parent_id.clone()
     }
     chain
+}
+
+/// A workspace is effectively archived if it or any ancestor is archived.
+pub fn is_effectively_archived(snap: Snapshot, ws_id: WorkspaceId) -> bool {
+    let chain = workspace_ancestors(snap, ws_id)
+    for id in chain {
+        if snap.workspaces.get_view(id) is .Some(ws) && ws.archived {
+            return true
+        }
+    }
+    false
 }
 
 priv fn person_group_ids(snap: Snapshot, person_id: PersonId) -> Vec<GroupId> {

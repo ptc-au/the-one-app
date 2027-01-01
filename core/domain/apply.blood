@@ -1,0 +1,189 @@
+namespace core.domain
+
+pub fn apply_event(mut snap: Snapshot, ev: Event) {
+    match ev {
+        Event.WorkspaceCreated { id, parent_id, name, private } => {
+            let ws = Workspace {
+                id: id.clone(),
+                parent_id: .Some(parent_id.clone()),
+                name: name.clone(),
+                private,
+                archived: false,
+            }
+            snap.workspaces.insert(id.clone(), move ws)
+        },
+
+        Event.WorkspaceRenamed { id, name } => {
+            if snap.workspaces.get_cloned(id) is .Some(ws) {
+                snap.workspaces.insert(id.clone(), Workspace { name: name.clone(), ..ws })
+            }
+        },
+
+        Event.WorkspaceMoved { id, new_parent_id } => {
+            if snap.workspaces.get_cloned(id) is .Some(ws) {
+                snap.workspaces.insert(
+                    id.clone(),
+                    Workspace { parent_id: .Some(new_parent_id.clone()), ..ws },
+                )
+            }
+        },
+
+        Event.WorkspacePrivacyChanged { id, private } => {
+            if snap.workspaces.get_cloned(id) is .Some(ws) {
+                snap.workspaces.insert(id.clone(), Workspace { private, ..ws })
+            }
+        },
+
+        Event.WorkspaceArchived { id } => {
+            if snap.workspaces.get_cloned(id) is .Some(ws) {
+                snap.workspaces.insert(id.clone(), Workspace { archived: true, ..ws })
+            }
+        },
+
+        Event.ThingCreated { id, workspace_id, kind, name, payload_json, override_of, disabled } => {
+            let thing = Thing {
+                id: id.clone(),
+                workspace_id: workspace_id.clone(),
+                kind: kind.clone(),
+                name: name.clone(),
+                payload_json: payload_json.clone(),
+                override_of: override_of.clone(),
+                disabled,
+                archived: false,
+            }
+            snap.things.insert(id.clone(), move thing)
+        },
+
+        Event.ThingUpdated { id, name, payload_json, disabled } => {
+            if snap.things.get_cloned(id) is .Some(t) {
+                snap.things.insert(
+                    id.clone(),
+                    Thing {
+                        name: name.clone(),
+                        payload_json: payload_json.clone(),
+                        disabled,
+                        ..t
+                    },
+                )
+            }
+        },
+
+        Event.ThingArchived { id } => {
+            if snap.things.get_cloned(id) is .Some(t) {
+                snap.things.insert(id.clone(), Thing { archived: true, ..t })
+            }
+        },
+
+        Event.PersonCreated { id, name, email } => {
+            let p = Person {
+                id: id.clone(),
+                name: name.clone(),
+                email: email.clone(),
+                active: true,
+            }
+            snap.people.insert(id.clone(), move p)
+        },
+
+        Event.GroupCreated { id, name } => {
+            let g = Group { id: id.clone(), name: name.clone(), member_ids: [] }
+            snap.groups.insert(id.clone(), move g)
+        },
+
+        Event.GroupMemberAdded { group_id, person_id } => {
+            if snap.groups.get_cloned(group_id) is .Some(g) {
+                if !g.member_ids.contains(person_id) {
+                    g.member_ids.push(person_id.clone())
+                    g.member_ids.sort()
+                }
+                snap.groups.insert(group_id.clone(), move g)
+            }
+        },
+
+        Event.GroupMemberRemoved { group_id, person_id } => {
+            if snap.groups.get_cloned(group_id) is .Some(g) {
+                let kept: Vec<PersonId> = []
+                for m in g.member_ids {
+                    if m != person_id { kept.push(m.clone()) }
+                }
+                snap.groups.insert(group_id.clone(), Group { member_ids: move kept, ..g })
+            }
+        },
+
+        Event.RoleGrantSet { target, subject, role } => {
+            let kept: Vec<RoleGrant> = []
+            for g in snap.grants {
+                if !(g.target == target && g.subject == subject) {
+                    kept.push(g.clone())
+                }
+            }
+            if role != Role.None {
+                kept.push(RoleGrant {
+                    target: target.clone(),
+                    subject: subject.clone(),
+                    role,
+                })
+            }
+            kept.sort_by { (a: RoleGrant, b: RoleGrant) -> std.Ordering =>
+                let c = a.target.cmp(b.target)
+                if c != std.Ordering.Equal { c } else { a.subject.cmp(b.subject) }
+            }
+            snap.grants = kept
+        },
+
+        Event.DeviceEnrolled { id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id } => {
+            let dev = Device {
+                id: id.clone(),
+                thing_id: thing_id.clone(),
+                workspace_id: workspace_id.clone(),
+                owner_id: owner_id.clone(),
+                name: name.clone(),
+                platform: platform.clone(),
+                iroh_endpoint_id: iroh_endpoint_id.clone(),
+                online: false,
+            }
+            snap.devices.insert(id.clone(), move dev)
+        },
+
+        Event.DeviceRenamed { id, thing_id, name } => {
+            if snap.devices.get_cloned(id) is .Some(d) {
+                snap.devices.insert(id.clone(), Device { name: name.clone(), ..d })
+            }
+            if snap.things.get_cloned(thing_id) is .Some(t) {
+                snap.things.insert(thing_id.clone(), Thing { name: name.clone(), ..t })
+            }
+        },
+
+        Event.DeviceOnlineChanged { id, online } => {
+            if snap.devices.get_cloned(id) is .Some(d) {
+                snap.devices.insert(id.clone(), Device { online, ..d })
+            }
+        },
+
+        Event.SessionCreated { id, workspace_id, device_id, title } => {
+            let s = Session {
+                id: id.clone(),
+                workspace_id: workspace_id.clone(),
+                device_id: device_id.clone(),
+                title: title.clone(),
+                archived: false,
+            }
+            snap.sessions.insert(id.clone(), move s)
+        },
+
+        Event.MessageAppended { .. } => {
+            // Messages live outside the structural Snapshot; persisted and queried per session.
+        },
+
+        Event.SessionArchived { id } => {
+            if snap.sessions.get_cloned(id) is .Some(s) {
+                snap.sessions.insert(id.clone(), Session { archived: true, ..s })
+            }
+        },
+    }
+}
+
+pub fn apply_events(mut snap: Snapshot, events: [Event]) {
+    for ev in events {
+        apply_event(mut snap, ev)
+    }
+}

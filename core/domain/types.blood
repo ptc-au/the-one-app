@@ -128,6 +128,13 @@ pub struct Message {
     pub seq: u64,
 }
 
+@derive(Copy, Eq, Show)
+pub struct MessageContext {
+    pub message_exists: bool,
+    pub next_seq: u64,
+}
+
+/// Lean structural snapshot of the domain (messages are queried on demand, not loaded per command).
 @derive(Eq, Show)
 pub struct Snapshot {
     pub workspaces: Map<WorkspaceId, Workspace>,
@@ -137,7 +144,6 @@ pub struct Snapshot {
     pub grants: Vec<RoleGrant>,
     pub devices: Map<DeviceId, Device>,
     pub sessions: Map<SessionId, Session>,
-    pub messages: Map<SessionId, Vec<Message>>,
 }
 
 pub fn Snapshot.empty() -> Snapshot {
@@ -158,6 +164,5 @@ pub fn Snapshot.empty() -> Snapshot {
         grants: [],
         devices: Map.new(),
         sessions: Map.new(),
-        messages: Map.new(),
     }
 }
