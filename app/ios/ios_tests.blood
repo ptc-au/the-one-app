@@ -74,6 +74,7 @@ test "typing an invite link on the keyboard and pressing Return joins" {
         let asked = jobs_of(desk)
         assert asked.len() == 1 && asked[0] is .Join(ask)
             && ask.base_url == "http://127.0.0.1:8092" && ask.token == "abc" && ask.device.as_str() == "ios-1"
+            && ask.newcomer is .Some(who) && who.platform == .IOS
         assert phone.find("Joining...").is_some()
 
         // The answer comes from the worker, without a touch.

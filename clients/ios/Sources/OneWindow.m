@@ -1,6 +1,7 @@
 #import "OneWindow.h"
 #import "OneApp.h"
 #import "ui_abi.h"
+#import <sys/socket.h>
 
 // What `BloodSurface` has, and keeps out of its header.
 @interface UIView (BloodSurface)
@@ -11,6 +12,11 @@
 
 static __weak OneWindow *window;
 static dispatch_source_t bell;
+static int bellSocket;
+/// Suspends and resumes of a source have to match, or the system stops the app.
+static BOOL bellPaused;
+/// The bell rang, and the phone hasn't listened since.
+static BOOL wakePending;
 
 static UIView *surface(void) { return window.view.subviews.firstObject; }
 
@@ -38,6 +44,21 @@ static NSString *ownID(NSString *kind) {
     return made;
 }
 
+static void ring(void) {
+    wakePending = YES;
+    if ([surface() send:BLOOD_IOS_EV_WAKE mods:0 a:0 b:0 text:nil]) return;
+    // The phone took no event, so it didn't empty the socket. The system would call this again and again until someone does.
+    char rung[64];
+    while (recv(bellSocket, rung, sizeof rung, MSG_DONTWAIT) > 0) {}
+}
+
+static void pauseBell(BOOL pause) {
+    if (!bell || pause == bellPaused) return;
+    bellPaused = pause;
+    if (pause) dispatch_suspend(bell);
+    else dispatch_resume(bell);
+}
+
 static uint64_t openPhone(const uint8_t *snapshot, size_t length) {
     (void)snapshot, (void)length;
     NSString *fonts = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"fonts"];
@@ -59,8 +80,10 @@ static uint64_t openPhone(const uint8_t *snapshot, size_t length) {
     worker.name = @"app.theone.worker";
     worker.qualityOfService = NSQualityOfServiceUserInitiated;
     [worker start];
-    bell = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)made[1], 0, dispatch_get_main_queue());
-    dispatch_source_set_event_handler(bell, ^{ [surface() send:BLOOD_IOS_EV_WAKE mods:0 a:0 b:0 text:nil]; });
+    bellSocket = (int)made[1];
+    bellPaused = wakePending = NO;
+    bell = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)bellSocket, 0, dispatch_get_main_queue());
+    dispatch_source_set_event_handler(bell, ^{ ring(); });
     // The phone owns the bell's socket, so it closes only after the system stopped watching it.
     dispatch_source_set_cancel_handler(bell, ^{ blood_ios_close(phone); });
     dispatch_resume(bell);
@@ -70,13 +93,20 @@ static uint64_t openPhone(const uint8_t *snapshot, size_t length) {
 static bool closePhone(uint64_t phone) {
     (void)phone;
     if (bell) dispatch_source_cancel(bell);
+    // A paused source never gets to its cancel handler.
+    pauseBell(NO);
     bell = nil;
     return true;
 }
 
 static uint32_t phoneEvent(uint64_t phone, uint32_t kind, uint32_t mods, int32_t a, int32_t b, uint64_t now, bool still,
                            const uint8_t *text, size_t length) {
-    return blood_ios_event(phone, kind, mods, a, b, now, still, text, length);
+    // The phone listens at every event, whatever it is.
+    wakePending = NO;
+    uint32_t wants = blood_ios_event(phone, kind, mods, a, b, now, still, text, length);
+    // It rang during the event, maybe after the phone listened.
+    if (wakePending) dispatch_async(dispatch_get_main_queue(), ^{ ring(); });
+    return wants;
 }
 
 static UiMetal *renderer(uint64_t host) {
@@ -128,6 +158,7 @@ uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_
     back.edges = UIRectEdgeLeft;
     [self.view addGestureRecognizer:back];
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(resigned) name:UIApplicationWillResignActiveNotification object:nil];
     [center addObserver:self selector:@selector(left) name:UIApplicationDidEnterBackgroundNotification object:nil];
     [center addObserver:self selector:@selector(returned) name:UIApplicationDidBecomeActiveNotification object:nil];
 }
@@ -141,13 +172,19 @@ uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_
     if (far || fast) [surface() send:BLOOD_IOS_EV_NAV_BACK mods:BLOOD_IOS_NAV_PHASE_COMMITTED a:10000 b:0 text:nil];
 }
 
+- (void)resigned { pauseBell(YES); }
+
 - (void)left { _wasAway = YES; }
 
 - (void)returned {
-    if (!_wasAway) return;
+    BOOL wasAway = _wasAway;
     _wasAway = NO;
+    pauseBell(NO);
     // The surface takes no events until it has seen this notification too.
-    dispatch_async(dispatch_get_main_queue(), ^{ [surface() send:BLOOD_IOS_EV_FOREGROUND mods:0 a:1 b:0 text:nil]; });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (wakePending) ring();
+        if (wasAway) [surface() send:BLOOD_IOS_EV_FOREGROUND mods:0 a:1 b:0 text:nil];
+    });
 }
 
 @end

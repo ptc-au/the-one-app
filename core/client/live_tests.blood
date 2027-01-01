@@ -141,6 +141,33 @@ priv fn use_two_servers(acme_url: str, personal_url: str, cache_path: str)
     })?
 
     restart(cache_path, state.networks[1].snapshot())?
+    meet_a_newcomer(personal_url)?
+}
+
+/// A new install can write once it is introduced, and introducing it again changes nothing.
+priv fn meet_a_newcomer(url: str) needs { http.Client } fails { LinkError } {
+    let (cy, phone) = (core.domain.PersonId.new("cy"), core.domain.DeviceId.new("cy-phone"))
+    let root = core.domain.WorkspaceId.global()
+    let who = Newcomer { name: "Cy", email: "cy@example.com", device_name: "Cy's phone", platform: .IOS }
+    let hello: core.domain.Command = .AppendMessage {
+        id: core.domain.MessageId.new("m-cy"), session_id: core.domain.SessionId.new("s-1"), author_id: .Some(cy.clone()), role: "user", content: "Hi", parts: [],
+    }
+    let net = join_network(url, "token", cy, phone)?
+    // Two joins that took their snapshot before either was introduced.
+    let late = join_network(url, "token", cy, phone)?
+    assert (try send_command(mut net, hello)) is .Err(.Refused { status: 404, .. })
+
+    introduce(mut net, who)?
+    introduce(mut late, who)?
+    assert late.last_error.is_none() && late.snapshot() == net.snapshot()
+    assert core.domain.effective_workspace_role(net.snapshot(), cy, root) == .Editor
+    assert net.snapshot().devices.get_view(phone) is .Some(device) && device.owner_id == .Some(cy.clone()) && !device.capabilities.run_harness
+    send_command(mut net, hello)?
+
+    send_command(mut net, .SetRoleGrant { target: .Workspace(root.clone()), subject: .Person(cy.clone()), role: .None })?
+    let again = join_network(url, "token", cy, phone)?
+    introduce(mut again, who)?
+    assert core.domain.effective_workspace_role(again.snapshot(), cy, root) == .None
 }
 
 /// Starts over from the cache: readable offline first, then caught up over a new connection.

@@ -159,6 +159,7 @@ priv fn carry_out(mut model: app.ui.App, workers: [Worker], joins: std.sync.Chan
                     token: token.clone(),
                     person: core.domain.PersonId.new(person),
                     device: core.domain.DeviceId.new(device),
+                    newcomer: .None,
                 }
                 match joins.try_send(wish) {
                     .Ok(_) => {},

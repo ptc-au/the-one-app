@@ -35,7 +35,14 @@ pub fn drop_line(move line: Line) {
 }
 
 /// A server to join, and who joins it.
-pub struct JoinAsk { pub base_url: str, pub token: str, pub person: core.domain.PersonId, pub device: core.domain.DeviceId }
+pub struct JoinAsk {
+    pub base_url: str,
+    pub token: str,
+    pub person: core.domain.PersonId,
+    pub device: core.domain.DeviceId,
+    /// How to register them when the server doesn't know them. Without it they are left unknown.
+    pub newcomer: Option<core.client.Newcomer>,
+}
 
 /// Wakes the window after something was put in its channel.
 pub shareable service Wake {
@@ -51,12 +58,18 @@ priv fn tell(said: std.sync.Sink<Said>, move news: Said) needs { Wake } {
 pub fn join_loop(asks: std.sync.Channel<JoinAsk>, said: std.sync.Sink<Said>) needs { http.Client, Wake } {
     loop {
         let ask = asks.recv() catch { std.sync.ChannelClosed {} => return }
-        let result: Result<core.client.NetworkSession, str> = match try core.client.join_network(ask.base_url, ask.token, ask.person, ask.device) {
+        let result: Result<core.client.NetworkSession, str> = match try join(ask) {
             .Ok(net) => .Ok(net),
             .Err(e) => .Err(e.describe()),
         }
         tell(said, .Joined(result))
     }
+}
+
+priv fn join(ask: JoinAsk) -> core.client.NetworkSession needs { http.Client } fails { core.client.LinkError } {
+    let net = core.client.join_network(ask.base_url, ask.token, ask.person, ask.device)?
+    if ask.newcomer is .Some(who) { core.client.introduce(mut net, who)? }
+    net
 }
 
 priv const FIRST_RETRY_MS: u64 = 1_000
@@ -98,8 +111,10 @@ priv fn link_loop(base_url: str, network: core.client.NetworkId, asks: std.sync.
         }
         let until = std.sys.Clock.now() + retry_ms * 1_000_000
         retry_ms = std.num.min(retry_ms * 2, LAST_RETRY_MS)
-        while !asks.is_closed() && std.sys.Clock.now() < until {
-            if asks.recv_timeout(until - std.sys.Clock.now()) is .Ok(.Reconnect) {
+        while !asks.is_closed() {
+            let now = std.sys.Clock.now()
+            if now >= until { break }
+            if asks.recv_timeout(until - now) is .Ok(.Reconnect) {
                 retry_ms = FIRST_RETRY_MS
                 break
             }
