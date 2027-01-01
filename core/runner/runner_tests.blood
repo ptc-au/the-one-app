@@ -87,7 +87,7 @@ priv struct LiveFailed { why: str }
 priv struct Started { port: u16, handle: http.ServerHandle }
 
 @derive(Copy, Eq)
-priv enum Scene { FullTurn, Stop, Trouble, Apart, Shared, CutOff }
+priv enum Scene { FullTurn, Stop, Trouble, Apart, Shared, CutOff, Twice }
 
 priv fn release(move late: Started) {
     let Started { handle, .. } = move late
@@ -187,6 +187,7 @@ priv fn agent(dir: str, id: str) -> core.harness.DriverSpec {
 priv fn config_for(url: str, dir: str) -> RunnerConfig {
     RunnerConfig {
         base_url: url.clone(),
+        token: TOKEN,
         device_id: laptop(),
         workdir: "$dir/work",
         drivers: [
@@ -233,7 +234,7 @@ priv fn start_thread(mut net: core.client.JoinedNetwork, mut link: core.client.L
         id: plan(), workspace_id: core.domain.WorkspaceId.global(), actor_id: net.person_id.clone(), device_id: .Some(laptop()), title: "Plan",
     })?
     send(mut net, .ConfigureThread { thread_id: plan(), actor_id: .Some(net.person_id.clone()), device_id: .None, harness: .None, model: .Some("big") })?
-    net.set_messages(plan(), core.client.fetch_messages(net.base_url, plan()) catch { e => fail broken(e) })
+    net.set_messages(plan(), core.client.fetch_messages(net.base_url, TOKEN, plan()) catch { e => fail broken(e) })
 }
 
 priv fn wait_online(mut net: core.client.JoinedNetwork, mut link: core.client.Link, online: bool)
@@ -310,7 +311,7 @@ priv fn full_turn(mut net: core.client.JoinedNetwork, mut link: core.client.Link
     let all = answers(net, id)
     assert all.len() == 6
     assert all[3].parts[0] is .ToolCall { call_id: "t1", status: "completed", .. }
-    assert all[4].content == "Done with yes-1 big ${net.base_url}/mcp bo plan"
+    assert all[4].content == "Done with yes-1 big ${net.base_url}/mcp Bearer $TOKEN bo plan"
     assert all[5].parts[0] is .Checkpoint { label: "Changes", added: 1, removed: 0, .. }
 }
 
@@ -394,7 +395,7 @@ priv fn one_network(scene: Scene, url: str, dir: str)
             match scene {
                 .FullTurn => full_turn(mut net, mut link, "m1")?,
                 .Stop => stop_turns(mut net, mut link, dir)?,
-                .Trouble | .Apart | .Shared | .CutOff => trouble(mut net, mut link)?,
+                .Trouble | .Apart | .Shared | .CutOff | .Twice => trouble(mut net, mut link)?,
             }
         }
         stopping.store(true, .Release)
@@ -427,8 +428,7 @@ priv fn cut_off(url: str, dir: str)
                 if mode == "flood" {
                     start_thread(mut net, mut link)?
                 } else {
-                    // The next runner says that the last one's turn was cut off, and only hears what comes after that.
-                    while !(status(net) is .Failed { .. }) { hear(mut net, mut link, "the cut-off turn to fail")? }
+                    wait_online(mut net, mut link, true)?
                 }
                 say(mut net, mode, "$mode please")?
                 while status(net) is .Idle | .Failed { .. } { hear(mut net, mut link, "$mode to start")? }
@@ -443,6 +443,61 @@ priv fn cut_off(url: str, dir: str)
         }
         assert std.sys.Clock.now() - cut_ns < 5_000_000_000
         expect_no_agents(dir)?
+        // Nobody said goodbye, so the server has to notice.
+        expect_lost_turn(mut net, mut link)?
+    }
+}
+
+priv fn expect_lost_turn(mut net: core.client.JoinedNetwork, mut link: core.client.Link)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { LiveFailed }
+{
+    wait_online(mut net, mut link, false)?
+    while status(net) is .Working | .NeedsYou { .. } { hear(mut net, mut link, "the lost turn to end")? }
+    assert status(net) == .Failed { reason: "Device went offline" }
+}
+
+/// A second runner for the same device takes over. The first one stops by itself, and nothing runs twice.
+priv fn run_twice(url: str, dir: str)
+    needs {
+        http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
+        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    }
+    fails { LiveFailed }
+{
+    furnish(dir)?
+    let net = move_in(url)?
+    let link = core.client.open_link(mut net) catch { e => fail broken(e) }
+    defer link.close()
+    let config = config_for(url, dir)
+    let stopping = std.sync.Atomic.new<bool>(false)
+    scope {
+        let first = fork { run_network(config, stopping) }
+        let second = try {
+            start_thread(mut net, mut link)?
+            say(mut net, "stubborn", "stubborn please")?
+            while status(net) != .Working { hear(mut net, mut link, "the first runner to start")? }
+            let _ = shell(BEGAN, dir, "stubborn")?
+        }
+        let newer = fork { run_network(config, stopping) }
+        let played = try {
+            second?
+            expect_lost_turn(mut net, mut link)?
+            wait_online(mut net, mut link, true)?
+            let until = std.sys.Clock.now() + WAIT_MS * 1_000_000
+            while !first.is_finished() && std.sys.Clock.now() < until { let _ = shell("sleep 0.05", "", "")? }
+            assert first.is_finished()
+            expect_no_agents(dir)?
+            for id in ["one", "two", "three"] {
+                say(mut net, id, "hello")?
+                assert settle(mut net, mut link, id)? == .Idle
+                assert answers(net, id).len() == 1
+            }
+        }
+        stopping.store(true, .Release)
+        first.join_ok()
+        newer.join_ok()
+        played?
     }
 }
 
@@ -482,7 +537,7 @@ priv fn two_networks(a_url: str, b_url: str, dir: str)
             wait_online(mut b, mut b_link, false)?
             say(mut a, "yes", "Allow once")?
             assert settle(mut a, mut a_link, "m1")? == .Idle
-            assert answers(a, "m1")[4].content == "Done with yes-1 big $a_url/mcp bo plan"
+            assert answers(a, "m1")[4].content == "Done with yes-1 big $a_url/mcp Bearer $TOKEN bo plan"
             for name in ["a", "b"] { assert shell(r"wc -l < $1/$2/work/notes.txt", dir, name)? == "2" }
         }
         stop_a.store(true, .Release)
@@ -503,8 +558,8 @@ priv fn two_networks(a_url: str, b_url: str, dir: str)
             say(mut b, "m3", "hello")?
             assert settle(mut a, mut a_link, "m3")? == .Idle
             while answers(b, "m3").len() == 0 || status(b) != .Idle { hear(mut b, mut b_link, "m3 to settle")? }
-            assert answers(a, "m3")[0].content == "Hi from $a_url/mcp bo plan"
-            assert answers(b, "m3")[0].content == "Hi from $b_url/mcp bo plan"
+            assert answers(a, "m3")[0].content == "Hi from $a_url/mcp Bearer $TOKEN bo plan"
+            assert answers(b, "m3")[0].content == "Hi from $b_url/mcp Bearer $TOKEN bo plan"
         }
         stop_both.store(true, .Release)
         both.join_ok()
@@ -604,6 +659,7 @@ priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, dir: str)
         .Apart => two_networks(url, other_url, dir)?,
         .Shared => shared_workdir(url, other_url, dir)?,
         .CutOff => cut_off(url, dir)?,
+        .Twice => run_twice(url, dir)?,
         .FullTurn | .Stop | .Trouble => one_network(scene, url, dir)?,
     }
 }
@@ -705,5 +761,14 @@ test "a live runner that is cut off takes its agents with it" {
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
     } {
         play(.CutOff)?
+    }
+}
+
+test "a second live runner for a device replaces the first, and every prompt runs once" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        play(.Twice)?
     }
 }

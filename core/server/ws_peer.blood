@@ -1,6 +1,5 @@
 namespace core.server
 
-pub const MAX_MESSAGE_BYTES: u64 = 1_048_576
 // A client that lets this much pile up is dropped. It catches up when it reconnects.
 priv const MAX_BACKLOG_BYTES: u64 = 16_777_216
 
@@ -11,7 +10,7 @@ pub struct WsPeer {
     // How much of rx has been decoded.
     priv rx_at: u64,
     priv tx: std.bytes.Bytes,
-    // Bytes of tx up to the end of a catch-up message that is still leaving.
+    // Bytes of tx up to the end of a catch-up that is still leaving.
     priv catch_up_left: u64,
     priv message: std.bytes.Bytes,
     priv in_message: bool,
@@ -40,7 +39,7 @@ pub fn WsPeer.receive(mut p: WsPeer, data: [u8]) {
 /// A protocol violation queues a close frame.
 pub fn WsPeer.next_text(mut p: WsPeer) -> Option<str> {
     while p.is_open() {
-        match http.ws_decode_frame(p.rx.view_of()[p.rx_at..p.rx.len()], MAX_MESSAGE_BYTES) {
+        match http.ws_decode_frame(p.rx.view_of()[p.rx_at..p.rx.len()], core.wire.MAX_MESSAGE_BYTES) {
             http.WsDecoded.Incomplete => break,
             http.WsDecoded.Malformed => p.close(http.WS_CLOSE_PROTOCOL_ERROR),
             http.WsDecoded.TooLarge { .. } => p.close(http.WS_CLOSE_MESSAGE_TOO_BIG),
@@ -84,7 +83,7 @@ priv fn receive_text_frame(mut p: WsPeer, frame: http.WsFrame) -> Option<str> {
         p.close(http.WS_CLOSE_PROTOCOL_ERROR)
         return .None
     }
-    if p.message.len() + frame.payload.len() > MAX_MESSAGE_BYTES {
+    if p.message.len() + frame.payload.len() > core.wire.MAX_MESSAGE_BYTES {
         p.close(http.WS_CLOSE_MESSAGE_TOO_BIG)
         return .None
     }
@@ -120,11 +119,14 @@ pub fn WsPeer.send_text(mut p: WsPeer, text: str) {
     p.send(http.WS_OPCODE_TEXT, text)
 }
 
-/// Sends a message that may be bigger than the whole backlog limit. Until it has left, only what
-/// is queued behind it counts as backlog. A second one queued before then gets no such pass.
-pub fn WsPeer.send_catch_up(mut p: WsPeer, text: str) {
-    p.send_text(text)
-    if p.catch_up_left == 0 { p.catch_up_left = p.tx.len() }
+/// Sends messages that may together be bigger than the whole backlog limit. Until they have left, only what
+/// is queued behind them counts as backlog. A second catch-up queued before then gets no such pass.
+pub fn WsPeer.send_catch_up(mut p: WsPeer, texts: [str]) {
+    let first = p.catch_up_left == 0
+    for text in texts {
+        p.send_text(text)
+        if first { p.catch_up_left = p.tx.len() }
+    }
 }
 
 pub fn WsPeer.send_ping(mut p: WsPeer) {

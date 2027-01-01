@@ -1,6 +1,6 @@
 namespace core.runner
 
-// The server refuses a message over 1 MiB, and JSON can make text a few times longer.
+// Text this long still shows as one message, and a longer one comes as several.
 priv const MAX_TEXT_BYTES: u64 = 65_536
 priv const MAX_SUMMARY_BYTES: u64 = 1_024
 
@@ -43,7 +43,7 @@ pub enum Action {
 @derive(Eq, Show)
 pub enum TurnState {
     Running { cancel_requested: bool },
-    WaitingPermission { options: Vec<core.harness.PermissionOption> },
+    WaitingPermission { summary: str, options: Vec<core.harness.PermissionOption> },
 }
 
 priv struct Prompt { id: core.domain.MessageId, actor_id: Option<core.domain.PersonId>, text: str }
@@ -130,7 +130,7 @@ pub fn Coordinator.observe(
                 let busy = snapshot.threads.get_view(thread_id) is .Some(s) && s.status is .Working | .NeedsYou { .. }
                 if busy && c.runs(snapshot, thread_id) && c.index_of(thread_id).is_none() { out.push(set_status(thread_id, .Idle)) }
             },
-            // Only this runner knows whether the device is online, so an older one's goodbye doesn't count.
+            // Only this runner knows whether the device is online, so what the server made of a lost connection doesn't count.
             .DeviceEnrolled { id, .. } | .DeviceOnlineChanged { id, .. } => {
                 if id == c.device_id { c.come_online(snapshot, mut out) }
             },
@@ -172,8 +172,8 @@ pub fn Coordinator.report(
             let prompt = clip(summary, MAX_SUMMARY_BYTES)
             c.work[i].post_text(mut out)
             c.work[i].post([.Question { prompt: prompt.clone(), options: [o.name.clone() for o in options] }], mut out)
-            out.push(set_status(thread, .NeedsYou { summary: prompt }))
-            c.work[i].state = .WaitingPermission { options }
+            out.push(set_status(thread, .NeedsYou { summary: prompt.clone() }))
+            c.work[i].state = .WaitingPermission { summary: prompt, options }
         },
         .Ended { outcome, checkpoint, driver_session_id } => {
             if driver_session_id is .Some(dsid) && dsid.len() > 0 {
@@ -227,9 +227,18 @@ priv fn Coordinator.cancel_strays(mut c: Coordinator, snapshot: core.domain.Snap
     }
 }
 
+/// Says that the device is online when the server thinks it isn't. The server failed its threads then, though their turns
+/// went on.
 priv fn Coordinator.come_online(c: Coordinator, snapshot: core.domain.Snapshot, mut out: Vec<Action>) {
-    if snapshot.devices.get_view(c.device_id) is .Some(device) && !device.online {
-        out.push(.Post(.SetDeviceOnline { id: c.device_id.clone(), online: true }))
+    let .Some(device) = snapshot.devices.get_view(c.device_id) else { return }
+    if device.online { return }
+    out.push(.Post(.SetDeviceOnline { id: c.device_id.clone(), online: true }))
+    for w in c.work {
+        if !c.runs(snapshot, w.thread_id) { continue }
+        out.push(set_status(w.thread_id, match w.state {
+            .Running { .. } => .Working,
+            .WaitingPermission { summary, .. } => .NeedsYou { summary: summary.clone() },
+        }))
     }
 }
 
@@ -252,7 +261,7 @@ priv fn Coordinator.hear(
         c.start(snapshot, thread, prompt, mut out)
         return
     }
-    if c.work[i].state is .WaitingPermission { options } {
+    if c.work[i].state is .WaitingPermission { options, .. } {
         let chosen = option_named(options, prompt.text)
         out.push(.Answer {
             turn_id: c.work[i].turn_id.clone(),

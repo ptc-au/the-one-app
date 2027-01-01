@@ -494,6 +494,10 @@ priv fn apply_in_locked_tx(tx: sql.Tx, cmd: core.domain.Command, now_ms: i64) ->
     let snap = load_snapshot_in(tx)?
     let msg_ctx: Option<core.domain.MessageContext> = match cmd {
         core.domain.Command.AppendMessage { id, thread_id, .. } => {
+            // Postgres can't even look for an ID with a NUL byte in it.
+            for (value, field) in [(id.as_str(), "id"), (thread_id.as_str(), "thread_id")] {
+                core.domain.require_id(value, field) catch { e => fail StoreError.Domain(e) }
+            }
             let exists_count = tx.scalar<i64>(sql"""
                 SELECT COUNT(*) FROM messages WHERE id = ${id.as_str().to_owned()}
             """) catch { e => fail StoreError.Sql(e) }
@@ -606,6 +610,11 @@ pub fn head_seq() -> u64 needs { sql.Db } fails { StoreError } {
 }
 
 /// Loads the snapshot and the event sequence it reflects from one consistent read.
+/// Names the database behind the event log. Sequence numbers from another one mean nothing here.
+pub fn db_epoch() -> str needs { sql.Db } fails { StoreError } {
+    sql"SELECT db_epoch FROM store_meta WHERE id = 1".scalar<str>() catch { e => fail StoreError.Sql(e) }
+}
+
 pub fn load_snapshot_at_head() -> (u64, core.domain.Snapshot) needs { sql.Db } fails { StoreError } {
     try {
         sql.tx_with(sql.TxMode.ReadOnly) { mut tx =>

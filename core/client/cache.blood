@@ -35,6 +35,13 @@ CREATE TABLE prefs (
 );
 """
 
+// Caches from before servers had an epoch get it with a whole new snapshot.
+priv const MIGRATION_V4: str = """
+ALTER TABLE networks ADD COLUMN server_epoch TEXT NOT NULL DEFAULT '';
+
+UPDATE networks SET head_seq = 0;
+"""
+
 @derive(Copy, Eq, Show)
 pub enum CacheError { Sql(sql.Error) }
 
@@ -50,6 +57,7 @@ priv struct NetworkRow {
     device_id: str,
     show_private: i64,
     head_seq: i64,
+    server_epoch: str,
     snapshot_json: str,
 }
 
@@ -64,6 +72,7 @@ pub fn migrate_cache() needs { sql.Db } fails { CacheError } {
         sql.Migration { version: 1i64, name: "init_client_cache", up: MIGRATION_V1 },
         sql.Migration { version: 2i64, name: "refetch_thread_times", up: MIGRATION_V2 },
         sql.Migration { version: 3i64, name: "client_prefs", up: MIGRATION_V3 },
+        sql.Migration { version: 4i64, name: "server_epoch", up: MIGRATION_V4 },
     ]
     let _ = sql.migrate(migrations.view_of()) catch { e => fail CacheError.Sql(e) }
 }
@@ -87,34 +96,44 @@ pub fn load_theme() -> Option<ThemeMode> needs { sql.Db } fails { CacheError } {
     }
 }
 
-/// Keeps a network and its snapshot. A new one goes last in the order.
+/// Keeps a network and its snapshot. A new one goes last in the order. When its server has a new database, the messages
+/// from the old one are dropped.
 pub fn save_network(net: JoinedNetwork) needs { sql.Db } fails { CacheError } {
     let id = net.id.as_str().to_owned()
     let show_private = if net.show_private { 1i64 } else { 0i64 }
     let snapshot_json = std.json.encode(net.snapshot())
-    let _ = sql"""
-        INSERT INTO networks (
-            network_id, position, base_url, invite_token, name, icon, iroh_relay_url,
-            person_id, device_id, show_private, head_seq, snapshot_json
-        )
-        VALUES (
-            ${id}, (SELECT COALESCE(MAX(position), 0) + 1 FROM networks), ${net.base_url}, ${net.invite_token},
-            ${net.info.name}, ${net.info.icon}, ${net.info.iroh_relay_url},
-            ${net.person_id.as_str().to_owned()}, ${net.device_id.as_str().to_owned()},
-            ${show_private}, ${net.sync.last_seq.to_i64()}, ${snapshot_json}
-        )
-        ON CONFLICT (network_id) DO UPDATE SET
-            base_url = excluded.base_url,
-            invite_token = excluded.invite_token,
-            name = excluded.name,
-            icon = excluded.icon,
-            iroh_relay_url = excluded.iroh_relay_url,
-            person_id = excluded.person_id,
-            device_id = excluded.device_id,
-            show_private = excluded.show_private,
-            head_seq = excluded.head_seq,
-            snapshot_json = excluded.snapshot_json
-    """.exec() catch { e => fail CacheError.Sql(e) }
+    let epoch = net.sync.epoch.clone()
+    sql.tx_write { mut tx =>
+        let _ = tx.exec(sql"""
+            DELETE FROM messages WHERE network_id IN (
+                SELECT network_id FROM networks WHERE network_id = ${id} AND server_epoch <> '' AND server_epoch <> ${epoch}
+            )
+        """)?
+        let _ = tx.exec(sql"""
+            INSERT INTO networks (
+                network_id, position, base_url, invite_token, name, icon, iroh_relay_url,
+                person_id, device_id, show_private, head_seq, server_epoch, snapshot_json
+            )
+            VALUES (
+                ${id}, (SELECT COALESCE(MAX(position), 0) + 1 FROM networks), ${net.base_url}, ${net.invite_token},
+                ${net.info.name}, ${net.info.icon}, ${net.info.iroh_relay_url},
+                ${net.person_id.as_str().to_owned()}, ${net.device_id.as_str().to_owned()},
+                ${show_private}, ${net.sync.last_seq.to_i64()}, ${epoch}, ${snapshot_json}
+            )
+            ON CONFLICT (network_id) DO UPDATE SET
+                base_url = excluded.base_url,
+                invite_token = excluded.invite_token,
+                name = excluded.name,
+                icon = excluded.icon,
+                iroh_relay_url = excluded.iroh_relay_url,
+                person_id = excluded.person_id,
+                device_id = excluded.device_id,
+                show_private = excluded.show_private,
+                head_seq = excluded.head_seq,
+                server_epoch = excluded.server_epoch,
+                snapshot_json = excluded.snapshot_json
+        """)?
+    } catch { e => fail CacheError.Sql(e) }
 }
 
 /// Adds messages to the cache, of any of the network's threads.
@@ -156,7 +175,7 @@ pub fn forget_network(id: NetworkId) needs { sql.Db } fails { CacheError } {
 pub fn load_networks() -> Vec<JoinedNetwork> needs { sql.Db } fails { CacheError } {
     let rows = sql"""
         SELECT network_id, base_url, invite_token, name, icon, iroh_relay_url,
-            person_id, device_id, show_private, head_seq, snapshot_json
+            person_id, device_id, show_private, head_seq, server_epoch, snapshot_json
         FROM networks
         ORDER BY position
     """.query_as<NetworkRow>() catch { e => fail CacheError.Sql(e) }
@@ -177,7 +196,7 @@ pub fn load_networks() -> Vec<JoinedNetwork> needs { sql.Db } fails { CacheError
         net.show_private = row.show_private != 0i64
         let messages = load_messages(row.network_id)?
         match try std.json.decode<core.domain.Snapshot>(row.snapshot_json) {
-            .Ok(snapshot) => net.restore(core.wire.ClientSync.restore(row.head_seq.to_u64(), snapshot.clone()), messages),
+            .Ok(snapshot) => net.restore(core.wire.ClientSync.restore(row.head_seq.to_u64(), snapshot.clone(), row.server_epoch), messages),
             .Err(std.json.Bad { .. }) => {
                 net.restore(core.wire.ClientSync.new(), messages)
                 net.last_error = .Some("What this device kept of ${net.info.name} is damaged. It loads again once the server answers")

@@ -92,7 +92,7 @@ priv fn use_two_servers(acme_url: str, personal_url: str, cache_path: str)
     let thread = core.domain.ThreadId.new("s-1")
 
     let state = MultiNetworkState.new(.Dark, .Desktop)
-    for url in [acme_url.clone(), personal_url.clone()] { state.join(join_network(url, "token", me, device)?) }
+    for (url, token) in [(acme_url.clone(), "token-Acme"), (personal_url.clone(), "token-Personal")] { state.join(join_network(url, token, me, device)?) }
     assert [n.info.name.clone() for n in state.networks] == ["Acme", "Personal"]
     assert state.networks[0].id != state.networks[1].id
 
@@ -128,7 +128,7 @@ priv fn use_two_servers(acme_url: str, personal_url: str, cache_path: str)
     assert state.networks[0].presence().len() == 1 && state.networks[1].presence().len() == 1
 
     for i in 0..2 {
-        state.networks[i].set_messages(thread, fetch_messages(state.networks[i].base_url, thread)?)
+        state.networks[i].set_messages(thread, fetch_messages(state.networks[i].base_url, state.networks[i].invite_token, thread)?)
     }
     assert state.networks[0].messages_of(thread).len() == 1 && state.networks[1].messages_of(thread).len() == 0
 
@@ -141,7 +141,7 @@ priv fn use_two_servers(acme_url: str, personal_url: str, cache_path: str)
     }
 
     // Someone else keeps working while this device is off.
-    let other = join_network(acme_url, "token", core.domain.PersonId.new("ben"), core.domain.DeviceId.new("ben-phone"))?
+    let other = join_network(acme_url, "token-Acme", core.domain.PersonId.new("ben"), core.domain.DeviceId.new("ben-phone"))?
     send_command(mut other, create("later", "Later"))?
     send_command(mut other, .AppendMessage {
         id: core.domain.MessageId.new("m-2"), thread_id: thread.clone(), author_id: .None, role: "assistant", content: "Hi", parts: [],
@@ -159,9 +159,9 @@ priv fn meet_a_newcomer(url: str) needs { http.Client } fails { LinkError } {
     let hello: core.domain.Command = .AppendMessage {
         id: core.domain.MessageId.new("m-cy"), thread_id: core.domain.ThreadId.new("s-1"), author_id: .Some(cy.clone()), role: "user", content: "Hi", parts: [],
     }
-    let net = join_network(url, "token", cy, phone)?
+    let net = join_network(url, "token-Personal", cy, phone)?
     // Two joins that took their snapshot before either was introduced.
-    let late = join_network(url, "token", cy, phone)?
+    let late = join_network(url, "token-Personal", cy, phone)?
     assert (try send_command(mut net, hello)) is .Err(.Refused { status: 404, .. })
 
     introduce(mut net, who)?
@@ -172,7 +172,7 @@ priv fn meet_a_newcomer(url: str) needs { http.Client } fails { LinkError } {
     send_command(mut net, hello)?
 
     send_command(mut net, .SetRoleGrant { target: .Workspace(root.clone()), subject: .Person(cy.clone()), role: .None })?
-    let again = join_network(url, "token", cy, phone)?
+    let again = join_network(url, "token-Personal", cy, phone)?
     introduce(mut again, who)?
     assert core.domain.effective_workspace_role(again.snapshot(), cy, root) == .None
 }
@@ -203,8 +203,94 @@ priv fn restart(cache_path: str, personal: core.domain.Snapshot)
     assert state.networks[1].snapshot() == personal
 }
 
+priv fn write(id: str, thread: core.domain.ThreadId, who: str, text: str) -> core.domain.Command {
+    .AppendMessage {
+        id: core.domain.MessageId.new(id), thread_id: thread.clone(), author_id: .Some(core.domain.PersonId.new(who)),
+        role: "user", content: text.clone(), parts: [],
+    }
+}
+
+/// A client that missed more than one message may hold catches up, and one with the wrong token gets nowhere.
+priv fn miss_a_lot(url: str)
+    needs { http.Client, http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+    fails { LinkError, LiveFailed }
+{
+    let (ada, device) = (core.domain.PersonId.new("ada"), core.domain.DeviceId.new("ada-laptop"))
+    for wrong in ["", "wrong"] {
+        assert (try join_network(url, wrong, ada, device)) is .Err(.Refused { status: 401, .. })
+        match try connect_ws(url, wrong) {
+            .Ok(link) => {
+                link.close()
+                fail LiveFailed { why: "a wrong token got a connection" }
+            },
+            .Err(e) => { assert e is .Refused { status: 401, .. } && e.describe().contains("new invite link") },
+        }
+    }
+
+    let thread = core.domain.ThreadId.new("s-1")
+    let busy = join_network(url, "token-Acme", ada, device)?
+    send_command(mut busy, .CreatePerson { id: ada.clone(), name: "Ada", email: "ada@example.com" })?
+    send_command(mut busy, enroll(ada, device))?
+    send_command(mut busy, .SetDeviceOnline { id: device.clone(), online: true })?
+    send_command(mut busy, .CreateThread { id: thread.clone(), workspace_id: core.domain.WorkspaceId.global(), actor_id: ada.clone(), device_id: .None, title: "Plan" })?
+    let away = join_network(url, "token-Acme", ada, device)?
+    let long = "x".repeat(65_000)
+    for i in 0..25u64 { send_command(mut busy, write("m-$i", thread, "ada", long))? }
+
+    let link = open_link(mut away)?
+    defer link.close()
+    reach(mut away, mut link, busy.sync.last_seq)?
+    assert away.snapshot() == busy.snapshot() && away.messages_of(thread).len() == 25
+    // And it is live again.
+    link.send(.Command { req_id: "r", cmd: create("after", "After") })?
+    reach(mut away, mut link, busy.sync.last_seq + 1)?
+}
+
+/// The server behind an address gets a fresh database, whose log is already longer than what the client has.
+priv fn change_database(old_url: str, new_url: str)
+    needs { http.Client, http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+    fails { LinkError, LiveFailed }
+{
+    let (ada, device) = (core.domain.PersonId.new("ada"), core.domain.DeviceId.new("ada-laptop"))
+    let net = join_network(old_url, "token-Acme", ada, device)?
+    for i in 1..=5u64 { send_command(mut net, create("ghost-$i", "Ghost"))? }
+    let fresh = join_network(new_url, "token-Personal", ada, device)?
+    for i in 1..=12u64 { send_command(mut fresh, create("new-$i", "New"))? }
+    assert net.sync.last_seq == 5 && fresh.sync.last_seq == 12
+
+    net.base_url = new_url.clone()
+    net.invite_token = "token-Personal"
+    let link = open_link(mut net)?
+    defer link.close()
+    reach(mut net, mut link, 12)?
+    assert net.sync.last_seq == 12 && net.sync.epoch == fresh.sync.epoch && net.snapshot() == fresh.snapshot()
+    // Global and the twelve.
+    assert net.snapshot().workspaces.len() == 13
+}
+
+/// Someone loses a shared device while they have a thread on it.
+priv fn unshare(url: str) needs { http.Client } fails { LinkError } {
+    let (ben, box, root) = (core.domain.PersonId.new("ben"), core.domain.DeviceId.new("box"), core.domain.WorkspaceId.global())
+    let thread = core.domain.ThreadId.new("s-1")
+    let net = join_network(url, "token-Acme", ben, core.domain.DeviceId.new("ben-phone"))?
+    for who in ["ada", "ben"] {
+        send_command(mut net, .CreatePerson { id: core.domain.PersonId.new(who), name: who.clone(), email: "$who@example.com" })?
+    }
+    send_command(mut net, enroll(core.domain.PersonId.new("ada"), box))?
+    send_command(mut net, .SetDeviceOnline { id: box.clone(), online: true })?
+    send_command(mut net, .ShareDevice { device_id: box.clone(), workspace_id: root.clone(), thing_id: core.domain.ThingId.new("t-box") })?
+    send_command(mut net, .CreateThread { id: thread.clone(), workspace_id: root, actor_id: ben, device_id: .Some(box.clone()), title: "Plan" })?
+    send_command(mut net, write("m-1", thread, "ben", "Hello"))?
+    send_command(mut net, .UnshareDevice { device_id: box })?
+    assert (try send_command(mut net, write("m-2", thread, "ben", "Still there?"))) is .Err(.Refused { status: 403, .. })
+    assert fetch_messages(url, "token-Acme", thread)?.len() == 1
+}
+
+@derive(Copy)
+priv enum Scene { Apart, Missed, NewDatabase, Unshared }
+
 /// Waits for both servers, uses them, and stops them whatever happened.
-priv fn with_servers(started: std.sync.Channel<Started>, cache_path: str)
+priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, cache_path: str)
     needs { http.Client, http.HostLookup, tls.Tls, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
     fails { LinkError, LiveFailed, CacheError, sql.Error }
 {
@@ -214,10 +300,12 @@ priv fn with_servers(started: std.sync.Channel<Started>, cache_path: str)
     defer release(move second)
     let first_url = "http://127.0.0.1:${first.port}"
     let second_url = "http://127.0.0.1:${second.port}"
-    if first.name == "Acme" {
-        use_two_servers(first_url, second_url, cache_path)?
-    } else {
-        use_two_servers(second_url, first_url, cache_path)?
+    let (acme, personal) = if first.name == "Acme" { (first_url, second_url) } else { (second_url, first_url) }
+    match scene {
+        .Apart => use_two_servers(acme, personal, cache_path)?,
+        .Missed => miss_a_lot(acme)?,
+        .NewDatabase => change_database(acme, personal)?,
+        .Unshared => unshare(acme)?,
     }
 }
 
@@ -228,33 +316,71 @@ priv fn next_server(started: std.sync.Channel<Started>) -> Started fails { LiveF
     }
 }
 
+/// Plays a scene between two real servers.
+priv fn play(scene: Scene)
+    needs {
+        http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock,
+        std.sys.Random, std.sys.Signals, std.sys.TlsRoots,
+    }
+    fails { LiveFailed, std.sys.IoError }
+{
+    let dir = std.test.TempDir.with_prefix("one-client")?
+    defer dir.close_quiet()
+    let cache_path = dir.join("cache.db")?
+    let started = std.sync.Channel.new<Started>(2)
+    defer std.sync.Channel.close_drain(move started) { move late => release(move late) }
+    scope {
+        let acme = fork { run_server("Acme", started)? }
+        let personal = fork { run_server("Personal", started)? }
+        let used: Result<(), LiveFailed> = try {
+            with_servers(scene, started, cache_path) catch {
+                LiveFailed { why } => fail LiveFailed { why: why.clone() },
+                LinkError.Unreachable { why } | LinkError.BadReply { why } | LinkError.Refused { why, .. } => fail LiveFailed { why: why.clone() },
+                LinkError.Closed | LinkError.Replaced => fail LiveFailed { why: "a server hung up" },
+                _ => fail LiveFailed { why: "the cache failed" },
+            }
+        }
+        let acme_ended = acme.join()
+        let personal_ended = personal.join()
+        assert used == .Ok(())
+        acme_ended?
+        personal_ended?
+    }
+}
+
 test "two live servers with the same IDs stay apart, live, offline, and after a restart" {
     provide {
         std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
     } {
-        let dir = std.test.TempDir.with_prefix("one-client")?
-        defer dir.close_quiet()
-        let cache_path = dir.join("cache.db")?
-        let started = std.sync.Channel.new<Started>(2)
-        defer std.sync.Channel.close_drain(move started) { move late => release(move late) }
-        scope {
-            let acme = fork { run_server("Acme", started)? }
-            let personal = fork { run_server("Personal", started)? }
-            let used: Result<(), LiveFailed> = try {
-                with_servers(started, cache_path) catch {
-                    LiveFailed { why } => fail LiveFailed { why: why.clone() },
-                    LinkError.Unreachable { why } | LinkError.BadReply { why } | LinkError.Refused { why, .. } => fail LiveFailed { why: why.clone() },
-                    LinkError.Closed => fail LiveFailed { why: "a server hung up" },
-                    _ => fail LiveFailed { why: "the cache failed" },
-                }
-            }
-            let acme_ended = acme.join()
-            let personal_ended = personal.join()
-            assert used == .Ok(())
-            acme_ended?
-            personal_ended?
-        }
+        play(.Apart)?
+    }
+}
+
+test "a live client catches up on more than one message may hold, and needs the right token" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        play(.Missed)?
+    }
+}
+
+test "a live client that finds a new database behind the address starts over with it" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        play(.NewDatabase)?
+    }
+}
+
+test "a person can't go on using a device that is no longer shared with them" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        play(.Unshared)?
     }
 }
 

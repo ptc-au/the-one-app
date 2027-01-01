@@ -13,7 +13,9 @@ priv linear struct LocalRunner { job: std.sync.Shared<Job>, task: std.tasks.Task
 
 priv fn new_job(net: core.client.JoinedNetwork, workdir: str) -> std.sync.Shared<Job> {
     std.sync.Shared.new(Job {
-        config: core.runner.RunnerConfig { base_url: net.base_url.clone(), device_id: net.device_id.clone(), workdir: workdir.clone() },
+        config: core.runner.RunnerConfig {
+            base_url: net.base_url.clone(), token: net.invite_token.clone(), device_id: net.device_id.clone(), workdir: workdir.clone(),
+        },
         stopping: std.sync.Atomic.new<bool>(false),
     })
 }
@@ -28,15 +30,16 @@ priv fn post_job(jobs: std.sync.Channel<std.sync.Shared<Job>>, net: core.client.
     job
 }
 
-/// Whether this computer already runs the network's threads. A runner for a device that the network was joined with
-/// before is told to stop.
+/// Whether this computer already runs the network's threads. A runner with the device or token that the network was
+/// joined with before is told to stop.
 priv fn has_runner(runners: [LocalRunner], net: core.client.JoinedNetwork) -> bool {
     let found = false
     for i in 0..runners.len() {
         let current = runners[i].job.with { job =>
             if job.config.base_url != net.base_url || job.stopping.load(.Acquire) { return false }
-            if job.config.device_id != net.device_id { job.stopping.store(true, .Release) }
-            job.config.device_id == net.device_id
+            let same = job.config.device_id == net.device_id && job.config.token == net.invite_token
+            if !same { job.stopping.store(true, .Release) }
+            same
         }
         if current { found = true }
     }
@@ -46,7 +49,7 @@ priv fn has_runner(runners: [LocalRunner], net: core.client.JoinedNetwork) -> bo
 /// Takes one job and runs it until it is told to stop.
 priv fn run_job(jobs: std.sync.Channel<std.sync.Shared<Job>>)
     needs {
-        http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
+        http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
         std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
     }
 {

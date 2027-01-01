@@ -3,9 +3,10 @@ namespace app.android
 /// What the UI thread asks of the owner's coordinator worker.
 priv enum NetCmd {
     Join { base_url: str, token: str, person: core.domain.PersonId, device: core.domain.DeviceId },
-    Connect { base_url: str, network: core.client.NetworkId },
+    /// Keeps a network connected from now on, or connects it again with the token it was joined with now.
+    Connect { base_url: str, token: str, network: core.client.NetworkId },
     Send { network: core.client.NetworkId, msg: core.wire.ClientMsg },
-    Fetch { network: core.client.NetworkId, base_url: str, thread: core.domain.ThreadId },
+    Fetch { network: core.client.NetworkId, base_url: str, token: str, thread: core.domain.ThreadId },
     SaveNetwork(core.client.JoinedNetwork),
     SaveMessages { network: core.client.NetworkId, messages: Vec<core.domain.Message> },
     SaveLog { network: core.client.JoinedNetwork, thread: core.domain.ThreadId },
@@ -25,9 +26,10 @@ priv enum Said {
     FetchFailed { network: core.client.NetworkId, thread: core.domain.ThreadId, why: str },
 }
 
-/// Per-network outbound WS command.
+/// What one network's link is asked for.
 priv enum Ask {
     Send(core.wire.ClientMsg),
+    Rejoined { token: str },
 }
 
 /// Detached Bionic pthread job (each runs independently so slow HTTP never stalls WS or UI).
@@ -44,6 +46,7 @@ priv linear enum Job {
         owner: u64,
         ca_path: str,
         base_url: str,
+        token: str,
         network: core.client.NetworkId,
         thread: core.domain.ThreadId,
     },
@@ -51,6 +54,7 @@ priv linear enum Job {
         owner: u64,
         ca_path: str,
         base_url: str,
+        token: str,
         network: core.client.NetworkId,
         asks: std.sync.Channel<Ask>,
     },
@@ -231,7 +235,7 @@ priv fn log_link_error(op: str, url: str, err: core.client.LinkError) needs { Br
         .Unreachable { why } => log_warn("$op $url unreachable: $why"),
         .Refused { status, why } => log_warn("$op $url refused ($status): $why"),
         .BadReply { why } => log_warn("$op $url bad reply: $why"),
-        .Closed => log_warn("$op $url closed"),
+        .Closed | .Replaced => log_warn("$op $url closed"),
     }
 }
 
@@ -282,8 +286,8 @@ priv fn execute_job(move job: Job)
                     }
                     tell(owner, .Joined(result))
                 },
-                .Fetch { owner, base_url, network, thread, .. } => {
-                    let news: Said = match try core.client.fetch_messages(base_url, thread) {
+                .Fetch { owner, base_url, token, network, thread, .. } => {
+                    let news: Said = match try core.client.fetch_messages(base_url, token, thread) {
                         .Ok(messages) => .Fetched { network: network.clone(), thread: thread.clone(), messages: messages.clone() },
                         .Err(e) => {
                             log_link_error("fetch", base_url, e)
@@ -292,9 +296,9 @@ priv fn execute_job(move job: Job)
                     }
                     tell(owner, news)
                 },
-                .NetLink { owner, base_url, network, asks, .. } => {
+                .NetLink { owner, base_url, token, network, asks, .. } => {
                     defer std.sync.Channel.release(move asks)
-                    run_net_link(owner, base_url, network, asks)
+                    run_net_link(owner, base_url, token, network, asks)
                 },
             }
         }
@@ -304,6 +308,7 @@ priv fn execute_job(move job: Job)
 priv fn run_net_link(
     owner: u64,
     base_url: str,
+    move token: str,
     network: core.client.NetworkId,
     asks: std.sync.Channel<Ask>,
 ) needs {
@@ -311,13 +316,12 @@ priv fn run_net_link(
 } {
     let backoff = app.links.Backoff.new()
     while !Bridge.is_stopped(owner) && !asks.is_closed() {
-        match try core.client.connect_ws(base_url) {
+        match try core.client.connect_ws(base_url, token) {
             .Ok(link) => {
                 backoff.reset()
-                let old: Vec<Ask> = []
-                let _ = asks.drain(mut old)
+                let _ = drop_old(asks, mut token)
                 tell(owner, .Up(network.clone()))
-                let ended = try talk_ws(owner, network, mut link, asks)
+                let ended = try talk_ws(owner, mut token, network, mut link, asks)
                 link.close()
                 if ended is .Err(e) { log_link_error("ws", base_url, e) }
                 if !Bridge.is_stopped(owner) && !asks.is_closed() {
@@ -328,17 +332,36 @@ priv fn run_net_link(
                     tell(owner, .Down { network: network.clone(), why })
                 }
             },
-            .Err(e) => log_link_error("connect_ws", base_url, e),
+            .Err(e) => {
+                log_link_error("connect_ws", base_url, e)
+                if e is .Refused { .. } { tell(owner, .Down { network: network.clone(), why: .Some(e.describe()) }) }
+            },
         }
         let until = backoff.next_at()
         while !Bridge.is_stopped(owner) && !asks.is_closed() && std.sys.Clock.now() < until {
+            if drop_old(asks, mut token) { break }
             Bridge.wait_cmd(owner, 50u32)
         }
     }
 }
 
+/// Drops what was asked while there was no connection, which the app asks again. Says whether the network was joined again.
+priv fn drop_old(asks: std.sync.Channel<Ask>, mut token: str) -> bool {
+    let old: Vec<Ask> = []
+    let _ = asks.drain(mut old)
+    let rejoined = false
+    for ask in old {
+        if ask is .Rejoined { token: new } {
+            token = new.clone()
+            rejoined = true
+        }
+    }
+    rejoined
+}
+
 priv fn talk_ws(
     owner: u64,
+    mut token: str,
     network: core.client.NetworkId,
     mut link: core.client.Link,
     asks: std.sync.Channel<Ask>,
@@ -351,6 +374,10 @@ priv fn talk_ws(
         loop {
             match asks.try_recv() {
                 .Ok(.Send(msg)) => link.send(msg)?,
+                .Ok(.Rejoined { token: new }) => {
+                    token = new.clone()
+                    return
+                },
                 .Err(.Empty) => break,
                 .Err(.Closed) => return,
             }
@@ -484,19 +511,22 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
                         device: device.clone(),
                     })
                 },
-                .Ok(.Fetch { network, base_url, thread }) => {
+                .Ok(.Fetch { network, base_url, token, thread }) => {
                     got_any = true
                     spawn_detached(owner, .Fetch {
                         owner,
                         ca_path: ca_path.clone(),
                         base_url: base_url.clone(),
+                        token: token.clone(),
                         network: network.clone(),
                         thread: thread.clone(),
                     })
                 },
-                .Ok(.Connect { base_url, network }) => {
+                .Ok(.Connect { base_url, token, network }) => {
                     got_any = true
-                    if find_sink(sinks.view_linear(), network).is_none() {
+                    if find_sink(sinks.view_linear(), network) is .Some(i) {
+                        let _ = sinks[i].sink.send(.Rejoined { token: token.clone() })
+                    } else {
                         let asks = std.sync.Channel.unbounded<Ask>()
                         let sink = asks.sink()
                         sinks.push_linear(NetSinkEntry { network: network.clone(), sink: move sink })
@@ -504,6 +534,7 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
                             owner,
                             ca_path: ca_path.clone(),
                             base_url: base_url.clone(),
+                            token: token.clone(),
                             network: network.clone(),
                             asks: move asks,
                         })

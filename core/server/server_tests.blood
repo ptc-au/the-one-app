@@ -3,7 +3,7 @@ namespace core.server
 priv const WAIT_MS: u64 = 5_000
 
 @derive(Copy)
-priv enum Script { Rest, LiveSync }
+priv enum Script { Rest, LiveSync, Guarded }
 
 @derive(Show)
 priv struct ScriptFailed { why: str }
@@ -42,8 +42,10 @@ priv fn play(script: Script, port: u16)
         match script {
             .Rest => use_rest(port)?,
             .LiveSync => use_live_sync(port)?,
+            .Guarded => use_guarded(port)?,
         }
     } catch {
+        ScriptFailed { why } => fail ScriptFailed { why: why.clone() },
         std.NotFound { .. } => fail ScriptFailed { why: "an expected message never came" },
         std.json.Bad { .. } => fail ScriptFailed { why: "a message wasn't valid" },
         http.WsConnError.Protocol(e) => fail ScriptFailed { why: "$e" },
@@ -200,7 +202,7 @@ priv fn use_rest(port: u16) needs { http.Client, std.sys.Clock } fails { http.Cl
     let _ = rest_command(base, core.domain.Command.AppendMessage {
         id: core.domain.MessageId.new("m-1"),
         thread_id: thread.clone(),
-        author_id: .None,
+        author_id: .Some(alice.clone()),
         role: "user",
         content: "Hello",
         parts: [],
@@ -651,5 +653,76 @@ test "init rejects unpaired admin flags, blank/control-char values, and invalid 
         assert core.store.load_network_config()? == before_cfg
         assert core.store.head_seq()? == before_seq
         assert core.store.load_snapshot()?.people.len() == 0
+    }
+}
+
+priv const EVIL: str = "https://evil.example"
+
+/// The status of a request with this token and Origin, each left out when empty.
+priv fn status_of(move request: http.ClientRequest, token: str, origin: str) -> u16
+    needs { http.Client }
+    fails { http.ClientError, ScriptFailed }
+{
+    let ready = try {
+        let signed = if token.is_empty() { request } else { request.with_bearer(token)? }
+        if origin.is_empty() { signed } else { signed.with_header("Origin", origin)? }
+    } catch { _ => fail ScriptFailed { why: "a header wasn't valid" } }
+    http.Client.execute(ready)?.status
+}
+
+/// The status of a WebSocket handshake. 101 when it worked.
+priv fn ws_status(port: u16, query: str, headers: [(str, str)]) -> u16
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls }
+    fails { http.WsConnError }
+{
+    let config = http.WsDialConfig { allow_insecure: true, allow_private_ips: true }
+    let conn = http.WsConn.connect("ws://127.0.0.1:$port/ws$query", headers, .None, config) catch {
+        http.WsConnError.Protocol(.BadUpgrade { status, .. }) => return status,
+        e => fail e,
+    }
+    conn.abort()
+    101
+}
+
+priv fn use_guarded(port: u16)
+    needs { sql.Db, http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls }
+    fails { http.WsConnError, http.ClientError, core.store.StoreError, ScriptFailed }
+{
+    let base = "http://127.0.0.1:$port"
+    let own = "http://127.0.0.1:$port"
+    let command = http.ClientRequest.post("$base/api/commands").with_json(new_workspace("ws-1"))
+    // Without a token, a server takes everyone but other websites.
+    assert status_of(command.clone(), "", EVIL)? == 403 && ws_status(port, "", [("Origin", EVIL)])? == 403
+    assert ws_status(port, "", [])? == 101 && ws_status(port, "", [("Origin", own.clone())])? == 101
+
+    let config = core.store.load_network_config()?
+    config.invite_token = "secret"
+    core.store.save_network_config(config)?
+    for path in ["/api/snapshot", "/api/events", "/api/workspaces/global/things", "/api/threads/none/messages", "/mcp", "/ws"] {
+        for wrong in ["", "secre", "secret2"] { assert status_of(http.ClientRequest.get("$base$path"), wrong, "")? == 401 }
+        assert status_of(http.ClientRequest.get("$base$path"), "secret", "")? != 401
+    }
+    for path in ["/health", "/api/network"] { assert status_of(http.ClientRequest.get("$base$path"), "", "")? == 200 }
+
+    for wrong in ["", "wrong"] {
+        assert status_of(command.clone(), wrong, "")? == 401
+        assert status_of(http.ClientRequest.post("$base/mcp").with_json_body("{}"), wrong, "")? == 401
+    }
+    // Only the WebSocket takes the token from the address, where logs can see it.
+    assert status_of(http.ClientRequest.get("$base/api/snapshot?token=secret"), "", "")? == 401
+    for origin in [EVIL, "null", "http://127.0.0.1"] { assert status_of(command.clone(), "secret", origin)? == 403 }
+    assert core.store.head_seq()? == 0
+    assert status_of(command, "secret", own)? == 200
+
+    for query in ["", "?token=", "?token=wrong"] { assert ws_status(port, query, [])? == 401 }
+    assert ws_status(port, "", [("Authorization", "Bearer wrong")])? == 401
+    assert ws_status(port, "?token=secret", [])? == 101
+    assert ws_status(port, "", [("Authorization", "Bearer secret")])? == 101
+    assert ws_status(port, "?token=secret", [("Origin", EVIL)])? == 403
+}
+
+test "a server with a token refuses whoever lacks it, and every server refuses other websites" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, sql.sqlite.Memory, tls.Disabled, http.LiteralLookup, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        serve_script(.Guarded)?
     }
 }

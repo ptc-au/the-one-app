@@ -2,11 +2,16 @@ namespace core.wire
 
 @derive(Eq, Show, std.Json)
 pub enum ClientMsg {
-    /// Starts live updates. `after_seq: 0` asks for a full snapshot.
+    /// Starts live updates. `after_seq: 0` asks for a full snapshot. The answer ends with a `PresenceUpdate`.
     Subscribe {
         after_seq: u64,
         person_id: Option<core.domain.PersonId>,
         device_id: Option<core.domain.DeviceId>,
+        /// The database that `after_seq` counts in, from its last snapshot.
+        epoch: str = "",
+        /// Set by a process that runs the device's threads, to a new ID each time it starts. A device has one runner at
+        /// a time, and the newest wins.
+        runner_id: Option<str> = .None,
     },
     Command { req_id: str, cmd: core.domain.Command },
     Presence {
@@ -16,10 +21,16 @@ pub enum ClientMsg {
     Ping { ts: u64 },
 }
 
+/// The largest WebSocket message that either side takes.
+pub const MAX_MESSAGE_BYTES: u64 = 16_777_216
+
+/// The close code for a runner whose device has a newer one. It must not connect again.
+pub const CLOSE_REPLACED: u16 = 4_001
+
 @derive(Eq, Show, std.Json)
 pub enum ServerMsg {
-    Snapshot { seq: u64, snapshot: core.domain.Snapshot },
-    /// Contiguous events in sequence order. Empty when a reconnecting client missed nothing.
+    Snapshot { seq: u64, snapshot: core.domain.Snapshot, epoch: str = "" },
+    /// Contiguous events in sequence order, split over several messages when there are many. Empty when a reconnecting client missed nothing.
     EventBatch { events: Vec<core.domain.SequencedEvent> },
     /// `seq` is the event log head once the command committed.
     CommandOk { req_id: str, seq: u64, events: Vec<core.domain.SequencedEvent> },

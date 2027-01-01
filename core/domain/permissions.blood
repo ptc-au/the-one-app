@@ -108,6 +108,14 @@ pub fn effective_workspace_role(snap: Snapshot, person_id: PersonId, ws_id: Work
     if inherited_admin { Role.Admin } else { local_role }
 }
 
+/// Whether an active person is an Admin of the whole network, directly or through a group.
+pub fn has_global_admin(snap: Snapshot) -> bool {
+    for p in snap.people.values_view() {
+        if p.active && effective_workspace_role(snap, p.id, WorkspaceId.global()) == Role.Admin { return true }
+    }
+    false
+}
+
 /// True when `person_id` only has `Role.Admin` on `ws_id` via an ancestor above a `Private`
 /// boundary, with no direct or non-crossing grant on `ws_id` itself.
 pub fn is_inherited_admin_only(snap: Snapshot, person_id: PersonId, ws_id: WorkspaceId) -> bool {

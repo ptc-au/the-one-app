@@ -31,7 +31,8 @@ pub fn domain_error_status(e: core.domain.DomainError) -> u16 {
         | .ThreadAlreadyExists { .. }
         | .ThreadArchived { .. }
         | .ThreadNotRunning { .. }
-        | .MessageAlreadyExists { .. } => 409,
+        | .MessageAlreadyExists { .. }
+        | .LastAdminRequired => 409,
         .DeviceNotAccessible { .. } => 403,
         .MissingMessageContext => 500,
     }

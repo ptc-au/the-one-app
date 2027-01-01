@@ -22,12 +22,13 @@ rm -rf "$shots" "$here/build/tests.xcresult"
 "$here/build/one-server" init --db "$data/one.db" --name "Acme" --public-url "$url" --admin-name "Ada" --admin-email "ada@example.com" --json > "$data/init.json"
 "$here/build/one-server" serve --listen "127.0.0.1:$PORT" --db "$data/one.db" > "$data/server.log" 2>&1 &
 server=$!
-for _ in $(seq 50); do curl -fs "$url/api/snapshot" > /dev/null 2>&1 && break; sleep 0.1; done
+for _ in $(seq 50); do curl -fs "$url/health" > /dev/null 2>&1 && break; sleep 0.1; done
 
 read -r person invite < <(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["admin_person_id"], r["invite_link"])' "$data/init.json")
+auth="Authorization: Bearer ${invite##*token=}"
 ask() {
     local reply
-    reply="$(curl -s -H 'Content-Type: application/json' -d "$1" "$url/api/commands")"
+    reply="$(curl -s -H "$auth" -H 'Content-Type: application/json' -d "$1" "$url/api/commands")"
     case "$reply" in *CommandOk*) ;; *) echo "$1 -> $reply" >&2; exit 1 ;; esac
 }
 ask '{"CreateWorkspace":{"id":{"raw":"product"},"parent_id":{"raw":"global"},"name":"Product","private":false}}'
@@ -61,8 +62,8 @@ TEST_RUNNER_INVITE="$invite" TEST_RUNNER_SHOTS="$shots" xcodebuild \
     -destination "platform=iOS Simulator,id=$SIM" -parallel-testing-enabled NO -resultBundlePath "$here/build/tests.xcresult" test || status=$?
 
 # The server has what was typed on the phone, from the person the app made up for itself and then registered.
-curl -fs "$url/api/threads/plan/messages" > "$here/build/messages.json" || status=1
-curl -fs "$url/api/snapshot" > "$here/build/snapshot.json" || status=1
+curl -fs -H "$auth" "$url/api/threads/plan/messages" > "$here/build/messages.json" || status=1
+curl -fs -H "$auth" "$url/api/snapshot" > "$here/build/snapshot.json" || status=1
 python3 - "$here/build/messages.json" "$here/build/snapshot.json" << 'PY' || status=1
 import json, sys
 messages, snapshot = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))["snapshot"]

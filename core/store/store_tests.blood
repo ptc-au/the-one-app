@@ -599,3 +599,16 @@ test "v5 database upgrades to v6 on SQLite, and threads get the time of their la
         check_v6_upgrade()?
     }
 }
+
+test "a database keeps its epoch for life, and another one has its own" {
+    provide { std.Log.Sim, std.sys.Host, sql.sqlite.Memory } {
+        migrate()?
+        let first = db_epoch()?
+        migrate()?
+        assert first.len() == 32 && db_epoch()? == first
+        provide { sql.sqlite.Memory } {
+            migrate()?
+            assert db_epoch()? != first
+        }
+    }
+}

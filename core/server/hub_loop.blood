@@ -89,7 +89,9 @@ priv fn adopt_sockets(
 }
 
 /// Sends what each client is owed and closes the ones that are done.
-priv fn flush_sockets(mut hub: Hub, mut poller: std.sys.Poller, mut sockets: Vec<Socket>) needs { std.Log, std.sys.Net, std.sys.Poll } {
+priv fn flush_sockets(mut hub: Hub, mut poller: std.sys.Poller, mut sockets: Vec<Socket>)
+    needs { sql.Db, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock }
+{
     // Dropping a client queues a presence update for the rest, so repeat until nobody leaves.
     let settled = false
     while !settled {

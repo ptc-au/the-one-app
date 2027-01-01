@@ -3,7 +3,7 @@ namespace app.ios
 /// What the window asks of its worker thread, which does everything that can take a while.
 priv enum Job {
     /// Keeps a network connected from now on.
-    Connect { base_url: str, network: core.client.NetworkId },
+    Connect { base_url: str, token: str, network: core.client.NetworkId },
     Ask { network: core.client.NetworkId, what: app.links.Ask },
     /// The app is back from the background, where iOS lets connections die.
     Reconnect,
@@ -168,9 +168,9 @@ priv fn serve(jobs: std.sync.Channel<Job>, said: std.sync.Sink<app.links.Said>)
         }
         while (try jobs.recv()) is .Ok(job) {
             match job {
-                .Connect { base_url, network } => {
-                    if has_worker(workers.view_linear(), network) { continue }
-                    let (line, asks) = app.links.new_line(base_url, network)
+                .Connect { base_url, token, network } => {
+                    workers = stop_worker_for_network(move workers, network)
+                    let (line, asks) = app.links.new_line(base_url, token, network)
                     match lines.try_send(move line) {
                         .Ok(_) => {},
                         .Err(.Full { item } | .Closed { item }) => app.links.drop_line(move item),

@@ -119,7 +119,7 @@ priv fn chat(mut net: core.client.JoinedNetwork, mut link: core.client.Link, dev
     })?
     loop {
         // The server's own copy, so this is what every other device sees too.
-        for message in core.client.fetch_messages(net.base_url, id) catch { e => fail broken(e) } {
+        for message in core.client.fetch_messages(net.base_url, TOKEN, id) catch { e => fail broken(e) } {
             if message.role == "assistant" { return message.content.clone() }
         }
         if net.snapshot().threads.get_view(id) is .Some(s) && s.status is .Failed { reason } { fail LiveFailed { why: reason.clone() } }

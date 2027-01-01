@@ -20,6 +20,10 @@ test "postgres concurrent migrate and concurrent writers serialize cleanly and r
                 let _ = rm2?
             }
 
+            let epoch = db_epoch()?
+            migrate()?
+            assert !epoch.is_empty() && db_epoch()? == epoch
+
             let tag = std.perf.now_ns()
             let a_str = "pg-ws-a-$tag"
             let b_str = "pg-ws-b-$tag"
@@ -73,6 +77,11 @@ test "postgres concurrent migrate and concurrent writers serialize cleanly and r
             let cancelled = apply(core.domain.Command.CancelThread { thread_id: thread.clone() })?
             assert cancelled.events[0].event == core.domain.Event.ThreadCancelRequested { thread_id: thread.clone() }
 
+            let nul = core.domain.Command.AppendMessage {
+                id: core.domain.MessageId.new("m\0"), thread_id: thread.clone(), author_id: .None, role: "assistant", content: "Hi", parts: [],
+            }
+            assert (try apply(nul)) is .Err(StoreError.Domain(core.domain.DomainError.InvalidPayload { .. }))
+
             let (ok1, ok2) = scope {
                 let t1 = fork {
                     let count: u64 = 0
@@ -93,7 +102,7 @@ test "postgres concurrent migrate and concurrent writers serialize cleanly and r
                         let _ = apply(core.domain.Command.AppendMessage {
                             id: core.domain.MessageId.new("pg-m-1-$tag-$i"),
                             thread_id: core.domain.ThreadId.new(s_str),
-                            author_id: .None,
+                            author_id: .Some(p_upper.clone()),
                             role: "user",
                             content: "worker1-$i",
                             parts: [],
@@ -120,7 +129,7 @@ test "postgres concurrent migrate and concurrent writers serialize cleanly and r
                         let _ = apply(core.domain.Command.AppendMessage {
                             id: core.domain.MessageId.new("pg-m-2-$tag-$i"),
                             thread_id: core.domain.ThreadId.new(s_str),
-                            author_id: .None,
+                            author_id: .Some(p_upper.clone()),
                             role: "user",
                             content: "worker2-$i",
                             parts: [],

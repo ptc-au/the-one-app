@@ -1,5 +1,8 @@
 namespace core.domain
 
+priv const MAX_ID_BYTES: u64 = 256
+priv const MAX_NAME_BYTES: u64 = 4_096
+
 @derive(std.Json)
 priv struct DeviceThingPayload {
     device_id: str,
@@ -31,6 +34,34 @@ priv fn require_non_empty(value: str, field: str) -> Result<(), DomainError> {
         return .Err(DomainError.EmptyField { field: field.clone() })
     }
     .Ok(())
+}
+
+priv fn require_short_text(value: str, field: str, max_bytes: u64) -> Result<(), DomainError> {
+    require_non_empty(value, field)?
+    if value.len() > max_bytes {
+        return .Err(DomainError.InvalidPayload { reason: "$field is longer than $max_bytes bytes" })
+    }
+    // Postgres can't store one.
+    if value.contains("\0") {
+        return .Err(DomainError.InvalidPayload { reason: "$field contains a NUL byte" })
+    }
+    .Ok(())
+}
+
+pub fn require_id(value: str, field: str) -> Result<(), DomainError> {
+    require_short_text(value, field, MAX_ID_BYTES)
+}
+
+priv fn require_name(value: str, field: str) -> Result<(), DomainError> {
+    require_short_text(value, field, MAX_NAME_BYTES)
+}
+
+/// A network that has a Global Admin always keeps one. Without one, nobody could make anyone an Admin again.
+priv fn require_admin_left(snap: Snapshot, events: [Event]) -> Result<(), DomainError> {
+    if !has_global_admin(snap) { return .Ok(()) }
+    let after = snap.clone()
+    apply_events(mut after, events)
+    if has_global_admin(after) { .Ok(()) } else { .Err(DomainError.LastAdminRequired) }
 }
 
 priv fn require_valid_json(raw: str) -> Result<(), DomainError> {
@@ -156,6 +187,20 @@ priv fn settle_if_busy(mut events: Vec<Event>, thread: Thread, now_ms: i64) {
     }
 }
 
+priv fn fail_busy_threads(mut events: Vec<Event>, snap: Snapshot, device: DeviceId, now_ms: i64) {
+    let ids: Vec<ThreadId> = []
+    for t in snap.threads.values_view() {
+        let busy = t.status is ThreadStatus.Working | ThreadStatus.NeedsYou { .. }
+        if busy && !t.archived && t.device_id == .Some(device.clone()) { ids.push(t.id.clone()) }
+    }
+    ids.sort()
+    for id in ids {
+        events.push(Event.ThreadStatusChanged {
+            thread_id: id.clone(), status: ThreadStatus.Failed { reason: "Device went offline" }, at_ms: now_ms,
+        })
+    }
+}
+
 /// `now_ms` is when the command runs, as Unix time.
 pub fn decide(snap: Snapshot, cmd: Command, now_ms: i64 = 0i64) -> Result<Decision, DomainError> {
     decide_with_message_context(snap, cmd, .None, now_ms)
@@ -169,8 +214,8 @@ pub fn decide_with_message_context(
 ) -> Result<Decision, DomainError> {
     match cmd {
         Command.CreateWorkspace { id, parent_id, name, private } => {
-            if id.is_empty() { return .Err(DomainError.EmptyField { field: "id" }) }
-            require_non_empty(name, "name")?
+            require_id(id.as_str(), "id")?
+            require_name(name, "name")?
             if snap.workspaces.contains(id) {
                 return .Err(DomainError.WorkspaceAlreadyExists { id: id.clone() })
             }
@@ -190,7 +235,7 @@ pub fn decide_with_message_context(
         },
 
         Command.RenameWorkspace { id, name } => {
-            require_non_empty(name, "name")?
+            require_name(name, "name")?
             if id.is_global() { return .Err(DomainError.CannotModifyGlobal) }
             require_active_workspace(snap, id)?
             let events: Vec<Event> = [
@@ -275,9 +320,9 @@ pub fn decide_with_message_context(
         },
 
         Command.CreateThing { id, workspace_id, kind, name, payload_json, override_of, disabled } => {
-            if id.is_empty() { return .Err(DomainError.EmptyField { field: "id" }) }
-            require_non_empty(kind, "kind")?
-            require_non_empty(name, "name")?
+            require_id(id.as_str(), "id")?
+            require_name(kind, "kind")?
+            require_name(name, "name")?
             require_valid_json(payload_json)?
             if snap.things.contains(id) {
                 return .Err(DomainError.ThingAlreadyExists { id: id.clone() })
@@ -319,7 +364,7 @@ pub fn decide_with_message_context(
         },
 
         Command.UpdateThing { id, name, payload_json, disabled } => {
-            require_non_empty(name, "name")?
+            require_name(name, "name")?
             require_valid_json(payload_json)?
             let .Some(existing) = snap.things.get_view(id) else {
                 return .Err(DomainError.ThingNotFound { id: id.clone() })
@@ -385,9 +430,9 @@ pub fn decide_with_message_context(
         },
 
         Command.CreatePerson { id, name, email } => {
-            if id.is_empty() { return .Err(DomainError.EmptyField { field: "id" }) }
-            require_non_empty(name, "name")?
-            require_non_empty(email, "email")?
+            require_id(id.as_str(), "id")?
+            require_name(name, "name")?
+            require_name(email, "email")?
             if snap.people.contains(id) {
                 return .Err(DomainError.PersonAlreadyExists { id: id.clone() })
             }
@@ -398,8 +443,8 @@ pub fn decide_with_message_context(
         },
 
         Command.CreateGroup { id, name } => {
-            if id.is_empty() { return .Err(DomainError.EmptyField { field: "id" }) }
-            require_non_empty(name, "name")?
+            require_id(id.as_str(), "id")?
+            require_name(name, "name")?
             if snap.groups.contains(id) {
                 return .Err(DomainError.GroupAlreadyExists { id: id.clone() })
             }
@@ -441,6 +486,7 @@ pub fn decide_with_message_context(
                     person_id: person_id.clone(),
                 },
             ]
+            require_admin_left(snap, events)?
             let effects: Vec<OutboxEffect> = [
                 OutboxEffect.NotifyGroupChanged { group_id: group_id.clone() },
             ]
@@ -491,6 +537,7 @@ pub fn decide_with_message_context(
                     role,
                 },
             ]
+            require_admin_left(snap, events)?
             let effects: Vec<OutboxEffect> = [
                 OutboxEffect.NotifyWorkspaceChanged { workspace_id: move notify_ws },
             ]
@@ -498,9 +545,9 @@ pub fn decide_with_message_context(
         },
 
         Command.EnrollDevice { id, owner_id, workspace_id, thing_id, name, platform, capabilities, iroh_endpoint_id } => {
-            if id.is_empty() { return .Err(DomainError.EmptyField { field: "id" }) }
-            require_non_empty(name, "name")?
-            require_non_empty(iroh_endpoint_id, "iroh_endpoint_id")?
+            require_id(id.as_str(), "id")?
+            require_name(name, "name")?
+            require_id(iroh_endpoint_id, "iroh_endpoint_id")?
             if (platform == DevicePlatform.IOS || platform == DevicePlatform.Android) && capabilities.run_harness {
                 return .Err(DomainError.InvalidPayload {
                     reason: "mobile devices (ios/android) cannot enable run_harness",
@@ -528,7 +575,7 @@ pub fn decide_with_message_context(
                     let .Some(tid) = thing_id else {
                         return .Err(DomainError.EmptyField { field: "thing_id" })
                     }
-                    if tid.is_empty() { return .Err(DomainError.EmptyField { field: "thing_id" }) }
+                    require_id(tid.as_str(), "thing_id")?
                     if snap.things.contains(tid) {
                         return .Err(DomainError.ThingAlreadyExists { id: tid.clone() })
                     }
@@ -570,7 +617,7 @@ pub fn decide_with_message_context(
         },
 
         Command.ShareDevice { device_id, workspace_id, thing_id } => {
-            if thing_id.is_empty() { return .Err(DomainError.EmptyField { field: "thing_id" }) }
+            require_id(thing_id.as_str(), "thing_id")?
             let .Some(dev) = snap.devices.get_view(device_id) else {
                 return .Err(DomainError.DeviceNotFound { id: device_id.clone() })
             }
@@ -640,7 +687,7 @@ pub fn decide_with_message_context(
         },
 
         Command.RenameDevice { id, name } => {
-            require_non_empty(name, "name")?
+            require_name(name, "name")?
             let .Some(dev) = snap.devices.get_view(id) else {
                 return .Err(DomainError.DeviceNotFound { id: id.clone() })
             }
@@ -666,6 +713,8 @@ pub fn decide_with_message_context(
             let events: Vec<Event> = [
                 Event.DeviceOnlineChanged { id: id.clone(), online },
             ]
+            // A device that is gone can't say how its turns ended.
+            if !online { fail_busy_threads(mut events, snap, id, now_ms) }
             let effects: Vec<OutboxEffect> = [
                 OutboxEffect.NotifyDevicePresence { device_id: id.clone(), online },
             ]
@@ -673,8 +722,8 @@ pub fn decide_with_message_context(
         },
 
         Command.CreateThread { id, workspace_id, actor_id, device_id, title } => {
-            if id.is_empty() { return .Err(DomainError.EmptyField { field: "id" }) }
-            require_non_empty(title, "title")?
+            require_id(id.as_str(), "id")?
+            require_name(title, "title")?
             if snap.threads.contains(id) {
                 return .Err(DomainError.ThreadAlreadyExists { id: id.clone() })
             }
@@ -790,7 +839,7 @@ pub fn decide_with_message_context(
         },
 
         Command.AppendMessage { id, thread_id, author_id, role, content, parts } => {
-            if id.is_empty() { return .Err(DomainError.EmptyField { field: "id" }) }
+            require_id(id.as_str(), "id")?
             require_non_empty(role, "role")?
             if content.len() == 0 && parts.is_empty() {
                 return .Err(DomainError.EmptyField { field: "content" })
@@ -809,6 +858,11 @@ pub fn decide_with_message_context(
             require_active_workspace(snap, thread.workspace_id)?
             if author_id is .Some(pid) && !snap.people.contains(pid) {
                 return .Err(DomainError.PersonNotFound { id: pid.clone() })
+            }
+            // What a person says starts a turn, so the device may have been unshared since the thread got it. One that is
+            // only offline takes the message up when it is back.
+            if role == "user" && thread.device_id is .Some(did) {
+                require_device_access(snap, did, author_id, thread.workspace_id)?
             }
             let .Some(ctx) = msg_ctx else {
                 return .Err(DomainError.MissingMessageContext)

@@ -260,10 +260,11 @@ test "a whole snapshot settles cut-off threads, leaves running ones, and brings 
     let _ = w.serve(w.say("m-1", "user", "Go")?)?
     assert w.c.synced(w.snapshot, w.seq).len() == 0 && !w.c.is_idle()
 
-    // An older runner that says goodbye late doesn't take the device offline.
+    // The server took a short break in the connection for the end of the runner and its turn.
     let goodbye = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: false })?
-    assert goodbye == [Action.Post(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: true })]
-    assert w.serve(goodbye)?.len() == 0
+    assert goodbye == [Action.Post(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: true }), set_status(chat(), .Working)]
+    assert w.status() == .Failed { reason: "Device went offline" }
+    assert w.serve(goodbye)?.len() == 0 && w.status() == .Working
 
     // A replica that had to start over doesn't know yet how the turn ended.
     assert w.report(ended(.Completed)).len() == 1

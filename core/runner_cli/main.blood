@@ -6,7 +6,7 @@ namespace core.runner_cli
     after_help: "To serve several networks, repeat --server, with a --device for each in the same order.",
 )
 pub struct RunnerArgs {
-    @cli.Command(value_name: "URL", help: "server of a network this computer is enrolled in") pub server: Vec<str>,
+    @cli.Command(value_name: "URL", help: "invite link of a network this computer is enrolled in") pub server: Vec<str>,
     @cli.Command(value_name: "ID", help: "what that network calls this computer") pub device: Vec<str>,
     @cli.Command(default: ".", value_name: "DIR", help: "where the agents work") pub workdir: str,
     @cli.Command(value_name: "ID=COMMAND", help: "start an agent with a command of your own, such as claude-code=/opt/acp/claude") pub driver_override: Vec<str>,
@@ -46,15 +46,12 @@ priv fn start(args: RunnerArgs)
     let stopping = std.sync.Atomic.new<bool>(false)
     // Workers on other threads can't read the live environment.
     provide { http.DnsLookup, tls.Unaudited, std.sys.Env.Fixed(std.sys.Env.snapshot()) } {
-        // A server on this computer or at home is often plain http.
-        provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
-            scope {
-                let networks = fork { core.runner.run_networks(configs, stopping) }
-                let quit = try { while std.sys.Signals.wait(signals, .None)?.is_none() {} }
-                stopping.store(true, .Release)
-                networks.join_ok()
-                quit?
-            }
+        scope {
+            let networks = fork { core.runner.run_networks(configs, stopping) }
+            let quit = try { while std.sys.Signals.wait(signals, .None)?.is_none() {} }
+            stopping.store(true, .Release)
+            networks.join_ok()
+            quit?
         }
     }
 }
@@ -76,6 +73,7 @@ pub fn configs_from(args: RunnerArgs, workdir: str) -> Vec<core.runner.RunnerCon
         }
         out.push(core.runner.RunnerConfig {
             base_url: invite.base_url.clone(),
+            token: invite.token.clone(),
             device_id: core.domain.DeviceId.new(args.device[i].trim()),
             workdir: workdir.clone(),
             drivers: drivers.clone(),

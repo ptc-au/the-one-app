@@ -21,6 +21,7 @@ priv struct HealthBody {
 priv struct SnapshotBody {
     seq: u64,
     snapshot: core.domain.Snapshot,
+    epoch: str,
 }
 
 /// REST routes, plus the `/ws` handshake that hands the socket to the hub.
@@ -39,14 +40,10 @@ pub layer ControlPlane(inbox: view HubInbox): http.Exchange needs { sql.Db, std.
     }
 
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let refusal = refuse(req) catch { e => return .Reply(store_failed(e)) }
+        if move refusal is .Some(reply) { return .Reply(move reply) }
         if req.route_id() == ROUTE_WS { return upgrade(req) }
-        let reply = respond(req, inbox) catch {
-            e => {
-                log_store_error("request", e)
-                http.Response.error_json(500, "store_failed", "The server couldn't use its database")
-            },
-        }
-        .Reply(move reply)
+        .Reply(respond(req, inbox) catch { e => store_failed(e) })
     }
 
     fn on_upgrade(_meta: http.RequestMeta, _flight: http.FlightId, move detached: http.DetachedConn) -> Option<http.DetachedConn> {
@@ -60,12 +57,50 @@ pub layer ControlPlane(inbox: view HubInbox): http.Exchange needs { sql.Db, std.
     }
 }
 
+priv fn store_failed(e: core.store.StoreError) -> http.Response needs { std.Log } {
+    log_store_error("request", e)
+    http.Response.error_json(500, "store_failed", "The server couldn't use its database")
+}
+
+/// The answer for a request that may not use this network. Health and the network's name are public.
+priv fn refuse(req: http.Request) -> Option<http.Response> needs { sql.Db } fails { core.store.StoreError } {
+    if req.route_id() == ROUTE_HEALTH || req.route_id() == ROUTE_NETWORK { return .None }
+    if is_cross_site(req) {
+        return .Some(http.Response.error_json(403, "cross_site", "Another website can't use this server"))
+    }
+    let token = core.store.load_network_config()?.invite_token
+    if token.is_empty() || std.crypto.ct_eq(std.bytes.of_str(given_token(req)), std.bytes.of_str(token)) { return .None }
+    .Some(http.Response.error_json(401, "bad_token", "This server needs its current invite link"))
+}
+
+/// Only browsers send an Origin, and they let any website open a WebSocket or post to any server.
+priv fn is_cross_site(req: http.Request) -> bool {
+    let .Some(origin) = req.header("Origin") else { return false }
+    let parts = origin.split("://")
+    parts.len() != 2 || !std.text.eq_ignore_ascii_case(parts[1], req.header("Host") ?? "")
+}
+
+/// A browser can't set headers on a WebSocket, so there the token may be in the address.
+priv fn given_token(req: http.Request) -> str {
+    if req.bearer() is .Some(token) { return token.clone() }
+    if req.route_id() == ROUTE_WS { query_value(req, "token") ?? "" } else { "" }
+}
+
+priv fn query_value(req: http.Request, name: str) -> Option<str> {
+    let query = std.bytes.to_str(req.query()) catch { std.Malformed { .. } => return .None }
+    let .Ok(pairs) = try http.parse_query_pairs(query) else { return .None }
+    for (key, value) in pairs {
+        if key == name { return .Some(value.clone()) }
+    }
+    .None
+}
+
 priv fn respond(req: http.Request, inbox: HubInbox) -> http.Response needs { sql.Db, std.Log, std.sys.Clock } fails { core.store.StoreError } {
     match req.route_id() {
         ROUTE_HEALTH => http.Response.json(200, HealthBody { ok: true, seq: core.store.head_seq()? }),
         ROUTE_SNAPSHOT => {
             let (seq, snapshot) = core.store.load_snapshot_at_head()?
-            http.Response.json(200, SnapshotBody { seq, snapshot })
+            http.Response.json(200, SnapshotBody { seq, snapshot, epoch: core.store.db_epoch()? })
         },
         ROUTE_COMMANDS => post_command(req, inbox)?,
         ROUTE_THINGS => {

@@ -223,7 +223,11 @@ priv fn apply_news(mut host: AndroidHost, move news: Said) needs { Bridge } {
     match move news {
         .Restored(saved) => { let _ = apply_restored(mut host.state.app, host.demo, move saved) },
         .RestoredTheme(mode) => { host.state.app.state.theme = mode },
-        .Joined(result) => host.state.app.joined(move result),
+        .Joined(result) => {
+            // Joining again may bring a new token, which the network's link gets with the next Connect.
+            if result is .Ok(net) { host.connected_nets.retain { id => id != net.id } }
+            host.state.app.joined(move result)
+        },
         .Up(network) => {
             if host.state.app.connected(network) is .Some(first) {
                 send_cmd(host.owner, .Send { network: move network, msg: move first })
@@ -262,7 +266,7 @@ priv fn ensure_network_workers(mut host: AndroidHost) needs { Bridge } {
         let net = host.state.app.state.networks[i]
         if host.connected_nets.contains(net.id) { continue }
         host.connected_nets.push(net.id.clone())
-        send_cmd(host.owner, .Connect { base_url: net.base_url.clone(), network: net.id.clone() })
+        send_cmd(host.owner, .Connect { base_url: net.base_url.clone(), token: net.invite_token.clone(), network: net.id.clone() })
     }
 }
 
@@ -277,6 +281,7 @@ priv fn clone_network_for_save(net: core.client.JoinedNetwork, thread_for_log: O
     copy.show_private = net.show_private
     copy.sync.last_seq = net.sync.last_seq
     copy.sync.snapshot = net.sync.snapshot.clone()
+    copy.sync.epoch = net.sync.epoch.clone()
     if thread_for_log is .Some(sid) {
         let msgs: Vec<core.domain.Message> = []
         for m in net.messages_of(sid) { msgs.push(m.clone()) }
@@ -327,6 +332,7 @@ priv fn carry_out_effects(mut host: AndroidHost) needs { Bridge } {
                     send_cmd(host.owner, .Fetch {
                         network: network.clone(),
                         base_url: net.base_url.clone(),
+                        token: net.invite_token.clone(),
                         thread: thread.clone(),
                     })
                 }

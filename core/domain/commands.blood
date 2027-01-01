@@ -35,6 +35,7 @@ pub enum DomainError {
     ThreadNotRunning { id: ThreadId },
     MessageAlreadyExists { id: MessageId },
     MissingMessageContext,
+    LastAdminRequired,
 }
 
 pub fn DomainError.describe(e: DomainError) -> str {
@@ -71,6 +72,7 @@ pub fn DomainError.describe(e: DomainError) -> str {
         .ThreadArchived { id } => "AI thread ${id.as_str()} is archived",
         .ThreadNotRunning { id } => "AI thread ${id.as_str()} isn't running",
         .MessageAlreadyExists { id } => "Message ${id.as_str()} already exists",
+        .LastAdminRequired => "This is the network's last Admin. Make someone else an Admin first",
         .MissingMessageContext => "The server didn't load the message's AI thread",
     }
 }

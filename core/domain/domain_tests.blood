@@ -1121,6 +1121,8 @@ test "CancelThread asks the device to stop, and finishing a turn never does" {
 
     // A device that is gone can't say that it stopped.
     decide_and_apply(mut snap, .SetDeviceOnline { id: d.clone(), online: false })?
+    assert snap.threads.get(s)?.status == .Failed { reason: "Device went offline" }
+    decide_and_apply(mut snap, .SetThreadStatus { thread_id: s.clone(), status: .Working })?
     let .Ok(alone) = decide(snap, cancel) else { assert false }
     assert alone.events == [asked.clone(), Event.ThreadStatusChanged { thread_id: s.clone(), status: .Idle }]
 
@@ -1284,7 +1286,7 @@ test "a thread's time follows what happens in it, and never goes back" {
     let snap = lived_in()?
     let chat = ThreadId.new("chat")
     let place = MessageContext { message_exists: false, next_seq: 1 }
-    let said = Command.AppendMessage { id: MessageId.new("m"), thread_id: chat.clone(), author_id: .None, role: "user", content: "Hi", parts: [] }
+    let said = Command.AppendMessage { id: MessageId.new("m"), thread_id: chat.clone(), author_id: .Some(PersonId.new("ada")), role: "user", content: "Hi", parts: [] }
     let now = 1_700_000_000_000i64
     for cmd in [
         Command.ConfigureThread { thread_id: chat.clone(), actor_id: .None, device_id: .None, harness: .Some("codex"), model: .None },
@@ -1340,7 +1342,6 @@ test "a model stays with its agent" {
     }
 }
 
-
 test "UnarchiveWorkspace settles busy threads in deterministic ThreadId order" {
     let snap = lived_in()?
     for tid in ["t-c", "t-a", "t-b"] {
@@ -1362,4 +1363,83 @@ test "UnarchiveWorkspace settles busy threads in deterministic ThreadId order" {
         }
     }
     assert settled == ["t-a", "t-b", "t-c"]
+}
+
+priv fn say_to(thread: str, who: str) -> Command {
+    .AppendMessage {
+        id: MessageId.new("m"), thread_id: ThreadId.new(thread), author_id: .Some(PersonId.new(who)), role: "user", content: "Hi", parts: [],
+    }
+}
+
+test "a device that is no longer shared takes no more messages, except from its owner" {
+    let snap = Snapshot.empty()
+    let (box, laptop) = (DeviceId.new("box"), DeviceId.new("laptop"))
+    let root = WorkspaceId.global()
+    for who in ["ada", "ben"] { let _ = run_cmd(mut snap, .CreatePerson { id: PersonId.new(who), name: who.clone(), email: "$who@example.com" })? }
+    for id in [box.clone(), laptop.clone()] {
+        let _ = run_cmd(mut snap, .EnrollDevice {
+            id: id.clone(), owner_id: .Some(PersonId.new("ada")), workspace_id: .None, thing_id: .None, name: "Box",
+            platform: .Linux, capabilities: DeviceCapabilities.desktop(), iroh_endpoint_id: "ep-${id.as_str()}",
+        })?
+        let _ = run_cmd(mut snap, .SetDeviceOnline { id: id.clone(), online: true })?
+    }
+    let _ = run_cmd(mut snap, .ShareDevice { device_id: box.clone(), workspace_id: root.clone(), thing_id: ThingId.new("t-box") })?
+    let _ = run_cmd(mut snap, .CreateThread { id: ThreadId.new("s"), workspace_id: root.clone(), actor_id: PersonId.new("ben"), device_id: .Some(box.clone()), title: "Plan" })?
+
+    let place: Option<MessageContext> = .Some(MessageContext { message_exists: false, next_seq: 1 })
+    assert decide_with_message_context(snap, say_to("s", "ben"), place) is .Ok(_)
+    // A device that is only offline gets the message later.
+    let _ = run_cmd(mut snap, .SetDeviceOnline { id: box.clone(), online: false })?
+    assert decide_with_message_context(snap, say_to("s", "ben"), place) is .Ok(_)
+    let _ = run_cmd(mut snap, .SetDeviceOnline { id: box.clone(), online: true })?
+
+    let _ = run_cmd(mut snap, .UnshareDevice { device_id: box.clone() })?
+    assert decide_with_message_context(snap, say_to("s", "ben"), place) is .Err(.DeviceNotAccessible { .. })
+    assert decide_with_message_context(snap, say_to("s", "ada"), place) is .Ok(_)
+    // What the agent still had to say is kept.
+    let last: Command = .AppendMessage { id: MessageId.new("m"), thread_id: ThreadId.new("s"), author_id: .None, role: "assistant", content: "Done", parts: [] }
+    assert decide_with_message_context(snap, last, place) is .Ok(_)
+}
+
+priv fn network_role(who: str, role: Role) -> Command {
+    .SetRoleGrant { target: .Workspace(WorkspaceId.global()), subject: .Person(PersonId.new(who)), role }
+}
+
+test "the last Admin of the network stays one, however the role was given" {
+    let snap = Snapshot.empty()
+    let (ben, team) = (PersonId.new("ben"), GroupId.new("team"))
+    let root = GrantTarget.Workspace(WorkspaceId.global())
+    for who in ["ada", "ben"] { let _ = run_cmd(mut snap, .CreatePerson { id: PersonId.new(who), name: who.clone(), email: "$who@example.com" })? }
+    let _ = run_cmd(mut snap, .CreateGroup { id: team.clone(), name: "Team" })?
+    // A network that never had an Admin can still be set up.
+    let _ = run_cmd(mut snap, network_role("ada", .Editor))?
+    let _ = run_cmd(mut snap, network_role("ada", .Admin))?
+    assert decide(snap, network_role("ada", .Editor)) == .Err(DomainError.LastAdminRequired)
+    assert decide(snap, network_role("ada", .None)) == .Err(DomainError.LastAdminRequired)
+    assert decide(snap, network_role("ada", .Admin)) is .Ok(_)
+
+    // An empty group is nobody.
+    let _ = run_cmd(mut snap, .SetRoleGrant { target: root.clone(), subject: .Group(team.clone()), role: .Admin })?
+    assert decide(snap, network_role("ada", .None)) == .Err(DomainError.LastAdminRequired)
+    let _ = run_cmd(mut snap, .AddGroupMember { group_id: team.clone(), person_id: ben.clone() })?
+    let _ = run_cmd(mut snap, network_role("ada", .None))?
+    // Now the group holds the last one.
+    assert decide(snap, .RemoveGroupMember { group_id: team.clone(), person_id: ben.clone() }) == .Err(DomainError.LastAdminRequired)
+    assert decide(snap, .SetRoleGrant { target: root.clone(), subject: .Group(team.clone()), role: .Viewer }) == .Err(DomainError.LastAdminRequired)
+    let _ = run_cmd(mut snap, network_role("ada", .Admin))?
+    let _ = run_cmd(mut snap, .RemoveGroupMember { group_id: team, person_id: ben })?
+    assert DomainError.LastAdminRequired.describe().contains("last Admin")
+}
+
+priv fn workspace_called(id: str, name: str) -> Command {
+    .CreateWorkspace { id: WorkspaceId.new(id), parent_id: WorkspaceId.global(), name: name.clone(), private: false }
+}
+
+test "IDs and names have a sane size and no NUL bytes" {
+    let snap = Snapshot.empty()
+    assert decide(snap, workspace_called("i".repeat(256), "n".repeat(4_096))) is .Ok(_)
+    for bad in [workspace_called("i".repeat(257), "n"), workspace_called("i\0", "n"), workspace_called("i", "n".repeat(4_097)), workspace_called("i", "n\0")] {
+        assert decide(snap, bad) is .Err(.InvalidPayload { .. })
+    }
+    assert decide(snap, workspace_called("", "n")) is .Err(.EmptyField { .. })
 }

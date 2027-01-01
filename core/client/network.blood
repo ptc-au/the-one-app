@@ -97,15 +97,24 @@ pub fn JoinedNetwork.subscribe_msg(net: JoinedNetwork) -> core.wire.ClientMsg {
         after_seq: net.sync.last_seq,
         person_id: .Some(net.person_id.clone()),
         device_id: .Some(net.device_id.clone()),
+        epoch: net.sync.epoch.clone(),
     }
 }
 
 /// Applies one message from this network's server.
 pub fn JoinedNetwork.receive(mut net: JoinedNetwork, msg: core.wire.ServerMsg) -> core.wire.SyncAction {
     let before = net.sync.last_seq
+    let epoch = net.sync.epoch.clone()
     let action = net.sync.receive(msg)
     match msg {
-        .Snapshot { .. } => net.mark_logs_stale(),
+        .Snapshot { .. } => {
+            // Messages from another database aren't this network's.
+            if !epoch.is_empty() && epoch != net.sync.epoch {
+                net.messages = Map.new()
+                net.stale = Set.new()
+            }
+            net.mark_logs_stale()
+        },
         .EventBatch { events } | .CommandOk { events, .. } => net.append_messages(events, before),
         .CommandErr { message, .. } | .ProtocolError { message } => { net.last_error = .Some(message.clone()) },
         .PresenceUpdate { .. } | .Pong { .. } => {},

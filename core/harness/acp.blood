@@ -2,12 +2,15 @@ namespace core.harness
 
 priv const DEFAULT_SHUTDOWN_TIMEOUT_NS: u64 = 3_000_000_000
 priv const DEFAULT_CANCEL_GRACE_NS: u64 = 1_000_000_000
+priv const MCP_TOKEN_ENV: str = "ONE_MCP_TOKEN"
 priv const READ_POLL_NS: u64 = 50_000_000
 
 @derive(Eq, Show)
 pub struct AcpThreadConfig {
     pub cwd: str,
     pub mcp_url: Option<str>,
+    /// What the MCP server asks for. Empty when it asks for nothing.
+    pub mcp_token: str = "",
     pub thread_id: Option<str>,
     pub actor_id: Option<str> = .None,
     pub model: Option<str> = .None,
@@ -235,6 +238,7 @@ pub fn encode_session_new(
     mcp_url: Option<str>,
     thread_id: Option<str> = .None,
     actor_id: Option<str> = .None,
+    token: str = "",
 ) -> str fails { HarnessError } {
     let servers: Vec<AcpMcpServer> = []
     if mcp_url is .Some(url) {
@@ -245,6 +249,7 @@ pub fn encode_session_new(
         if actor_id is .Some(aid) {
             headers.push(AcpHttpHeader { name: "X-Actor-Id", value: aid.clone() })
         }
+        if !token.is_empty() { headers.push(AcpHttpHeader { name: "Authorization", value: "Bearer $token" }) }
         servers.push(AcpMcpServer {
             kind: "http",
             name: "the-one-app",
@@ -801,6 +806,7 @@ priv fn thread_env(config: AcpThreadConfig) -> Vec<str> needs { std.sys.Env } {
     let overrides: Vec<(str, str)> = []
     if config.mcp_url is .Some(url) {
         overrides.push(("ONE_MCP_URL", url.clone()))
+        overrides.push((MCP_TOKEN_ENV, config.mcp_token.clone()))
     }
     if config.thread_id is .Some(tid) {
         overrides.push(("ONE_THREAD_ID", tid.clone()))
@@ -869,7 +875,7 @@ priv fn run_acp_stdio_stream(
                 next_id = next_id + 1i64
                 write_line(
                     mut child,
-                    encode_session_new(new_id, config.cwd, config.mcp_url, config.thread_id, config.actor_id)?,
+                    encode_session_new(new_id, config.cwd, config.mcp_url, config.thread_id, config.actor_id, config.mcp_token)?,
                 )?
                 let new_reply = wait_for_response(
                     mut child, mut pending, mut stderr_buf, new_id, .None, mut cancel,

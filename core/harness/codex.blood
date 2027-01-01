@@ -39,6 +39,11 @@ priv fn push_codex_config_args(mut args: Vec<str>, config: AcpThreadConfig) {
     if config.mcp_url is .Some(url) && url.len() > 0 {
         args.push("-c")
         args.push("mcp_servers.the-one-app.url=\"${toml_escape_str(url)}\"")
+        // Everyone on this computer can read a command line, so the token goes in the environment.
+        if !config.mcp_token.is_empty() {
+            args.push("-c")
+            args.push("mcp_servers.the-one-app.bearer_token_env_var=\"$MCP_TOKEN_ENV\"")
+        }
         let hdr_parts: Vec<str> = []
         if config.thread_id is .Some(tid) && tid.len() > 0 {
             hdr_parts.push("\"X-Thread-Id\"=\"${toml_escape_str(tid)}\"")

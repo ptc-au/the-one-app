@@ -8,6 +8,7 @@ test "the command line names each network once, with its device and the agents t
     ])?
     let configs = configs_from(args, "/work")?
     assert [c.base_url.clone() for c in configs] == ["https://one.example.com", "http://127.0.0.1:8080"]
+    assert [c.token.clone() for c in configs] == ["t", ""]
     assert [c.device_id.as_str().to_owned() for c in configs] == ["laptop", "box"]
     assert configs[1].workdir == "/work" && configs[1].drivers[0].name == "Codex"
     assert configs[1].drivers[0].command == "/opt/codex-acp" && configs[1].drivers[0].args == ["--fast"]

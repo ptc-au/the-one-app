@@ -214,6 +214,10 @@ test "invite links lead to one address per server" {
     assert (try parse_invite("one://join?token=abc", .None)) is .Err(.NoServer)
     assert (try parse_invite("hello", .None)) is .Err(.NotALink)
     assert (try parse_invite("  ", .None)) is .Err(.Empty)
+    // Joining without the token would only fail later, and say less.
+    for broken in ["token=abc&as=%ZZ", "token=%ZZ", "token=abc&as=%"] {
+        assert (try parse_invite("https://one.example.com/join?$broken", .None)) is .Err(.Damaged)
+    }
 }
 
 priv fn said(seq: u64, n: u64) -> core.domain.SequencedEvent {
@@ -257,7 +261,7 @@ test "a live connection only takes http and https addresses" {
     }
 }
 
-test "catching up takes the whole snapshot when events are missing" {
+test "a command takes the whole snapshot when events before it are missing" {
     provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
         let net = sample("https://a.example", "Acme", "ada")?
         let _ = net.receive(.Snapshot { seq: net.sync.last_seq, snapshot: net.snapshot().to_owned() })
@@ -265,11 +269,11 @@ test "catching up takes the whole snapshot when events are missing" {
         let later = sample("https://a.example", "Acme", "ada")?
         commit(mut later, [.RenameWorkspace { id: ws("design"), name: "Studio" }])?
 
-        // The first event after `seen` is gone.
-        let events: Vec<core.domain.SequencedEvent> = [said(seen + 2, 1)]
-        http.ClientStubCtrl.on(.Get, .Target { target: "/api/events?after=$seen" }, 200, std.json.encode(events))
+        // The reply leaves out the first event after `seen`.
+        let done = core.wire.ServerMsg.CommandOk { req_id: "", seq: seen + 2, events: [said(seen + 2, 1)] }
+        http.ClientStubCtrl.on_json(.Post, "/api/commands", 200, done)
         http.ClientStubCtrl.on_json(.Get, "/api/snapshot", 200, SnapshotReply { seq: seen + 2, snapshot: later.snapshot().to_owned() })
-        catch_up(mut net, seen)?
+        send_command(mut net, .RenameWorkspace { id: ws("design"), name: "Studio" })?
         assert net.sync.last_seq == seen + 2 && net.sync.action() == .Ready
         assert workspace_name(net, ws("design")) == "Studio"
         assert http.ClientStubCtrl.request_count() == 2
@@ -479,7 +483,11 @@ test "the cache keeps times, and one from before threads had them asks for a new
         let first: Vec<sql.Migration> = [sql.Migration { version: 1i64, name: "init_client_cache", up: MIGRATION_V1 }]
         let _ = sql.migrate(first.view_of())?
         let net = furnished()?
-        save_network(net)?
+        sql"""
+            INSERT INTO networks VALUES (
+                ${net.id.as_str().to_owned()}, 1, ${net.base_url}, '', 'Acme', '', '', 'ada', 'd-ada', 0, 7, ${std.json.encode(net.snapshot())}
+            )
+        """.exec()?
         migrate_cache()?
         let old = load_networks()?[0].clone()
         assert old.snapshot() == net.snapshot()
@@ -499,7 +507,6 @@ test "the cache keeps times, and one from before threads had them asks for a new
     }
 }
 
-
 test "theme preference persists in SQLite cache across restarts" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         migrate_cache()?
@@ -508,5 +515,31 @@ test "theme preference persists in SQLite cache across restarts" {
         assert load_theme()? == .Some(.Light)
         save_theme(.Dark)?
         assert load_theme()? == .Some(.Dark)
+    }
+}
+
+test "a new database on a server replaces what the cache has from the old one" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate_cache()?
+        let net = furnished()?
+        let first = net.sync.last_seq
+        let _ = net.receive(.Snapshot { seq: first, snapshot: net.snapshot().to_owned(), epoch: "old" })
+        let _ = net.receive(.EventBatch { events: [said(first + 1, 1)] })
+        let thread = core.domain.ThreadId.new("s-1")
+        keep(net, thread)?
+        let back = load_networks()?[0].clone()
+        assert back.sync.epoch == "old" && back.subscribe_msg() is .Subscribe { epoch: "old", .. }
+
+        // The same database again keeps the messages.
+        let _ = net.receive(.Snapshot { seq: first + 1, snapshot: net.snapshot().to_owned(), epoch: "old" })
+        save_network(net)?
+        assert net.messages_of(thread).len() == 1 && load_networks()?[0].messages_of(thread).len() == 1
+
+        let _ = net.receive(.Snapshot { seq: 3, snapshot: core.domain.Snapshot.empty(), epoch: "new" })
+        save_network(net)?
+        assert net.messages.is_empty()
+        let again = load_networks()?[0].clone()
+        assert again.sync.epoch == "new" && again.sync.last_seq == 3 && again.messages.is_empty()
+        assert again.snapshot() == core.domain.Snapshot.empty()
     }
 }

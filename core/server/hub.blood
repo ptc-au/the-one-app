@@ -1,7 +1,10 @@
 namespace core.server
 
-// A reconnecting client further behind than this gets a snapshot instead of every missed event.
+// A reconnecting app further behind than this gets a snapshot instead of every missed event.
 priv const MAX_CATCH_UP_EVENTS: u64 = 1_000
+// Small messages let a slow client show progress, and stay far below the size that clients refuse.
+priv const MAX_BATCH_EVENTS: u64 = 50
+priv const MAX_BATCH_BYTES: u64 = 262_144
 priv const PING_AFTER_NS: u64 = 20_000_000_000
 priv const DROP_AFTER_NS: u64 = 60_000_000_000
 
@@ -10,6 +13,8 @@ priv struct Peer {
     priv ws: WsPeer,
     priv person_id: Option<core.domain.PersonId>,
     priv device_id: Option<core.domain.DeviceId>,
+    // Set while this client is the one that runs its device's threads.
+    priv runs: Option<core.domain.DeviceId>,
     priv subscribed: bool,
     // Newest event this subscriber has been sent.
     priv sent_seq: u64,
@@ -26,6 +31,9 @@ pub struct Hub {
     priv peers: Vec<Peer>,
     priv presence: core.wire.PresenceState,
     priv seq: u64,
+    priv epoch: str,
+    // The runner that each device had last, which may be gone.
+    priv runners: Map<core.domain.DeviceId, str>,
     priv next_client_id: u64,
 }
 
@@ -33,7 +41,7 @@ pub fn Hub.open() -> Hub needs { sql.Db } fails { core.store.StoreError } {
     let seq = core.store.head_seq()?
     // Clients read anything committed before a restart when they reconnect.
     let _ = core.store.mark_outbox_published(seq)?
-    Hub { peers: [], presence: core.wire.PresenceState.new(), seq, next_client_id: 1 }
+    Hub { peers: [], presence: core.wire.PresenceState.new(), seq, epoch: core.store.db_epoch()?, runners: Map.new(), next_client_id: 1 }
 }
 
 pub fn Hub.attach(mut hub: Hub, now_ns: u64) -> u64 {
@@ -44,6 +52,7 @@ pub fn Hub.attach(mut hub: Hub, now_ns: u64) -> u64 {
         ws: WsPeer.new(),
         person_id: .None,
         device_id: .None,
+        runs: .None,
         subscribed: false,
         sent_seq: 0,
         heard_ns: now_ns,
@@ -52,9 +61,24 @@ pub fn Hub.attach(mut hub: Hub, now_ns: u64) -> u64 {
     client_id
 }
 
-pub fn Hub.detach(mut hub: Hub, client_id: u64) {
+pub fn Hub.detach(mut hub: Hub, client_id: u64) needs { sql.Db, std.Log, std.sys.Clock } {
+    let .Some(i) = peer_index(hub, client_id) else { return }
+    let lost = hub.peers[i].runs.clone()
     hub.peers.retain { p => p.client_id != client_id }
     if hub.presence.remove(client_id) { broadcast_presence(mut hub) }
+    if lost is .Some(device) {
+        runner_lost(device)
+        hub.publish() catch { e => log_store_error("publish", e) }
+    }
+}
+
+/// Nobody runs the device's threads any more, so it is offline and its turns are over.
+priv fn runner_lost(device: core.domain.DeviceId) needs { sql.Db, std.Log, std.sys.Clock } {
+    match try core.store.apply(.SetDeviceOnline { id: device.clone(), online: false }) {
+        // A runner may connect before its device is enrolled.
+        .Ok(_) | .Err(core.store.StoreError.Domain(.DeviceNotFound { .. })) => {},
+        .Err(e) => log_store_error("runner_lost", e),
+    }
 }
 
 pub fn Hub.receive(mut hub: Hub, client_id: u64, data: [u8], now_ns: u64) needs { sql.Db, std.Log, std.sys.Clock } {
@@ -76,15 +100,15 @@ pub fn Hub.publish(mut hub: Hub) needs { sql.Db } fails { core.store.StoreError 
     if events.len() == 0 { return }
     let first = events[0].seq
     let last = events[events.len() - 1].seq
-    let shared = std.json.encode(core.wire.ServerMsg.EventBatch { events: events.clone() })
+    let shared = event_batches(events)
     for p in mut hub.peers {
         if !p.subscribed || p.sent_seq >= last { continue }
         if p.sent_seq < first {
-            p.ws.send_text(shared)
+            for text in shared { p.ws.send_text(text) }
         } else {
-            // A snapshot taken after hub.seq already covers part of this batch.
+            // A snapshot taken after hub.seq already covers some of these.
             let rest = [e.clone() for e in events if e.seq > p.sent_seq]
-            p.send(core.wire.ServerMsg.EventBatch { events: move rest })
+            for text in event_batches(rest) { p.ws.send_text(text) }
         }
         p.sent_seq = last
     }
@@ -105,8 +129,12 @@ pub fn Hub.check_idle(mut hub: Hub, now_ns: u64) {
     }
 }
 
+/// Closes every connection because the server stops. The runners are still there, and come back once it does.
 pub fn Hub.close_all(mut hub: Hub, code: u16) {
-    for p in mut hub.peers { p.ws.close(code) }
+    for p in mut hub.peers {
+        p.runs = .None
+        p.ws.close(code)
+    }
 }
 
 pub fn Hub.pending(hub: Hub, client_id: u64) -> [u8] from { hub } {
@@ -145,10 +173,16 @@ priv fn Peer.fail_store(mut p: Peer, what: str, e: core.store.StoreError) needs 
 
 priv fn handle(mut hub: Hub, i: u64, msg: core.wire.ClientMsg) needs { sql.Db, std.Log, std.sys.Clock } {
     match msg {
-        core.wire.ClientMsg.Subscribe { after_seq, person_id, device_id } => {
+        core.wire.ClientMsg.Subscribe { after_seq, person_id, device_id, epoch, runner_id } => {
             hub.peers[i].person_id = person_id.clone()
             hub.peers[i].device_id = device_id.clone()
-            subscribe(mut hub, i, after_seq)
+            let same_log = epoch.is_empty() || epoch == hub.epoch
+            let (from, limit) = match (device_id, runner_id) {
+                // A snapshot would hide what people asked the runner to do while it was away.
+                (.Some(device), .Some(runner)) => (if take_over(mut hub, i, device, runner) { 0 } else { after_seq }, std.u64.MAX),
+                _ => (after_seq, MAX_CATCH_UP_EVENTS),
+            }
+            subscribe(mut hub, i, if same_log { from } else { 0 }, limit)
         },
         core.wire.ClientMsg.Command { req_id, cmd } => run_command(mut hub, i, req_id, cmd),
         core.wire.ClientMsg.Presence { workspace_id, thread_id } => {
@@ -162,14 +196,37 @@ priv fn handle(mut hub: Hub, i: u64, msg: core.wire.ClientMsg) needs { sql.Db, s
     }
 }
 
-priv fn subscribe(mut hub: Hub, i: u64, after_seq: u64) needs { sql.Db, std.Log } {
-    let (seq, reply) = catch_up(mut hub, after_seq) catch {
+/// Makes client `i` the only one that runs the device's threads. Returns whether another runner had it last. What
+/// people said to that one must not reach this one as news, or it would be done twice.
+priv fn take_over(mut hub: Hub, i: u64, device: core.domain.DeviceId, runner: str) -> bool needs { sql.Db, std.Log, std.sys.Clock } {
+    let replaced = hub.runners.get_view(device) is .Some(last) && last != runner
+    let evicted = false
+    for at in 0..hub.peers.len() {
+        if at == i || hub.peers[at].runs != .Some(device.clone()) { continue }
+        hub.peers[at].runs = .None
+        if replaced {
+            hub.peers[at].ws.close(core.wire.CLOSE_REPLACED)
+            evicted = true
+        } else {
+            // The same runner, which noticed before the server did that this connection was lost.
+            hub.peers[at].ws.abandon()
+        }
+    }
+    hub.peers[i].runs = .Some(device.clone())
+    hub.runners.insert(device.clone(), runner.clone())
+    if evicted { runner_lost(device) }
+    replaced
+}
+
+/// Brings client `i` up to date from `after_seq` on. It gets a snapshot after 0, or when it missed more than `limit`.
+priv fn subscribe(mut hub: Hub, i: u64, after_seq: u64, limit: u64) needs { sql.Db, std.Log } {
+    let (seq, reply) = catch_up(mut hub, after_seq, limit) catch {
         e => {
             hub.peers[i].fail_store("subscribe", e)
             return
         },
     }
-    hub.peers[i].ws.send_catch_up(std.json.encode(reply))
+    hub.peers[i].ws.send_catch_up(reply)
     hub.peers[i].sent_seq = seq
     hub.peers[i].subscribed = true
 
@@ -183,14 +240,32 @@ priv fn subscribe(mut hub: Hub, i: u64, after_seq: u64) needs { sql.Db, std.Log 
 }
 
 /// Returns what brings a client from `after_seq` up to date, and the sequence it ends at.
-priv fn catch_up(mut hub: Hub, after_seq: u64) -> (u64, core.wire.ServerMsg) needs { sql.Db } fails { core.store.StoreError } {
+priv fn catch_up(mut hub: Hub, after_seq: u64, limit: u64) -> (u64, Vec<str>) needs { sql.Db } fails { core.store.StoreError } {
     hub.publish()?
-    if after_seq == 0 || after_seq > hub.seq || hub.seq - after_seq > MAX_CATCH_UP_EVENTS {
+    if after_seq == 0 || after_seq > hub.seq || hub.seq - after_seq > limit {
         let (seq, snapshot) = core.store.load_snapshot_at_head()?
-        return (seq, core.wire.ServerMsg.Snapshot { seq, snapshot })
+        return (seq, [std.json.encode(core.wire.ServerMsg.Snapshot { seq, snapshot, epoch: hub.epoch.clone() })])
     }
     let events = core.store.events_since(after_seq)?
-    (after_seq + events.len(), core.wire.ServerMsg.EventBatch { events })
+    (after_seq + events.len(), event_batches(events))
+}
+
+/// Splits events over messages of a bounded size. One event that is bigger goes alone, and no events make one empty batch.
+priv fn event_batches(events: [core.domain.SequencedEvent]) -> Vec<str> {
+    let out: Vec<str> = []
+    let batch: Vec<core.domain.SequencedEvent> = []
+    let bytes: u64 = 0
+    for event in events {
+        let size = std.json.encode(event).len()
+        if batch.len() > 0 && (batch.len() == MAX_BATCH_EVENTS || bytes + size > MAX_BATCH_BYTES) {
+            out.push(std.json.encode(core.wire.ServerMsg.EventBatch { events: std.mem.replace(mut batch, []) }))
+            bytes = 0
+        }
+        batch.push(event.clone())
+        bytes += size
+    }
+    if batch.len() > 0 || out.is_empty() { out.push(std.json.encode(core.wire.ServerMsg.EventBatch { events: batch })) }
+    out
 }
 
 priv fn run_command(mut hub: Hub, i: u64, req_id: str, cmd: core.domain.Command) needs { sql.Db, std.Log, std.sys.Clock } {

@@ -24,6 +24,19 @@ pub fn is_device_usable(
     if !dev.online {
         return .Err(DomainError.DeviceOffline { id: device_id.clone() })
     }
+    require_device_access(snap, device_id, actor, thread_ws)
+}
+
+/// Whether `actor` may use the device in `thread_ws`: it is their own, or shared there. It may be offline.
+pub fn require_device_access(
+    snap: Snapshot,
+    device_id: DeviceId,
+    actor: Option<PersonId>,
+    thread_ws: WorkspaceId,
+) -> Result<(), DomainError> {
+    let .Some(dev) = snap.devices.get_view(device_id) else {
+        return .Err(DomainError.DeviceNotFound { id: device_id.clone() })
+    }
     if actor is .Some(p) && dev.owner_id is .Some(owner) && owner == p {
         return .Ok(())
     }

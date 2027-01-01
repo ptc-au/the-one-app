@@ -180,6 +180,15 @@ UPDATE threads SET updated_at_ms = COALESCE(
 );
 """
 
+/// The epoch names this database. A client that synced with another one must not add this one's events to what it has.
+priv fn migration_v7(new_epoch: str) -> str {
+    """
+    ALTER TABLE store_meta ADD COLUMN db_epoch TEXT NOT NULL DEFAULT '';
+
+    UPDATE store_meta SET db_epoch = $new_epoch;
+    """
+}
+
 priv const PG_MIGRATE_ADVISORY_LOCK_KEY: i64 = 739_104_211i64
 
 @derive(std.Json)
@@ -321,6 +330,7 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
         sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
         sql.Migration { version: 3i64, name: "device_thread_parts_v3", up: MIGRATION_V3 },
     ]
+    let new_epoch = if sql.Db.dialect() == sql.Dialect.Postgres { "gen_random_uuid()::text" } else { "lower(hex(randomblob(16)))" }
     let latest: Vec<sql.Migration> = [
         sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
         sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
@@ -328,6 +338,7 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
         sql.Migration { version: 4i64, name: "network_config_v4", up: MIGRATION_V4 },
         sql.Migration { version: 5i64, name: "message_created_at_v5", up: MIGRATION_V5 },
         sql.Migration { version: 6i64, name: "thread_updated_at_v6", up: MIGRATION_V6 },
+        sql.Migration { version: 7i64, name: "db_epoch_v7", up: migration_v7(new_epoch) },
     ]
     let applied = if sql.Db.dialect() == sql.Dialect.Postgres {
         sql.tx_write { mut tx =>

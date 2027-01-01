@@ -11,18 +11,22 @@ pub enum LinkError {
     BadReply { why: str },
     /// The server closed the connection.
     Closed,
+    /// Another runner took over this one's device.
+    Replaced,
 }
 
 pub fn LinkError.describe(err: LinkError) -> str {
     match err {
         .Unreachable { .. } | .Closed => "Can't reach the server",
+        .Refused { status: 401, .. } => "This device's invite is no longer good. Ask for a new invite link and join again",
         .Refused { why, .. } => why.clone(),
+        .Replaced => "Another runner took over this computer",
         .BadReply { .. } => "The server sent something this app can't read",
     }
 }
 
 @derive(std.Json)
-priv struct SnapshotReply { seq: u64, snapshot: core.domain.Snapshot }
+priv struct SnapshotReply { seq: u64, snapshot: core.domain.Snapshot, epoch: str = "" }
 
 /// Meets a server and takes its snapshot, without touching any other network.
 pub fn join_network(
@@ -31,14 +35,14 @@ pub fn join_network(
     person_id: core.domain.PersonId,
     device_id: core.domain.DeviceId,
 ) -> JoinedNetwork needs { http.Client } fails { LinkError } {
-    let info = get_json<core.store.NetworkInfo>("$base_url/api/network")?
+    let info = get_json<core.store.NetworkInfo>("$base_url/api/network", invite_token)?
     let net = JoinedNetwork.new(base_url, invite_token, move info, person_id, device_id)
     take_snapshot(mut net)?
     net
 }
 
 priv fn take_snapshot(mut net: JoinedNetwork) needs { http.Client } fails { LinkError } {
-    let _ = net.receive(fetch_snapshot(net.base_url)?)
+    let _ = net.receive(fetch_snapshot(net.base_url, net.invite_token)?)
 }
 
 /// What a server is told about a person and a device it doesn't know yet.
@@ -94,69 +98,70 @@ priv fn create_once(mut net: JoinedNetwork, cmd: core.domain.Command) needs { ht
 }
 
 /// The server's whole state, as the message that a replica takes.
-pub fn fetch_snapshot(base_url: str) -> core.wire.ServerMsg needs { http.Client } fails { LinkError } {
-    let reply = get_json<SnapshotReply>("$base_url/api/snapshot")?
-    .Snapshot { seq: reply.seq, snapshot: reply.snapshot }
-}
-
-pub fn fetch_events(base_url: str, after_seq: u64) -> Vec<core.domain.SequencedEvent> needs { http.Client } fails { LinkError } {
-    get_json<Vec<core.domain.SequencedEvent>>("$base_url/api/events?after=$after_seq")?
+pub fn fetch_snapshot(base_url: str, token: str) -> core.wire.ServerMsg needs { http.Client } fails { LinkError } {
+    let reply = get_json<SnapshotReply>("$base_url/api/snapshot", token)?
+    .Snapshot { seq: reply.seq, snapshot: reply.snapshot, epoch: reply.epoch }
 }
 
 /// Runs a command over HTTP and applies what it changed. The server's own "no" comes back as
-/// `Refused`, and events that are still missing are fetched.
+/// `Refused`. When events before it are missing, the whole snapshot is taken.
 pub fn send_command(mut net: JoinedNetwork, cmd: core.domain.Command) needs { http.Client } fails { LinkError } {
-    let (status, reply) = request_command(net.base_url, cmd)?
+    let (status, reply) = request_command(net.base_url, net.invite_token, cmd)?
     let action = net.receive(reply)
     if reply is .CommandErr { message, .. } { fail LinkError.Refused { status, why: message.clone() } }
-    if action is .NeedResync { after_seq } { catch_up(mut net, after_seq)? }
+    if action is .NeedResync { .. } { take_snapshot(mut net)? }
 }
 
-/// Runs a command for a caller that keeps no replica.
-pub fn post_command(base_url: str, cmd: core.domain.Command) needs { http.Client } fails { LinkError } {
-    let (status, reply) = request_command(base_url, cmd)?
-    if reply is .CommandErr { message, .. } { fail LinkError.Refused { status, why: message.clone() } }
-}
-
-priv fn request_command(base_url: str, cmd: core.domain.Command) -> (u16, core.wire.ServerMsg) needs { http.Client } fails { LinkError } {
-    let request = http.ClientRequest.post("$base_url/api/commands").with_json(cmd)
-    let response = http.Client.execute(request) catch { e => fail unreachable(e) }
+priv fn request_command(base_url: str, token: str, cmd: core.domain.Command) -> (u16, core.wire.ServerMsg) needs { http.Client } fails { LinkError } {
+    let response = execute(http.ClientRequest.post("$base_url/api/commands").with_json(cmd), token)?
     let reply = response.json<core.wire.ServerMsg>() catch {
-        _ => fail LinkError.BadReply { why: "HTTP ${response.status} for a command" },
+        _ => if response.is_ok() {
+            fail LinkError.BadReply { why: "HTTP ${response.status} for a command" }
+        } else {
+            fail refused(response.status)
+        },
     }
     (response.status, reply)
 }
 
-/// Applies the events after `after_seq`, for a network that has no live connection. When they don't
-/// lead on from what this device has, the whole snapshot is taken instead.
-pub fn catch_up(mut net: JoinedNetwork, after_seq: u64) needs { http.Client } fails { LinkError } {
-    let events = fetch_events(net.base_url, after_seq)?
-    if net.receive(.EventBatch { events }) is .NeedResync { .. } { take_snapshot(mut net)? }
-}
-
-pub fn fetch_messages(base_url: str, thread: core.domain.ThreadId) -> Vec<core.domain.Message> needs { http.Client } fails { LinkError } {
+pub fn fetch_messages(base_url: str, token: str, thread: core.domain.ThreadId) -> Vec<core.domain.Message> needs { http.Client } fails { LinkError } {
     let id = std.enc.percent_encode(std.bytes.of_str(thread.as_str()), .Component)
-    get_json<Vec<core.domain.Message>>("$base_url/api/threads/$id/messages")?
+    get_json<Vec<core.domain.Message>>("$base_url/api/threads/$id/messages", token)?
 }
 
-priv fn get_json<T: std.Json>(url: str) -> T needs { http.Client } fails { LinkError } {
-    let response = http.Client.get(url) catch { e => fail unreachable(e) }
-    if !response.is_ok() { fail LinkError.Refused { status: response.status, why: "The server said ${response.status}" } }
+priv fn get_json<T: std.Json>(url: str, token: str) -> T needs { http.Client } fails { LinkError } {
+    let response = execute(http.ClientRequest.get(url), token)?
+    if !response.is_ok() { fail refused(response.status) }
     response.json<T>() catch { e => fail LinkError.BadReply { why: e.describe() } }
 }
+
+/// Sends a request with the network's token. A server without one never gave any out.
+priv fn execute(move request: http.ClientRequest, token: str) -> http.ClientResponse needs { http.Client } fails { LinkError } {
+    let signed = if token.is_empty() { request } else { request.with_bearer(token) catch { _ => fail refused(401) } }
+    http.Client.execute(signed.with_max_response_bytes(core.wire.MAX_MESSAGE_BYTES)) catch { e => fail unreachable(e) }
+}
+
+priv fn refused(status: u16) -> LinkError { .Refused { status, why: "The server said $status" } }
 
 priv fn unreachable(e: http.ClientError) -> LinkError { .Unreachable { why: e.describe() } }
 
 /// A live connection to one network's server.
 pub struct Link { priv conn: http.WsConn }
 
-pub fn connect_ws(base_url: str) -> Link
+pub fn connect_ws(base_url: str, token: str) -> Link
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls }
     fails { LinkError }
 {
     let url = ws_url(base_url)?
-    let config = http.WsDialConfig { allow_insecure: true, allow_private_ips: true, connect_timeout_ms: CONNECT_MS }
-    let conn = http.WsConn.connect(url, [], .None, config) catch { e => fail link_error(e) }
+    let max = core.wire.MAX_MESSAGE_BYTES
+    let config = http.WsDialConfig {
+        allow_insecure: true,
+        allow_private_ips: true,
+        connect_timeout_ms: CONNECT_MS,
+        client: http.WsClientConfig { max_frame_bytes: max, max_message_bytes: max },
+    }
+    let headers: Vec<(str, str)> = if token.is_empty() { [] } else { [("Authorization", "Bearer $token")] }
+    let conn = http.WsConn.connect(url, headers, .None, config) catch { e => fail link_error(e) }
     Link { conn }
 }
 
@@ -190,6 +195,7 @@ pub fn Link.poll(mut link: Link, wait_ms: u64) -> Option<core.wire.ServerMsg>
                 let msg = std.json.decode<core.wire.ServerMsg>(text) catch { bad => fail LinkError.BadReply { why: bad.format() } }
                 return .Some(msg)
             },
+            .Some(.Closed(.Clean(.Status { code, .. }))) if code == core.wire.CLOSE_REPLACED => fail LinkError.Replaced,
             .Some(.Closed(_)) | .None => fail LinkError.Closed,
             .Some(_) => {},
         }
@@ -207,7 +213,7 @@ pub fn open_link(mut net: JoinedNetwork) -> Link
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls }
     fails { LinkError }
 {
-    let link = connect_ws(net.base_url)?
+    let link = connect_ws(net.base_url, net.invite_token)?
     link.send(net.opened()) catch {
         e => {
             link.close()
@@ -228,4 +234,9 @@ pub fn poll_ws(mut net: JoinedNetwork, mut link: Link, wait_ms: u64) -> bool
     true
 }
 
-priv fn link_error(e: http.WsConnError) -> LinkError { .Unreachable { why: "$e" } }
+priv fn link_error(e: http.WsConnError) -> LinkError {
+    match e {
+        .Protocol(.BadUpgrade { status, .. }) if status == 401 || status == 403 => refused(status),
+        _ => .Unreachable { why: "$e" },
+    }
+}

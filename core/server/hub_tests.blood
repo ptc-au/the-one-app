@@ -72,12 +72,24 @@ test "a client too far behind, or ahead of the log, gets a snapshot" {
         tell(mut hub, c, subscribe_from(head))
         assert told(mut hub, c)?[0] is core.wire.ServerMsg.EventBatch { events } && events.len() == 0
         tell(mut hub, c, subscribe_from(1))
-        assert told(mut hub, c)?[0] is core.wire.ServerMsg.EventBatch { events } && events.len() == MAX_CATCH_UP_EVENTS
+        let missed: u64 = 0
+        for msg in told(mut hub, c)? {
+            if msg is core.wire.ServerMsg.EventBatch { events } {
+                assert events.len() == MAX_BATCH_EVENTS
+                missed += events.len()
+            }
+        }
+        assert missed == MAX_CATCH_UP_EVENTS
         let _ = core.store.apply(add_person("p-last"))?
         tell(mut hub, c, subscribe_from(1))
         assert told(mut hub, c)?[0] is core.wire.ServerMsg.EventBatch { .. }
         tell(mut hub, c, subscribe_from(1))
         assert told(mut hub, c)?[0] is core.wire.ServerMsg.Snapshot { .. }
+        // The same place in another database is somewhere else.
+        for (epoch, known) in [("", true), (core.store.db_epoch()?, true), ("another", false)] {
+            tell(mut hub, c, core.wire.ClientMsg.Subscribe { after_seq: head, person_id: .None, device_id: .None, epoch: epoch.clone() })
+            assert told(mut hub, c)?[0] is core.wire.ServerMsg.EventBatch { .. } == known
+        }
         tell(mut hub, c, subscribe_from(head + 50))
         assert told(mut hub, c)?[0] is core.wire.ServerMsg.Snapshot { .. }
     }
@@ -196,5 +208,87 @@ test "commands sent together stop once the server closes or drops the client" {
         both.push_bytes(text_frame(second).view_of())
         hub.receive(e, both.view_of(), 0)
         assert told(mut hub, e)?.len() == 1
+    }
+}
+
+priv fn rename(seq: u64, bytes: u64) -> core.domain.SequencedEvent {
+    core.domain.SequencedEvent { seq, event: .WorkspaceRenamed { id: core.domain.WorkspaceId.new("w"), name: "x".repeat(bytes) } }
+}
+
+test "events go in messages of a bounded size, and a huge one goes alone" {
+    let events = [rename(1, 10), rename(2, MAX_BATCH_BYTES * 2), rename(3, 100_000), rename(4, 100_000), rename(5, 100_000)]
+    let sizes: Vec<u64> = []
+    for text in event_batches(events) {
+        let .EventBatch { events: batch } = std.json.decode<core.wire.ServerMsg>(text)? else { assert false }
+        sizes.push(batch.len())
+    }
+    assert sizes == [1u64, 1, 2, 1]
+    assert event_batches([]).len() == 1
+}
+
+priv fn run_as(after_seq: u64, runner: str) -> core.wire.ClientMsg {
+    .Subscribe { after_seq, person_id: .None, device_id: .Some(core.domain.DeviceId.new("box")), runner_id: .Some(runner.clone()) }
+}
+
+priv fn box_state() -> (bool, core.domain.ThreadStatus) needs { sql.Db } fails { core.store.StoreError, std.NotFound } {
+    let snap = core.store.load_snapshot()?
+    (snap.devices.get(core.domain.DeviceId.new("box"))?.online, snap.threads.get(core.domain.ThreadId.new("s"))?.status)
+}
+
+test "a device has one runner, and goes offline with its turns when that one is gone" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        core.store.migrate()?
+        let hub = Hub.open()?
+        let (box, ada, chat) = (core.domain.DeviceId.new("box"), core.domain.PersonId.new("p-1"), core.domain.ThreadId.new("s"))
+        let online: core.domain.Command = .SetDeviceOnline { id: box.clone(), online: true }
+        let working: core.domain.Command = .SetThreadStatus { thread_id: chat.clone(), status: .Working }
+        for cmd in [
+            add_person("p-1"),
+            .EnrollDevice {
+                id: box.clone(), owner_id: .Some(ada.clone()), workspace_id: .None, thing_id: .None, name: "Box",
+                platform: .Linux, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "box",
+            },
+            online.clone(),
+            .CreateThread { id: chat.clone(), workspace_id: core.domain.WorkspaceId.global(), actor_id: ada, device_id: .Some(box.clone()), title: "Plan" },
+            working.clone(),
+        ] { let _ = core.store.apply(cmd)? }
+        let offline = (false, core.domain.ThreadStatus.Failed { reason: "Device went offline" })
+
+        // The same runner connects again before the server noticed that it was gone.
+        let a = hub.attach(0)
+        tell(mut hub, a, run_as(0, "first"))
+        let a_again = hub.attach(0)
+        tell(mut hub, a_again, run_as(core.store.head_seq()?, "first"))
+        assert hub.is_finished(a) && told(mut hub, a_again)?[0] is core.wire.ServerMsg.EventBatch { .. }
+        hub.detach(a)
+        // An app on the same device comes and goes.
+        let app = hub.attach(0)
+        tell(mut hub, app, .Subscribe { after_seq: 0, person_id: .None, device_id: .Some(box.clone()) })
+        hub.detach(app)
+        assert box_state()? == (true, core.domain.ThreadStatus.Working)
+
+        // A second runner ends the first one and its turns, and hears of no old prompts.
+        let b = hub.attach(0)
+        tell(mut hub, b, run_as(core.store.head_seq()?, "second"))
+        assert box_state()? == offline
+        assert told(mut hub, b)?[0] is core.wire.ServerMsg.Snapshot { .. }
+        let _ = told(mut hub, a_again)?
+        let .Frame { frame, consumed } = http.ws_decode_frame(hub.pending(a_again), std.u64.MAX) else { assert false }
+        assert frame.opcode == http.WS_OPCODE_CLOSE && frame.payload.view_of() == [(core.wire.CLOSE_REPLACED >> 8).to_u8(), core.wire.CLOSE_REPLACED.to_u8()]
+        hub.sent(a_again, consumed)
+        for cmd in [online.clone(), working.clone()] { let _ = core.store.apply(cmd)? }
+        hub.detach(a_again)
+        assert box_state()? == (true, core.domain.ThreadStatus.Working)
+
+        hub.detach(b)
+        assert box_state()? == offline
+
+        // A server that stops says nothing about its runners.
+        let c = hub.attach(0)
+        tell(mut hub, c, run_as(0, "third"))
+        for cmd in [online, working] { let _ = core.store.apply(cmd)? }
+        hub.close_all(http.WS_CLOSE_GOING_AWAY)
+        hub.detach(c)
+        assert box_state()? == (true, core.domain.ThreadStatus.Working)
     }
 }

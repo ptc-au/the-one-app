@@ -7,7 +7,7 @@ priv fn frame(fin: bool, opcode: u8, payload: [u8]) -> Vec<u8> {
 }
 
 priv fn sent_frame(mut p: WsPeer) -> http.WsFrame fails { std.NotFound } {
-    let (out, n) = match http.ws_decode_frame(p.pending(), MAX_MESSAGE_BYTES) {
+    let (out, n) = match http.ws_decode_frame(p.pending(), core.wire.MAX_MESSAGE_BYTES) {
         http.WsDecoded.Frame { frame, consumed } => (frame.clone(), consumed),
         _ => fail std.NotFound {},
     }
@@ -54,10 +54,10 @@ test "broken frames close with the matching code" {
     assert close_code_after(frame(true, http.WS_OPCODE_CONTINUATION, "x"))? == http.WS_CLOSE_PROTOCOL_ERROR
     assert close_code_after(frame(true, http.WS_OPCODE_BINARY, "x"))? == http.WS_CLOSE_UNSUPPORTED_DATA
     assert close_code_after(frame(true, http.WS_OPCODE_CLOSE, b""))? == http.WS_CLOSE_NORMAL
-    let big: Vec<u8> = Vec.filled(MAX_MESSAGE_BYTES + 1, 97u8)
+    let big: Vec<u8> = Vec.filled(core.wire.MAX_MESSAGE_BYTES + 1, 97u8)
     assert close_code_after(frame(true, http.WS_OPCODE_TEXT, big))? == http.WS_CLOSE_MESSAGE_TOO_BIG
 
-    let half: Vec<u8> = Vec.filled(MAX_MESSAGE_BYTES / 2 + 1, 97u8)
+    let half: Vec<u8> = Vec.filled(core.wire.MAX_MESSAGE_BYTES / 2 + 1, 97u8)
     let fragments = frame(false, http.WS_OPCODE_TEXT, half)
     fragments.push_bytes(frame(true, http.WS_OPCODE_CONTINUATION, half))
     assert close_code_after(fragments)? == http.WS_CLOSE_MESSAGE_TOO_BIG
@@ -88,20 +88,20 @@ test "pings from a client that never reads stop at the backlog limit" {
     assert p.pending().len() > MAX_BACKLOG_BYTES && p.pending().len() < MAX_BACKLOG_BYTES + 200
 }
 
-test "a huge catch-up message leaves room for what follows, but only once" {
+test "a huge catch-up leaves room for what follows, but only once" {
     let p = WsPeer.new()
     let huge = "x".repeat(MAX_BACKLOG_BYTES + 1)
-    p.send_catch_up(huge)
+    p.send_catch_up([huge.clone(), huge.clone()])
     p.send_text("presence")
     p.sent(1_000)
     p.send_text("event")
     assert !p.is_finished()
-    p.send_catch_up(huge)
+    p.send_catch_up([huge.clone()])
     p.send_text("one too many")
     assert p.is_finished()
 
     let q = WsPeer.new()
-    q.send_catch_up(huge)
+    q.send_catch_up([huge.clone()])
     q.sent(q.pending().len())
     q.send_text(huge)
     q.send_text("one too many")

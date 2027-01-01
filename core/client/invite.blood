@@ -9,13 +9,14 @@ pub struct Invite {
 }
 
 @derive(Copy, Eq, Show)
-pub enum BadInvite { Empty, NotALink, NoServer }
+pub enum BadInvite { Empty, NotALink, NoServer, Damaged }
 
 pub fn BadInvite.describe(bad: BadInvite) -> str {
     match bad {
         .Empty => "Paste an invite link",
         .NotALink => "That isn't an invite link",
         .NoServer => "That link doesn't say which server to join",
+        .Damaged => "That invite link is damaged. Copy the whole link again",
     }
 }
 
@@ -27,8 +28,8 @@ pub fn parse_invite(text: str, default_server: Option<str>) -> Invite fails { Ba
     let parts = link.split("?")
     let address = trim_slashes(parts[0])
     let query = if parts.len() > 1 { parts[1].clone() } else { "" }
-    let token = query_value(query, "token") ?? ""
-    let as_person: Option<core.domain.PersonId> = match query_value(query, "as") {
+    let token = query_value(query, "token")? ?? ""
+    let as_person: Option<core.domain.PersonId> = match query_value(query, "as")? {
         .Some(raw) => {
             let pid = raw.trim().clone()
             if pid.is_empty() { .None } else { .Some(core.domain.PersonId.new(pid)) }
@@ -53,9 +54,9 @@ priv fn normal_base(address: str) -> str fails { BadInvite } {
     "$scheme://$host$port$path"
 }
 
-priv fn query_value(query: str, name: str) -> Option<str> {
-    let pairs: Option<Vec<(str, str)>> = try http.parse_query_pairs(query)
-    for (key, value) in pairs ?? [] {
+priv fn query_value(query: str, name: str) -> Option<str> fails { BadInvite } {
+    let pairs = http.parse_query_pairs(query) catch { _ => fail BadInvite.Damaged }
+    for (key, value) in pairs {
         if key == name { return .Some(value.clone()) }
     }
     .None
