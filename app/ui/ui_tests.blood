@@ -2223,12 +2223,13 @@ test "Slice 13B: Vault secret create, view, reveal/hide, auto-clear, rotate, off
     assert s.says("Deploy")
     assert s.says("Used for monthly invoice sync. Ask Ada before rotating.")
 
-    // Reveal emits Effect.ReadSecret; secret_read_result holds value only in transient memory
+    // Reveal emits Effect.ReadSecret with monotonic req_id; secret_read_result holds value only in transient memory
     let _ = s.app.take_effects()
     s.app.update(.SecretReveal { network: acme_id(), id: xero.clone() })
     let rev_effs = s.app.take_effects()
-    assert rev_effs.len() == 1 && rev_effs[0] == .ReadSecret { network: acme_id(), thing_id: xero.clone() }
-    s.app.secret_read_result(acme_id(), xero, .Ok("sk-live-secret-4f2a"))
+    let rev_req = match rev_effs.get_cloned(0) { .Some(.ReadSecret { req_id, .. }) => req_id, _ => 0u64 }
+    assert rev_effs.len() == 1 && rev_req > 0u64 && rev_effs[0] == .ReadSecret { req_id: rev_req, network: acme_id(), thing_id: xero.clone() }
+    s.app.secret_read_result(rev_req, acme_id(), xero, .Ok("sk-live-secret-4f2a"))
     assert s.app.revealed_secret == .Some((acme_id(), xero.clone(), "sk-live-secret-4f2a"))
     s.redraw()
     assert s.says("sk-live-secret-4f2a")
@@ -2239,14 +2240,19 @@ test "Slice 13B: Vault secret create, view, reveal/hide, auto-clear, rotate, off
     assert s.app.revealed_secret.is_none()
 
     // Auto-clear on navigating away
-    s.app.secret_read_result(acme_id(), xero, .Ok("sk-temp-1"))
+    s.app.update(.SecretReveal { network: acme_id(), id: xero.clone() })
+    let rev2 = match s.app.take_effects().get_cloned(0) { .Some(.ReadSecret { req_id, .. }) => req_id, _ => 0u64 }
+    s.app.secret_read_result(rev2, acme_id(), xero, .Ok("sk-temp-1"))
     assert s.app.revealed_secret.is_some()
     s.app.update(.Show(.Workspace { network: acme_id(), id: core.domain.WorkspaceId.new("product") }))
     assert s.app.revealed_secret.is_none()
 
     // Auto-clear on split close
     s.app.update(.OpenSplit(.Thing { network: acme_id(), id: xero.clone() }))
-    s.app.secret_read_result(acme_id(), xero, .Ok("sk-temp-2"))
+    let _ = s.app.take_effects()
+    s.app.update(.SecretReveal { network: acme_id(), id: xero.clone() })
+    let rev3 = match s.app.take_effects().get_cloned(0) { .Some(.ReadSecret { req_id, .. }) => req_id, _ => 0u64 }
+    s.app.secret_read_result(rev3, acme_id(), xero, .Ok("sk-temp-2"))
     assert s.app.revealed_secret.is_some()
     s.app.update(.CloseSplit)
     assert s.app.revealed_secret.is_none()
@@ -2276,8 +2282,10 @@ test "Slice 13B: Vault secret create, view, reveal/hide, auto-clear, rotate, off
     s.app.state.networks[0].connected = true
     s.app.update(.SecretRotateSubmit)
     let rot_effs = s.app.take_effects()
-    assert rot_effs.len() == 1
+    let rot_req = match rot_effs.get_cloned(0) { .Some(.SetSecret { req_id, .. }) => req_id, _ => 0u64 }
+    assert rot_effs.len() == 1 && rot_req > 0u64
     assert rot_effs[0] == .SetSecret {
+        req_id: rot_req,
         network: acme_id(),
         thing_id: xero.clone(),
         value: "sk-live-new-9999",
@@ -2285,10 +2293,12 @@ test "Slice 13B: Vault secret create, view, reveal/hide, auto-clear, rotate, off
         notes: .Some("Rotated Q2"),
     }
     // Refusal keeps form open with inline error
-    s.app.secret_set_result(acme_id(), xero, .Err("Editor role required"))
+    s.app.secret_set_result(rot_req, acme_id(), xero, .Err("Editor role required"))
     assert s.app.secret_rotate_form is .Some(rf_err) && rf_err.error == .Some("Editor role required") && !rf_err.busy
-    // Success clears form immediately
-    s.app.secret_set_result(acme_id(), xero, .Ok(.None))
+    // Retry and succeed -> clears form immediately
+    s.app.update(.SecretRotateSubmit)
+    let rot_req2 = match s.app.take_effects().get_cloned(0) { .Some(.SetSecret { req_id, .. }) => req_id, _ => 0u64 }
+    s.app.secret_set_result(rot_req2, acme_id(), xero, .Ok(.None))
     assert s.app.secret_rotate_form.is_none()
 
     // Safe rename emits UpdateThing with original valid secret meta payload (no raw secret keys)
@@ -2511,4 +2521,191 @@ test "Slice 13B: Focus mapping for all 7 new inputs in direct and split layouts,
     app.type_field("should not leak", bogus)
     assert app.draft() == ""
     assert !app.submit_field(bogus)
+}
+
+test "Slice 13B review P0: Enter key is strictly focused-field scoped across split panes and never steals comments" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let roadmap = core.domain.ThingId.new("roadmap")
+    let s3 = core.domain.ThreadId.new("s3")
+    let general = core.domain.ChannelId.new("general")
+
+    // Open Roadmap with comments in side pane and Thread s3 in main pane
+    s.app.update(.Show(.Thread { network: acme_id(), id: s3.clone() }))
+    s.app.update(.OpenSplit(.Thing { network: acme_id(), id: roadmap.clone() }))
+    s.app.update(.DocCommentsToggle { network: acme_id(), id: roadmap.clone() })
+    s.app.update(.DocCommentBody { network: acme_id(), id: roadmap.clone(), text: "Half-typed comment" })
+    s.redraw()
+    let _ = s.app.take_effects()
+
+    // Pressing Enter with nothing focused NEVER posts the half-typed comment
+    s.point(.Key { key: .Enter }, .Left)
+    let none_effs = s.app.take_effects()
+    for e in none_effs { assert !(e is .Run { cmd: .AddThingComment { .. }, .. }) }
+
+    // Focusing Thread composer and pressing Enter sends the thread message, NOT the comment!
+    s.app.update(.FocusSplit(false))
+    s.redraw()
+    assert s.type_in("Message OpenCode...", "Thread ping")
+    let _ = s.app.take_effects()
+    s.point(.Key { key: .Enter }, .Left)
+    let thr_effs = s.app.take_effects()
+    let sent_thread = false
+    for e in thr_effs {
+        if e is .Run { cmd: .AppendMessage { content, .. }, .. } && content == "Thread ping" { sent_thread = true }
+        assert !(e is .Run { cmd: .AddThingComment { .. }, .. })
+    }
+    assert sent_thread
+
+    // Focusing the Document's comment box and pressing Enter posts ONLY that Document's comment
+    s.app.update(.FocusSplit(true))
+    if s.app.take_scroll_request() is .Some((sid, force)) {
+        let _ = apply_scroll_request(mut s.scene, sid, force, s.clock_ns)
+    }
+    s.redraw()
+    assert s.click("Add a comment...")
+    let _ = s.app.take_effects()
+    s.point(.Key { key: .Enter }, .Left)
+    let cm_effs = s.app.take_effects()
+    let sent_comment = false
+    for e in cm_effs {
+        if e is .Run { cmd: .AddThingComment { thing_id, body, .. }, .. }
+            && thing_id == roadmap && body == "Half-typed comment"
+        {
+            sent_comment = true
+        }
+    }
+    assert sent_comment
+
+    // AI Thread on left + Channel on right: Enter sends whichever composer is focused!
+    s.app.update(.Show(.Thread { network: acme_id(), id: s3.clone() }))
+    s.app.update(.OpenSplit(.Channel { network: acme_id(), id: general.clone() }))
+    s.redraw()
+    assert s.type_in("Message #general", "Channel hello")
+    let _ = s.app.take_effects()
+    s.point(.Key { key: .Enter }, .Left)
+    let ch_effs = s.app.take_effects()
+    let sent_channel = false
+    for e in ch_effs {
+        if e is .Run { cmd: .PostChannelMessage { channel_id, content, .. }, .. }
+            && channel_id == general && content == "Channel hello"
+        {
+            sent_channel = true
+        }
+    }
+    assert sent_channel
+}
+
+test "Slice 13B review P1/P2: stale secret req_id, live rename payload, multiline verbatim secret, off-page error, teammate rotation, draft preservation, pinned filter, Members filter" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let xero = core.domain.ThingId.new("xero-secret")
+    let roadmap = core.domain.ThingId.new("roadmap")
+
+    // Stale ReadSecret reply after Hide is ignored
+    s.app.update(.Show(.Thing { network: acme_id(), id: xero.clone() }))
+    let _ = s.app.take_effects()
+    s.app.update(.SecretReveal { network: acme_id(), id: xero.clone() })
+    let r1 = match s.app.take_effects().get_cloned(0) { .Some(.ReadSecret { req_id, .. }) => req_id, _ => 0u64 }
+    s.app.update(.SecretHide)
+    s.app.secret_read_result(r1, acme_id(), xero, .Ok("stale-plaintext"))
+    assert s.app.revealed_secret.is_none()
+
+    // Incoming ThingUpdated event clears revealed_secret immediately (teammate rotation)
+    s.app.update(.SecretReveal { network: acme_id(), id: xero.clone() })
+    let r2 = match s.app.take_effects().get_cloned(0) { .Some(.ReadSecret { req_id, .. }) => req_id, _ => 0u64 }
+    s.app.secret_read_result(r2, acme_id(), xero, .Ok("old-plaintext"))
+    assert s.app.revealed_secret.is_some()
+    let new_meta = std.json.encode(core.domain.SecretMeta {
+        masked_tail: "••••••••9999",
+        rotated_at_ms: 9_000_000i64,
+        used_by: ["Finance"],
+        notes: "Rotated by teammate",
+    })
+    let seq1 = s.app.state.networks[0].sync.last_seq + 1
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [
+        core.domain.SequencedEvent {
+            seq: seq1,
+            event: .ThingUpdated { id: xero.clone(), name: "Xero API key", payload_json: new_meta.clone(), disabled: false },
+        },
+    ] })
+    assert s.app.revealed_secret.is_none()
+
+    // Safe rename reads LIVE payload_json (not stale snapshot captured when Edit opened!)
+    s.app.update(.ThingEdit { network: acme_id(), id: xero.clone() })
+    let concurrent_meta = std.json.encode(core.domain.SecretMeta {
+        masked_tail: "••••••••abcd",
+        rotated_at_ms: 9_500_000i64,
+        used_by: ["Billing"],
+        notes: "Concurrent rotation",
+    })
+    let seq2 = s.app.state.networks[0].sync.last_seq + 1
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [
+        core.domain.SequencedEvent {
+            seq: seq2,
+            event: .ThingUpdated { id: xero.clone(), name: "Xero API key", payload_json: concurrent_meta, disabled: false },
+        },
+    ] })
+    s.app.update(.ThingName("Xero Live Renamed"))
+    let _ = s.app.take_effects()
+    s.app.update(.ThingSave { network: acme_id(), id: xero.clone() })
+    let live_ren_ok = false
+    for e in s.app.take_effects() {
+        if e is .Run { cmd: .UpdateThing { id, name, payload_json, .. }, .. }
+            && id == xero && name == "Xero Live Renamed" && payload_json.contains("••••••••abcd")
+        {
+            live_ren_ok = true
+        }
+    }
+    assert live_ren_ok
+    s.app.update(.ThingCancel { network: acme_id(), id: xero.clone() })
+
+    // Multi-line secret value preserved verbatim + honest copy + off-page SetSecret failure surfaces on last_error
+    s.app.update(.SecretRotateOpen { network: acme_id(), id: xero.clone() })
+    s.redraw()
+    assert s.says("Stored separately on the server; never synced in snapshots or events.")
+    let pem = "  -----BEGIN KEY-----\nline1\nline2\n-----END KEY-----  "
+    s.app.update(.SecretRotateValue(pem.clone()))
+    let _ = s.app.take_effects()
+    s.app.update(.SecretRotateSubmit)
+    let s_effs = s.app.take_effects()
+    let s_req = match s_effs.get_cloned(0) { .Some(.SetSecret { req_id, value, .. }) => { assert value == pem; req_id }, _ => 0u64 }
+    assert s_req > 0u64
+    // Navigate away before failure arrives -> surfaces on network last_error
+    s.app.update(.Show(.Workspace { network: acme_id(), id: core.domain.WorkspaceId.new("product") }))
+    s.app.secret_set_result(s_req, acme_id(), xero, .Err("Permission denied"))
+    assert s.app.state.networks[0].last_error == .Some("Could not save secret: Permission denied")
+
+    // P2-10: Newer comment draft typed while posting is NOT wiped on CommandOk
+    s.app.update(.Show(.Thing { network: acme_id(), id: roadmap.clone() }))
+    s.app.update(.DocCommentsToggle { network: acme_id(), id: roadmap.clone() })
+    s.app.update(.DocCommentBody { network: acme_id(), id: roadmap.clone(), text: "First comment" })
+    let _ = s.app.take_effects()
+    s.app.update(.DocCommentAdd { network: acme_id(), id: roadmap.clone() })
+    let c_req = match s.app.take_effects().get_cloned(0) { .Some(.Run { req_id, .. }) => req_id, _ => "" }
+    assert !c_req.is_empty()
+    s.app.update(.DocCommentBody { network: acme_id(), id: roadmap.clone(), text: "Second comment in progress" })
+    let _ = s.app.receive(acme_id(), .CommandOk { req_id: c_req, seq: 0, events: [] })
+    assert s.app.comment_draft_for(acme_id(), roadmap).body == "Second comment in progress"
+
+    // P2-12: Pinned thread in a hidden Private workspace does NOT appear in Pinned sidebar
+    let priv_tid = core.domain.ThreadId.new("s-priv")
+    let seq3 = s.app.state.networks[0].sync.last_seq + 1
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [
+        core.domain.SequencedEvent {
+            seq: seq3,
+            event: .ThreadCreated { id: priv_tid.clone(), workspace_id: core.domain.WorkspaceId.new("hiring"), device_id: .None, title: "Secret Hiring Thread", at_ms: 8_500_000i64 },
+        },
+    ] })
+    s.app.restore_pinned_threads(acme_id(), [priv_tid])
+    s.redraw()
+    assert !s.says("Secret Hiring Thread")
+
+    // P2-15: Settings "Members" filter shows members (Ben/Cleo) and hides Admin/Viewer
+    s.app.update(.Show(.Settings))
+    s.app.update(.SettingsSection(.People))
+    s.app.update(.SettingsPeopleFilter("member"))
+    s.redraw()
+    assert s.says("Ben Okoro") && s.says("Cleo Marsh")
+    assert !s.says("ada@example.com") && !s.says("dev@example.com")
 }

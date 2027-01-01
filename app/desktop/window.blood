@@ -339,18 +339,20 @@ priv fn carry_out(
             .SaveTheme { mode } => {
                 if err.is_ok() { err = try core.client.save_theme(mode) }
             },
-            .ReadSecret { network, thing_id } => {
+            .ReadSecret { req_id, network, thing_id } => {
                 if model.state.network(network) is .Some(net) {
                     ask(workers.view_linear(), network, .ReadSecret {
+                        req_id,
                         thing_id: thing_id.clone(),
                         person_id: net.person_id.clone(),
                         device_id: net.device_id.clone(),
                     })
                 }
             },
-            .SetSecret { network, thing_id, value, used_by, notes } => {
+            .SetSecret { req_id, network, thing_id, value, used_by, notes } => {
                 if model.state.network(network) is .Some(net) {
                     ask(workers.view_linear(), network, .SetSecret {
+                        req_id,
                         thing_id: thing_id.clone(),
                         person_id: net.person_id.clone(),
                         device_id: net.device_id.clone(),

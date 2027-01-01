@@ -49,6 +49,8 @@ priv struct McpPayload {
 pub struct CommentDraft {
     pub quote: str = "",
     pub body: str = "",
+    pub sent_quote: str = "",
+    pub sent_body: str = "",
     pub error: Option<str> = .None,
     pub pending_req: Option<str> = .None,
 }
@@ -392,8 +394,11 @@ fn App.save_thing_edit(mut app: App, network: core.client.NetworkId, id: core.do
         }
         encode_agent_payload(orig_json, updated_cfg)
     } else if ed.kind == core.domain.SECRET_KIND {
-        // Never alter a secret's payload during a name edit; raw values are set exclusively via PUT /api/things/{id}/secret.
-        ed.original_payload_json.clone()
+        // Read the LIVE Thing's payload_json from the current snapshot so concurrent rotations are never overwritten.
+        match app.lookup_thing(ed.network, ed.thing_id) {
+            .Some((_, cur)) => app.effective_thing_fields(ed.network, cur).1,
+            .None => ed.original_payload_json.clone(),
+        }
     } else if ed.kind == "document" || ed.kind == "instructions" {
         merge_json_object(ed.original_payload_json, [("content", .Str { value: ed.body.clone() })])
     } else if ed.kind == "mcp" {
@@ -541,6 +546,7 @@ fn App.toggle_doc_comments(mut app: App, network: core.client.NetworkId, id: cor
     let key = thing_draft_key(network, id)
     if !app.open_comments.remove(key) {
         let _ = app.open_comments.insert(key)
+        app.scroll_aux = .DocComments
     }
 }
 
@@ -582,6 +588,8 @@ fn App.submit_doc_comment(mut app: App, network: core.client.NetworkId, id: core
     let quote_trimmed = cur.quote.trim().clone()
     let quote: Option<str> = if quote_trimmed.is_empty() { .None } else { .Some(quote_trimmed) }
     let cid = core.domain.ThingCommentId.new(app.fresh_id("cm"))
+    let sent_quote = cur.quote.clone()
+    let sent_body = cur.body.clone()
     match app.run(network, .AddThingComment {
         id: cid,
         thing_id: id.clone(),
@@ -590,7 +598,7 @@ fn App.submit_doc_comment(mut app: App, network: core.client.NetworkId, id: core
         body,
     }) {
         .Some(req_id) => {
-            app.comment_drafts.insert(key, CommentDraft { error: .None, pending_req: .Some(req_id), ..cur })
+            app.comment_drafts.insert(key, CommentDraft { sent_quote, sent_body, error: .None, pending_req: .Some(req_id), ..cur })
         },
         .None => {
             app.comment_drafts.insert(key, CommentDraft { error: .Some("Can't reach the server"), pending_req: .None, ..cur })
@@ -613,8 +621,13 @@ fn App.comment_save_ok(mut app: App, network: core.client.NetworkId, req_id: str
     let prefix = "${network.as_str()}\u{0000}"
     let keys: Vec<str> = [k.clone() for k in app.comment_drafts.keys()]
     for k in keys {
-        if k.starts_with(prefix) && app.comment_drafts.get_view(k) is .Some(d) && d.pending_req == .Some(req_id.clone()) {
-            let _ = app.comment_drafts.remove(k)
+        if k.starts_with(prefix) && app.comment_drafts.get_cloned(k) is .Some(d) && d.pending_req == .Some(req_id.clone()) {
+            // Only clear the draft if the user hasn't typed newer text while the request was in flight.
+            if d.body == d.sent_body && d.quote == d.sent_quote {
+                let _ = app.comment_drafts.remove(k)
+            } else {
+                app.comment_drafts.insert(k.clone(), CommentDraft { sent_quote: "", sent_body: "", pending_req: .None, error: .None, ..d })
+            }
         }
     }
 }
@@ -791,13 +804,14 @@ priv fn draw_thing(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.J
         return
     }
     if thing.kind == core.domain.SECRET_KIND {
-        draw_vault_thing(mut v, app, p, net, thing, ws_name, editing, saving, confirming_archive)
+        draw_vault_thing(mut v, app, p, net, thing, ws_name, page_w, editing, saving, confirming_archive)
         return
     }
+    let tight = app.visible_h(v.vp().h) <= 320.0
     v.scroll("thing", ui.Box { h: .Fill }) { mut v =>
-        v.col("outer", ui.Box { align: .Center, pad: ui.Insets.xy(side, if phone { 20.0 } else { 40.0 }) }) { mut v =>
-            v.col("column", ui.Box { max_w: TEXT_W, gap: 16.0 }) { mut v =>
-                draw_thing_header(mut v, app, p, net, thing, ws_name, editing, saving, confirming_archive)
+        v.col("outer", ui.Box { align: .Center, pad: ui.Insets.xy(side, if tight { 10.0 } else if phone { 20.0 } else { 40.0 }) }) { mut v =>
+            v.col("column", ui.Box { max_w: TEXT_W, gap: if tight { 10.0 } else { 16.0 } }) { mut v =>
+                draw_thing_header(mut v, app, p, net, thing, ws_name, page_w, editing, saving, confirming_archive)
                 if net.last_error.is_some() { problem(mut v, p, net.last_error) }
                 if editing {
                     if app.thing_editor is .Some(ed) { draw_thing_editor(mut v, app, p, ed) }
@@ -819,13 +833,16 @@ priv fn draw_thing_header(
     net: core.client.JoinedNetwork,
     thing: core.domain.Thing,
     ws_name: str,
+    page_w: f32,
     editing: bool,
     saving: bool,
     confirming_archive: bool,
 ) {
     let phone = app.state.viewport == .Phone
+    let stacked = phone || page_w < 680.0
+    let very_narrow = page_w < 360.0
     v.col("head", ui.Box { gap: 10.0 }) { mut v =>
-        if phone {
+        if stacked {
             v.col("titles", ui.Box { gap: 4.0 }) { mut v =>
                 v.text_box("name", thing.name, .Fill, .Hug, ink(mut v, TEXT_2XL, SEMIBOLD, p.foreground))
                 v.describe_heading()
@@ -837,11 +854,23 @@ priv fn draw_thing_header(
                 }
             }
             if thing.kind != "device" {
-                v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    if is_commentable_doc(thing.kind) && !editing && !confirming_archive {
-                        draw_comments_toggle_button(mut v, app, p, net, thing)
+                let show_comments = is_commentable_doc(thing.kind) && !editing && !confirming_archive
+                if very_narrow && show_comments {
+                    v.col("actions-wrap", ui.Box { gap: 8.0 }) { mut v =>
+                        v.row("actions-top", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            draw_comments_toggle_button(mut v, app, p, net, thing)
+                        }
+                        v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            draw_thing_actions(mut v, p, net.id, thing, editing, saving, confirming_archive)
+                        }
                     }
-                    draw_thing_actions(mut v, p, net.id, thing, editing, saving, confirming_archive)
+                } else {
+                    v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        if show_comments {
+                            draw_comments_toggle_button(mut v, app, p, net, thing)
+                        }
+                        draw_thing_actions(mut v, p, net.id, thing, editing, saving, confirming_archive)
+                    }
                 }
             }
         } else {
@@ -958,7 +987,7 @@ priv fn draw_doc_comments(
             typed(mut v, p, "comment-body", "Add a comment...", draft.body, FieldLook { h: field_h, size }) { move text =>
                 .DocCommentBody { network: net_id.clone(), id: tid.clone(), text }
             }
-            v.key(.Enter, ui.Mods {}, .DocCommentAdd { network: net_id.clone(), id: tid.clone() })
+            v.on_key(.Enter, ui.Mods {}, .DocCommentAdd { network: net_id.clone(), id: tid.clone() })
             if draft.error.is_some() { problem(mut v, p, draft.error) }
             v.row("c-actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 v.space()

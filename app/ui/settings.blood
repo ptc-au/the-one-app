@@ -374,28 +374,27 @@ priv fn draw_settings_people(mut v: ui.View<Msg>, app: App, p: Palette) {
 
     typed(mut v, p, "settings-people-search", "Search people and groups", app.settings.people_query, FieldLook { h: 36.0, size: TEXT_SM }) { move text => .SettingsPeopleQuery(text) }
 
-    let pfilters: [(str, str); 5] = [
+    let pfilters: [(str, str); 6] = [
         ("", "All"),
         ("groups", "Groups"),
         ("admin", "Admins"),
         ("editor", "Editors"),
         ("viewer", "Viewers"),
+        ("member", "Members"),
     ]
-    v.row("pfilters", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-        for i in 0..pfilters.len() {
-            let (code, label) = pfilters[i]
-            let on = app.settings.people_filter == code
-            let style = v.style(ui.Style {
-                bg: .Some(if on { p.primary } else { p.card }),
-                border: .Some(p.border),
-                border_w: 1.0,
-                radius: RADIUS_SM,
-            })
-            v.row_at("pf", i, ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, style, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-                v.on_click(.SettingsPeopleFilter(code.clone()))
-                v.describe_label("Filter people: $label")
-                say(mut v, "l", label, TEXT_XS, MEDIUM, if on { p.primary_foreground } else { p.foreground })
+    let narrow_pills = app.state.viewport == .Phone || (v.vp().w - effective_rail_w(app)) < 680.0
+    if narrow_pills {
+        v.col("pfilters", ui.Box { gap: 6.0 }) { mut v =>
+            v.row("pfilters-1", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                for i in 0..3 { draw_people_filter_pill(mut v, app, p, i, pfilters[i].0, pfilters[i].1) }
             }
+            v.row("pfilters-2", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                for i in 3..6 { draw_people_filter_pill(mut v, app, p, i, pfilters[i].0, pfilters[i].1) }
+            }
+        }
+    } else {
+        v.row("pfilters", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            for i in 0..pfilters.len() { draw_people_filter_pill(mut v, app, p, i, pfilters[i].0, pfilters[i].1) }
         }
     }
 
@@ -411,6 +410,7 @@ priv fn draw_settings_people(mut v: ui.View<Msg>, app: App, p: Palette) {
             if pf == "admin" && role != .Admin { continue }
             if pf == "editor" && role != .Editor { continue }
             if pf == "viewer" && role != .Viewer { continue }
+            if pf == "member" && role != .None && role != .Participant { continue }
             if !q.is_empty() && !person.name.lower().contains(q) && !person.email.lower().contains(q) { continue }
             people.push(person.clone())
         }
@@ -496,6 +496,36 @@ priv fn draw_settings_people(mut v: ui.View<Msg>, app: App, p: Palette) {
     }
 }
 
+priv fn draw_people_filter_pill(mut v: ui.View<Msg>, app: App, p: Palette, ix: u64, code: str, label: str) {
+    let on = app.settings.people_filter == code
+    let style = v.style(ui.Style {
+        bg: .Some(if on { p.primary } else { p.card }),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: RADIUS_SM,
+    })
+    v.row_at("pf", ix, ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, style, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        v.on_click(.SettingsPeopleFilter(code.clone()))
+        v.describe_label("Filter people: $label")
+        say(mut v, "l", label, TEXT_XS, MEDIUM, if on { p.primary_foreground } else { p.foreground })
+    }
+}
+
+priv fn draw_plugin_filter_pill(mut v: ui.View<Msg>, app: App, p: Palette, ix: u64, code: str, label: str) {
+    let on = app.settings.plugins_filter == code
+    let style = v.style(ui.Style {
+        bg: .Some(if on { p.primary } else { p.card }),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: RADIUS_SM,
+    })
+    v.row_at("cf", ix, ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, style, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        v.on_click(.SettingsPluginsFilter(code.clone()))
+        v.describe_label("Filter plugins: $label")
+        say(mut v, "l", label, TEXT_XS, MEDIUM, if on { p.primary_foreground } else { p.foreground })
+    }
+}
+
 priv fn plugin_category_of(kind: str) -> str {
     if kind == "app" || kind == "plugin" { "apps" }
     else if kind == "mcp" { "mcp" }
@@ -533,21 +563,19 @@ priv fn draw_settings_plugins(mut v: ui.View<Msg>, app: App, p: Palette) {
         ("mcp", "MCP Servers"),
         ("system", "System"),
     ]
-    v.row("cfilters", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-        for i in 0..cats.len() {
-            let (code, label) = cats[i]
-            let on = app.settings.plugins_filter == code
-            let style = v.style(ui.Style {
-                bg: .Some(if on { p.primary } else { p.card }),
-                border: .Some(p.border),
-                border_w: 1.0,
-                radius: RADIUS_SM,
-            })
-            v.row_at("cf", i, ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, style, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-                v.on_click(.SettingsPluginsFilter(code.clone()))
-                v.describe_label("Filter plugins: $label")
-                say(mut v, "l", label, TEXT_XS, MEDIUM, if on { p.primary_foreground } else { p.foreground })
+    let narrow_cats = app.state.viewport == .Phone && v.vp().w < 360.0
+    if narrow_cats {
+        v.col("cfilters", ui.Box { gap: 6.0 }) { mut v =>
+            v.row("cfilters-1", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                for i in 0..2 { draw_plugin_filter_pill(mut v, app, p, i, cats[i].0, cats[i].1) }
             }
+            v.row("cfilters-2", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                for i in 2..4 { draw_plugin_filter_pill(mut v, app, p, i, cats[i].0, cats[i].1) }
+            }
+        }
+    } else {
+        v.row("cfilters", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            for i in 0..cats.len() { draw_plugin_filter_pill(mut v, app, p, i, cats[i].0, cats[i].1) }
         }
     }
 

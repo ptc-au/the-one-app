@@ -295,11 +295,11 @@ priv fn apply_news(mut host: AndroidHost, move news: Said) needs { Bridge } {
             remove_fetching_channel(mut host.fetching_channels, network, channel)
             host.state.app.fetch_failed(network, why)
         },
-        .SecretRead { network, thing_id, result } => {
-            host.state.app.secret_read_result(network, thing_id, move result)
+        .SecretRead { req_id, network, thing_id, result } => {
+            host.state.app.secret_read_result(req_id, network, thing_id, move result)
         },
-        .SecretSet { network, thing_id, result } => {
-            host.state.app.secret_set_result(network, thing_id, move result)
+        .SecretSet { req_id, network, thing_id, result } => {
+            host.state.app.secret_set_result(req_id, network, thing_id, move result)
         },
     }
 }
@@ -439,9 +439,10 @@ priv fn carry_out_effects(mut host: AndroidHost) needs { Bridge } {
                 send_cmd(host.owner, .ForgetNetwork(network.clone()))
             },
             .SaveTheme { mode } => send_cmd(host.owner, .SaveTheme(mode)),
-            .ReadSecret { network, thing_id } => {
+            .ReadSecret { req_id, network, thing_id } => {
                 if host.state.app.state.network(network) is .Some(net) {
                     send_cmd(host.owner, .ReadSecret {
+                        req_id,
                         network: network.clone(),
                         base_url: net.base_url.clone(),
                         token: net.invite_token.clone(),
@@ -451,9 +452,10 @@ priv fn carry_out_effects(mut host: AndroidHost) needs { Bridge } {
                     })
                 }
             },
-            .SetSecret { network, thing_id, value, used_by, notes } => {
+            .SetSecret { req_id, network, thing_id, value, used_by, notes } => {
                 if host.state.app.state.network(network) is .Some(net) {
                     send_cmd(host.owner, .SetSecret {
+                        req_id,
                         network: network.clone(),
                         base_url: net.base_url.clone(),
                         token: net.invite_token.clone(),
@@ -528,12 +530,13 @@ priv fn sync_active_editor(mut host: AndroidHost, sync_value: bool) {
             if host.active_field_id != id {
                 host.active_field_id = id
                 host.last_field_value = value.clone()
+                let is_secret = host.state.app.thing_field_for_id(id, android_base_id(host.state)) == .Some(.SecretValue)
                 host.active_editor = ui.android.Editor {
                     value: value.clone(),
                     selection: sel,
                     placeholder: placeholder.clone(),
                     hint_rgb,
-                    keyboard: .Text,
+                    keyboard: if is_secret { .Password } else { .Text },
                     action: .Done,
                     size: body,
                     line_height: app.ui.line_height_for(body),
@@ -563,8 +566,10 @@ priv fn apply_android_edges(mut host: AndroidHost, text: [u8]) -> bool {
             changed = true
         }
         if host.state.bottom_inset != combined.bottom || host.state.app.ime_inset != combined.bottom {
+            let grew = combined.bottom > host.state.bottom_inset
             host.state.bottom_inset = combined.bottom
             host.state.app.ime_inset = combined.bottom
+            if grew { scroll_focused_form_into_view(mut host) }
             changed = true
         }
         if changed { host.surface.inner.window.invalidate() }
@@ -573,8 +578,19 @@ priv fn apply_android_edges(mut host: AndroidHost, text: [u8]) -> bool {
     false
 }
 
+priv fn scroll_focused_form_into_view(mut host: AndroidHost) {
+    let focused = host.surface.inner.window.focused()
+    let base = android_base_id(host.state)
+    match host.state.app.thing_field_for_id(focused, base) {
+        .Some(.SecretValue | .SecretUsedBy | .SecretNotes) => { host.state.app.scroll_aux = .VaultRotate },
+        .Some(.CommentQuote | .CommentBody) => { host.state.app.scroll_aux = .DocComments },
+        _ => {},
+    }
+}
+
 priv fn apply_android_submit(mut host: AndroidHost, now_ns: u64) {
     let focused = host.surface.inner.window.focused()
+    if focused.is_none() { return }
     let base = android_base_id(host.state)
     if apply_editor_submit(mut host.state.app, focused, base) {
         host.surface.inner.window.invalidate()
@@ -627,8 +643,10 @@ priv fn step_event(
         let ime_dp = if a > 0i32 { a.to_f32() / 16.0 } else { 0.0 }
         let bottom = ime_dp + host.state.nav_bottom
         if host.state.bottom_inset != bottom || host.state.app.ime_inset != bottom {
+            let grew = bottom > host.state.bottom_inset
             host.state.bottom_inset = bottom
             host.state.app.ime_inset = bottom
+            if grew { scroll_focused_form_into_view(mut host) }
             host.surface.inner.window.invalidate()
         }
     } else if kind == ui.android.EV_EDIT {

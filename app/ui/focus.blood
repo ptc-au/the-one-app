@@ -124,6 +124,28 @@ pub fn App.take_scroll_request(mut app: App, base: ui.Id = ui.Id.root()) -> Opti
             }
         }
     }
+    let aux = app.scroll_aux
+    app.scroll_aux = .None
+    if aux != .None {
+        let target_container = match aux { .VaultRotate => "vault", .DocComments => "thing", .None => "" }
+        if !target_container.is_empty() {
+            let in_side = app.has_active_split() && match (aux, app.split) {
+                (.VaultRotate, .Some(.Thing { network, id })) => app.secret_rotate_form is .Some(rf) && rf.network == network && rf.thing_id == id,
+                (.DocComments, .Some(.Thing { network, id })) => app.doc_comments_open(network, id) && !(app.state.view is .Thing { network: mn, id: mid } && mn == network && mid == id),
+                _ => false,
+            }
+            let prefix: Vec<str> = if app.state.viewport == .Phone {
+                ["root", "window", "page"]
+            } else if in_side {
+                ["root", "window", "body", "page", "panes", "side", "side-body"]
+            } else if app.has_active_split() {
+                ["root", "window", "body", "page", "panes", "main"]
+            } else {
+                ["root", "window", "body", "page"]
+            }
+            return .Some((walk_id(base, prefix.view_of(), [target_container]), true))
+        }
+    }
     let req = app.scroll_bottom
     app.scroll_bottom = .None
     if req == .None {
@@ -186,7 +208,7 @@ priv fn thing_field_id_with_prefix(prefix: [str], field: ThingField, base: ui.Id
         .RawJson => id.child("raw"),
         .ScheduleCron => id.child("sched-cron"),
         .SchedulePrompt => id.child("sched-prompt"),
-        .SecretValue => walk_id(base, prefix, ["vault", "outer", "column", "rotate-form", "secret-value"]),
+        .SecretValue => walk_id(base, prefix, ["vault", "outer", "column", "rotate-form", "secret-value-scroll", "secret-value"]),
         .SecretUsedBy => walk_id(base, prefix, ["vault", "outer", "column", "rotate-form", "secret-used-by"]),
         .SecretNotes => walk_id(base, prefix, ["vault", "outer", "column", "rotate-form", "secret-notes"]),
         .CommentQuote => walk_id(base, prefix, ["thing", "outer", "column", "comments", "composer", "comment-quote"]),
@@ -198,6 +220,10 @@ priv fn thing_field_id_with_prefix(prefix: [str], field: ThingField, base: ui.Id
 /// Vault Secret page, Document Comments composer, and generic Thing editor paths.
 priv fn matches_thing_field_with_prefix(prefix: [str], field: ThingField, focused: ui.Id, base: ui.Id) -> bool {
     if thing_field_id_with_prefix(prefix, field, base) == focused { return true }
+    // Vault Secret single-line fallback path
+    if field == .SecretValue && walk_id(base, prefix, ["vault", "outer", "column", "rotate-form", "secret-value"]) == focused {
+        return true
+    }
     // Vault Secret name edit path
     if field == .Name && walk_id(base, prefix, ["vault", "outer", "column", "editor", "name"]) == focused {
         return true

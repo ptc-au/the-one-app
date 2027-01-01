@@ -9,6 +9,9 @@ pub const SPLIT_MIN_W: f32 = 840.0
 pub enum ScrollRequest { None, Force, IfNearBottom }
 
 @derive(Copy, Eq, Show)
+pub enum AuxScroll { None, VaultRotate, DocComments }
+
+@derive(Copy, Eq, Show)
 pub enum Picker { Harness, Device, AgentHarness, AgentDevice, Network, New, Add }
 
 @derive(Copy, Eq, Show)
@@ -115,6 +118,7 @@ pub enum Msg {
     SecretRotateOpen { network: core.client.NetworkId, id: core.domain.ThingId },
     SecretRotateClose,
     SecretRotateValue(str),
+    SecretRotateValueEdit(ui.EditorChange),
     SecretRotateUsedBy(str),
     SecretRotateNotes(str),
     SecretRotateSubmit,
@@ -269,9 +273,10 @@ pub enum Effect {
     /// Persist the user's chosen theme locally.
     SaveTheme { mode: core.client.ThemeMode },
     /// Read a secret Thing's raw value via `GET /api/things/{id}/secret`. Never persisted to disk.
-    ReadSecret { network: core.client.NetworkId, thing_id: core.domain.ThingId },
+    ReadSecret { req_id: u64, network: core.client.NetworkId, thing_id: core.domain.ThingId },
     /// Set or rotate a secret Thing's value via `PUT /api/things/{id}/secret`.
     SetSecret {
+        req_id: u64,
         network: core.client.NetworkId,
         thing_id: core.domain.ThingId,
         value: str,
@@ -419,9 +424,12 @@ pub struct App {
     pub thread_schedule_form: Option<ThreadScheduleForm> = .None,
     /// Revealed secret held strictly in transient memory; cleared on navigation, hide, split close, or network switch.
     pub revealed_secret: Option<(core.client.NetworkId, core.domain.ThingId, str)> = .None,
-    pub secret_reading: Option<(core.client.NetworkId, core.domain.ThingId)> = .None,
+    pub secret_reading: Option<(u64, core.client.NetworkId, core.domain.ThingId)> = .None,
     pub secret_error: Option<(core.client.NetworkId, core.domain.ThingId, str)> = .None,
     pub secret_rotate_form: Option<SecretRotateForm> = .None,
+    priv secret_value_doc: Option<BodyDoc> = .None,
+    priv next_secret_req_id: u64 = 1u64,
+    pub scroll_aux: AuxScroll = .None,
     pub open_comments: Set<str> = Set.new(),
     pub comment_drafts: Map<str, CommentDraft> = Map.new(),
     pub pinned_threads: Map<core.client.NetworkId, Vec<core.domain.ThreadId>> = Map.new(),
@@ -757,9 +765,9 @@ pub fn App.disconnected(mut app: App, network: core.client.NetworkId, why: Optio
     app.thing_save_lost(network, why)
     app.comment_save_lost(network, why)
     if app.revealed_secret is .Some((rn, _, _)) && rn == network { app.revealed_secret = .None }
-    if app.secret_reading is .Some((rn, _)) && rn == network { app.secret_reading = .None }
+    if app.secret_reading is .Some((_, rn, _)) && rn == network { app.secret_reading = .None }
     if app.secret_rotate_form.clone() is .Some(rf) && rf.network == network && rf.busy {
-        app.secret_rotate_form = .Some(SecretRotateForm { busy: false, error: .Some("Connection lost — try again"), ..rf })
+        app.secret_rotate_form = .Some(SecretRotateForm { busy: false, pending_req_id: .None, error: .Some("Connection lost — try again"), ..rf })
     }
     let k = app.sent.len()
     while k > 0 {
@@ -1001,6 +1009,9 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                     app.answering.retain { one => one.network != network || one.thread != thread_id }
                     app.cancelling.retain { one => one.network != network || one.thread != thread_id }
                 }
+                if item.event is .ThingUpdated { id, .. } {
+                    if app.revealed_secret is .Some((rn, rt, _)) && rn == network && rt == id { app.clear_revealed_secret() }
+                }
                 if item.event is .ThingArchived { id } {
                     let _ = app.thing_pending.remove(thing_draft_key(network, id))
                     if app.revealed_secret is .Some((rn, rt, _)) && rn == network && rt == id { app.clear_revealed_secret() }
@@ -1062,7 +1073,11 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                         app.thread_schedule_form = .None
                     }
                 }
-                if item.event is .ThingUpdated { id, .. } { app.thing_save_updated(network, id) }
+                if item.event is .ThingUpdated { id, .. } {
+                    app.thing_save_updated(network, id)
+                    // Clear any revealed plaintext whenever the server updates this secret Thing (e.g. rotated by a teammate).
+                    if app.revealed_secret is .Some((rn, rt, _)) && rn == network && rt == id { app.clear_revealed_secret() }
+                }
                 if item.event is .ThingArchived { id } {
                     let _ = app.thing_pending.remove(thing_draft_key(network, id))
                     if app.revealed_secret is .Some((rn, rt, _)) && rn == network && rt == id { app.clear_revealed_secret() }
@@ -1293,11 +1308,8 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .SecretHide => app.clear_revealed_secret(),
         .SecretRotateOpen { network, id } => app.open_secret_rotate(network, id),
         .SecretRotateClose => app.close_secret_rotate(),
-        .SecretRotateValue(text) => {
-            if app.secret_rotate_form.clone() is .Some(f) {
-                app.secret_rotate_form = .Some(SecretRotateForm { value: text, error: .None, ..f })
-            }
-        },
+        .SecretRotateValue(text) => app.update_secret_value_text(text),
+        .SecretRotateValueEdit(change) => app.apply_secret_value_change(change),
         .SecretRotateUsedBy(text) => {
             if app.secret_rotate_form.clone() is .Some(f) {
                 app.secret_rotate_form = .Some(SecretRotateForm { used_by: text, error: .None, ..f })
@@ -1740,6 +1752,7 @@ fn App.close_floating(mut app: App) {
     app.agent_picker_target = .None
     app.thread_schedule_form = .None
     app.secret_rotate_form = .None
+    app.secret_value_doc = .None
     app.context_menu = .None
     app.channel_members_open = false
     app.channel_react_picker = .None
@@ -1876,6 +1889,17 @@ fn App.open_split(mut app: App, page: core.client.ActiveView) {
     if page.clone() is .Workspace { .. } {
         let key = draft_of(page)
         app.ensure_draft_doc(key, app.drafts.get_cloned(key) ?? "")
+    }
+    if page.clone() is .Channel { network, id } {
+        let key = draft_of(page)
+        app.ensure_draft_doc(key, app.drafts.get_cloned(key) ?? "")
+        app.scroll_side_bottom = .Force
+        if app.channel_is_visible(network, id) {
+            app.mark_channel_read_and_save(network, id)
+        }
+        if app.state.network(network) is .Some(net) && net.needs_channel_messages(id) {
+            app.effects.push(.FetchChannelMessages { network, channel: id })
+        }
     }
     if page.clone() is .ChannelThread { network, channel_id, .. } {
         let key = draft_of(page)

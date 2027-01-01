@@ -802,3 +802,30 @@ test "Slice 13B Android IME: Vault rotate, Document comments, Settings search, a
     assert active_model_text(model, pls, base) == "tracker"
     assert model.settings.plugins_query == "tracker"
 }
+
+test "Slice 13B review Android: Password keyboard for SecretValue, scroll_aux on rotate/comments, and unfocused submit is no-op" {
+    let model = app.ui.sample_app(.Dark, .Phone)?
+    model.lock_phone = true
+    let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+    let xero = core.domain.ThingId.new("xero-secret")
+    let roadmap = core.domain.ThingId.new("roadmap")
+    let base = ui.Id.root().child("android-ime-pad")
+
+    // SecretValue field is recognized for Password keyboard routing and sets scroll_aux on open
+    model.update(.Show(.Thing { network: acme.clone(), id: xero.clone() }))
+    model.update(.SecretRotateOpen { network: acme.clone(), id: xero.clone() })
+    assert model.scroll_aux == .VaultRotate
+    let sv = model.thing_field_id(.SecretValue, base)
+    assert model.thing_field_for_id(sv, base) == .Some(.SecretValue)
+    assert model.take_scroll_request(base).is_some()
+
+    // DocComments sets scroll_aux on open; unfocused submit does NOT post half-typed comment
+    model.update(.Show(.Thing { network: acme.clone(), id: roadmap.clone() }))
+    model.update(.DocCommentsToggle { network: acme.clone(), id: roadmap.clone() })
+    assert model.scroll_aux == .DocComments
+    assert model.take_scroll_request(base).is_some()
+    model.update(.DocCommentBody { network: acme.clone(), id: roadmap.clone(), text: "Half typed" })
+    let _ = model.take_effects()
+    assert !apply_editor_submit(mut model, ui.Id.root().child("other-unfocused"), base)
+    assert model.take_effects().len() == 0
+}

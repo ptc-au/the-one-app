@@ -265,11 +265,12 @@ priv fn Phone.carry_out(mut phone: Phone) {
                 phone.ask(.ForgetNetwork(network.clone()))
             },
             .SaveTheme { mode } => phone.ask(.SaveTheme(mode)),
-            .ReadSecret { network, thing_id } => {
+            .ReadSecret { req_id, network, thing_id } => {
                 if phone.model.state.network(network) is .Some(net) {
                     phone.ask(.Ask {
                         network: network.clone(),
                         what: .ReadSecret {
+                            req_id,
                             thing_id: thing_id.clone(),
                             person_id: net.person_id.clone(),
                             device_id: net.device_id.clone(),
@@ -277,11 +278,12 @@ priv fn Phone.carry_out(mut phone: Phone) {
                     })
                 }
             },
-            .SetSecret { network, thing_id, value, used_by, notes } => {
+            .SetSecret { req_id, network, thing_id, value, used_by, notes } => {
                 if phone.model.state.network(network) is .Some(net) {
                     phone.ask(.Ask {
                         network: network.clone(),
                         what: .SetSecret {
+                            req_id,
                             thing_id: thing_id.clone(),
                             person_id: net.person_id.clone(),
                             device_id: net.device_id.clone(),

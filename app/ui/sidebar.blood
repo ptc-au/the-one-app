@@ -369,7 +369,10 @@ priv fn draw_pinned_section(mut v: ui.View<Msg>, app: App, p: Palette, net: core
     let pins = app.pinned_threads.get_cloned(net.id) ?? []
     let active: Vec<core.domain.Thread> = []
     for tid in pins {
-        if net.snapshot().threads.get_cloned(tid) is .Some(t) && !t.archived {
+        if has_thread_for(net, tid)
+            && net.snapshot().threads.get_cloned(tid) is .Some(t)
+            && (!core.domain.is_inherited_admin_only(net.snapshot(), net.person_id, t.workspace_id) || net.show_private)
+        {
             active.push(t)
         }
     }

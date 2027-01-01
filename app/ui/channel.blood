@@ -725,12 +725,12 @@ priv fn draw_channel_composer(mut v: ui.View<Msg>, app: App, p: Palette, page: c
             let field_h: f32 = if phone { 32.0 } else { 24.0 }
             let p_fd = page.clone()
             typed(mut v, p, prompt_key, hint, draft, FieldLook { h: field_h, size: TEXT_BASE, pad: 6.0, boxed: false }) { move text => .ChannelDraft { page: p_fd.clone(), text } }
+            v.on_key(.Enter, ui.Mods {}, .ChannelEnter(page.clone()))
             if on_offer {
                 v.on_key(.Down, ui.Mods {}, .ChannelMoveMention { page: page.clone(), down: true })
                 v.on_key(.Up, ui.Mods {}, .ChannelMoveMention { page: page.clone(), down: false })
                 v.on_key(.Escape, ui.Mods {}, .CloseFloating)
             }
-            v.key(.Enter, ui.Mods {}, .ChannelEnter(page.clone()))
         }
         v.row("bar", ui.Box { h: .Fixed(28.0), gap: 6.0, align: .Center }) { mut v =>
             icon_button(mut v, p, "mention", .Plus, "Mention a Thing or AI Agent", p.foreground, false, .ChannelStartMention(page.clone()))

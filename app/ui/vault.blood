@@ -10,6 +10,7 @@ pub struct SecretRotateForm {
     pub notes: str,
     pub error: Option<str> = .None,
     pub busy: bool = false,
+    pub pending_req_id: Option<u64> = .None,
 }
 
 pub fn parse_used_by_csv(raw: str) -> Vec<str> {
@@ -30,7 +31,39 @@ priv fn format_secret_rotated(app: App, rotated_at_ms: i64) -> str {
     if age.is_empty() { clock } else if clock.is_empty() { age } else { "$age · $clock" }
 }
 
-/// Clears any revealed secret from transient memory immediately.
+priv fn App.fresh_secret_req_id(mut app: App) -> u64 {
+    let id = app.next_secret_req_id
+    app.next_secret_req_id += 1u64
+    id
+}
+
+priv fn App.reset_secret_value_doc(mut app: App, text: str) {
+    let doc_id = ui.key("secret-val-doc").child(app.fresh_id("sdoc"))
+    if ui.SharedDocument.new(doc_id, text.clone(), ui.doc.HistoryLimit {}, 2u64) is .Some(doc) {
+        if doc.mount(ui.key("secret-val-pane"), 1u64) is .Some(pane) {
+            app.secret_value_doc = .Some(BodyDoc { doc: move doc, pane })
+            return
+        }
+    }
+    app.secret_value_doc = .None
+}
+
+fn App.update_secret_value_text(mut app: App, text: str) {
+    let .Some(f) = app.secret_rotate_form.clone() else { return }
+    app.reset_secret_value_doc(text)
+    app.secret_rotate_form = .Some(SecretRotateForm { value: text.clone(), error: .None, ..f })
+}
+
+fn App.apply_secret_value_change(mut app: App, change: ui.EditorChange) {
+    let .Some(f) = app.secret_rotate_form.clone() else { return }
+    let .Some(entry) = std.mem.replace(mut app.secret_value_doc, .None) else { return }
+    let _ = entry.doc.apply_change(change)
+    let text = entry.doc.text().to_owned()
+    app.secret_value_doc = .Some(move entry)
+    app.secret_rotate_form = .Some(SecretRotateForm { value: text, error: .None, ..f })
+}
+
+/// Clears any revealed secret and cancels any in-flight reveal request immediately.
 pub fn App.clear_revealed_secret(mut app: App) {
     app.revealed_secret = .None
     app.secret_reading = .None
@@ -46,6 +79,7 @@ fn App.open_secret_rotate(mut app: App, network: core.client.NetworkId, id: core
         .None => ("", ""),
     }
     app.secret_error = .None
+    app.reset_secret_value_doc("")
     app.secret_rotate_form = .Some(SecretRotateForm {
         network: network.clone(),
         thing_id: id.clone(),
@@ -54,11 +88,14 @@ fn App.open_secret_rotate(mut app: App, network: core.client.NetworkId, id: core
         notes,
         error: .None,
         busy: false,
+        pending_req_id: .None,
     })
+    app.scroll_aux = .VaultRotate
 }
 
 fn App.close_secret_rotate(mut app: App) {
     app.secret_rotate_form = .None
+    app.secret_value_doc = .None
 }
 
 fn App.request_secret_reveal(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId) {
@@ -68,17 +105,18 @@ fn App.request_secret_reveal(mut app: App, network: core.client.NetworkId, id: c
         app.secret_error = .Some((network.clone(), id.clone(), "Can't reach the server"))
         return
     }
-    if app.secret_reading == .Some((network.clone(), id.clone())) { return }
+    if app.secret_reading is .Some((_, rn, rt)) && rn == network && rt == id { return }
+    let req_id = app.fresh_secret_req_id()
     app.secret_error = .None
-    app.secret_reading = .Some((network.clone(), id.clone()))
-    app.effects.push(.ReadSecret { network: network.clone(), thing_id: id.clone() })
+    app.secret_reading = .Some((req_id, network.clone(), id.clone()))
+    app.effects.push(.ReadSecret { req_id, network: network.clone(), thing_id: id.clone() })
 }
 
 fn App.submit_secret_rotate(mut app: App) {
     let .Some(form) = app.secret_rotate_form.clone() else { return }
     if form.busy { return }
-    let val = form.value.trim().clone()
-    if val.is_empty() {
+    // Validate non-empty using trim(), but preserve the exact verbatim string (including multi-line PEMs/whitespace) when saving.
+    if form.value.trim().is_empty() {
         app.secret_rotate_form = .Some(SecretRotateForm { error: .Some("Secret value can't be empty"), ..form })
         return
     }
@@ -90,30 +128,36 @@ fn App.submit_secret_rotate(mut app: App) {
         app.secret_rotate_form = .Some(SecretRotateForm { error: .Some("Can't reach the server"), ..form })
         return
     }
+    let req_id = app.fresh_secret_req_id()
     let net_id = form.network.clone()
     let tid = form.thing_id.clone()
+    let raw_value = form.value.clone()
     let used_by = parse_used_by_csv(form.used_by)
     let notes = form.notes.trim().clone()
-    app.secret_rotate_form = .Some(SecretRotateForm { error: .None, busy: true, ..form })
+    app.secret_rotate_form = .Some(SecretRotateForm { error: .None, busy: true, pending_req_id: .Some(req_id), ..form })
     app.effects.push(.SetSecret {
+        req_id,
         network: net_id,
         thing_id: tid,
-        value: val,
+        value: raw_value,
         used_by: .Some(used_by),
         notes: .Some(notes),
     })
 }
 
 /// Handles the result of `Effect.ReadSecret` from the shell.
+/// Ignores any reply whose `req_id` does not match the currently pending `secret_reading` (closes stale-reveal races).
 pub fn App.secret_read_result(
     mut app: App,
+    req_id: u64,
     network: core.client.NetworkId,
     thing_id: core.domain.ThingId,
     move result: Result<str, str>,
 ) {
-    if app.secret_reading == .Some((network.clone(), thing_id.clone())) {
-        app.secret_reading = .None
+    if app.secret_reading != .Some((req_id, network.clone(), thing_id.clone())) {
+        return
     }
+    app.secret_reading = .None
     let target = core.client.ActiveView.Thing { network: network.clone(), id: thing_id.clone() }
     let still_open = app.special_page == .None && (app.state.view == target || app.split == .Some(target))
     if !still_open {
@@ -134,21 +178,31 @@ pub fn App.secret_read_result(
 }
 
 /// Handles the result of `Effect.SetSecret` from the shell.
-/// Clears the secret input and any previously revealed value on success; keeps the form open with an inline error on failure.
+/// Ignores stale replies when a newer rotate form/request is active; surfaces off-page failures on `last_error`.
 pub fn App.secret_set_result(
     mut app: App,
+    req_id: u64,
     network: core.client.NetworkId,
     thing_id: core.domain.ThingId,
     move result: Result<Option<core.domain.Thing>, str>,
 ) {
+    let matches_open_form = app.secret_rotate_form is .Some(form)
+        && form.network == network
+        && form.thing_id == thing_id
+    if matches_open_form {
+        if app.secret_rotate_form is .Some(form) && form.pending_req_id != .Some(req_id) {
+            return
+        }
+    }
     match move result {
         .Ok(maybe_thing) => {
             if maybe_thing is .Some(updated) && app.state.index_of(network) is .Some(i) {
                 app.state.networks[i].sync.snapshot.things.insert(updated.id.clone(), updated)
                 app.effects.push(.Save { network: network.clone() })
             }
-            if app.secret_rotate_form is .Some(form) && form.network == network && form.thing_id == thing_id {
+            if matches_open_form {
                 app.secret_rotate_form = .None
+                app.secret_value_doc = .None
             }
             if app.revealed_secret is .Some((rn, rt, _)) && rn == network && rt == thing_id {
                 app.revealed_secret = .None
@@ -158,8 +212,12 @@ pub fn App.secret_set_result(
             }
         },
         .Err(why) => {
-            if app.secret_rotate_form.clone() is .Some(form) && form.network == network && form.thing_id == thing_id {
-                app.secret_rotate_form = .Some(SecretRotateForm { busy: false, error: .Some(why), ..form })
+            if matches_open_form {
+                if app.secret_rotate_form.clone() is .Some(form) {
+                    app.secret_rotate_form = .Some(SecretRotateForm { busy: false, pending_req_id: .None, error: .Some(why), ..form })
+                }
+            } else if app.state.index_of(network) is .Some(i) {
+                app.state.networks[i].last_error = .Some("Could not save secret: $why")
             }
         },
     }
@@ -172,18 +230,22 @@ priv fn draw_vault_thing(
     net: core.client.JoinedNetwork,
     thing: core.domain.Thing,
     ws_name: str,
+    page_w: f32,
     editing: bool,
     saving: bool,
     confirming_archive: bool,
 ) {
     let phone = app.state.viewport == .Phone
-    let side: f32 = if phone { 16.0 } else { 32.0 }
+    let narrow = phone || page_w < 680.0
+    let tight = app.visible_h(v.vp().h) <= 320.0
+    let side: f32 = if phone { 16.0 } else if narrow { 20.0 } else { 32.0 }
+    let top_pad: f32 = if tight { 10.0 } else if phone { 20.0 } else { 40.0 }
     let meta = core.domain.parse_secret_meta(thing)
     let revealed_val: Option<str> = match app.revealed_secret {
         .Some((rn, rt, val)) if rn == net.id && rt == thing.id => .Some(val.clone()),
         _ => .None,
     }
-    let reading = app.secret_reading == .Some((net.id.clone(), thing.id.clone()))
+    let reading = app.secret_reading is .Some((_, rn, rt)) && rn == net.id && rt == thing.id
     let err_msg: Option<str> = match app.secret_error {
         .Some((en, et, msg)) if en == net.id && et == thing.id => .Some(msg.clone()),
         _ => .None,
@@ -194,9 +256,9 @@ priv fn draw_vault_thing(
     }
 
     v.scroll("vault", ui.Box { h: .Fill }) { mut v =>
-        v.col("outer", ui.Box { align: .Center, pad: ui.Insets.xy(side, if phone { 20.0 } else { 40.0 }) }) { mut v =>
-            v.col("column", ui.Box { max_w: TEXT_W, gap: 16.0 }) { mut v =>
-                draw_thing_header(mut v, app, p, net, thing, ws_name, editing, saving, confirming_archive)
+        v.col("outer", ui.Box { align: .Center, pad: ui.Insets.xy(side, top_pad) }) { mut v =>
+            v.col("column", ui.Box { max_w: TEXT_W, gap: if tight { 10.0 } else { 16.0 } }) { mut v =>
+                draw_thing_header(mut v, app, p, net, thing, ws_name, page_w, editing, saving, confirming_archive)
                 if net.last_error.is_some() { problem(mut v, p, net.last_error) }
                 if err_msg.is_some() { problem(mut v, p, err_msg) }
 
@@ -215,7 +277,7 @@ priv fn draw_vault_thing(
                 settings_card(mut v, p, "meta") { mut v =>
                     v.col("val-sec", ui.Box { gap: 8.0 }) { mut v =>
                         say(mut v, "k", "Value", TEXT_XS, MEDIUM, p.muted_foreground)
-                        if phone {
+                        if narrow {
                             v.col("val-phone", ui.Box { gap: 8.0 }) { mut v =>
                                 draw_secret_value_display(mut v, p, meta, revealed_val)
                                 v.row("val-btns", ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -263,8 +325,8 @@ priv fn draw_vault_thing(
 
                 // Inline Rotate / Set Secret form (scoped strictly to `(net.id, thing.id)`)
                 if rotate_form is .Some(form) {
-                    let tight = app.visible_h(v.vp().h) <= 260.0
                     let field_h: f32 = if tight { 34.0 } else { 38.0 }
+                    let val_h: f32 = if tight { 64.0 } else { 88.0 }
                     let size = body_size(app.state.viewport)
                     settings_card(mut v, p, "rotate-form") { mut v =>
                         v.row("rf-head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -275,9 +337,29 @@ priv fn draw_vault_thing(
                             icon_button(mut v, p, "close", .X, "Close", p.muted_foreground, false, .SecretRotateClose)
                         }
                         say(mut v, "vlbl", "Secret value", TEXT_XS, MEDIUM, p.muted_foreground)
-                        typed(mut v, p, "secret-value", "Enter new secret value", form.value, FieldLook { h: field_h, size }) { move text => .SecretRotateValue(text) }
+                        if app.secret_value_doc is .Some(entry) {
+                            let font = font_for(TEXT_SM, MONO_REGULAR)
+                            let box_style = v.style(ui.Style {
+                                bg: .Some(p.background),
+                                border: .Some(p.input),
+                                border_w: 1.0,
+                                radius: 8.0,
+                            })
+                            let ed_style = v.style(ui.Style {
+                                font,
+                                color: .Some(p.foreground),
+                                caret_ink: .Some(p.foreground),
+                                bg: .Some(ui.Color.clear()),
+                                pad: ui.Insets.xy(10.0, 8.0),
+                            })
+                            v.scroll("secret-value-scroll", ui.Box { h: .Fixed(val_h), style: box_style }) { mut v =>
+                                v.editor("secret-value", "Enter new secret value", entry.doc, entry.pane, ui.EditorSpec { w: .Fill, h: .Hug, font: .Some(font), style: ed_style }) { move change => .SecretRotateValueEdit(change) }
+                            }
+                        } else {
+                            typed(mut v, p, "secret-value", "Enter new secret value", form.value, FieldLook { h: field_h, size }) { move text => .SecretRotateValue(text) }
+                        }
                         if !tight {
-                            say(mut v, "hint", "Stored encrypted on the server. Never synced in snapshots.", TEXT_XS, REGULAR, p.muted_foreground)
+                            say(mut v, "hint", "Stored separately on the server; never synced in snapshots or events.", TEXT_XS, REGULAR, p.muted_foreground)
                         }
                         say(mut v, "ulbl", "Used by (comma-separated)", TEXT_XS, MEDIUM, p.muted_foreground)
                         typed(mut v, p, "secret-used-by", "e.g. Claims, Deploy", form.used_by, FieldLook { h: field_h, size }) { move text => .SecretRotateUsedBy(text) }

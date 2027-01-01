@@ -88,12 +88,12 @@ priv fn draw_composer(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
             let field_h: f32 = if c.compact { 28.0 } else if phone { 32.0 } else { 24.0 }
             let page_f = page.clone()
             typed(mut v, p, prompt_key, c.hint, draft_text, FieldLook { h: field_h, size: TEXT_BASE, pad: 6.0, boxed: false }) { move text => .ThreadDraft { page: page_f.clone(), text } }
+            v.on_key(.Enter, ui.Mods {}, .ThreadEnter(page.clone()))
             if on_offer {
                 v.on_key(.Down, ui.Mods {}, .ThreadMoveMention { page: page.clone(), down: true })
                 v.on_key(.Up, ui.Mods {}, .ThreadMoveMention { page: page.clone(), down: false })
                 v.on_key(.Escape, ui.Mods {}, .CloseFloating)
             }
-            v.key(.Enter, ui.Mods {}, .ThreadEnter(page.clone()))
         }
         let stop_msg: Msg = match page {
             .Thread { network, id } => .StopThreadFor { network: network.clone(), thread: id.clone() },

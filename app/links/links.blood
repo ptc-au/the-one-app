@@ -5,8 +5,9 @@ pub enum Ask {
     Send(core.wire.ClientMsg),
     Fetch(core.domain.ThreadId),
     FetchChannel(core.domain.ChannelId),
-    ReadSecret { thing_id: core.domain.ThingId, person_id: core.domain.PersonId, device_id: core.domain.DeviceId },
+    ReadSecret { req_id: u64, thing_id: core.domain.ThingId, person_id: core.domain.PersonId, device_id: core.domain.DeviceId },
     SetSecret {
+        req_id: u64,
         thing_id: core.domain.ThingId,
         person_id: core.domain.PersonId,
         device_id: core.domain.DeviceId,
@@ -30,8 +31,8 @@ pub enum Said {
     Fetched { network: core.client.NetworkId, thread: core.domain.ThreadId, messages: Vec<core.domain.Message> },
     ChannelMessages { network: core.client.NetworkId, channel: core.domain.ChannelId, messages: Vec<core.domain.ChannelMessage> },
     FetchFailed { network: core.client.NetworkId, why: str },
-    SecretRead { network: core.client.NetworkId, thing_id: core.domain.ThingId, result: Result<str, str> },
-    SecretSet { network: core.client.NetworkId, thing_id: core.domain.ThingId, result: Result<Option<core.domain.Thing>, str> },
+    SecretRead { req_id: u64, network: core.client.NetworkId, thing_id: core.domain.ThingId, result: Result<str, str> },
+    SecretSet { req_id: u64, network: core.client.NetworkId, thing_id: core.domain.ThingId, result: Result<Option<core.domain.Thing>, str> },
 }
 
 /// A network for a worker to keep connected, until `asks` closes.
@@ -190,7 +191,7 @@ priv fn talk(base_url: str, mut token: str, network: core.client.NetworkId, mut 
                     }
                     tell(said, news)
                 },
-                .Ok(.ReadSecret { thing_id, person_id, device_id }) => {
+                .Ok(.ReadSecret { req_id, thing_id, person_id, device_id }) => {
                     let tmp = core.client.JoinedNetwork.new(
                         base_url,
                         token,
@@ -205,9 +206,9 @@ priv fn talk(base_url: str, mut token: str, network: core.client.NetworkId, mut 
                             .Err(e.describe())
                         },
                     }
-                    tell(said, .SecretRead { network: network.clone(), thing_id: thing_id.clone(), result })
+                    tell(said, .SecretRead { req_id, network: network.clone(), thing_id: thing_id.clone(), result })
                 },
-                .Ok(.SetSecret { thing_id, person_id, device_id, value, used_by, notes }) => {
+                .Ok(.SetSecret { req_id, thing_id, person_id, device_id, value, used_by, notes }) => {
                     let tmp = core.client.JoinedNetwork.new(
                         base_url,
                         token,
@@ -222,7 +223,7 @@ priv fn talk(base_url: str, mut token: str, network: core.client.NetworkId, mut 
                             .Err(e.describe())
                         },
                     }
-                    tell(said, .SecretSet { network: network.clone(), thing_id: thing_id.clone(), result })
+                    tell(said, .SecretSet { req_id, network: network.clone(), thing_id: thing_id.clone(), result })
                 },
                 .Ok(.Reconnect) => return true,
                 .Ok(.Rejoined { token: new }) => {
@@ -285,12 +286,12 @@ pub fn hear(mut model: app.ui.App, news: Said) -> Option<(core.client.NetworkId,
             model.fetch_failed(network, why)
             .None
         },
-        .SecretRead { network, thing_id, result } => {
-            model.secret_read_result(network, thing_id, result.clone())
+        .SecretRead { req_id, network, thing_id, result } => {
+            model.secret_read_result(req_id, network, thing_id, result.clone())
             .None
         },
-        .SecretSet { network, thing_id, result } => {
-            model.secret_set_result(network, thing_id, result.clone())
+        .SecretSet { req_id, network, thing_id, result } => {
+            model.secret_set_result(req_id, network, thing_id, result.clone())
             .None
         },
     }
