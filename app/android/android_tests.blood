@@ -811,21 +811,99 @@ test "Slice 13B review Android: Password keyboard for SecretValue, scroll_aux on
     let roadmap = core.domain.ThingId.new("roadmap")
     let base = ui.Id.root().child("android-ime-pad")
 
-    // SecretValue field is recognized for Password keyboard routing and sets scroll_aux on open
+    // SecretValue field is recognized for Password keyboard routing, sets scroll_aux on open,
+    // and Done key NEVER appends "\n" to the secret value (P1-2).
     model.update(.Show(.Thing { network: acme.clone(), id: xero.clone() }))
     model.update(.SecretRotateOpen { network: acme.clone(), id: xero.clone() })
     assert model.scroll_aux == .VaultRotate
     let sv = model.thing_field_id(.SecretValue, base)
     assert model.thing_field_for_id(sv, base) == .Some(.SecretValue)
-    assert model.take_scroll_request(base).is_some()
+    assert model.take_reveal_scroll(sv, base).is_some()
+    apply_editor_text(mut model, "sk-1", sv, base)
+    assert apply_editor_submit(mut model, sv, base)
+    assert active_model_text(model, sv, base) == "sk-1"
 
     // DocComments sets scroll_aux on open; unfocused submit does NOT post half-typed comment
     model.update(.Show(.Thing { network: acme.clone(), id: roadmap.clone() }))
     model.update(.DocCommentsToggle { network: acme.clone(), id: roadmap.clone() })
     assert model.scroll_aux == .DocComments
-    assert model.take_scroll_request(base).is_some()
+    assert model.take_reveal_scroll(ui.Id.none(), base).is_some()
     model.update(.DocCommentBody { network: acme.clone(), id: roadmap.clone(), text: "Half typed" })
     let _ = model.take_effects()
     assert !apply_editor_submit(mut model, ui.Id.root().child("other-unfocused"), base)
     assert model.take_effects().len() == 0
+}
+
+test "Slice 13B sign-off P1-1: reveal scroll keeps SecretValue and Comment box (with 6+ comments) strictly inside [top_bar, keyboard] on 390x844 and 320x568" {
+    let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+    let xero = core.domain.ThingId.new("xero-secret")
+    let roadmap = core.domain.ThingId.new("roadmap")
+    let cases: [(f32, f32, f32); 2] = [
+        (390.0, 844.0, 300.0),
+        (320.0, 568.0, 240.0),
+    ]
+    for (w, h, kb) in cases {
+        // 1) Vault SecretValue with keyboard open
+        let m1 = app.ui.sample_app(.Dark, .Phone)?
+        m1.lock_phone = true
+        m1.bars = ui.Insets.zero()
+        m1.win_w = w
+        m1.win_h = h
+        m1.ime_inset = kb
+        m1.update(.Show(.Thing { network: acme.clone(), id: xero.clone() }))
+        m1.update(.SecretRotateOpen { network: acme.clone(), id: xero.clone() })
+        let am1 = AndroidModel { app: move m1, bottom_inset: kb, nav_bottom: 0.0 }
+        let s1 = ui.Scene.open<app.ui.Msg>(2048, w, h)
+        defer s1.close()
+        s1.invalidate()
+        let _ = s1.step_with(am1, mut ui.FakeShell {}, ui.OutlineText {}, draw_android)
+        let base = android_base_id(am1)
+        let .Some((vault_scroll, vault_target)) = am1.app.take_reveal_scroll(ui.Id.none(), base) else { assert false; return }
+        let _ = app.ui.apply_reveal_scroll(mut s1, vault_scroll, vault_target, 0u64)
+        s1.invalidate()
+        let _ = s1.step_with(am1, mut ui.FakeShell {}, ui.OutlineText {}, draw_android)
+        let .Some(vp1) = s1.rect_of(vault_scroll) else { assert false; return }
+        let .Some(tr1) = s1.rect_of(vault_target) else { assert false; return }
+        assert tr1.h > 0.0 && tr1.y >= vp1.y - 0.5 && tr1.y + tr1.h <= vp1.y + vp1.h + 0.5
+
+        // 2) Document Comment box with 8 comments below it and keyboard open
+        let m2 = app.ui.sample_app(.Dark, .Phone)?
+        m2.lock_phone = true
+        m2.bars = ui.Insets.zero()
+        m2.win_w = w
+        m2.win_h = h
+        m2.ime_inset = kb
+        let seq = m2.state.networks[0].sync.last_seq
+        for n in 1..9 {
+            seq += 1
+            let _ = m2.receive(acme, .EventBatch { events: [
+                core.domain.SequencedEvent {
+                    seq,
+                    event: .ThingCommentAdded {
+                        id: core.domain.ThingCommentId.new("extra-c-$n"),
+                        thing_id: roadmap.clone(),
+                        workspace_id: core.domain.WorkspaceId.new("product"),
+                        quote: .None,
+                        author_id: core.domain.PersonId.new("ada"),
+                        body: "Follow-up comment number $n with enough text to scroll past the viewport.",
+                        created_at_ms: 8_000_000i64 + n.to_i64() * 1000i64,
+                    },
+                },
+            ] })
+        }
+        m2.update(.Show(.Thing { network: acme.clone(), id: roadmap.clone() }))
+        m2.update(.DocCommentsToggle { network: acme.clone(), id: roadmap.clone() })
+        let am2 = AndroidModel { app: move m2, bottom_inset: kb, nav_bottom: 0.0 }
+        let s2 = ui.Scene.open<app.ui.Msg>(2048, w, h)
+        defer s2.close()
+        s2.invalidate()
+        let _ = s2.step_with(am2, mut ui.FakeShell {}, ui.OutlineText {}, draw_android)
+        let .Some((doc_scroll, doc_target)) = am2.app.take_reveal_scroll(ui.Id.none(), base) else { assert false; return }
+        let _ = app.ui.apply_reveal_scroll(mut s2, doc_scroll, doc_target, 0u64)
+        s2.invalidate()
+        let _ = s2.step_with(am2, mut ui.FakeShell {}, ui.OutlineText {}, draw_android)
+        let .Some(vp2) = s2.rect_of(doc_scroll) else { assert false; return }
+        let .Some(tr2) = s2.rect_of(doc_target) else { assert false; return }
+        assert tr2.h > 0.0 && tr2.y >= vp2.y - 0.5 && tr2.y + tr2.h <= vp2.y + vp2.h + 0.5
+    }
 }

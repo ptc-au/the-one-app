@@ -703,6 +703,13 @@ priv fn step_event(
 
     if kind == ui.engine.EV_TICK {
         host.surface.frame_with(host.state, handle, draw_android)
+        let base = android_base_id(host.state)
+        let focused = host.surface.inner.window.focused()
+        if host.state.app.take_reveal_scroll(focused, base) is .Some((scroll_id, target_id)) {
+            if app.ui.apply_reveal_scroll(mut host.surface.inner.window, scroll_id, target_id, now_ns) {
+                host.surface.inner.window.invalidate()
+            }
+        }
         sync_active_editor(mut host, true)
     } else {
         sync_active_editor(mut host, false)

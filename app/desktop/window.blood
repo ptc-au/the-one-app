@@ -116,6 +116,14 @@ priv fn run(args: Args, dir: str, workdir: str)
                         if moved { runner.invalidate(.Main) }
                     }
                 }
+                if runner.find_slot(.Main) is .Some(slot_ix) && runner.take_slot(slot_ix) is .Some(slot) {
+                    let focused = slot.session.scene.focused()
+                    let moved = if model.take_reveal_scroll(focused) is .Some((scroll_id, target_id)) {
+                        app.ui.apply_reveal_scroll(mut slot.session.scene, scroll_id, target_id, 0u64)
+                    } else { false }
+                    runner.restore_slot(slot_ix, move slot)
+                    if moved { runner.invalidate(.Main) }
+                }
                 bell.hush()
                 let heard: Vec<app.links.Said> = []
                 if said.drain(mut heard) > 0 { runner.invalidate(.Main) }

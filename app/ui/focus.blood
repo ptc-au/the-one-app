@@ -124,28 +124,6 @@ pub fn App.take_scroll_request(mut app: App, base: ui.Id = ui.Id.root()) -> Opti
             }
         }
     }
-    let aux = app.scroll_aux
-    app.scroll_aux = .None
-    if aux != .None {
-        let target_container = match aux { .VaultRotate => "vault", .DocComments => "thing", .None => "" }
-        if !target_container.is_empty() {
-            let in_side = app.has_active_split() && match (aux, app.split) {
-                (.VaultRotate, .Some(.Thing { network, id })) => app.secret_rotate_form is .Some(rf) && rf.network == network && rf.thing_id == id,
-                (.DocComments, .Some(.Thing { network, id })) => app.doc_comments_open(network, id) && !(app.state.view is .Thing { network: mn, id: mid } && mn == network && mid == id),
-                _ => false,
-            }
-            let prefix: Vec<str> = if app.state.viewport == .Phone {
-                ["root", "window", "page"]
-            } else if in_side {
-                ["root", "window", "body", "page", "panes", "side", "side-body"]
-            } else if app.has_active_split() {
-                ["root", "window", "body", "page", "panes", "main"]
-            } else {
-                ["root", "window", "body", "page"]
-            }
-            return .Some((walk_id(base, prefix.view_of(), [target_container]), true))
-        }
-    }
     let req = app.scroll_bottom
     app.scroll_bottom = .None
     if req == .None {
@@ -179,6 +157,79 @@ pub fn apply_scroll_request<M>(mut scene: ui.Scene<M>, scroll_id: ui.Id, force: 
         }
     }
     scene.set_host_scroll(scroll_id, 1_000_000.0, .Settled, now_ns)
+}
+
+/// Returns `(scroll_container_id, target_widget_id)` when a Vault rotate form or Document comments composer
+/// should be scrolled into view by JUST the delta needed to reveal the target cleanly.
+pub fn App.take_reveal_scroll(mut app: App, focused: ui.Id = ui.Id.none(), base: ui.Id = ui.Id.root()) -> Option<(ui.Id, ui.Id)> {
+    if app.special_page != .None {
+        app.scroll_aux = .None
+        return .None
+    }
+    let aux = app.scroll_aux
+    app.scroll_aux = .None
+    if aux == .None { return .None }
+    let in_side = app.has_active_split() && match (aux, app.split) {
+        (.VaultRotate, .Some(.Thing { network, id })) => app.secret_rotate_form is .Some(rf) && rf.network == network && rf.thing_id == id,
+        (.DocComments, .Some(.Thing { network, id })) => app.doc_comments_open(network, id) && !(app.state.view is .Thing { network: mn, id: mid } && mn == network && mid == id),
+        _ => false,
+    }
+    let prefix: Vec<str> = if app.state.viewport == .Phone {
+        ["root", "window", "page"]
+    } else if in_side {
+        ["root", "window", "body", "page", "panes", "side", "side-body"]
+    } else if app.has_active_split() {
+        ["root", "window", "body", "page", "panes", "main"]
+    } else {
+        ["root", "window", "body", "page"]
+    }
+    let focused_field = app.thing_field_for_id(focused, base)
+    match aux {
+        .VaultRotate => {
+            let scroll_id = walk_id(base, prefix.view_of(), ["vault"])
+            let target_id = if focused_field is .Some(.SecretValue | .SecretUsedBy | .SecretNotes) {
+                focused
+            } else {
+                walk_id(base, prefix.view_of(), ["vault", "outer", "column", "rotate-form", "secret-value-scroll"])
+            }
+            .Some((scroll_id, target_id))
+        },
+        .DocComments => {
+            let scroll_id = walk_id(base, prefix.view_of(), ["thing"])
+            let target_id = if focused_field is .Some(.CommentQuote | .CommentBody) {
+                focused
+            } else {
+                walk_id(base, prefix.view_of(), ["thing", "outer", "column", "comments", "composer", "comment-body"])
+            }
+            .Some((scroll_id, target_id))
+        },
+        .None => .None,
+    }
+}
+
+/// Adjusts `scroll_id` by JUST the delta needed to place `target_id` inside `[vp.y + pad, vp.y + vp.h - pad]`,
+/// clamped to `[0, range.most]`. Never scrolls the top of `target_id` above the top of the scroll viewport.
+pub fn apply_reveal_scroll<M>(mut scene: ui.Scene<M>, scroll_id: ui.Id, target_id: ui.Id, now_ns: u64 = 0u64) -> bool {
+    let .Some(vp) = scene.rect_of(scroll_id) else { return false }
+    let .Some(target) = scene.rect_of(target_id) else { return false }
+    let .Some(range) = scene.scroll_range_of(scroll_id) else { return false }
+    if vp.h <= 0.0 || range.most <= 0.0 { return false }
+    let pad = std.num.min(12.0, std.num.max(0.0, (vp.h - target.h) * 0.5))
+    let top_bound = vp.y + pad
+    let bot_bound = vp.y + vp.h - pad
+    let delta: f32 = if target.y < top_bound {
+        target.y - top_bound
+    } else if target.y + target.h > bot_bound {
+        let need_down = (target.y + target.h) - bot_bound
+        let max_down = std.num.max(0.0, target.y - top_bound)
+        std.num.min(need_down, max_down)
+    } else {
+        return false
+    }
+    let cur = scene.scroll_of(scroll_id)
+    let next = std.num.clamp(cur + delta, 0.0, range.most)
+    if std.f32.abs(next - cur) < 0.5 { return false }
+    scene.set_host_scroll(scroll_id, next, .Settled, now_ns)
 }
 
 /// Returns the `messages` scroll container ID when an open AI thread or channel wants to auto-scroll to the bottom.
@@ -646,6 +697,10 @@ pub fn App.submit_field(mut app: App, focused: ui.Id = ui.Id.none(), base: ui.Id
                 app.focus = .None
                 return true
             }
+        }
+        if f == .SecretValue || f == .SecretUsedBy || f == .SecretNotes {
+            app.focus = .None
+            return true
         }
         return false
     }

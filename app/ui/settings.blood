@@ -432,9 +432,10 @@ priv fn draw_settings_people(mut v: ui.View<Msg>, app: App, p: Palette) {
                             if first_letter(person.name) is .Some(c) { init.push_char(c) }
                             say(mut v, "ch", init, TEXT_XS, SEMIBOLD, p.foreground)
                         }
+                        let email_room: f32 = if app.state.viewport == .Phone { std.num.max(80.0, v.vp().w - 190.0) } else { 360.0 }
                         v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
                             say(mut v, "name", person.name, TEXT_SM, MEDIUM, p.foreground)
-                            if !person.email.is_empty() { say(mut v, "email", person.email, TEXT_XS, REGULAR, p.muted_foreground) }
+                            if !person.email.is_empty() { say_within(mut v, "email", person.email, email_room, TEXT_XS, REGULAR, p.muted_foreground) }
                         }
                         v.space()
                         if can_edit {

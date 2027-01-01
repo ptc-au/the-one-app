@@ -2559,8 +2559,8 @@ test "Slice 13B review P0: Enter key is strictly focused-field scoped across spl
 
     // Focusing the Document's comment box and pressing Enter posts ONLY that Document's comment
     s.app.update(.FocusSplit(true))
-    if s.app.take_scroll_request() is .Some((sid, force)) {
-        let _ = apply_scroll_request(mut s.scene, sid, force, s.clock_ns)
+    if s.app.take_reveal_scroll() is .Some((sid, tid)) {
+        let _ = apply_reveal_scroll(mut s.scene, sid, tid, s.clock_ns)
     }
     s.redraw()
     assert s.click("Add a comment...")

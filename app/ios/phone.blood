@@ -95,6 +95,9 @@ pub fn Phone.event(mut phone: Phone, handle: u64, ev: ui.engine.HostEvent, text:
     if phone.model.take_scroll_request() is .Some((scroll_id, force)) {
         let _ = app.ui.apply_scroll_request(mut phone.surface.window, scroll_id, force, ev.t_ns)
     }
+    if phone.model.take_reveal_scroll(phone.surface.window.focused()) is .Some((scroll_id, target_id)) {
+        let _ = app.ui.apply_reveal_scroll(mut phone.surface.window, scroll_id, target_id, ev.t_ns)
+    }
     phone.surface.frame_with(phone.model, handle) { model, mut v => if !waiting { app.ui.draw(model, mut v) } }
     phone.surface.requests(if phone.is_typing() { EDITOR_BYTES } else { 0 }, false)
 }
