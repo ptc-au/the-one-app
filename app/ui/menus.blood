@@ -50,6 +50,9 @@ priv fn menu_body(mut v: ui.View<Msg>, app: App, p: Palette, picker: Picker) {
                 let page = core.client.ActiveView.Tool { network: net.id.clone(), workspace: workspace.clone(), thread: thread.clone(), tool: tools[i] }
                 action_row(mut v, app, p, i + 1, tool_icon(tools[i]), tool_name(tools[i]), .Open(page))
             }
+            if thread is .Some(tid) {
+                action_row(mut v, app, p, 4, .Clock, "Schedule AI thread...", .OpenThreadSchedule { network: net.id.clone(), thread: tid.clone() })
+            }
             if app.state.viewport == .Desktop {
                 v.spacer("sp", .Fill, .Fixed(4.0))
                 rule(mut v, "sep", p.border)
@@ -68,26 +71,77 @@ priv fn action_row(mut v: ui.View<Msg>, app: App, p: Palette, ix: u64, icon: Ico
 }
 
 priv fn harness_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
-    let (chosen_harness, chosen_model): (str, Option<str>) = match app.open_thread() {
-        .Some((_, thread)) => {
-            let h = thread.harness.clone() ?? app.harness.clone()
-            (h, thread.model.clone())
-        },
-        .None => (app.harness.clone(), app.model.clone()),
+    let target: Option<(core.client.NetworkId, core.domain.ThreadId)> = match app.picker_thread() {
+        .Some((net, thread)) => .Some((net.id.clone(), thread.id.clone())),
+        .None => .None,
     }
+    let (chosen_harness, chosen_model, chosen_effort): (str, Option<str>, Option<str>) = match app.picker_thread() {
+        .Some((net, thread)) => {
+            let (h, m, e, _) = app.effective_thread_config(net.id, thread)
+            (h, m, e)
+        },
+        .None => (app.harness.clone(), app.model.clone(), app.effort.clone()),
+    }
+    draw_effort_toggle_row(mut v, p, chosen_effort, target)
+    v.spacer("efsp", .Fill, .Fixed(4.0))
+    rule(mut v, "efsep", p.border)
+    v.spacer("efsp2", .Fill, .Fixed(4.0))
     if app.state.viewport == .Phone {
-        harness_rows_inner(mut v, app, p, chosen_harness, chosen_model)
+        harness_rows_inner(mut v, app, p, chosen_harness, chosen_model, target)
     } else {
         let over = app.spot.h > 0.0 && app.spot.y > v.vp().h * 0.6
-        let avail_h = if over { app.spot.y - app.spot.h - 24.0 } else { v.vp().h - app.spot.y - 24.0 }
-        let max_h = std.num.clamp(avail_h - 16.0, 140.0, 400.0)
+        let avail_h = if over { app.spot.y - app.spot.h - 68.0 } else { v.vp().h - app.spot.y - 68.0 }
+        let max_h = std.num.clamp(avail_h - 16.0, 140.0, 360.0)
         v.scroll("models-scroll", ui.Box { max_h }) { mut v =>
-            v.col("models", ui.Box {}) { mut v => harness_rows_inner(mut v, app, p, chosen_harness, chosen_model) }
+            v.col("models", ui.Box {}) { mut v => harness_rows_inner(mut v, app, p, chosen_harness, chosen_model, target) }
         }
     }
 }
 
-priv fn harness_rows_inner(mut v: ui.View<Msg>, app: App, p: Palette, chosen_harness: str, chosen_model: Option<str>) {
+priv fn draw_effort_toggle_row(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    chosen_effort: Option<str>,
+    target: Option<(core.client.NetworkId, core.domain.ThreadId)>,
+) {
+    let cur = std.text.lower((chosen_effort ?? "").trim())
+    let levels: [(str, str); 3] = [("low", "Low"), ("medium", "Medium"), ("high", "High")]
+    v.row("effort-toggle", ui.Box { h: .Fixed(34.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        say(mut v, "lbl", "Effort", TEXT_XS, MEDIUM, p.muted_foreground)
+        v.space()
+        v.row("pills", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            for i in 0..levels.len() {
+                let (key, label) = levels[i]
+                let on = cur == key
+                let p_style = v.style(ui.Style {
+                    bg: .Some(if on { p.primary } else { p.card }),
+                    border: .Some(if on { p.primary } else { p.border }),
+                    border_w: 1.0,
+                    radius: 6.0,
+                    hover_bg: .Some(if on { p.primary } else { p.accent }),
+                })
+                let msg: Msg = match target {
+                    .Some((net_id, tid)) => .PickThreadEffort { network: net_id.clone(), thread: tid.clone(), effort: key.clone() },
+                    .None => .PickEffort(key.clone()),
+                }
+                v.row_at("ef", i, ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, style: p_style, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                    v.on_click(msg)
+                    v.describe_label("Effort $label")
+                    say(mut v, "txt", label, TEXT_XS, MEDIUM, if on { p.primary_foreground } else { p.muted_foreground })
+                }
+            }
+        }
+    }
+}
+
+priv fn harness_rows_inner(
+    mut v: ui.View<Msg>,
+    app: App,
+    p: Palette,
+    chosen_harness: str,
+    chosen_model: Option<str>,
+    target: Option<(core.client.NetworkId, core.domain.ThreadId)>,
+) {
     for h_ix in 0..PICKER_HARNESSES.len() {
         let hid = PICKER_HARNESSES[h_ix]
         let models = core.harness.models_for_harness(hid)
@@ -102,7 +156,11 @@ priv fn harness_rows_inner(mut v: ui.View<Msg>, app: App, p: Palette, chosen_har
         if models.len() == 0 {
             let on = hid == chosen_harness && (chosen_model.is_none() || chosen_model == .Some(""))
             let ix = h_ix * 16
-            menu_row(mut v, app, p, ix, "Default", "", on, .PickHarnessModel { harness: hid.clone(), model: "" }) { mut v =>
+            let msg: Msg = match target {
+                .Some((net_id, tid)) => .PickThreadHarnessModel { network: net_id.clone(), thread: tid.clone(), harness: hid.clone(), model: "" },
+                .None => .PickHarnessModel { harness: hid.clone(), model: "" },
+            }
+            menu_row(mut v, app, p, ix, "Default", "", on, msg) { mut v =>
                 v.row("chk", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v =>
                     if on { draw_icon(mut v, "ic", .Check, 14.0, p.popover_foreground) }
                 }
@@ -112,7 +170,11 @@ priv fn harness_rows_inner(mut v: ui.View<Msg>, app: App, p: Palette, chosen_har
             let spec = models[m_ix]
             let on = hid == chosen_harness && chosen_model == .Some(spec.id.clone())
             let ix = h_ix * 16 + m_ix
-            menu_row(mut v, app, p, ix, spec.label, "", on, .PickHarnessModel { harness: hid.clone(), model: spec.id.clone() }) { mut v =>
+            let msg: Msg = match target {
+                .Some((net_id, tid)) => .PickThreadHarnessModel { network: net_id.clone(), thread: tid.clone(), harness: hid.clone(), model: spec.id.clone() },
+                .None => .PickHarnessModel { harness: hid.clone(), model: spec.id.clone() },
+            }
+            menu_row(mut v, app, p, ix, spec.label, "", on, msg) { mut v =>
                 v.row("chk", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v =>
                     if on { draw_icon(mut v, "ic", .Check, 14.0, p.popover_foreground) }
                 }
@@ -122,10 +184,19 @@ priv fn harness_rows_inner(mut v: ui.View<Msg>, app: App, p: Palette, chosen_har
 }
 
 priv fn device_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
-    let .Some((net, id)) = app.open_workspace_or_thread() else { return }
-    let chosen: Option<core.domain.DeviceId> = match app.open_thread() {
-        .Some((_, thread)) => thread.device_id.clone(),
-        .None => app.run_device(net, id).map({ move device => device.id.clone() }),
+    let target_thread: Option<(core.client.NetworkId, core.domain.ThreadId)> = match app.picker_thread() {
+        .Some((net, thread)) => .Some((net.id.clone(), thread.id.clone())),
+        .None => .None,
+    }
+    let (net, id, chosen): (view core.client.JoinedNetwork, core.domain.WorkspaceId, Option<core.domain.DeviceId>) = match app.picker_thread() {
+        .Some((net, thread)) => {
+            let (_, _, _, dev) = app.effective_thread_config(net.id, thread)
+            (net, thread.workspace_id.clone(), dev)
+        },
+        .None => {
+            let .Some((net, id)) = app.open_workspace_or_thread() else { return }
+            (net, id.clone(), app.run_device(net, id).map({ move device => device.id.clone() }))
+        },
     }
     let yours: Vec<core.domain.Device> = []
     let shared: Vec<core.domain.Device> = []
@@ -133,8 +204,8 @@ priv fn device_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
         if device.owner_id == .Some(net.person_id.clone()) { yours.push(device.clone()) } else { shared.push(device.clone()) }
     }
     if yours.len() + shared.len() == 0 { menu_label(mut v, p, "No usable device online") }
-    device_group(mut v, app, p, net, "yours", "Yours", yours, chosen)
-    device_group(mut v, app, p, net, "shared", core.client.workspace_name(net, id), shared, chosen)
+    device_group(mut v, app, p, net, "yours", "Yours", yours, chosen, target_thread)
+    device_group(mut v, app, p, net, "shared", core.client.workspace_name(net, id), shared, chosen, target_thread)
 }
 
 priv fn device_group(
@@ -146,6 +217,7 @@ priv fn device_group(
     label: str,
     devices: [core.domain.Device],
     chosen: Option<core.domain.DeviceId>,
+    target: Option<(core.client.NetworkId, core.domain.ThreadId)>,
 ) {
     if devices.len() == 0 { return }
     v.col(key, ui.Box {}) { mut v =>
@@ -153,7 +225,11 @@ priv fn device_group(
         for i in 0..devices.len() {
             let name = device_display_name(net, devices[i])
             let side = if devices[i].id == net.device_id { devices[i].name.clone() } else { "" }
-            menu_row(mut v, app, p, i, name, side, chosen == .Some(devices[i].id.clone()), .PickDevice(devices[i].id.clone())) { mut v =>
+            let msg: Msg = match target {
+                .Some((net_id, tid)) => .PickThreadDevice { network: net_id.clone(), thread: tid.clone(), device: devices[i].id.clone() },
+                .None => .PickDevice(devices[i].id.clone()),
+            }
+            menu_row(mut v, app, p, i, name, side, chosen == .Some(devices[i].id.clone()), msg) { mut v =>
                 draw_icon(mut v, "mark", .Laptop, 14.0, p.muted_foreground)
             }
         }
@@ -202,7 +278,8 @@ priv fn context_menu_body(mut v: ui.View<Msg>, app: App, p: Palette, target: Con
             if ws_id is .Some(ws) {
                 action_row(mut v, app, p, 0, .UserPlus, "Share...", .ShareWorkspace { network: network.clone(), workspace: ws })
             }
-            action_row(mut v, app, p, 1, .Archive, "Archive", .ArchiveThread { network: network.clone(), id: id.clone() })
+            action_row(mut v, app, p, 1, .Clock, "Schedule...", .OpenThreadSchedule { network: network.clone(), thread: id.clone() })
+            action_row(mut v, app, p, 2, .Archive, "Archive", .ArchiveThread { network: network.clone(), id: id.clone() })
         },
         .Channel { network, id } => {
             action_row(mut v, app, p, 0, .Archive, "Archive", .ArchiveChannel { network: network.clone(), id: id.clone() })
@@ -237,5 +314,70 @@ priv fn draw_admin_menu(mut v: ui.View<Msg>, app: App, p: Palette) {
         menu_label(mut v, p, "Admins only")
         let label = if net.show_private { "Hide private workspaces" } else { "Show private workspaces" }
         menu_row(mut v, app, p, 0, label, "", false, .TogglePrivate(net.id.clone())) { _ => }
+    }
+}
+
+priv const SCHEDULE_PRESETS: [str; 4] = ["Every 1h", "Every day 09:00", "Every weekday 08:30", "Every Friday 16:00"]
+
+/// Dialog to set, edit, pause/resume, or clear a schedule on a specific `(network, thread_id)`.
+priv fn draw_thread_schedule(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let .Some(form) = app.thread_schedule_form else { return }
+    let (title, existing_cron, paused): (str, Option<str>, bool) = match app.state.network(form.network) {
+        .Some(net) => match net.snapshot().threads.get_view(form.thread_id) {
+            .Some(t) => (t.title.clone(), t.schedule_cron.clone(), t.schedule_paused),
+            .None => ("AI Thread", .None, false),
+        },
+        .None => ("AI Thread", .None, false),
+    }
+    dialog(mut v, app, p, 420.0, ui.Insets.all(20.0)) { mut v =>
+        v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            draw_icon(mut v, "ic", .Clock, 16.0, p.popover_foreground)
+            say(mut v, "title", "Schedule AI thread", TEXT_XL, SEMIBOLD, p.popover_foreground)
+            v.describe_heading()
+            v.space()
+            icon_button(mut v, p, "close", .X, "Close", p.muted_foreground, false, .CloseFloating)
+        }
+        v.spacer("sp0", .Fill, .Fixed(4.0))
+        say_within(mut v, "sub", title, 360.0, TEXT_SM, REGULAR, p.muted_foreground)
+        v.spacer("sp1", .Fill, .Fixed(14.0))
+        say(mut v, "plbl", "Quick presets", TEXT_XS, MEDIUM, p.muted_foreground)
+        v.spacer("sp2", .Fill, .Fixed(6.0))
+        v.col("presets", ui.Box { gap: 4.0 }) { mut v =>
+            for i in 0..SCHEDULE_PRESETS.len() {
+                let preset = SCHEDULE_PRESETS[i]
+                let on = existing_cron == .Some(preset.clone())
+                menu_row(mut v, app, p, i, preset, if on && paused { "Paused" } else { "" }, on, .ThreadSchedulePreset(preset.clone())) { mut v =>
+                    v.row("chk", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v =>
+                        if on { draw_icon(mut v, "ic", .Check, 14.0, p.popover_foreground) }
+                        else { draw_icon(mut v, "ic", .Clock, 14.0, p.muted_foreground) }
+                    }
+                }
+            }
+        }
+        v.spacer("sp3", .Fill, .Fixed(14.0))
+        say(mut v, "clbl", "Custom schedule or cron", TEXT_XS, MEDIUM, p.muted_foreground)
+        v.spacer("sp4", .Fill, .Fixed(6.0))
+        typed(mut v, p, "thread-sched-cron", "Every 15m or 0 9 * * 1-5", form.cron_text, FieldLook { h: 38.0, size: TEXT_SM }) { move text => .ThreadScheduleText(text) }
+        v.key(.Enter, ui.Mods {}, .ThreadScheduleSave)
+        if form.error.is_some() {
+            v.spacer("spe", .Fill, .Fixed(6.0))
+            problem(mut v, p, form.error)
+        }
+        v.spacer("sp5", .Fill, .Fixed(16.0))
+        v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            if existing_cron.is_some() {
+                text_button(mut v, p, "pause", if paused { "Resume" } else { "Pause" }, .Outline, .ThreadScheduleTogglePause {
+                    network: form.network.clone(),
+                    thread: form.thread_id.clone(),
+                })
+                text_button(mut v, p, "clear", "Remove", .Ghost, .ThreadScheduleClear {
+                    network: form.network.clone(),
+                    thread: form.thread_id.clone(),
+                })
+            }
+            v.space()
+            text_button(mut v, p, "cancel", "Cancel", .Ghost, .CloseFloating)
+            text_button(mut v, p, "save", "Save", .Solid, .ThreadScheduleSave)
+        }
     }
 }

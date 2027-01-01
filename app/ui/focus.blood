@@ -2,7 +2,7 @@ namespace app.ui
 
 /// A field that the app puts the caret in by itself.
 @derive(Copy, Eq, Show)
-priv enum Focus { Search, Form, Composer, Terminal }
+priv enum Focus { Search, Form, ThreadSchedule, Composer, Terminal }
 
 /// Every editable field in the Thing editor, used to route mobile IME input to the exact focused field.
 @derive(Copy, Eq, Show)
@@ -20,6 +20,7 @@ fn App.field_id(app: App, field: Focus, root: ui.Id) -> ui.Id {
     let steps: Vec<str> = match field {
         .Search => ["float", "popover", "dialog-scroll", "bar", "text"],
         .Form => ["float", "popover", "dialog-scroll", "name"],
+        .ThreadSchedule => ["float", "popover", "dialog-scroll", "thread-sched-cron"],
         .Composer => {
             let in_side = app.has_active_split() && app.split_focused
                 && app.split is .Some(.ChannelThread { .. } | .Channel { .. } | .Thread { .. } | .Workspace { .. })
@@ -359,8 +360,20 @@ priv fn App.active_composer_page(app: App, focused: ui.Id, base: ui.Id) -> Optio
     .Some(app.state.view.clone())
 }
 
+/// The scene `ui.Id` of the custom cron/label input inside the Schedule AI thread dialog.
+pub fn App.thread_schedule_field_id(app: App, base: ui.Id = ui.Id.root()) -> ui.Id {
+    let _ = app
+    walk_id(base, ["root", "float", "popover", "dialog-scroll"], ["thread-sched-cron"])
+}
+
 /// The text of the field that a phone's keyboard types in.
 pub fn App.field_text(app: App, focused: ui.Id = ui.Id.none(), base: ui.Id = ui.Id.root()) -> str {
+    if app.thread_schedule_form is .Some(sched) {
+        if focused.is_none() || focused == app.thread_schedule_field_id(base) {
+            return sched.cron_text.clone()
+        }
+        return ""
+    }
     if app.state.share_open { return app.share.text.clone() }
     if app.search is .Some(search) { return search.text.clone() }
     if app.form is .Some(form) { return form.name.clone() }
@@ -407,6 +420,12 @@ pub fn App.field_text(app: App, focused: ui.Id = ui.Id.none(), base: ui.Id = ui.
 }
 
 pub fn App.type_field(mut app: App, text: str, focused: ui.Id = ui.Id.none(), base: ui.Id = ui.Id.root()) {
+    if app.thread_schedule_form.is_some() {
+        if focused.is_none() || focused == app.thread_schedule_field_id(base) {
+            app.update(.ThreadScheduleText(text.clone()))
+        }
+        return
+    }
     if app.state.share_open { app.update(.ShareText(text.clone())); return }
     if app.search.is_some() { app.update(.SearchText(text.clone())); return }
     if app.form.is_some() { app.update(.NewName(text.clone())); return }
@@ -461,6 +480,14 @@ pub fn App.type_field(mut app: App, text: str, focused: ui.Id = ui.Id.none(), ba
 
 /// What the keyboard's Done key does in that field. Says whether it does anything.
 pub fn App.submit_field(mut app: App, focused: ui.Id = ui.Id.none(), base: ui.Id = ui.Id.root()) -> bool {
+    if app.thread_schedule_form.is_some() {
+        if focused.is_none() || focused == app.thread_schedule_field_id(base) {
+            app.update(.ThreadScheduleSave)
+            app.focus = .None
+            return true
+        }
+        return false
+    }
     if app.thing_field_for_id(focused, base).is_some() { return false }
     if app.state.share_open { return false }
     let msg: Msg = if app.search.is_some() { .SearchGo }

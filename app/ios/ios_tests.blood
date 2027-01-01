@@ -393,3 +393,33 @@ test "Slice 11B: iOS channel and channel thread composers fit above keyboard and
         assert phone.model.field_text(th_prompt) == "Thread reply from iOS"
     }
 }
+
+test "Slice 12B: iOS orchestration thread, scheduled thread, and schedule dialog IME work cleanly above keyboard" {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc } {
+        let (phone, desk) = open()?
+        defer { phone.close(); close_desk(move desk) }
+        sample(mut phone)?
+        phone.model.bars = ui.Insets.zero()
+        let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+        let orch = core.domain.ThreadId.new("s-orch")
+        let sched = core.domain.ThreadId.new("s-sched")
+
+        // Orchestration thread renders above keyboard on iOS phone.
+        phone.model.update(.Show(.Thread { network: acme.clone(), id: orch.clone() }))
+        let _ = phone.send(ui.engine.EV_RESIZE, 390.0, 420.0)
+        let orch_prompt = ui.Id.root().child("root").child("window").child("page").child("thread").child("bottom").child("column").child("composer").child("prompt-${phone.model.state.view}")
+        let .Some(r1) = phone.surface.window.rect_of(orch_prompt) else { assert false; return }
+        assert r1.h > 0.0 && r1.y + r1.h <= 420.5
+
+        // Scheduled thread dialog custom input matches real scene widget rect and accepts IME.
+        phone.model.update(.Show(.Thread { network: acme.clone(), id: sched.clone() }))
+        phone.model.update(.OpenThreadSchedule { network: acme.clone(), thread: sched.clone() })
+        let _ = phone.send(ui.engine.EV_RESIZE, 390.0, 420.0)
+        let sched_field = phone.model.thread_schedule_field_id()
+        let .Some(r2) = phone.surface.window.rect_of(sched_field) else { assert false; return }
+        assert r2.h > 0.0 && r2.y + r2.h <= 420.5
+        phone.model.type_field("Every 30m", sched_field)
+        assert phone.model.field_text(sched_field) == "Every 30m"
+        assert phone.model.submit_field(sched_field)
+    }
+}

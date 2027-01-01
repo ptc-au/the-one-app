@@ -200,7 +200,30 @@ priv fn tree_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.Joi
             }
             if !phone { attach_context_right_click(mut v, target) }
         },
-        .Thread { thread, depth } => thread_row(mut v, app, p, net, ix, thread, depth, w),
+        .Thread { thread, depth } => {
+            // Avoid rendering child subagent threads a second time at the top level of the workspace when their parent is active there.
+            if thread.parent_thread_id is .Some(pid)
+                && net.snapshot().threads.get_view(pid) is .Some(parent)
+                && !parent.archived
+                && parent.workspace_id == thread.workspace_id
+            {
+                return
+            }
+            let children = core.client.child_threads(net.snapshot(), thread.id)
+            if children.len() == 0 {
+                thread_row(mut v, app, p, net, ix, thread, depth, w, false, false)
+            } else {
+                let open = !app.is_thread_folded(net.id, thread.id)
+                v.col_at("tgrp", ix, ui.Box {}) { mut v =>
+                    thread_row(mut v, app, p, net, 0u64, thread, depth, w, true, open)
+                    if open {
+                        for c_ix in 0..children.len() {
+                            thread_row(mut v, app, p, net, c_ix + 1u64, children[c_ix], depth + 1u64, w, false, false)
+                        }
+                    }
+                }
+            }
+        },
         .Inherited { workspace, count, depth, open } => {
             v.row_ix(ix, rail_box(mut v, app, p, depth, false)) { mut v =>
                 v.on_click(.FoldInherited { network: net.id.clone(), id: workspace.clone() })
@@ -224,7 +247,18 @@ priv fn side_room(mut v: ui.View<Msg>, word: str) -> f32 {
     if word.is_empty() { 0.0 } else { std.f32.ceil(v.measure_text(word, font_for(TEXT_XS, MEDIUM))) + 24.0 }
 }
 
-priv fn thread_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, ix: u64, thread: core.domain.Thread, depth: u64, w: f32) {
+priv fn thread_row(
+    mut v: ui.View<Msg>,
+    app: App,
+    p: Palette,
+    net: core.client.JoinedNetwork,
+    ix: u64,
+    thread: core.domain.Thread,
+    depth: u64,
+    w: f32,
+    has_children: bool,
+    children_open: bool,
+) {
     let phone = app.state.viewport == .Phone
     let page = core.client.ActiveView.Thread { network: net.id.clone(), id: thread.id.clone() }
     let on = app.special_page == .None && app.state.view == page
@@ -234,12 +268,16 @@ priv fn thread_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.J
         v.describe_label(thread.title)
         thread_mark(mut v, app, thread.harness, tint(p, on))
         let word = status_word(thread.status)
-        let age = if word.is_empty() && app.now_ms > 0i64 {
+        let sched_lbl = if word.is_empty() && thread.schedule_cron is .Some(cron) {
+            if thread.schedule_paused { "Paused" } else { cron.clone() }
+        } else { "" }
+        let age = if word.is_empty() && sched_lbl.is_empty() && app.now_ms > 0i64 {
             core.client.format_relative_age(app.now_ms, thread.updated_at_ms)
         } else { "" }
-        let trailing = if !word.is_empty() { word.clone() } else { age.clone() }
+        let trailing = if !word.is_empty() { word.clone() } else if !sched_lbl.is_empty() { sched_lbl.clone() } else { age.clone() }
         let extra = if phone { 38.0 } else { 0.0 }
-        let room = std.num.max(32.0, w - indent(depth) - 44.0 - extra - side_room(mut v, trailing))
+        let fold_w = if has_children { 24.0 } else { 0.0 }
+        let room = std.num.max(32.0, w - indent(depth) - 44.0 - fold_w - extra - side_room(mut v, trailing))
         say_within(mut v, "title", thread.title, room, rail_size(app), if on { MEDIUM } else { REGULAR }, tint(p, on))
         v.space()
         let (face, color) = match thread.status {
@@ -249,6 +287,13 @@ priv fn thread_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.J
         }
         if !trailing.is_empty() { say(mut v, "status", trailing, TEXT_XS, face, color) }
         if phone { phone_more_button(mut v, p, thread.title, target.clone()) }
+        if has_children {
+            v.row("fold", ui.Box { w: .Fixed(16.0), h: .Fill, align: .Center }) { mut v =>
+                v.on_click(.ToggleFoldThread { network: net.id.clone(), thread: thread.id.clone() })
+                v.describe_label(if children_open { "Collapse subagents" } else { "Expand subagents" })
+                draw_icon(mut v, "icon", if children_open { .ChevronDown } else { .ChevronRight }, 14.0, p.muted_foreground)
+            }
+        }
     }
     if !phone { attach_context_right_click(mut v, target) }
 }

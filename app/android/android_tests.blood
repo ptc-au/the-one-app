@@ -642,3 +642,50 @@ test "P0 #2: Android phone (390x844) and tablet split (960x700) route all 5 AI A
     // Typing in Agent fields never leaked into the main channel composer!
     assert (tablet.drafts.get_cloned("${tablet.state.view}") ?? "") == ""
 }
+
+test "Slice 12B: Android IME routes custom thread schedule input cleanly across phone & tablet and never falls back to composer" {
+    let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+    let s3 = core.domain.ThreadId.new("s3")
+    let base = ui.Id.root()
+
+    // 1. Phone layout: OpenThreadSchedule focuses thread-sched-cron and routes IME there without touching composer.
+    let phone = app.ui.sample_app(.Dark, .Phone)?
+    phone.update(.Show(.Thread { network: acme.clone(), id: s3.clone() }))
+    let _ = phone.take_effects()
+    phone.update(.OpenThreadSchedule { network: acme.clone(), thread: s3.clone() })
+    let sched_id = phone.thread_schedule_field_id(base)
+    apply_editor_text(mut phone, "0 9 * * 1-5", sched_id, base)
+    assert active_model_text(phone, sched_id, base) == "0 9 * * 1-5"
+    assert phone.draft() == ""
+
+    // Unrecognized focused ID while schedule dialog is open NEVER falls back to composer or schedule field!
+    let bogus = base.child("root").child("unknown-widget")
+    apply_editor_text(mut phone, "should-ignore", bogus, base)
+    assert active_model_text(phone, sched_id, base) == "0 9 * * 1-5"
+    assert phone.draft() == ""
+
+    // Submitting saves the schedule and emits SetThreadSchedule.
+    assert phone.submit_field(sched_id, base)
+    let effs = phone.take_effects()
+    let saw_sched = false
+    for e in effs {
+        if e is .Run { cmd: .SetThreadSchedule { thread_id, cron, paused }, .. }
+            && thread_id == s3 && cron == .Some("0 9 * * 1-5") && !paused
+        {
+            saw_sched = true
+        }
+    }
+    assert saw_sched
+
+    // 2. Tablet split layout: schedule dialog routes cleanly and unrecognized focused ID never leaks into either composer.
+    let tablet = app.ui.sample_app(.Dark, .Desktop)?
+    tablet.win_w = 960.0
+    tablet.win_h = 700.0
+    tablet.update(.Show(.Thread { network: acme.clone(), id: s3.clone() }))
+    tablet.update(.OpenSplit(.Thread { network: acme.clone(), id: core.domain.ThreadId.new("s-orch") }))
+    tablet.update(.OpenThreadSchedule { network: acme.clone(), thread: core.domain.ThreadId.new("s-orch") })
+    let t_sched_id = tablet.thread_schedule_field_id(base)
+    apply_editor_text(mut tablet, "Every 15m", t_sched_id, base)
+    assert active_model_text(tablet, t_sched_id, base) == "Every 15m"
+    assert tablet.draft() == ""
+}

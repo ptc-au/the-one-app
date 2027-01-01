@@ -229,6 +229,192 @@ priv fn steps_label(steps: [StepEntry]) -> str {
     if steps.len() == 1 { "$names · 1 step" } else { "$names · ${steps.len()} steps" }
 }
 
+/// Formats a thread's worktree/branch chip label (`wt: <branch>` or `wt: <dir>`), if either is set.
+pub fn thread_worktree_label(thread: core.domain.Thread) -> Option<str> {
+    if thread.branch is .Some(b) {
+        let trimmed = b.trim()
+        if !trimmed.is_empty() { return .Some("wt: $trimmed") }
+    }
+    if thread.worktree_path is .Some(wp) {
+        let trimmed = wp.trim().clone()
+        while trimmed.len() > 1 && trimmed.ends_with("/") { trimmed = trimmed[0..trimmed.len() - 1].clone() }
+        if !trimmed.is_empty() {
+            let parts = trimmed.split("/")
+            let base = if parts.len() > 0 { parts[parts.len() - 1].clone() } else { trimmed }
+            if !base.is_empty() { return .Some("wt: $base") }
+        }
+    }
+    .None
+}
+
+/// Crisp monochrome `wt: <branch>` chip that truncates safely on narrow phones.
+priv fn draw_worktree_chip(mut v: ui.View<Msg>, p: Palette, label: str, max_w: f32) {
+    let style = v.style(ui.Style { bg: .Some(p.card), border: .Some(p.border), border_w: 1.0, radius: 6.0 })
+    v.row("wt-chip", ui.Box { w: .Hug, h: .Fixed(24.0), gap: 5.0, align: .Center, style, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        draw_icon(mut v, "ic", .GitCompare, 12.0, p.muted_foreground)
+        say_within(mut v, "lbl", label, std.num.max(48.0, max_w - 30.0), TEXT_XS, MONO_REGULAR, p.foreground)
+    }
+}
+
+priv fn subagent_status_label(status: core.domain.ThreadStatus) -> str {
+    match status {
+        .Working => "Working",
+        .NeedsYou { .. } => "Needs you",
+        .Failed { .. } => "Failed",
+        .Idle => "Completed",
+    }
+}
+
+priv fn draw_thread_header(
+    mut v: ui.View<Msg>,
+    app: App,
+    p: Palette,
+    net: core.client.JoinedNetwork,
+    thread: core.domain.Thread,
+    page_w: f32,
+    pad_l: f32,
+    pad_r: f32,
+) {
+    let phone = app.state.viewport == .Phone
+    let has_parent = thread.parent_thread_id.is_some()
+    let wt_label = thread_worktree_label(thread)
+    let has_sched = thread.schedule_cron.is_some()
+    let inner_w = std.num.max(160.0, page_w - pad_l - pad_r)
+    let sched_reserve: f32 = if has_sched { if phone { 150.0 } else { 200.0 } } else { if phone { 36.0 } else { 96.0 } }
+    let left_budget = std.num.max(80.0, inner_w - sched_reserve - 16.0)
+    v.row("thread-header", ui.Box { h: .Fixed(38.0), gap: 8.0, align: .Center, pad: ui.Insets { left: pad_l, right: pad_r } }) { mut v =>
+        if thread.parent_thread_id is .Some(pid) {
+            let parent_title = match net.snapshot().threads.get_view(pid) {
+                .Some(pt) => pt.title.clone(),
+                .None => "Parent AI thread",
+            }
+            let back_room = if wt_label.is_some() { std.num.max(64.0, left_budget * 0.5 - 30.0) } else { std.num.max(80.0, left_budget - 80.0) }
+            let pill = v.style(ui.Style { bg: .Some(p.card), border: .Some(p.border), border_w: 1.0, radius: 6.0, hover_bg: .Some(p.accent) })
+            v.row("parent-back", ui.Box { w: .Hug, h: .Fixed(24.0), gap: 5.0, align: .Center, style: pill, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.on_click(.Show(.Thread { network: net.id.clone(), id: pid.clone() }))
+                v.describe_label("Back to $parent_title")
+                draw_icon(mut v, "ic", .ArrowLeft, 12.0, p.muted_foreground)
+                say_within(mut v, "lbl", parent_title, back_room, TEXT_XS, MEDIUM, p.foreground)
+            }
+            if thread.role is .Some(role) && !role.trim().is_empty() {
+                let rstyle = v.style(ui.Style { bg: .Some(p.accent), border: .Some(p.border), border_w: 1.0, radius: 6.0 })
+                v.row("role-badge", ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center, style: rstyle, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+                    say_within(mut v, "lbl", role.trim(), 96.0, TEXT_2XS, MEDIUM, p.muted_foreground)
+                }
+            }
+        }
+        if wt_label is .Some(wt) {
+            let wt_room = if has_parent { std.num.max(76.0, left_budget * 0.48) } else { std.num.min(left_budget, 260.0) }
+            draw_worktree_chip(mut v, p, wt, wt_room)
+        }
+        v.space()
+        if thread.schedule_cron is .Some(cron) {
+            let pill = v.style(ui.Style { bg: .Some(p.card), border: .Some(p.border), border_w: 1.0, radius: 6.0 })
+            let shown = if thread.schedule_paused { "Paused" } else { cron.clone() }
+            let toggle_lbl = if thread.schedule_paused { "Resume" } else { "Pause" }
+            v.row("schedule-pill", ui.Box { w: .Hug, h: .Fixed(26.0), gap: 6.0, align: .Center, style: pill, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                v.row("edit-sched", ui.Box { w: .Hug, h: .Fixed(22.0), gap: 5.0, align: .Center, style: row_style(mut v, p, false), pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+                    v.on_click(.OpenThreadSchedule { network: net.id.clone(), thread: thread.id.clone() })
+                    v.describe_label("Edit schedule $shown")
+                    draw_icon(mut v, "ic", .Clock, 12.0, p.muted_foreground)
+                    say_within(mut v, "lbl", shown, if phone { 92.0 } else { 140.0 }, TEXT_XS, MEDIUM, p.foreground)
+                }
+                say(mut v, "dot", "·", TEXT_XS, REGULAR, p.muted_foreground)
+                quiet_button(mut v, "toggle", toggle_lbl, TEXT_XS, p.muted_foreground, p.foreground, .ThreadScheduleTogglePause {
+                    network: net.id.clone(),
+                    thread: thread.id.clone(),
+                })
+            }
+        } else {
+            let box = ui.Box { w: .Hug, h: .Fixed(26.0), gap: 5.0, align: .Center, style: row_style(mut v, p, false), pad: ui.Insets.xy(8.0, 0.0) }
+            v.row("add-sched", box) { mut v =>
+                v.on_click(.OpenThreadSchedule { network: net.id.clone(), thread: thread.id.clone() })
+                v.describe_label("Schedule AI thread")
+                draw_icon(mut v, "ic", .Clock, 14.0, p.muted_foreground)
+                if !phone { say(mut v, "lbl", "Schedule", TEXT_XS, MEDIUM, p.muted_foreground) }
+            }
+        }
+    }
+    rule(mut v, "thread-header-rule", p.border)
+}
+
+priv fn draw_subagents_card(
+    mut v: ui.View<Msg>,
+    app: App,
+    p: Palette,
+    net: core.client.JoinedNetwork,
+    thread: core.domain.Thread,
+    children: [core.domain.Thread],
+    room: f32,
+) {
+    let collapsed = app.is_subagents_card_collapsed(net.id, thread.id)
+    let working_count: u64 = 0
+    for c in children {
+        if c.status == .Working { working_count += 1 }
+    }
+    let count_lbl = if children.len() == 1 { "1 subagent" } else { "${children.len()} subagents" }
+    let card_style = v.style(ui.Style { bg: .Some(p.card), border: .Some(p.border), border_w: 1.0, radius: RADIUS_LG })
+    let can_split = app.state.viewport == .Desktop && app.win_w >= SPLIT_MIN_W
+    v.col("subagents-card", ui.Box { style: card_style }) { mut v =>
+        v.row("sub-head", ui.Box { h: .Fixed(38.0), gap: 8.0, align: .Center, style: row_style(mut v, p, false), pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            v.on_click(.ToggleSubagentsCard { network: net.id.clone(), thread: thread.id.clone() })
+            v.describe_label(if collapsed { "Expand $count_lbl" } else { "Collapse $count_lbl" })
+            draw_icon(mut v, "ic", .Bot, 14.0, p.muted_foreground)
+            say(mut v, "cnt", count_lbl, TEXT_SM, MEDIUM, p.foreground)
+            if working_count > 0 {
+                say(mut v, "wk", "· $working_count working", TEXT_XS, REGULAR, p.muted_foreground)
+            }
+            v.space()
+            draw_icon(mut v, "chev", if collapsed { .ChevronRight } else { .ChevronDown }, 14.0, p.muted_foreground)
+        }
+        if !collapsed {
+            rule(mut v, "sub-r0", p.border)
+            for i in 0..children.len() {
+                if i > 0 { rule(mut v, "sub-sep-$i", p.border) }
+                let child = children[i]
+                let (c_harness, c_model, _, _) = app.effective_thread_config(net.id, child)
+                let model_lbl = active_model_label(c_harness, c_model)
+                let st_lbl = subagent_status_label(child.status)
+                let age = if app.now_ms > 0i64 { core.client.format_relative_age(app.now_ms, child.updated_at_ms) } else { "" }
+                let st_color = match child.status {
+                    .Failed { .. } => p.destructive,
+                    .NeedsYou { .. } => p.foreground,
+                    _ => p.muted_foreground,
+                }
+                let right_reserve: f32 = (if can_split { 36.0 } else { 0.0 }) + (if age.is_empty() { 0.0 } else { 36.0 })
+                let info_room = std.num.max(80.0, room - 68.0 - right_reserve)
+                v.row_at("sub-row", i, ui.Box { gap: 10.0, align: .Center, style: row_style(mut v, p, false), pad: ui.Insets.xy(12.0, 9.0) }) { mut v =>
+                    v.on_click(.Show(.Thread { network: net.id.clone(), id: child.id.clone() }))
+                    v.describe_label("Open subagent ${child.title}")
+                    thread_mark(mut v, app, .Some(c_harness.clone()), p.foreground)
+                    v.col("info", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+                        v.row("top", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                            let has_role = child.role is .Some(r) && !r.trim().is_empty()
+                            let title_room = if has_role { std.num.max(60.0, info_room - 76.0) } else { info_room }
+                            say_within(mut v, "title", child.title, title_room, TEXT_SM, MEDIUM, p.foreground)
+                            if child.role is .Some(r) && !r.trim().is_empty() {
+                                let rstyle = v.style(ui.Style { bg: .Some(p.accent), border: .Some(p.border), border_w: 1.0, radius: 4.0 })
+                                v.row("role", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, style: rstyle, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                                    say_within(mut v, "lbl", r.trim(), 68.0, TEXT_2XS, MEDIUM, p.muted_foreground)
+                                }
+                            }
+                        }
+                        say_within(mut v, "state", "$model_lbl · $st_lbl", info_room, TEXT_XS, REGULAR, st_color)
+                    }
+                    v.space()
+                    if !age.is_empty() { say(mut v, "age", age, TEXT_XS, REGULAR, p.muted_foreground) }
+                    if can_split {
+                        icon_button(mut v, p, "split", .Columns, "Open beside", p.muted_foreground, false, .OpenSplit(.Thread {
+                            network: net.id.clone(),
+                            id: child.id.clone(),
+                        }))
+                    }
+                }
+            }
+        }
+    }
+}
+
 priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, thread: core.domain.Thread) {
     let phone = app.state.viewport == .Phone
     let side: f32 = if phone { 12.0 } else { 32.0 }
@@ -239,6 +425,7 @@ priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
     let room = std.num.max(200.0, std.num.min(page_w - pad_l - pad_r, TEXT_W))
     let messages = net.messages_of(thread.id)
     let stream = build_stream(net.id, thread, messages)
+    let children = core.client.child_threads(net.snapshot(), thread.id)
     let dev = thread_device(net, thread)
     let online = dev is .Online(_)
     let question = active_question(thread, messages, app.is_answering(net.id, thread.id))
@@ -260,13 +447,19 @@ priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
     let question_max_h = std.num.min(max_q_from_vis, std.num.max(40.0, question_budget))
 
     v.col("thread", ui.Box { h: .Fill }) { mut v =>
+        if !ultra_tight {
+            draw_thread_header(mut v, app, p, net, thread, page_w, pad_l, pad_r)
+        }
         v.scroll("messages", ui.Box { h: .Fill }) { mut v =>
-            v.col("outer", ui.Box { align: .Center, pad: ui.Insets { left: pad_l, top: 24.0, right: pad_r, bottom: 24.0 } }) { mut v =>
+            v.col("outer", ui.Box { align: .Center, pad: ui.Insets { left: pad_l, top: 20.0, right: pad_r, bottom: 24.0 } }) { mut v =>
                 v.col("column", ui.Box { max_w: TEXT_W, gap: 20.0 }) { mut v =>
                     for i in 0..stream.len() {
                         let open = stream[i] is .Steps { key, .. } && app.steps_expanded(key)
                         let rev = ItemRev { item: stream[i].hash(), open, dark: app.state.theme == .Dark, size: TEXT_BASE, room, tz: app.tz_offset_min }.hash()
                         v.col_rev("item$i", rev, ui.Box {}) { mut v => draw_stream_item(mut v, p, TEXT_BASE, room, open, app.tz_offset_min, stream[i]) }
+                    }
+                    if children.len() > 0 {
+                        draw_subagents_card(mut v, app, p, net, thread, children, room)
                     }
                     if thread.status is .Failed { reason } { draw_failed(mut v, p, reason, online) }
                     if !question_in_bottom && !(dev is .Offline(_)) && question is .Some(q) {
@@ -289,7 +482,7 @@ priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
                 if !(phone && (ultra_tight || (compact_composer && question.is_some()))) {
                     draw_presence_and_share(mut v, app, p, net, thread.workspace_id)
                 }
-                thread_composer(mut v, app, p, thread, dev, question, compact_composer, ultra_tight)
+                thread_composer(mut v, app, p, net, thread, dev, question, compact_composer, ultra_tight)
             }
         }
     }
@@ -299,13 +492,14 @@ priv fn thread_composer(
     mut v: ui.View<Msg>,
     app: App,
     p: Palette,
+    net: core.client.JoinedNetwork,
     thread: core.domain.Thread,
     dev: ThreadDevice,
     question: Option<ActiveQuestion>,
     compact: bool,
     hide_with: bool,
 ) {
-    let harness = thread.harness.clone() ?? app.harness.clone()
+    let (harness, model, effort, _) = app.effective_thread_config(net.id, thread)
     let typed = !app.draft().trim().is_empty()
     let (device, online): (str, bool) = match dev {
         .Online(name) => (name.clone(), true),
@@ -319,12 +513,14 @@ priv fn thread_composer(
     draw_composer(mut v, app, p, Composer {
         hint,
         harness: harness.clone(),
-        model_label: active_model_label(harness, thread.model),
+        model_label: active_model_label(harness, model),
+        effort_label: effort_display_label(effort),
         device,
         ready: online && typed,
         stops: thread.status == .Working || (thread.status is .NeedsYou { .. } && !typed),
         compact,
         hide_with,
+        thread_target: .Some((net.id.clone(), thread.id.clone())),
     })
 }
 

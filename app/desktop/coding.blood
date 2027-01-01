@@ -488,7 +488,17 @@ priv fn collect_local_changes(workdir: str) -> (str, bool, Result<Vec<app.ui.Cha
         .Err(e) => return ("", false, .Err(git_err_message(e))),
     }
     let branch = match run_git_capture(workdir, ["rev-parse", "--abbrev-ref", "HEAD"]) {
-        .Ok(b) => b.trim().clone(),
+        .Ok(b) => {
+            let trimmed = b.trim().clone()
+            if trimmed == "HEAD" {
+                match run_git_capture(workdir, ["rev-parse", "--short", "HEAD"]) {
+                    .Ok(sha) => sha.trim().clone(),
+                    .Err(_) => trimmed,
+                }
+            } else {
+                trimmed
+            }
+        },
         .Err(_) => match run_git_capture(workdir, ["symbolic-ref", "--short", "HEAD"]) {
             .Ok(b) => b.trim().clone(),
             .Err(_) => "",

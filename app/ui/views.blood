@@ -32,6 +32,7 @@ pub fn draw(app: App, mut v: ui.View<Msg>) {
         draw_menu(mut v, app, p)
         draw_context_menu(mut v, app, p)
         draw_admin_menu(mut v, app, p)
+        draw_thread_schedule(mut v, app, p)
         draw_search(mut v, app, p)
         draw_form(mut v, app, p)
     }
@@ -123,7 +124,7 @@ priv fn draw_specific_page(mut v: ui.View<Msg>, app: App, p: Palette, page: core
         .ChannelThread { network, channel_id, root_id } => if app.state.network(network) is .Some(net) && net.snapshot().channels.get_cloned(channel_id) is .Some(channel) {
             draw_channel_thread(mut v, app, p, net, channel, root_id)
         },
-        .Tool { network, workspace, tool, .. } => draw_tool(mut v, app, p, network, workspace, tool),
+        .Tool { network, workspace, thread, tool } => draw_tool(mut v, app, p, network, workspace, thread, tool),
     }
 }
 

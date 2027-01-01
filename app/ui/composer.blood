@@ -5,12 +5,15 @@ priv struct Composer {
     hint: str,
     harness: str,
     model_label: str,
+    effort_label: str = "Default",
     device: str,
     /// Whether the text could be sent now.
     ready: bool,
     stops: bool,
     compact: bool = false,
     hide_with: bool = false,
+    /// Explicit `(network, thread_id)` when rendered inside an existing AI Thread so pickers never target the wrong thread.
+    thread_target: Option<(core.client.NetworkId, core.domain.ThreadId)> = .None,
 }
 
 priv fn active_model_label(harness: str, model: Option<str>) -> str {
@@ -18,6 +21,19 @@ priv fn active_model_label(harness: str, model: Option<str>) -> str {
         return core.harness.model_label(harness, id)
     }
     harness_name(harness)
+}
+
+pub fn effort_display_label(effort: Option<str>) -> str {
+    match effort {
+        .Some(raw) => {
+            let norm = std.text.lower(raw.trim())
+            if norm == "low" { "Low" }
+            else if norm == "medium" { "Medium" }
+            else if norm == "high" { "High" }
+            else { "Default" }
+        },
+        .None => "Default",
+    }
 }
 
 fn uses_multiline_composer(app: App) -> bool {
@@ -85,19 +101,71 @@ priv fn draw_composer(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
     }
     if !c.hide_with {
         v.row("with", ui.Box { h: .Fixed(if c.compact { 30.0 } else { 36.0 }), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
-            chip(mut v, app, p, "harness", c.model_label, .Harness) { mut v => draw_mark(mut v, app, c.harness, ICON_SIZE) }
+            model_effort_chip(mut v, app, p, c.harness, c.model_label, c.effort_label, c.thread_target)
             v.space()
-            chip(mut v, app, p, "device", c.device, .Device) { mut v => draw_icon(mut v, "icon", .Laptop, 14.0, p.muted_foreground) }
+            chip(mut v, app, p, "device", c.device, .Device, c.thread_target) { mut v => draw_icon(mut v, "icon", .Laptop, 14.0, p.muted_foreground) }
         }
     }
 }
 
+/// T3 Code style footer chip: provider mark + short model name + grey effort label, no chevrons.
+priv fn model_effort_chip(
+    mut v: ui.View<Msg>,
+    app: App,
+    p: Palette,
+    harness: str,
+    model_label: str,
+    effort_label: str,
+    target: Option<(core.client.NetworkId, core.domain.ThreadId)>,
+) {
+    let style = row_style(mut v, p, app.picker == .Some(.Harness))
+    let box = ui.Box { w: .Hug, h: .Fixed(28.0), gap: 6.0, align: .Center, style, pad: ui.Insets.xy(8.0, 0.0) }
+    let model_room = std.num.max(64.0, v.vp().w * 0.4 - 92.0)
+    match target {
+        .Some((net_id, tid)) => {
+            thread_opener(mut v, "harness", box, model_label, .Harness, net_id, tid) { mut v =>
+                draw_mark(mut v, app, harness, ICON_SIZE)
+                say_within(mut v, "name", model_label, model_room, TEXT_SM, REGULAR, p.foreground)
+                say(mut v, "effort", effort_label, TEXT_SM, REGULAR, p.muted_foreground)
+            }
+        },
+        .None => {
+            opener(mut v, "harness", box, model_label, .Harness) { mut v =>
+                draw_mark(mut v, app, harness, ICON_SIZE)
+                say_within(mut v, "name", model_label, model_room, TEXT_SM, REGULAR, p.foreground)
+                say(mut v, "effort", effort_label, TEXT_SM, REGULAR, p.muted_foreground)
+            }
+        },
+    }
+}
+
 /// What a thread runs with, which opens the list to choose it from. No chevrons, matching the clean footer audit.
-priv fn chip(mut v: ui.View<Msg>, app: App, p: Palette, key: str, label: str, picker: Picker, mark: |mut ui.View<Msg>| -> ()) {
+priv fn chip(
+    mut v: ui.View<Msg>,
+    app: App,
+    p: Palette,
+    key: str,
+    label: str,
+    picker: Picker,
+    target: Option<(core.client.NetworkId, core.domain.ThreadId)>,
+    mark: |mut ui.View<Msg>| -> (),
+) {
     let style = row_style(mut v, p, app.picker == .Some(picker))
-    opener(mut v, key, ui.Box { w: .Hug, h: .Fixed(28.0), gap: 6.0, align: .Center, style, pad: ui.Insets.xy(8.0, 0.0) }, label, picker) { mut v =>
-        mark(mut v)
-        say_within(mut v, "name", label, std.num.max(80.0, v.vp().w / 2.0 - 72.0), TEXT_SM, REGULAR, p.muted_foreground)
+    let box = ui.Box { w: .Hug, h: .Fixed(28.0), gap: 6.0, align: .Center, style, pad: ui.Insets.xy(8.0, 0.0) }
+    let room = std.num.max(72.0, v.vp().w * 0.36 - 48.0)
+    match target {
+        .Some((net_id, tid)) => {
+            thread_opener(mut v, key, box, label, picker, net_id, tid) { mut v =>
+                mark(mut v)
+                say_within(mut v, "name", label, room, TEXT_SM, REGULAR, p.muted_foreground)
+            }
+        },
+        .None => {
+            opener(mut v, key, box, label, picker) { mut v =>
+                mark(mut v)
+                say_within(mut v, "name", label, room, TEXT_SM, REGULAR, p.muted_foreground)
+            }
+        },
     }
 }
 

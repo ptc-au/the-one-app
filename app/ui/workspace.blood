@@ -14,6 +14,7 @@ priv fn draw_workspace(mut v: ui.View<Msg>, app: App, p: Palette, net: core.clie
                     hint: "Message ${harness_name(app.harness)}...",
                     harness: app.harness.clone(),
                     model_label: active_model_label(app.harness, app.model),
+                    effort_label: effort_display_label(app.effort),
                     device: match device { .Some(one) => device_display_name(net, one), .None => "No usable device online" },
                     ready: device.is_some() && !app.draft().trim().is_empty(),
                     stops: false,

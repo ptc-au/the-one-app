@@ -107,6 +107,38 @@ priv fn opener(mut v: ui.View<Msg>, key: str, box: ui.Box, label: str, picker: P
     }
 }
 
+/// A control that opens a picker explicitly scoped to `(network, thread)`.
+priv fn thread_opener(
+    mut v: ui.View<Msg>,
+    key: str,
+    box: ui.Box,
+    label: str,
+    picker: Picker,
+    network: core.client.NetworkId,
+    thread: core.domain.ThreadId,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    v.row(key, box) { mut v =>
+        v.on_click(.OpenThreadPicker {
+            picker,
+            network: network.clone(),
+            thread: thread.clone(),
+            at: Spot { x: v.vp().w / 2.0 - 132.0, y: v.vp().h / 3.0 },
+        })
+        v.describe_label(label)
+        body(mut v)
+    }
+    let net_c = network.clone()
+    let tid_c = thread.clone()
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Key)) { move e =>
+        match e.kind {
+            .Down { button: .Left, .. } | .Key { key: .Enter | .Space, .. } =>
+                .Send(.OpenThreadPicker { picker, network: net_c.clone(), thread: tid_c.clone(), at: below(e) }),
+            _ => .Pass,
+        }
+    }
+}
+
 priv const BUTTON_H: f32 = 28.0
 
 /// A square button with only an icon.

@@ -8,6 +8,7 @@ pub fn sample_app(theme: core.client.ThemeMode, viewport: core.client.Viewport) 
     app.state.join(acme()?)
     app.state.join(garden()?)
     for i in 0..app.state.networks.len() { app.state.networks[i].connected = true }
+    let _ = app.folded_threads.insert("${ACME_URL}:s-orch")
     app.go(.Workspace { network: app.state.networks[0].id.clone(), id: ws("product") })
     let _ = app.take_effects()
     app
@@ -291,6 +292,76 @@ priv fn acme() -> core.client.JoinedNetwork fails { core.domain.DomainError } {
         prompt: "Delete 3 old builds?\nrm -rf build/old-*",
         options: ["Allow once", "Always allow", "Reject"],
     })
+    // Scheduled AI Thread
+    commit(mut net, [
+        .CreateThread {
+            id: chat("s-sched"),
+            workspace_id: ws("product"),
+            actor_id: who("ada"),
+            device_id: .Some(core.domain.DeviceId.new("ada-laptop")),
+            title: "Cloudflare usage watch",
+            harness: .Some("claude-code"),
+            model: .Some("opus"),
+            effort: .Some("medium"),
+            schedule_cron: .Some("Every 1h"),
+        },
+        .SetThreadStatus { thread_id: chat("s-sched"), status: .Idle },
+    ])?
+    write(mut net, "s-sched", 1, "user", 7_100_000i64, .Text { text: "Check Cloudflare usage and tell me what's close to a limit" })
+    write(mut net, "s-sched", 2, "assistant", 7_109_000i64, .ToolCall { call_id: "sc1", name: "Check", status: "done", summary: "Cloudflare usage metrics", payload_json: "{}" })
+    write(mut net, "s-sched", 3, "assistant", 7_109_000i64, .Text { text: "Workers AI is at 82% of today's free limit. The rest are under half.\n\n- Workers AI: 8,200 of 10,000 neurons\n- Workers: 41,000 of 100,000 requests\n- D1: 1.2M of 5M rows read\n\nAt this rate it runs out just after 16:00." })
+
+    // Parent AI Thread with worktree branch + 2 child subagents (one Working, one Completed)
+    commit(mut net, [
+        .CreateThread {
+            id: chat("s-orch"),
+            workspace_id: ws("mobile"),
+            actor_id: who("ada"),
+            device_id: .Some(core.domain.DeviceId.new("ada-laptop")),
+            title: "Build slice 12B orchestration",
+            harness: .Some("claude-code"),
+            model: .Some("opus"),
+            effort: .Some("high"),
+            branch: .Some("one/develop"),
+            worktree_path: .Some("/worktrees/one-develop"),
+        },
+        .SetThreadStatus { thread_id: chat("s-orch"), status: .Working },
+        .CreateThread {
+            id: chat("s-sub-1"),
+            workspace_id: ws("mobile"),
+            actor_id: who("ada"),
+            device_id: .Some(core.domain.DeviceId.new("ada-laptop")),
+            title: "Composer effort picker",
+            harness: .Some("claude-code"),
+            model: .Some("opus"),
+            effort: .Some("medium"),
+            parent_thread_id: .Some(chat("s-orch")),
+            role: .Some("builder"),
+            branch: .Some("wt/effort-picker"),
+        },
+        .SetThreadStatus { thread_id: chat("s-sub-1"), status: .Working },
+        .CreateThread {
+            id: chat("s-sub-2"),
+            workspace_id: ws("mobile"),
+            actor_id: who("ada"),
+            device_id: .Some(core.domain.DeviceId.new("ada-laptop")),
+            title: "Schedule & focus audit",
+            harness: .Some("codex"),
+            model: .Some("gpt-5.4"),
+            effort: .Some("high"),
+            parent_thread_id: .Some(chat("s-orch")),
+            role: .Some("reviewer"),
+        },
+        .SetThreadStatus { thread_id: chat("s-sub-2"), status: .Idle },
+    ])?
+    write(mut net, "s-orch", 1, "user", 7_600_000i64, .Text { text: "Build the effort picker, scheduled AI threads, and subagent orchestration UI." })
+    write(mut net, "s-orch", 2, "assistant", 7_612_000i64, .ToolCall { call_id: "or1", name: "Delegate", status: "done", summary: "Started 2 subagents", payload_json: "{}" })
+    write(mut net, "s-orch", 3, "assistant", 7_620_000i64, .Text { text: "The schedule & focus audit finished with zero findings. The effort picker subagent is still running in its own worktree." })
+    write(mut net, "s-sub-1", 1, "user", 7_640_000i64, .Text { text: "Implement the composer effort picker with optimistic pending tracking." })
+    write(mut net, "s-sub-1", 2, "assistant", 7_700_000i64, .ToolCall { call_id: "sb1", name: "Edit", status: "running", summary: "Updating composer.blood and menus.blood", payload_json: "{}" })
+    write(mut net, "s-sub-2", 1, "user", 7_630_000i64, .Text { text: "Verify Android/iOS focus routing and multi-network scoping." })
+    write(mut net, "s-sub-2", 2, "assistant", 7_690_000i64, .Text { text: "Verified all Android/iOS focus mappings and multi-network picker scoping." })
+    let _ = net.folded.insert(ws("website"))
     net
 }
 

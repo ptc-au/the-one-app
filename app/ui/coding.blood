@@ -692,12 +692,20 @@ pub fn lang_for_path(path: str) -> str {
 
 // --- Views ---
 
+priv fn tool_worktree_label(app: App, network: core.client.NetworkId, thread: Option<core.domain.ThreadId>) -> Option<str> {
+    let .Some(tid) = thread else { return .None }
+    let .Some(net) = app.state.network(network) else { return .None }
+    let .Some(t) = net.snapshot().threads.get_cloned(tid) else { return .None }
+    thread_worktree_label(t)
+}
+
 priv fn draw_tool(
     mut v: ui.View<Msg>,
     app: App,
     p: Palette,
     network: core.client.NetworkId,
     workspace: core.domain.WorkspaceId,
+    thread: Option<core.domain.ThreadId>,
     tool: core.client.Tool,
 ) {
     if !app.local_coding {
@@ -710,10 +718,11 @@ priv fn draw_tool(
         return
     }
     let key = WorkspaceKey { network: network.clone(), workspace: workspace.clone() }
+    let wt_label = tool_worktree_label(app, network, thread)
     match tool {
-        .Files => draw_files_tab(mut v, app, p, key),
-        .Changes => draw_changes_tab(mut v, app, p, key),
-        .Terminal => draw_terminal_tab(mut v, app, p, key),
+        .Files => draw_files_tab(mut v, app, p, key, wt_label),
+        .Changes => draw_changes_tab(mut v, app, p, key, wt_label),
+        .Terminal => draw_terminal_tab(mut v, app, p, key, wt_label),
     }
 }
 
@@ -722,7 +731,7 @@ priv fn draw_tool(
 priv const TREE_W: f32 = 240.0
 priv const MAX_RENDER_LINES: u64 = 4000u64
 
-priv fn draw_files_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: WorkspaceKey) {
+priv fn draw_files_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: WorkspaceKey, wt_label: Option<str>) {
     let st = app.coding.files.get_cloned(key) ?? FilesState.new()
     let avail_w = v.vp().w - effective_rail_w(app)
     let pane_w = if app.has_active_split() { avail_w * 0.5 } else { avail_w }
@@ -734,9 +743,13 @@ priv fn draw_files_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: Workspace
             say(mut v, "root", root, TEXT_SM, MEDIUM, p.foreground)
             if st.selected is .Some(sel) {
                 say(mut v, "sep", "/", TEXT_SM, REGULAR, p.muted_foreground)
-                say_within(mut v, "sel", sel, std.num.max(80.0, pane_w - 180.0), TEXT_SM, REGULAR, p.foreground)
+                let sel_room = if wt_label.is_some() { std.num.max(64.0, pane_w - 320.0) } else { std.num.max(80.0, pane_w - 180.0) }
+                say_within(mut v, "sel", sel, sel_room, TEXT_SM, REGULAR, p.foreground)
             }
             v.space()
+            if wt_label is .Some(wt) {
+                draw_worktree_chip(mut v, p, wt, if narrow { 120.0 } else { 200.0 })
+            }
             icon_button(mut v, p, "refresh", .RotateCw, "Refresh files", p.muted_foreground, false, .FilesRefresh(key.clone()))
         }
         rule(mut v, "r0", p.border)
@@ -888,7 +901,7 @@ priv fn draw_numbered_code(mut v: ui.View<Msg>, p: Palette, room: f32, lang: str
 
 // --- Changes Tab ---
 
-priv fn draw_changes_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: WorkspaceKey) {
+priv fn draw_changes_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: WorkspaceKey, wt_label: Option<str>) {
     let st = app.coding.changes.get_cloned(key) ?? ChangesState.new()
     let phone = app.state.viewport == .Phone
     let total_add: u64 = 0
@@ -901,8 +914,13 @@ priv fn draw_changes_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: Workspa
         v.row("bar", ui.Box { h: .Fixed(40.0), gap: 10.0, align: .Center, style: v.style(ui.Style { bg: .Some(p.sidebar) }), pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
             draw_icon(mut v, "ic", .GitCompare, 16.0, p.muted_foreground)
             say(mut v, "lbl", "Uncommitted", TEXT_SM, MEDIUM, p.foreground)
-            if !st.branch.is_empty() {
-                say(mut v, "br", st.branch, TEXT_XS, MONO_REGULAR, p.muted_foreground)
+            if wt_label is .Some(wt) {
+                draw_worktree_chip(mut v, p, wt, if phone { 120.0 } else { 220.0 })
+            } else if !st.branch.is_empty() {
+                let chip_style = v.style(ui.Style { bg: .Some(p.card), border: .Some(p.border), border_w: 1.0, radius: 6.0 })
+                v.row("br-chip", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, style: chip_style, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                    say_within(mut v, "br", st.branch, if phone { 100.0 } else { 200.0 }, TEXT_XS, MONO_REGULAR, p.foreground)
+                }
             }
             v.space()
             if st.files.len() > 0 {
@@ -1043,14 +1061,17 @@ priv fn draw_diff_pane(mut v: ui.View<Msg>, p: Palette, file: ChangedFile) {
 
 // --- Terminal Tab ---
 
-priv fn draw_terminal_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: WorkspaceKey) {
+priv fn draw_terminal_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: WorkspaceKey, wt_label: Option<str>) {
     let st = app.coding.terms.get_cloned(key) ?? TermState.new()
     let col_w = width_of(mut v, "0", TEXT_XS, MONO_REGULAR)
     v.col("term-tab", ui.Box { h: .Fill }) { mut v =>
         v.row("bar", ui.Box { h: .Fixed(40.0), gap: 10.0, align: .Center, style: v.style(ui.Style { bg: .Some(p.sidebar) }), pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
             draw_icon(mut v, "ic", .Terminal, 16.0, p.muted_foreground)
             say(mut v, "t", if st.title.is_empty() { "Terminal" } else { st.title }, TEXT_SM, MEDIUM, p.foreground)
-            if !st.cwd.is_empty() { say_within(mut v, "cwd", st.cwd, 320.0, TEXT_XS, MONO_REGULAR, p.muted_foreground) }
+            if wt_label is .Some(wt) {
+                draw_worktree_chip(mut v, p, wt, 200.0)
+            }
+            if !st.cwd.is_empty() { say_within(mut v, "cwd", st.cwd, 260.0, TEXT_XS, MONO_REGULAR, p.muted_foreground) }
             v.space()
             dot(mut v, "dot", if st.running { p.success } else { p.muted_foreground })
             say(mut v, "st", if st.running { "Running" } else { "Exited" }, TEXT_XS, MEDIUM, p.muted_foreground)

@@ -1819,3 +1819,181 @@ test "Slice 11B sign-off fixes: pending name/disabled preserved across rapid Upd
     let close_effs = s.app.take_effects()
     assert close_effs.find_index({ e => e is .SaveChannelRead { channel, .. } && channel == general_ch }).is_some()
 }
+
+test "Slice 12B: effort picker for new and existing AI threads, rapid model+effort without clobbering, and split-pane scoping" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+
+    // 1. Default effort for next new AI Thread flows into CreateThread { effort }.
+    assert effort_display_label(s.app.effort) == "Default"
+    s.app.update(.PickEffort("high"))
+    assert s.app.effort == .Some("high")
+    assert effort_display_label(s.app.effort) == "High"
+    s.app.update(.Draft("Ship the release notes"))
+    s.app.update(.Send)
+    let new_cmds = s.asked()
+    let saw_create_effort = false
+    for (_, cmd) in new_cmds {
+        if cmd is .CreateThread { effort, .. } && effort == .Some("high") { saw_create_effort = true }
+    }
+    assert saw_create_effort
+
+    // 2. Existing AI Thread: rapid model + effort changes layer optimistically without clobbering each other.
+    let s3 = chat("s3")
+    s.app.update(.Show(.Thread { network: acme_id(), id: s3.clone() }))
+    let _ = s.app.take_effects()
+    s.app.update(.PickThreadHarnessModel { network: acme_id(), thread: s3.clone(), harness: "codex", model: "gpt-5.4" })
+    s.app.update(.PickThreadEffort { network: acme_id(), thread: s3.clone(), effort: "low" })
+    let effs = s.app.take_effects()
+    let req1 = ""
+    let req2 = ""
+    let second_preserved = false
+    for e in effs {
+        if e is .Run { req_id, cmd, .. } {
+            if req1.is_empty() {
+                req1 = req_id.clone()
+            } else {
+                req2 = req_id.clone()
+                if cmd is .ConfigureThread { thread_id, harness, model, effort, .. }
+                    && thread_id == s3
+                    && harness == .Some("codex")
+                    && model == .Some("gpt-5.4")
+                    && effort == .Some("low")
+                {
+                    second_preserved = true
+                }
+            }
+        }
+    }
+    assert !req1.is_empty() && !req2.is_empty() && second_preserved
+    // Effective config reflects both rapid edits before the server answers.
+    let .Some(t3_now) = s.app.state.networks[0].snapshot().threads.get_cloned(s3) else { assert false; return }
+    let (eh, em, ee, _) = s.app.effective_thread_config(acme_id(), t3_now)
+    assert eh == "codex" && em == .Some("gpt-5.4") && ee == .Some("low")
+    // Settling the first req_id does NOT clobber the second's pending effort!
+    let cur_seq = s.app.state.networks[0].sync.last_seq
+    let _ = s.app.receive(acme_id(), .CommandOk { req_id: req1, seq: cur_seq, events: [] })
+    let (eh2, em2, ee2, _) = s.app.effective_thread_config(acme_id(), t3_now)
+    assert eh2 == "codex" && em2 == .Some("gpt-5.4") && ee2 == .Some("low")
+    let _ = s.app.receive(acme_id(), .CommandOk { req_id: req2, seq: cur_seq, events: [] })
+
+    // 3. Split-pane picker scoping: opening picker for side-pane thread targets THAT thread, not main pane.
+    let s1 = chat("s1")
+    s.app.update(.OpenSplit(.Thread { network: acme_id(), id: s1.clone() }))
+    let _ = s.app.take_effects()
+    s.app.update(.OpenThreadPicker { picker: .Harness, network: acme_id(), thread: s1.clone(), at: Spot { x: 800.0, y: 700.0, h: 28.0 } })
+    let .Some((_, targeted)) = s.app.picker_thread() else { assert false; return }
+    assert targeted.id == s1
+    s.app.update(.PickEffort("medium"))
+    let scoped = s.asked()
+    assert scoped.len() == 1
+    assert scoped[0].1 is .ConfigureThread { thread_id, effort, .. } && thread_id == s1 && effort == .Some("medium")
+
+    // 4. Effort picker popover renders Low / Medium / High toggle.
+    s.app.update(.CloseFloating)
+    s.app.update(.CloseSplit)
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s-orch") }))
+    s.app.update(.OpenThreadPicker { picker: .Harness, network: acme_id(), thread: chat("s-orch"), at: Spot { x: 280.0, y: 740.0, h: 28.0 } })
+    s.redraw()
+    assert s.says("Effort") && s.says("Low") && s.says("Medium") && s.says("High")
+}
+
+test "Slice 12B: scheduled AI threads set, preset, invalid cron guard, pause/resume, clear, and header/sidebar display" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let s3 = chat("s3")
+    s.app.update(.Show(.Thread { network: acme_id(), id: s3.clone() }))
+    let _ = s.app.take_effects()
+
+    // Open schedule dialog scoped to (acme, s3)
+    s.app.update(.OpenThreadSchedule { network: acme_id(), thread: s3.clone() })
+    assert s.app.thread_schedule_form is .Some(f) && f.network == acme_id() && f.thread_id == s3
+
+    // Invalid cron is rejected inline with 0 commands sent
+    s.app.update(.ThreadScheduleText("not valid cron"))
+    s.app.update(.ThreadScheduleSave)
+    assert s.asked().len() == 0
+    assert s.app.thread_schedule_form is .Some(f) && f.error.is_some()
+
+    // Preset sends SetThreadSchedule and updates header & sidebar
+    s.app.update(.ThreadSchedulePreset("Every weekday 08:30"))
+    let preset_cmds = s.asked()
+    assert preset_cmds.len() == 1
+    assert preset_cmds[0].1 is .SetThreadSchedule { thread_id, cron, paused }
+        && thread_id == s3 && cron == .Some("Every weekday 08:30") && !paused
+    // Re-send through serve() by applying preset again so snapshot updates
+    s.app.update(.OpenThreadSchedule { network: acme_id(), thread: s3.clone() })
+    s.app.update(.ThreadSchedulePreset("Every weekday 08:30"))
+    let _ = s.serve()?
+    s.redraw()
+    assert s.says("Every weekday 08:30") && s.says("Pause")
+
+    // Pause toggles paused=true -> shows Paused · Resume
+    s.app.update(.ThreadScheduleTogglePause { network: acme_id(), thread: s3.clone() })
+    let _ = s.serve()?
+    s.redraw()
+    assert s.says("Paused") && s.says("Resume")
+
+    // Resume toggles paused=false
+    s.app.update(.ThreadScheduleTogglePause { network: acme_id(), thread: s3.clone() })
+    let _ = s.serve()?
+    let .Some(t_resumed) = s.app.state.networks[0].snapshot().threads.get_cloned(s3) else { assert false; return }
+    assert !t_resumed.schedule_paused && t_resumed.schedule_cron == .Some("Every weekday 08:30")
+
+    // Clear removes schedule
+    s.app.update(.ThreadScheduleClear { network: acme_id(), thread: s3.clone() })
+    let _ = s.serve()?
+    let .Some(t_cleared) = s.app.state.networks[0].snapshot().threads.get_cloned(s3) else { assert false; return }
+    assert t_cleared.schedule_cron.is_none() && !t_cleared.schedule_paused
+}
+
+test "Slice 12B: subagent sidebar nesting without duplication, parent card, child back-link, and worktree/branch chips" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.local_coding = true
+    let orch = chat("s-orch")
+    let sub1 = chat("s-sub-1")
+
+    // 1. Parent thread view shows worktree chip, subagents card, and sidebar nests children without duplication.
+    s.app.update(.ToggleFoldThread { network: acme_id(), thread: orch.clone() })
+    s.app.update(.Show(.Thread { network: acme_id(), id: orch.clone() }))
+    s.redraw()
+    assert s.says("wt: one/develop")
+    assert s.says("2 subagents")
+    assert s.says("· 1 working")
+    assert s.says("builder")
+    assert s.says("reviewer")
+    assert s.says("Opus · Working")
+    assert s.says("gpt-5.4 · Completed")
+    // Child title appears in Subagents card and nested in sidebar (truncated or full), NEVER duplicated as a second sidebar row.
+    let sub1_sidebar_rows: u64 = 0
+    for item in s.spoken() {
+        if item.text == "Composer effort picker" { sub1_sidebar_rows += 1 }
+    }
+    assert sub1_sidebar_rows == 1u64 || sub1_sidebar_rows == 2u64
+
+    // 2. Folding parent in sidebar hides nested children; collapsing subagents card hides card rows.
+    s.app.update(.ToggleFoldThread { network: acme_id(), thread: orch.clone() })
+    s.app.update(.ToggleSubagentsCard { network: acme_id(), thread: orch.clone() })
+    s.redraw()
+    assert !s.says("Composer effort picker")
+    assert s.says("2 subagents")
+
+    // 3. Child AI Thread view shows back-link pill to parent, role badge, and its own worktree chip.
+    s.app.update(.Show(.Thread { network: acme_id(), id: sub1.clone() }))
+    s.redraw()
+    assert s.says("Build slice 12B orchestration")
+    assert s.says("builder")
+    assert s.says("wt: wt/effort-picker")
+
+    // 4. Coding tabs (Files & Changes) show worktree chip when linked to a thread with branch, and real git branch otherwise.
+    s.app.update(.Open(.Tool { network: acme_id(), workspace: ws("mobile"), thread: .Some(orch.clone()), tool: .Files }))
+    s.app.files_loaded(acme_id(), ws("mobile"), "", "acme-mobile", .Ok([]))
+    s.redraw()
+    assert s.says("wt: one/develop")
+
+    s.app.update(.Open(.Tool { network: acme_id(), workspace: ws("mobile"), thread: .None, tool: .Changes }))
+    s.app.changes_loaded(acme_id(), ws("mobile"), "feat/worktree-chips", false, .Ok([]))
+    s.redraw()
+    assert s.says("feat/worktree-chips")
+}
