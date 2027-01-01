@@ -4,6 +4,7 @@ namespace app.ui
 /// member of Garden, and both networks use some of the same IDs.
 pub fn sample_app(theme: core.client.ThemeMode, viewport: core.client.Viewport) -> App fails { core.domain.DomainError } {
     let app = App.new(theme, viewport, "sample")
+    app.set_clock(8_000_000i64, 0i64)
     app.state.join(acme()?)
     app.state.join(garden()?)
     for i in 0..app.state.networks.len() { app.state.networks[i].connected = true }

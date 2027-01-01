@@ -100,35 +100,34 @@ pub fn parse_mcp_args(text: str) -> Result<Vec<str>, str> {
     .Ok(out)
 }
 
-priv fn format_headers_text(headers: Map<str, str>) -> str {
+priv fn clean_header_piece(s: str) -> str {
+    s.replace("\r", "").replace("\n", " ").trim().clone()
+}
+
+pub fn format_headers_text(headers: Map<str, str>) -> str {
     if headers.len() == 0 { return "" }
     let keys: Vec<str> = []
     for k in headers.keys() { keys.push(k.clone()) }
     keys.sort_by { a, b => a.cmp(b) }
     let out = ""
     for i in 0..keys.len() {
-        if i > 0 { out.push("; ") }
-        let k = keys[i]
-        let v = headers.get_cloned(k) ?? ""
+        if i > 0 { out.push("\n") }
+        let k = clean_header_piece(keys[i])
+        let v = clean_header_piece(headers.get_cloned(keys[i]) ?? "")
         out.push("$k: $v")
     }
     out
 }
 
-priv fn parse_headers_text(text: str) -> Map<str, str> {
+pub fn parse_headers_text(text: str) -> Map<str, str> {
     let out: Map<str, str> = Map.new()
-    for entry in text.replace("\n", ";").split(";") {
-        let trimmed = entry.trim()
+    for line in text.replace("\r", "").split("\n") {
+        let trimmed = line.trim()
         if trimmed.is_empty() { continue }
-        let parts = trimmed.split(":")
-        if parts.len() >= 2 {
-            let k = parts[0].trim().clone()
-            let val = ""
-            for i in 1..parts.len() {
-                if i > 1 { val.push(":") }
-                val.push(parts[i])
-            }
-            if !k.is_empty() { out.insert(k, val.trim().clone()) }
+        if (try trimmed.find(":")) is .Ok(colon) {
+            let k = trimmed[0..colon].trim().clone()
+            let v = trimmed[colon + 1..trimmed.len()].trim().clone()
+            if !k.is_empty() { out.insert(k, v) }
         }
     }
     out
@@ -536,8 +535,9 @@ fn App.handle_thing_archived(mut app: App, network: core.client.NetworkId, id: c
 priv fn draw_thing(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, thing: core.domain.Thing) {
     let phone = app.state.viewport == .Phone
     let side: f32 = if phone { 16.0 } else { 32.0 }
-    let page_w = if phone { v.vp().w } else { v.vp().w - RAIL_W }
-    let room = std.num.min(page_w - side * 2.0, TEXT_W)
+    let avail_w = v.vp().w - effective_rail_w(app)
+    let page_w = if app.has_active_split() { avail_w * 0.5 } else { avail_w }
+    let room = std.num.max(200.0, std.num.min(page_w - side * 2.0, TEXT_W))
     let editing = match app.thing_editor {
         .Some(ed) => ed.network == net.id && ed.thing_id == thing.id && !ed.confirm_archive,
         .None => false,
@@ -829,7 +829,7 @@ priv fn draw_thing_editor(mut v: ui.View<Msg>, app: App, p: Palette, ed: ThingEd
             typed(mut v, p, "cmd", "npx", ed.mcp_command, FieldLook { h: 38.0, size }) { move text => .ThingMcpCommand(text) }
             say(mut v, "albl", "Arguments (JSON array or one per line)", TEXT_XS, MEDIUM, p.muted_foreground)
             typed(mut v, p, "args", "[\"-y\", \"@modelcontextprotocol/server\"]", ed.mcp_args, FieldLook { h: 38.0, size }) { move text => .ThingMcpArgs(text) }
-            say(mut v, "hlbl", "Headers (Key: Value; ...)", TEXT_XS, MEDIUM, p.muted_foreground)
+            say(mut v, "hlbl", "Headers (one Key: Value per line)", TEXT_XS, MEDIUM, p.muted_foreground)
             typed(mut v, p, "hdr", "Authorization: Bearer ...", ed.mcp_headers, FieldLook { h: 38.0, size }) { move text => .ThingMcpHeaders(text) }
         } else {
             say(mut v, "jlbl", "Payload JSON", TEXT_XS, MEDIUM, p.muted_foreground)

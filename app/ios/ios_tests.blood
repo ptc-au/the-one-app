@@ -111,23 +111,29 @@ test "the edge swipe goes back only when it is finished" {
         let _ = phone.take(ui.ios.EV_NAV_BACK, ui.ios.NavPhase.Committed.raw(), 0, 0, "")
         assert phone.model.state.view is .Workspace { .. }
         let _ = phone.take(ui.ios.EV_NAV_BACK, ui.ios.NavPhase.Committed.raw(), 0, 0, "")
-        assert phone.model.state.view == .Home && phone.find("Join a network").is_some()
+        assert phone.model.state.view == .Home && phone.find("Archive").is_some()
     }
 }
 
-test "turning the phone changes the layout with the width" {
+test "turning the phone keeps phone layout while iPad width uses desktop layout" {
     provide { ui.WindowHost, std.sys.Host, std.os.Libc } {
         let (phone, desk) = open()?
         defer { phone.close(); close_desk(move desk) }
         sample(mut phone)?
         phone.model.update(.Show(.Thread { network: core.client.NetworkId.new(app.ui.ACME_URL), id: core.domain.ThreadId.new("s1") }))
         let _ = phone.send(ui.engine.EV_RESIZE, W, H)
-        assert phone.find("Join a network").is_none()
-        // Only the wide layout has the list of networks beside a thread.
+        assert phone.model.state.viewport == .Phone && phone.find("Archive").is_none()
+        // Rotating a phone to landscape keeps .Phone so keyboard focus is never dropped.
         let _ = phone.send(ui.engine.EV_RESIZE, 750.0, 380.0)
-        assert phone.find("Join a network").is_some()
-        let _ = phone.send(ui.engine.EV_RESIZE, W, H)
-        assert phone.find("Join a network").is_none()
+        assert phone.model.state.viewport == .Phone && phone.find("Archive").is_none()
+        // An iPad-sized window (both dimensions >= PHONE_W) uses .Desktop with sidebar.
+        let (ipad, ipad_desk) = open()?
+        defer { ipad.close(); close_desk(move ipad_desk) }
+        sample(mut ipad)?
+        ipad.model.lock_phone = false
+        ipad.model.update(.Show(.Thread { network: core.client.NetworkId.new(app.ui.ACME_URL), id: core.domain.ThreadId.new("s1") }))
+        let _ = ipad.send(ui.engine.EV_RESIZE, 1024.0, 768.0)
+        assert ipad.model.state.viewport == .Desktop && ipad.find("Archive").is_some()
     }
 }
 
@@ -251,5 +257,16 @@ test "iOS leave network stops and removes its worker so rejoining starts fresh w
                 std.tasks.Task.cancel(move task)
             }
         }
+    }
+}
+
+test "Slice 10C: iOS phone keeps Phone form factor in landscape rotation" {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc } {
+        let (phone, desk) = open()?
+        defer close_desk(move desk)
+        defer phone.close()
+        let _ = phone.send(ui.engine.EV_RESIZE, 844.0, 390.0)
+        assert phone.model.lock_phone
+        assert phone.model.state.viewport == .Phone
     }
 }

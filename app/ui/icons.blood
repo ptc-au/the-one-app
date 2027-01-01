@@ -4,7 +4,7 @@ namespace app.ui
 priv enum Icon {
     Plus, Search, Folder, FolderOpen, FileText, LayoutGrid, Layers, Settings, ArrowLeft, ArrowRight, ArrowUp, Terminal, X,
     ChevronRight, ChevronDown, UserPlus, Laptop, Monitor, GitCompare, Menu, Circle, CircleDot, CircleAlert, MessageSquare,
-    Plug, ScrollText, CornerDownRight, RotateCw,
+    Plug, ScrollText, CornerDownRight, RotateCw, PanelLeft, Inbox, Archive, Columns, MoreHorizontal, Check,
 }
 
 priv fn draw_icon(mut v: ui.View<Msg>, key: str, icon: Icon, size: f32, color: ui.Color) {
@@ -38,6 +38,12 @@ priv fn draw_icon(mut v: ui.View<Msg>, key: str, icon: Icon, size: f32, color: u
             .ScrollText => trace(mut c, size, color, SCROLL_TEXT),
             .CornerDownRight => trace(mut c, size, color, CORNER_DOWN_RIGHT),
             .RotateCw => trace(mut c, size, color, ROTATE_CW),
+            .PanelLeft => trace(mut c, size, color, PANEL_LEFT),
+            .Inbox => trace(mut c, size, color, INBOX),
+            .Archive => trace(mut c, size, color, ARCHIVE),
+            .Columns => trace(mut c, size, color, COLUMNS),
+            .MoreHorizontal => trace(mut c, size, color, MORE_HORIZONTAL),
+            .Check => trace(mut c, size, color, CHECK),
         }
     }
 }

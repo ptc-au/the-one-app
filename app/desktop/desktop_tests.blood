@@ -313,3 +313,37 @@ test "desktop leave network stops and removes its WS worker so rejoining starts 
         }
     }
 }
+
+test "Slice 10C: corrupt networks.db is renamed to .corrupt and rebuilt cleanly" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/one-corrupt-test-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all(dir)?
+        let db = "$dir/networks.db"
+        std.sys.Fs.write(db, std.bytes.of_str("NOT A VALID SQLITE DATABASE AT ALL"))?
+        ensure_healthy_cache_db(db)
+        assert std.sys.Fs.exists("$db.corrupt")?
+        assert !std.sys.Fs.exists(db)?
+        provide { sql.sqlite.Open(db, .{}) } {
+            core.client.migrate_cache()?
+            assert core.client.load_networks()?.len() == 0
+        }
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+priv fn mk_term_snap(net: core.client.NetworkId, ws: core.domain.WorkspaceId, title: str) -> CodingEvent {
+    CodingEvent.TermSnap {
+        network: net.clone(),
+        workspace: ws.clone(),
+        term_id: 1u64,
+        snap: app.ui.TermSnapshot { rows: 24, cols: 80, lines: [], cursor_row: 0, cursor_col: 0, cursor_visible: true, title: title.clone(), cwd: "" },
+    }
+}
+
+test "Slice 10C: coalesce_coding_events keeps only latest TermSnap per terminal" {
+    let net = core.client.NetworkId.new("https://acme.example")
+    let ws = core.domain.WorkspaceId.new("mobile")
+    let out = coalesce_coding_events([mk_term_snap(net, ws, "old1"), mk_term_snap(net, ws, "old2"), mk_term_snap(net, ws, "latest")])
+    assert out.len() == 1
+    assert out[0] is .TermSnap { snap, .. } && snap.title == "latest"
+}

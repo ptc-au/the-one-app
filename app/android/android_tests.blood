@@ -311,3 +311,11 @@ test "Android Thing editor routing maps each focused field to its exact model fi
     assert(active_model_text(model, name_id, base) == "Renamed MCP")
     assert(active_model_text(model, cmd_id, base) == "uvx")
 }
+
+test "Slice 10C: Android base id is always android-ime-pad regardless of bottom inset" {
+    let model = app.ui.sample_app(.Dark, .Phone)?
+    let st0 = AndroidModel { app: model, bottom_inset: 0.0, nav_bottom: 0.0 }
+    let st1 = AndroidModel { app: app.ui.sample_app(.Dark, .Phone)?, bottom_inset: 280.0, nav_bottom: 24.0 }
+    assert(android_base_id(st0) == ui.Id.root().child("android-ime-pad"))
+    assert(android_base_id(st1) == ui.Id.root().child("android-ime-pad"))
+}

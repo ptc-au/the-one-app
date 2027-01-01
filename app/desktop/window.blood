@@ -97,6 +97,14 @@ priv fn run(args: Args, dir: str, workdir: str)
                     dress(mut runner, mut model)?
                 }
                 sync_titlebar(mut runner, mut model)
+                model.set_clock(std.sys.Clock.wall().ns / 1_000_000i64)
+                if model.take_scroll_to_bottom() is .Some(scroll_id) {
+                    if runner.find_slot(.Main) is .Some(slot_ix) && runner.take_slot(slot_ix) is .Some(slot) {
+                        let _ = slot.session.scene.set_host_scroll(scroll_id, 1_000_000.0, .Settled, 0u64)
+                        runner.restore_slot(slot_ix, move slot)
+                        runner.invalidate(.Main)
+                    }
+                }
                 bell.hush()
                 let heard: Vec<app.links.Said> = []
                 if said.drain(mut heard) > 0 { runner.invalidate(.Main) }
@@ -105,7 +113,8 @@ priv fn run(args: Args, dir: str, workdir: str)
                 }
                 let cevs: Vec<CodingEvent> = []
                 if coding_events.drain(mut cevs) > 0 { runner.invalidate(.Main) }
-                Vec.drain_with(move cevs) { move ev => apply_coding_event(mut model, move ev) }
+                let coalesced = coalesce_coding_events(move cevs)
+                Vec.drain_with(move coalesced) { move ev => apply_coding_event(mut model, move ev) }
                 for i in 0..model.state.networks.len() {
                     let net = model.state.networks[i]
                     if worker_of(workers.view_linear(), net.id).is_some() { continue }
@@ -133,6 +142,31 @@ priv fn run(args: Args, dir: str, workdir: str)
             }
         }
     }
+}
+
+priv fn coalesce_coding_events(move cevs: Vec<CodingEvent>) -> Vec<CodingEvent> {
+    let out: Vec<CodingEvent> = []
+    Vec.drain_with(move cevs) { move ev =>
+        match ev {
+            .TermSnap { network, workspace, term_id, .. } => {
+                let found: Option<u64> = .None
+                for i in 0..out.len() {
+                    if out[i] is .TermSnap { network: n, workspace: ws, term_id: tid, .. }
+                        && n == network && ws == workspace && tid == term_id
+                    {
+                        found = .Some(i)
+                        break
+                    }
+                }
+                match found {
+                    .Some(idx) => { out[idx] = move ev },
+                    .None => out.push(move ev),
+                }
+            },
+            _ => out.push(move ev),
+        }
+    }
+    out
 }
 
 priv fn id_seed() -> str needs { std.sys.Clock, std.sys.Random } fails { BadStart } {

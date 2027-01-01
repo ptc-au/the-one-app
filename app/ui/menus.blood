@@ -1,10 +1,12 @@
 namespace app.ui
 
+priv const PICKER_HARNESSES: [str; 6] = ["claude-code", "codex", "opencode", "cursor", "antigravity", "pi"]
+
 /// The open menu: at its control on a desktop, and from the bottom on a phone.
 priv fn draw_menu(mut v: ui.View<Msg>, app: App, p: Palette) {
     let .Some(picker) = app.picker else { return }
     let (title, w): (str, f32) = match picker {
-        .Harness => ("Agent", 264.0),
+        .Harness => ("AI Provider & Model", 280.0),
         .Device => ("Device", 264.0),
         .Network => ("Networks", 224.0),
         .New => ("New", 224.0),
@@ -42,6 +44,15 @@ priv fn menu_body(mut v: ui.View<Msg>, app: App, p: Palette, picker: Picker) {
                 let page = core.client.ActiveView.Tool { network: net.id.clone(), workspace: workspace.clone(), thread: thread.clone(), tool: tools[i] }
                 action_row(mut v, app, p, i + 1, tool_icon(tools[i]), tool_name(tools[i]), .Open(page))
             }
+            if app.state.viewport == .Desktop {
+                v.spacer("sp", .Fill, .Fixed(4.0))
+                rule(mut v, "sep", p.border)
+                menu_label(mut v, p, "Open beside")
+                for i in 0..tools.len() {
+                    let page = core.client.ActiveView.Tool { network: net.id.clone(), workspace: workspace.clone(), thread: thread.clone(), tool: tools[i] }
+                    action_row(mut v, app, p, i + 10, .Columns, "${tool_name(tools[i])} (split)", .OpenSplit(page))
+                }
+            }
         },
     }
 }
@@ -51,10 +62,48 @@ priv fn action_row(mut v: ui.View<Msg>, app: App, p: Palette, ix: u64, icon: Ico
 }
 
 priv fn harness_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
-    let chosen = match app.open_thread() { .Some((_, thread)) => thread.harness.clone() ?? "", .None => app.harness.clone() }
-    for i in 0..HARNESSES.len() {
-        let harness = HARNESSES[i]
-        menu_row(mut v, app, p, i, harness.name, "", harness.id == chosen, .PickHarness(harness.id.clone())) { mut v => draw_mark(mut v, app, harness.id, ICON_SIZE) }
+    let (chosen_harness, chosen_model): (str, str) = match app.open_thread() {
+        .Some((_, thread)) => {
+            let h = thread.harness.clone() ?? app.harness.clone()
+            let m = thread.model.clone() ?? (core.harness.default_model(h).map({ move s => s.id }) ?? "")
+            (h, m)
+        },
+        .None => {
+            let m = app.model.clone() ?? (core.harness.default_model(app.harness).map({ move s => s.id }) ?? "")
+            (app.harness.clone(), m)
+        },
+    }
+    if app.state.viewport == .Phone {
+        harness_rows_inner(mut v, app, p, chosen_harness, chosen_model)
+    } else {
+        v.scroll("models-scroll", ui.Box { max_h: 400.0 }) { mut v =>
+            v.col("models", ui.Box {}) { mut v => harness_rows_inner(mut v, app, p, chosen_harness, chosen_model) }
+        }
+    }
+}
+
+priv fn harness_rows_inner(mut v: ui.View<Msg>, app: App, p: Palette, chosen_harness: str, chosen_model: str) {
+    for h_ix in 0..PICKER_HARNESSES.len() {
+        let hid = PICKER_HARNESSES[h_ix]
+        let models = core.harness.models_for_harness(hid)
+        if h_ix > 0 {
+            v.spacer("hsp$h_ix", .Fill, .Fixed(4.0))
+            rule(mut v, "hsep$h_ix", p.border)
+        }
+        v.row_at("hhead", h_ix, ui.Box { h: .Fixed(26.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            draw_mark(mut v, app, hid, ICON_SIZE)
+            say(mut v, "name", harness_name(hid), TEXT_XS, SEMIBOLD, p.muted_foreground)
+        }
+        for m_ix in 0..models.len() {
+            let spec = models[m_ix]
+            let on = hid == chosen_harness && spec.id == chosen_model
+            let ix = h_ix * 16 + m_ix
+            menu_row(mut v, app, p, ix, spec.label, "", on, .PickHarnessModel { harness: hid.clone(), model: spec.id.clone() }) { mut v =>
+                v.row("chk", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v =>
+                    if on { draw_icon(mut v, "ic", .Check, 14.0, p.popover_foreground) }
+                }
+            }
+        }
     }
 }
 
@@ -70,17 +119,28 @@ priv fn device_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
         if device.owner_id == .Some(net.person_id.clone()) { yours.push(device.clone()) } else { shared.push(device.clone()) }
     }
     if yours.len() + shared.len() == 0 { menu_label(mut v, p, "No usable device online") }
-    device_group(mut v, app, p, "yours", "Yours", yours, chosen)
-    device_group(mut v, app, p, "shared", core.client.workspace_name(net, id), shared, chosen)
+    device_group(mut v, app, p, net, "yours", "Yours", yours, chosen)
+    device_group(mut v, app, p, net, "shared", core.client.workspace_name(net, id), shared, chosen)
 }
 
-priv fn device_group(mut v: ui.View<Msg>, app: App, p: Palette, key: str, label: str, devices: [core.domain.Device], chosen: Option<core.domain.DeviceId>) {
+priv fn device_group(
+    mut v: ui.View<Msg>,
+    app: App,
+    p: Palette,
+    net: core.client.JoinedNetwork,
+    key: str,
+    label: str,
+    devices: [core.domain.Device],
+    chosen: Option<core.domain.DeviceId>,
+) {
     if devices.len() == 0 { return }
     v.col(key, ui.Box {}) { mut v =>
         menu_label(mut v, p, label)
         for i in 0..devices.len() {
-            menu_row(mut v, app, p, i, devices[i].name, "", chosen == .Some(devices[i].id.clone()), .PickDevice(devices[i].id.clone())) { mut v =>
-                v.row("mark", ui.Box { w: .Fixed(16.0), justify: .Center }) { mut v => dot(mut v, "online", p.success) }
+            let name = device_display_name(net, devices[i])
+            let side = if devices[i].id == net.device_id { devices[i].name.clone() } else { "" }
+            menu_row(mut v, app, p, i, name, side, chosen == .Some(devices[i].id.clone()), .PickDevice(devices[i].id.clone())) { mut v =>
+                draw_icon(mut v, "mark", .Laptop, 14.0, p.muted_foreground)
             }
         }
     }
@@ -94,7 +154,59 @@ priv fn network_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
             v.row("mark", ui.Box { w: .Fixed(16.0), justify: .Center }) { mut v => dot(mut v, "online", if net.connected { p.success } else { p.muted_foreground }) }
         }
     }
-    action_row(mut v, app, p, app.state.networks.len(), .Plus, "Join a network", .Show(.JoinNetwork))
+    v.spacer("nsp", .Fill, .Fixed(4.0))
+    rule(mut v, "nsep", p.border)
+    action_row(mut v, app, p, app.state.networks.len(), .Plus, "Join a network...", .Show(.JoinNetwork))
+}
+
+/// Right-click (desktop) or action-button (phone) context menu for sidebar AI Threads, Workspaces, and Things.
+priv fn draw_context_menu(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let .Some(target) = app.context_menu else { return }
+    let title = match target {
+        .Thread { .. } => "AI Thread",
+        .Workspace { .. } => "Workspace",
+        .Thing { .. } => "Thing",
+    }
+    if app.state.viewport == .Phone {
+        sheet(mut v, app, p, title) { mut v => context_menu_body(mut v, app, p, target) }
+    } else {
+        floating(mut v, p, app.spot, 224.0, ui.Insets.all(4.0)) { mut v => context_menu_body(mut v, app, p, target) }
+    }
+}
+
+priv fn context_menu_body(mut v: ui.View<Msg>, app: App, p: Palette, target: ContextTarget) {
+    match target {
+        .Thread { network, id } => {
+            let ws_id: Option<core.domain.WorkspaceId> = match app.state.network(network) {
+                .Some(net) => match net.snapshot().threads.get_cloned(id) {
+                    .Some(t) => .Some(t.workspace_id.clone()),
+                    .None => .None,
+                },
+                .None => .None,
+            }
+            if ws_id is .Some(ws) {
+                action_row(mut v, app, p, 0, .UserPlus, "Share...", .ShareWorkspace { network: network.clone(), workspace: ws })
+            }
+            action_row(mut v, app, p, 1, .Archive, "Archive", .ArchiveThread { network: network.clone(), id: id.clone() })
+        },
+        .Workspace { network, id } => {
+            action_row(mut v, app, p, 0, .Plus, "New AI thread", .NewThreadIn { network: network.clone(), workspace: id.clone() })
+            action_row(mut v, app, p, 1, .Folder, "New workspace...", .NewWorkspaceIn { network: network.clone(), parent: id.clone() })
+            action_row(mut v, app, p, 2, .UserPlus, "Share...", .ShareWorkspace { network: network.clone(), workspace: id.clone() })
+            action_row(mut v, app, p, 3, .Settings, "Settings", .Show(.Settings))
+            if !id.is_global() {
+                action_row(mut v, app, p, 4, .Archive, "Archive", .ArchiveWorkspace { network: network.clone(), id: id.clone() })
+            }
+        },
+        .Thing { network, id } => {
+            action_row(mut v, app, p, 0, .Columns, "Open beside chat", .OpenSplit(.Thing { network: network.clone(), id: id.clone() }))
+            if app.state.network(network) is .Some(net) && net.snapshot().things.get_cloned(id) is .Some(thing) && thing.kind != "device" {
+                let toggle_lbl = if thing.disabled { "Enable" } else { "Disable" }
+                action_row(mut v, app, p, 1, .Layers, toggle_lbl, .ToggleThingDisabled { network: network.clone(), id: id.clone() })
+                action_row(mut v, app, p, 2, .Archive, "Archive", .ArchiveThing { network: network.clone(), id: id.clone() })
+            }
+        },
+    }
 }
 
 /// The menu of a network, which only its admins can open.

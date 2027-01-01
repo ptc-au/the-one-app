@@ -501,17 +501,17 @@ priv fn collect_local_changes(workdir: str) -> (str, bool, Result<Vec<app.ui.Cha
     let (order, status_map) = parse_status_z(status_out.view_of())
     let has_head = run_git_capture(workdir, ["rev-parse", "--verify", "HEAD"]) is .Ok(_)
     let diff_text = if has_head {
-        match run_git_capture(workdir, ["-c", "core.quotePath=false", "diff", "--no-color", "-U3", "HEAD"]) {
+        match run_git_capture(workdir, ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "-U3", "HEAD"]) {
             .Ok(d) => d,
             .Err(e) => return (branch, false, .Err(git_err_message(e))),
         }
     } else {
         // Initial/empty-HEAD repository: combine staged (--cached) and unstaged diffs.
-        let staged = match run_git_capture(workdir, ["-c", "core.quotePath=false", "diff", "--no-color", "-U3", "--cached"]) {
+        let staged = match run_git_capture(workdir, ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "-U3", "--cached"]) {
             .Ok(d) => d,
             .Err(e) => return (branch, false, .Err(git_err_message(e))),
         }
-        let unstaged = match run_git_capture(workdir, ["-c", "core.quotePath=false", "diff", "--no-color", "-U3"]) {
+        let unstaged = match run_git_capture(workdir, ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "-U3"]) {
             .Ok(d) => d,
             .Err(e) => return (branch, false, .Err(git_err_message(e))),
         }
@@ -692,7 +692,9 @@ priv fn snapshot_vt(term: vt.Terminal, workdir: str) -> app.ui.TermSnapshot {
         for run in row.runs {
             let fg = resolve_vt_color(term, run.style.fg())
             let bg = resolve_vt_color(term, run.style.bg())
-            let bold = (run.style.attrs & 1u16) != 0u16
+            let bold = (run.style.attrs & vt.ATTR_BOLD) != 0u16
+            let reverse = (run.style.attrs & vt.ATTR_REVERSE) != 0u16
+            let hidden = (run.style.attrs & vt.ATTR_HIDDEN) != 0u16
             runs.push(app.ui.TermRun {
                 start_col: run.start_col,
                 end_col: run.end_col,
@@ -700,6 +702,8 @@ priv fn snapshot_vt(term: vt.Terminal, workdir: str) -> app.ui.TermSnapshot {
                 fg,
                 bg,
                 bold,
+                reverse,
+                hidden,
             })
         }
         lines.push(app.ui.TermRow { runs })
@@ -721,10 +725,12 @@ priv fn snapshot_vt(term: vt.Terminal, workdir: str) -> app.ui.TermSnapshot {
     }
 }
 
+priv const TERM_SNAP_MIN_NS: u64 = 16_000_000u64
+
 priv fn run_terminal_worker(
     starts: std.sync.Channel<TermStart>,
     out: std.sync.Sink<CodingEvent>,
-) needs { pty.PtySys, std.os.Libc, std.sys.Env, app.links.Wake } {
+) needs { pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Clock, app.links.Wake } {
     let .Ok(start) = try starts.recv() else { return }
     let TermStart { network, workspace, term_id, workdir, rows, cols, cmds } = move start
     defer std.sync.Channel.release(move cmds)
@@ -757,6 +763,8 @@ priv fn run_terminal_worker(
     let buf = std.bytes.Bytes.with_capacity(4096u64)
     let replies: Vec<vt.Event> = []
     let keep_going = true
+    let dirty = false
+    let last_snap_ns = std.sys.Clock.now()
     while keep_going {
         let pending: Vec<TermCmd> = []
         let _ = cmds.drain(mut pending)
@@ -816,6 +824,12 @@ priv fn run_terminal_worker(
                     }
                 }
             }
+            dirty = true
+        }
+        let now_ns = std.sys.Clock.now()
+        if dirty && (n == 0u64 || now_ns.saturating_sub(last_snap_ns) >= TERM_SNAP_MIN_NS) {
+            dirty = false
+            last_snap_ns = now_ns
             let _ = out.send(.TermSnap {
                 network: network.clone(),
                 workspace: workspace.clone(),
@@ -825,6 +839,14 @@ priv fn run_terminal_worker(
             app.links.Wake.wake()
         }
         if p.try_wait() is .Some(status) {
+            if dirty {
+                let _ = out.send(.TermSnap {
+                    network: network.clone(),
+                    workspace: workspace.clone(),
+                    term_id,
+                    snap: snapshot_vt(term, workdir),
+                })
+            }
             let _ = out.send(.TermExited {
                 network: network.clone(),
                 workspace: workspace.clone(),

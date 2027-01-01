@@ -82,6 +82,9 @@ pub fn Phone.event(mut phone: Phone, handle: u64, ev: ui.engine.HostEvent, text:
     phone.carry_out()
     // Every event, as the keyboard's copy of a field's text follows the frame.
     let waiting = phone.waiting
+    if phone.model.take_scroll_to_bottom() is .Some(scroll_id) {
+        let _ = phone.surface.window.set_host_scroll(scroll_id, 1_000_000.0, .Settled, 0u64)
+    }
     phone.surface.frame_with(phone.model, handle) { model, mut v => if !waiting { app.ui.draw(model, mut v) } }
     phone.surface.requests(if phone.is_typing() { EDITOR_BYTES } else { 0 }, false)
 }
@@ -146,7 +149,12 @@ priv fn Phone.route(mut phone: Phone, ev: ui.engine.HostEvent, text: [u8]) {
         },
         _ => {
             if ev.kind == ui.engine.EV_RESIZE {
-                phone.model.update(.Resized { w: ev.a.to_f32() / 16.0 })
+                let w = ev.a.to_f32() / 16.0
+                let h = ev.b.to_f32() / 16.0
+                if h > 0.0 && std.num.min(w, h) < app.ui.PHONE_W {
+                    phone.model.lock_phone = true
+                }
+                phone.model.update(.Resized { w, h })
                 phone.surface.window.invalidate()
             }
             ui.ios.route_with(mut phone.surface.window, mut phone.model, ev, app.ui.draw, { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds })

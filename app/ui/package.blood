@@ -1,10 +1,11 @@
 /// The app's screens: a pure model, and the views that draw it. What the model wants done comes out as `Effect`s.
 Package {
     name: "app.ui"
-    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
     deps: [
         Dep { name: "core.client", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "core.domain" }
+        Dep { name: "core.harness", caps: [.Env, .Fs, .Process] }
         Dep { name: "core.plugin_ui", allow_ffi: true }
         Dep { name: "core.plugins" }
         Dep { name: "core.store", caps: [.Clock] }

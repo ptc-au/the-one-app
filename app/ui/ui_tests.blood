@@ -143,7 +143,7 @@ test "every theme and window size shows both networks by their own names" {
             assert s.says("Product") && s.says("Seeds")
             assert s.says("Needs you") && s.says("Working") && s.says("Failed")
             assert !s.says("Global")
-            assert s.says("New") && s.says("Search") && s.says("Settings") && s.says("the One App")
+            assert s.says("New") && s.says("Search") && s.says("Settings") && s.says("Archive") && s.says("Inbox")
         }
     }
 }
@@ -262,12 +262,12 @@ test "someone is added with the chosen role" {
 test "a thread starts on a usable device, and opens once the server has it" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
-    assert s.says("Claude Code") && s.says("Ada's laptop")
+    assert s.says("Opus") && s.says("This device")
 
-    assert s.click("Claude Code")
-    assert s.says("Codex") && s.says("Antigravity") && s.says("Pi") && s.says("OpenCode") && s.says("Cursor") && s.says("ACP")
-    assert s.click("Codex")
-    assert s.click("Ada's laptop")
+    assert s.click("Opus")
+    assert s.says("Codex") && s.says("Antigravity") && s.says("Pi") && s.says("OpenCode") && s.says("Cursor")
+    assert s.click("GPT-6.3-Astra")
+    assert s.click("This device")
     assert s.says("Yours")
     assert s.click("Studio Mac mini")
 
@@ -280,7 +280,7 @@ test "a thread starts on a usable device, and opens once the server has it" {
     assert commands.len() == 3
     assert commands[0] is .CreateThread { workspace_id, device_id, title, .. }
         && workspace_id == ws("product") && device_id == .Some(core.domain.DeviceId.new("studio")) && title == "Write the release notes"
-    assert commands[1] is .ConfigureThread { harness, .. } && harness == .Some("codex")
+    assert commands[1] is .ConfigureThread { harness, model, .. } && harness == .Some("codex") && model == .Some("gpt-6.3-astra")
     assert commands[2] is .AppendMessage { content, .. } && content == "Write the release notes"
 
     assert s.app.open_thread() is .Some((net, thread)) && net.id == acme_id() && thread.title == "Write the release notes"
@@ -431,7 +431,7 @@ test "a picker opens right under its chip, by pointer and by keyboard" {
     for by_key in [false, true] {
         let s = screen(.Dark, .Desktop)?
         defer s.scene.close()
-        for chip in ["Claude Code", "Ada's laptop"] {
+        for chip in ["Opus", "This device"] {
             let (x, y): (f32, f32) = match s.find(chip) { .Some(at) => (at.x, at.y), .None => (0.0, 0.0) }
             if by_key {
                 let chips: Vec<ui.Id> = [one.id for one in s.spoken() if one.text == chip]
@@ -479,7 +479,7 @@ test "a thread folds completed steps by real created_at_ms and expands on click,
     defer s.scene.close()
     s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
     s.redraw()
-    assert s.says("OpenCode") && s.says("Ada's laptop")
+    assert s.says("Big Pickle") && s.says("This device")
     assert s.says("Read, Test · 2 steps")
     assert !s.says("Read: thread_store.blood")
     assert s.says("+18") && s.says("-4")
@@ -523,7 +523,7 @@ test "a thread folds completed steps by real created_at_ms and expands on click,
     // Live steps on a Working turn are shown directly without folding.
     s.app.update(.Show(.Thread { network: acme_id(), id: chat("s2") }))
     s.redraw()
-    assert s.says("Codex")
+    assert s.says("GPT-6.3-Astra")
     assert s.says("Read: pricing.tsx") && s.says("Edit: Updating tier comparison table")
     assert !s.says("Read, Edit · 2 steps")
 }
@@ -535,7 +535,7 @@ test "NeedsYou shows options, dismisses once answered, preserves draft on option
         s.app.update(.Show(.Thread { network: acme_id(), id: chat("s1") }))
         s.app.update(.Draft("Keep this note"))
         s.redraw()
-        assert s.says("Claude Code") && s.says("Ada's laptop")
+        assert s.says("Opus") && s.says("This device")
         assert s.says("Which release date should we lock in?")
         assert s.says("14 March") && s.says("21 March") && s.says("Hold until mobile ships")
         assert s.says("+42") && s.says("-7")
@@ -815,7 +815,7 @@ test "an offline thread checks the thread's own device without substituting anot
     s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
     s.redraw()
     let _ = s.app.take_effects()
-    assert s.says("Ada's laptop is offline") && !s.says("Retry")
+    assert s.says("This device is offline") && !s.says("Retry")
     s.app.update(.Draft("Should not send"))
     s.app.update(.Send)
     assert s.asked().len() == 0
@@ -975,4 +975,168 @@ test "typing in a long thread draws none of its replies again" {
     write(mut s.app.state.networks[0], "s3", 206, "assistant", 3_030_000i64, .Text { text: "Reply 206" })
     s.redraw()
     assert s.says("Reply 206")
+}
+
+test "Slice 10C: model picker dispatches ConfigureThread with harness and model" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
+    s.redraw()
+    assert s.click("Big Pickle")
+    assert s.says("Claude Code") && s.says("Sonnet")
+    assert s.click("Sonnet")
+    assert s.serve()? == [core.domain.Command.ConfigureThread {
+        thread_id: chat("s3"),
+        actor_id: .None,
+        device_id: .None,
+        harness: .Some("claude-code"),
+        model: .Some("sonnet"),
+    }]
+    assert s.says("Sonnet")
+}
+
+test "Slice 10C: Archive view lists archived items and Restore dispatches Unarchive commands" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    // Archive a workspace, a thread, and a thing.
+    let seq = s.app.state.networks[0].sync.last_seq
+    let events: [core.domain.Event; 3] = [
+        .WorkspaceArchived { id: ws("website") },
+        .ThreadArchived { id: chat("s5"), at_ms: 7_000_000i64 },
+        .ThingArchived { id: core.domain.ThingId.new("roadmap") },
+    ]
+    for ev in events {
+        seq += 1
+        let _ = s.app.receive(acme_id(), .EventBatch { events: [core.domain.SequencedEvent { seq, event: ev.clone() }] })
+    }
+    let _ = s.app.take_effects()
+    s.app.update(.ShowArchive)
+    s.redraw()
+    assert s.says("Website") && s.says("Release checklist") && s.says("Roadmap")
+    s.app.update(.RestoreWorkspace { network: acme_id(), id: ws("website") })
+    s.app.update(.RestoreThread { network: acme_id(), id: chat("s5") })
+    s.app.update(.RestoreThing { network: acme_id(), id: core.domain.ThingId.new("roadmap") })
+    let cmds = s.serve()?
+    assert cmds == [
+        core.domain.Command.UnarchiveWorkspace { id: ws("website") },
+        core.domain.Command.UnarchiveThread { id: chat("s5") },
+        core.domain.Command.UnarchiveThing { id: core.domain.ThingId.new("roadmap") },
+    ]
+}
+
+test "Slice 10C: Inbox lists NeedsYou threads, answers inline, and shows empty state when clear" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.ShowInbox)
+    s.redraw()
+    assert s.says("Waiting for me")
+    assert s.says("Plan the spring release") && s.says("Clean up old builds")
+    s.app.update(.AnswerInboxOption { network: acme_id(), thread: chat("s6"), answer: "Allow once" })
+    let cmds = s.serve()?
+    assert cmds.len() == 1 && cmds[0] is .AppendMessage { thread_id, content, .. } && thread_id == chat("s6") && content == "Allow once"
+    // Clear both NeedsYou threads and verify empty state.
+    s.device_says("s1", .Idle)
+    s.device_says("s6", .Idle)
+    s.redraw()
+    assert s.says("Nothing waiting on you")
+}
+
+test "Slice 10C: split panes open Thing beside thread, switch focus, and close cleanly" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
+    s.app.update(.OpenSplit(.Thing { network: acme_id(), id: core.domain.ThingId.new("roadmap") }))
+    s.redraw()
+    assert s.app.has_active_split() && s.app.split_focused
+    assert s.says("Spring release goals") && s.says("Login crash fixed")
+    s.app.update(.FocusSplit(false))
+    assert !s.app.split_focused
+    s.app.update(.CloseSplit)
+    s.redraw()
+    assert !s.app.has_active_split()
+}
+
+test "Slice 10C: binary-search cut truncates huge UTF-8 strings cleanly and quickly" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let huge = ""
+    for _ in 0..2000 { huge.push("abcdefghij—🚀") }
+    let out = ""
+    let sh = ui.FakeShell {}
+    s.scene.invalidate()
+    let _ = s.scene.step_with(s.app, mut sh, ui.OutlineText {}, { _m, mut v =>
+        out = cut(mut v, huge, 120.0, font_for(TEXT_SM, REGULAR))
+    })
+    assert out.ends_with("…") && out.len() < 80
+}
+
+test "Slice 10C: mentions require whitespace boundary and use longest-match-wins" {
+    let app = sample_app(.Dark, .Desktop)?
+    // Add "Roadmap Q3" alongside existing "Roadmap".
+    let net = app.state.networks[0]
+    let seq = net.sync.last_seq + 1
+    let _ = net.receive(.EventBatch { events: [core.domain.SequencedEvent {
+        seq,
+        event: .ThingCreated {
+            id: core.domain.ThingId.new("roadmap-q3"),
+            workspace_id: ws("product"),
+            kind: "document",
+            name: "Roadmap Q3",
+            payload_json: "{}",
+            override_of: .None,
+            disabled: false,
+        },
+    }] })
+    // bob@Roadmap must NOT match.
+    assert mentioned(net, ws("product"), "email bob@Roadmap please").len() == 0
+    // @Roadmap Q3 must attach ONLY Roadmap Q3, never Roadmap too.
+    let found = mentioned(net, ws("product"), "Review @Roadmap Q3 today")
+    assert found.len() == 1 && found[0].name == "Roadmap Q3"
+}
+
+test "Slice 10C: 60-line approval card keeps Allow/Reject and composer visible on screen" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let long_cmd = "Run 60-line deployment?\n"
+    for n in 1..61 { long_cmd.push("echo step-$n\n") }
+    write(mut s.app.state.networks[0], "s6", 10, "assistant", 7_100_000i64, .Question {
+        prompt: long_cmd,
+        options: ["Allow once", "Always allow", "Reject"],
+    })
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s6") }))
+    s.redraw()
+    assert s.find("Allow once") is .Some(allow) && allow.y < 760.0
+    assert s.find("Reject") is .Some(reject) && reject.y < 760.0
+    assert s.find("Stop") is .Some(stop) && stop.y < 790.0
+}
+
+test "Slice 10C: terminal key encoder handles Linux Ctrl+C, F-keys, nav keys, and focused terminal skips Ctrl+W" {
+    assert encode_terminal_key(.Char { ch: 'c' }, ui.Mods { ctrl: true }) == "\u{0003}"
+    assert encode_terminal_key(.Char { ch: 'c' }, ui.Mods { cmd: true }) == "\u{0003}"
+    assert encode_terminal_key(.PageUp, ui.Mods {}) == "\u{001b}[5~"
+    assert encode_terminal_key(.PageDown, ui.Mods {}) == "\u{001b}[6~"
+    assert encode_terminal_key(.Insert, ui.Mods {}) == "\u{001b}[2~"
+    assert encode_terminal_key(.Tab, ui.Mods { shift: true }) == "\u{001b}[Z"
+    assert encode_terminal_key(.F { n: 1u8 }, ui.Mods {}) == "\u{001b}OP"
+    assert encode_terminal_key(.F { n: 12u8 }, ui.Mods {}) == "\u{001b}[24~"
+
+    // Focused terminal must not let global Cmd/Ctrl+W close its tab.
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.local_coding = true
+    s.app.update(.OpenTool(.Terminal))
+    s.redraw()
+    let tabs_before = s.app.nav.tabs.len()
+    assert tabs_before == 2 && s.app.terminal_focused
+    s.point(.Key { key: .Char { ch: 'w' } }, .Left)
+    assert s.app.nav.tabs.len() == tabs_before
+}
+
+test "Slice 10C: MCP headers preserve semicolons in Cookie values and strip newlines" {
+    let parsed = parse_headers_text("Cookie: a=1; session=2\nAuthorization: Bearer tok")
+    assert parsed.get_cloned("Cookie") == .Some("a=1; session=2")
+    assert parsed.get_cloned("Authorization") == .Some("Bearer tok")
+    let formatted = format_headers_text(parsed)
+    let reparsed = parse_headers_text(formatted)
+    assert reparsed == parsed
 }

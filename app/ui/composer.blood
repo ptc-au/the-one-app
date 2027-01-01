@@ -4,45 +4,86 @@ namespace app.ui
 priv struct Composer {
     hint: str,
     harness: str,
+    model_label: str,
     device: str,
-    online: bool,
     /// Whether the text could be sent now.
     ready: bool,
     stops: bool,
 }
 
-priv fn draw_composer(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
-    let phone = app.state.viewport == .Phone
-    let style = v.style(ui.Style { bg: .Some(p.card), border: .Some(p.input), border_w: 1.0, radius: 6.0 })
-    v.col("composer", ui.Box { gap: 8.0, style, pad: ui.Insets { left: 10.0, top: 12.0, right: 10.0, bottom: 8.0 } }) { mut v =>
-        let on_offer = app.mentions().len() > 0
-        typed(mut v, p, "prompt", c.hint, app.draft(), FieldLook { h: if phone { 32.0 } else { 24.0 }, size: TEXT_BASE, pad: 6.0, boxed: false }) { move text => .Draft(text) }
-        if on_offer {
-            v.on_key(.Down, ui.Mods {}, .MoveMention { down: true })
-            v.on_key(.Up, ui.Mods {}, .MoveMention { down: false })
-            v.on_key(.Escape, ui.Mods {}, .CloseFloating)
-        }
-        v.key(.Enter, ui.Mods {}, .Enter)
-        v.row("bar", ui.Box { h: .Fixed(32.0), align: .Center }) { mut v =>
-            icon_button(mut v, p, "mention", .Plus, "Mention a Thing", p.foreground, false, .StartMention)
-            v.space()
-            if c.stops { stop_button(mut v, p) } else { send_button(mut v, p, c.ready) }
-        }
+priv fn active_model_label(harness: str, model: Option<str>) -> str {
+    if model is .Some(id) && !id.is_empty() {
+        return core.harness.model_label(harness, id)
     }
-    v.row("with", ui.Box { h: .Fixed(40.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-        chip(mut v, app, p, "harness", harness_name(c.harness), .Harness) { mut v => draw_mark(mut v, app, c.harness, ICON_SIZE) }
-        v.space()
-        chip(mut v, app, p, "device", c.device, .Device) { mut v => dot(mut v, "online", if c.online { p.success } else { p.muted_foreground }) }
+    match core.harness.default_model(harness) {
+        .Some(spec) => spec.label,
+        .None => harness_name(harness),
     }
 }
 
-/// What a thread runs with, which opens the list to choose it from.
+priv fn device_display_name(net: core.client.JoinedNetwork, device: core.domain.Device) -> str {
+    if device.id == net.device_id { "This device" } else { device.name.clone() }
+}
+
+priv fn draw_composer(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
+    let phone = app.state.viewport == .Phone
+    let style = v.style(ui.Style { bg: .Some(p.card), border: .Some(p.input), border_w: 1.0, radius: 6.0 })
+    let prompt_key = composer_prompt_key(app)
+    v.col("composer", ui.Box { gap: 8.0, style, pad: ui.Insets { left: 10.0, top: 12.0, right: 10.0, bottom: 8.0 } }) { mut v =>
+        let on_offer = app.mentions().len() > 0
+        if !phone && app.draft_docs.get_view(app.draft_key()) is .Some(entry) {
+            let font = font_for(TEXT_BASE, REGULAR)
+            let ed_style = v.style(ui.Style {
+                font,
+                color: .Some(p.foreground),
+                caret_ink: .Some(p.foreground),
+                bg: .Some(ui.Color.clear()),
+                pad: ui.Insets.xy(6.0, 2.0),
+            })
+            v.scroll("prompt-scroll", ui.Box { min_h: 28.0, max_h: 140.0 }) { mut v =>
+                v.editor(prompt_key, c.hint, entry.doc, entry.pane, ui.EditorSpec { w: .Fill, h: .Hug, font: .Some(font), style: ed_style }) { move change => .DraftEdit(change) }
+                v.on_key(.Enter, ui.Mods {}, .Enter)
+                if on_offer {
+                    v.on_key(.Down, ui.Mods {}, .MoveMention { down: true })
+                    v.on_key(.Up, ui.Mods {}, .MoveMention { down: false })
+                    v.on_key(.Escape, ui.Mods {}, .CloseFloating)
+                }
+            }
+        } else {
+            typed(mut v, p, prompt_key, c.hint, app.draft(), FieldLook { h: if phone { 32.0 } else { 24.0 }, size: TEXT_BASE, pad: 6.0, boxed: false }) { move text => .Draft(text) }
+            if on_offer {
+                v.on_key(.Down, ui.Mods {}, .MoveMention { down: true })
+                v.on_key(.Up, ui.Mods {}, .MoveMention { down: false })
+                v.on_key(.Escape, ui.Mods {}, .CloseFloating)
+            }
+            v.key(.Enter, ui.Mods {}, .Enter)
+        }
+        v.row("bar", ui.Box { h: .Fixed(32.0), gap: 6.0, align: .Center }) { mut v =>
+            icon_button(mut v, p, "mention", .Plus, "Mention a Thing", p.foreground, false, .StartMention)
+            v.space()
+            if c.stops && c.ready {
+                stop_button(mut v, p)
+                send_button(mut v, p, true)
+            } else if c.stops {
+                stop_button(mut v, p)
+            } else {
+                send_button(mut v, p, c.ready)
+            }
+        }
+    }
+    v.row("with", ui.Box { h: .Fixed(36.0), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+        chip(mut v, app, p, "harness", c.model_label, .Harness) { mut v => draw_mark(mut v, app, c.harness, ICON_SIZE) }
+        v.space()
+        chip(mut v, app, p, "device", c.device, .Device) { mut v => draw_icon(mut v, "icon", .Laptop, 14.0, p.muted_foreground) }
+    }
+}
+
+/// What a thread runs with, which opens the list to choose it from. No chevrons, matching the clean footer audit.
 priv fn chip(mut v: ui.View<Msg>, app: App, p: Palette, key: str, label: str, picker: Picker, mark: |mut ui.View<Msg>| -> ()) {
     let style = row_style(mut v, p, app.picker == .Some(picker))
     opener(mut v, key, ui.Box { w: .Hug, h: .Fixed(28.0), gap: 6.0, align: .Center, style, pad: ui.Insets.xy(8.0, 0.0) }, label, picker) { mut v =>
         mark(mut v)
-        say_within(mut v, "name", label, v.vp().w / 2.0 - 72.0, TEXT_SM, REGULAR, p.muted_foreground)
-        draw_icon(mut v, "more", .ChevronDown, 14.0, p.muted_foreground)
+        say_within(mut v, "name", label, std.num.max(80.0, v.vp().w / 2.0 - 72.0), TEXT_SM, REGULAR, p.muted_foreground)
     }
 }
 

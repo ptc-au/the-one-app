@@ -62,6 +62,27 @@ priv fn run_desk(move desk: Desk)
                 | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound
                 | sql.Error.Decode | sql.Error.Transaction | sql.Error.Usage | sql.Error.Internal => { broken = .Some("the cache can't be opened") },
             }
+            if broken.is_some() {
+                let db_path = "${desk.data}/networks.db"
+                let exists = std.sys.Fs.exists(db_path) catch {
+                    std.sys.IoError { .. } => false,
+                }
+                if exists {
+                    std.sys.Fs.rename(db_path, "$db_path.corrupt") catch {
+                        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("one: couldn't move corrupt cache: ${kind.message()}"),
+                    }
+                    remove_sidecar("$db_path-wal")
+                    remove_sidecar("$db_path-shm")
+                    broken = .None
+                    keep_on_disk(desk) catch {
+                        std.sys.IoError { path, kind } => { broken = .Some("$path: ${kind.message()}") },
+                        core.client.CacheError.Sql(e) => { broken = .Some("$e") },
+                        sql.Error.Busy | sql.Error.Connection | sql.Error.Timeout | sql.Error.MigrationMismatch { .. } | sql.Error.UniqueViolation
+                        | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound
+                        | sql.Error.Decode | sql.Error.Transaction | sql.Error.Usage | sql.Error.Internal => { broken = .Some("the cache can't be opened") },
+                    }
+                }
+            }
             if broken is .Some(why) {
                 std.sys.Stdio.eprintln("one: $why")
                 let _ = desk.cached.send(Cached { networks: .Err("This device can't keep your networks ($why)") })
@@ -72,6 +93,17 @@ priv fn run_desk(move desk: Desk)
         }
     }
     close_desk(move desk)
+}
+
+priv fn remove_sidecar(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let exists = std.sys.Fs.exists(path) catch {
+        std.sys.IoError { .. } => false,
+    }
+    if exists {
+        std.sys.Fs.remove(path) catch {
+            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("one: couldn't remove $path: ${kind.message()}"),
+        }
+    }
 }
 
 priv fn keep_on_disk(desk: Desk)

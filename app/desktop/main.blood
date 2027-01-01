@@ -55,6 +55,7 @@ priv fn start(args: Args)
     }
     let dir = data_dir(args)?
     std.sys.Fs.make_dir_all(dir)?
+    ensure_healthy_cache_db("$dir/networks.db")
     let started_in = std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => "/" }
     let workdir = resolve_workdir(args.workdir, started_in, dir)?
     std.sys.Process.ignore_sigpipe()
@@ -64,6 +65,47 @@ priv fn start(args: Args)
     } {
         // A server on this computer or at home is often plain http.
         provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run(args, dir, workdir)? }
+    }
+}
+
+/// Checks if `db_path` opens and migrates cleanly; if corrupt, renames it to `.corrupt` so startup rebuilds a clean cache.
+pub fn ensure_healthy_cache_db(db_path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let present = std.sys.Fs.exists(db_path) catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !present { return }
+    let bad: Option<str> = .None
+    probe_cache_db(db_path) catch {
+        core.client.CacheError.Sql(e) => { bad = .Some("$e") },
+        sql.Error.Busy | sql.Error.Connection | sql.Error.Timeout | sql.Error.MigrationMismatch { .. } | sql.Error.UniqueViolation
+        | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound
+        | sql.Error.Decode | sql.Error.Transaction | sql.Error.Usage | sql.Error.Internal => { bad = .Some("corrupt sqlite cache") },
+    }
+    if bad is .Some(why) {
+        std.sys.Fs.rename(db_path, "$db_path.corrupt") catch {
+            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("one: couldn't move corrupt cache: ${kind.message()}"),
+        }
+        remove_if_exists("$db_path-wal")
+        remove_if_exists("$db_path-shm")
+        std.sys.Stdio.eprintln("one: moved corrupt cache $db_path ($why) to $db_path.corrupt and rebuilt a clean cache")
+    }
+}
+
+priv fn remove_if_exists(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let present = std.sys.Fs.exists(path) catch {
+        std.sys.IoError { .. } => false,
+    }
+    if present {
+        std.sys.Fs.remove(path) catch {
+            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("one: couldn't remove $path: ${kind.message()}"),
+        }
+    }
+}
+
+priv fn probe_cache_db(db_path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error, core.client.CacheError } {
+    provide { sql.sqlite.Open(db_path, .{}) } {
+        core.client.migrate_cache()?
+        let _ = core.client.load_networks()?
     }
 }
 

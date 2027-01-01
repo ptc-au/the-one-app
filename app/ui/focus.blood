@@ -17,16 +17,43 @@ pub fn App.handle(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>, base: ui.
 
 /// The path of a field through the containers that `draw` opens.
 fn App.field_id(app: App, field: Focus, root: ui.Id) -> ui.Id {
+    let prompt_key = composer_prompt_key(app)
     let steps: Vec<str> = match field {
-        .Search => ["float", "popover", "bar", "text"],
-        .Form => ["float", "popover", "name"],
+        .Search => ["float", "popover", "dialog-scroll", "bar", "text"],
+        .Form => ["float", "popover", "dialog-scroll", "name"],
         .Composer => {
-            let page: Vec<str> = if app.state.viewport == .Phone { ["window", "page"] } else { ["window", "body", "page"] }
-            page.append_move(move if app.state.view is .Thread { .. } { ["thread", "bottom", "column", "composer", "prompt"] } else { ["page", "outer", "column", "composer", "prompt"] })
+            let page: Vec<str> = if app.state.viewport == .Phone {
+                ["window", "page"]
+            } else if app.has_active_split() {
+                ["window", "body", "page", "panes", "main"]
+            } else {
+                ["window", "body", "page"]
+            }
+            if app.state.view is .Thread { .. } {
+                if app.state.viewport == .Desktop && app.draft_docs.contains(app.draft_key()) {
+                    page.append_move(move ["thread", "bottom", "column", "composer", "prompt-scroll", prompt_key])
+                } else {
+                    page.append_move(move ["thread", "bottom", "column", "composer", prompt_key])
+                }
+            } else {
+                if app.state.viewport == .Desktop && app.draft_docs.contains(app.draft_key()) {
+                    page.append_move(move ["page", "outer", "column", "composer", "prompt-scroll", prompt_key])
+                } else {
+                    page.append_move(move ["page", "outer", "column", "composer", prompt_key])
+                }
+            }
             page
         },
         .Terminal => {
-            let page: Vec<str> = if app.state.viewport == .Phone { ["window", "page"] } else { ["window", "body", "page"] }
+            let page: Vec<str> = if app.state.viewport == .Phone {
+                ["window", "page"]
+            } else if app.has_active_split() && app.split_focused {
+                ["window", "body", "page", "panes", "side", "side-body"]
+            } else if app.has_active_split() {
+                ["window", "body", "page", "panes", "main"]
+            } else {
+                ["window", "body", "page"]
+            }
             page.append_move(move ["term-tab", "viewport"])
             page
         },
@@ -35,6 +62,27 @@ fn App.field_id(app: App, field: Focus, root: ui.Id) -> ui.Id {
     for step in steps { id = id.child(step) }
     id
 }
+
+/// Returns the `messages` scroll container ID when an open AI thread wants to auto-scroll to the bottom.
+pub fn App.take_scroll_to_bottom(mut app: App, base: ui.Id = ui.Id.root()) -> Option<ui.Id> {
+    if !app.scroll_bottom || app.special_page != .None || !(app.state.view is .Thread { .. }) {
+        app.scroll_bottom = false
+        return .None
+    }
+    app.scroll_bottom = false
+    let id = base.child("root")
+    let steps: Vec<str> = if app.state.viewport == .Phone {
+        ["window", "page", "thread", "messages"]
+    } else if app.has_active_split() {
+        ["window", "body", "page", "panes", "main", "thread", "messages"]
+    } else {
+        ["window", "body", "page", "thread", "messages"]
+    }
+    for step in steps { id = id.child(step) }
+    .Some(id)
+}
+
+fn composer_prompt_key(app: App) -> str { "prompt-${app.draft_key()}" }
 
 /// The scene `ui.Id` of a specific field inside the Thing editor.
 pub fn App.thing_field_id(app: App, field: ThingField, base: ui.Id = ui.Id.root()) -> ui.Id {

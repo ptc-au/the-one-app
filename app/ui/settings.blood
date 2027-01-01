@@ -120,11 +120,13 @@ priv const SETTINGS_INDEX_W: f32 = 232.0
 priv const SETTINGS_BODY_MAX: f32 = 720.0
 
 priv fn draw_settings(mut v: ui.View<Msg>, app: App, p: Palette) {
-    if app.state.viewport == .Phone {
+    let avail_w = v.vp().w - effective_rail_w(app)
+    let narrow = app.state.viewport == .Phone || avail_w < 560.0
+    if narrow {
         if app.settings.phone_detail {
             draw_settings_phone_detail(mut v, app, p)
         } else {
-            draw_settings_index(mut v, app, p, v.vp().w)
+            draw_settings_index(mut v, app, p, avail_w)
         }
         return
     }

@@ -1,0 +1,95 @@
+namespace app.ui
+
+/// Archive view: lists archived workspaces, AI threads, and Things across joined networks with Restore actions.
+priv fn draw_archive(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let phone = app.state.viewport == .Phone
+    let side: f32 = if phone { 16.0 } else { 32.0 }
+    let total: u64 = 0
+    for net in app.state.networks {
+        total += core.client.archived_workspaces(net).len()
+        total += core.client.archived_threads(net).len()
+        total += core.client.archived_things(net).len()
+    }
+    if total == 0 {
+        bare_page(mut v, p, .Archive, "Archive is empty", "Archived workspaces, AI threads, and Things can be restored here")
+        return
+    }
+    v.scroll("archive", ui.Box { h: .Fill }) { mut v =>
+        v.col("outer", ui.Box { align: .Center, pad: ui.Insets.xy(side, if phone { 20.0 } else { 32.0 }) }) { mut v =>
+            v.col("column", ui.Box { max_w: TEXT_W, gap: 20.0 }) { mut v =>
+                v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    draw_icon(mut v, "ic", .Archive, 20.0, p.foreground)
+                    say(mut v, "title", "Archive", TEXT_2XL, SEMIBOLD, p.foreground)
+                    v.describe_heading()
+                    v.space()
+                    say(mut v, "cnt", "$total", TEXT_SM, MEDIUM, p.muted_foreground)
+                }
+                for n_ix in 0..app.state.networks.len() {
+                    let net = app.state.networks[n_ix]
+                    let workspaces = core.client.archived_workspaces(net)
+                    let threads = core.client.archived_threads(net)
+                    let things = core.client.archived_things(net)
+                    if workspaces.len() + threads.len() + things.len() == 0 { continue }
+                    v.col_at("net", n_ix, ui.Box { gap: 14.0 }) { mut v =>
+                        if app.state.networks.len() > 1 {
+                            say(mut v, "nname", net.info.name, TEXT_SM, SEMIBOLD, p.muted_foreground)
+                        }
+                        if workspaces.len() > 0 {
+                            say(mut v, "whead", "Workspaces (${workspaces.len()})", TEXT_XS, SEMIBOLD, p.muted_foreground)
+                            settings_card(mut v, p, "wcard") { mut v =>
+                                for i in 0..workspaces.len() {
+                                    let ws = workspaces[i]
+                                    if i > 0 { rule(mut v, "wr$i", p.border) }
+                                    v.row_at("ws", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                                        draw_icon(mut v, "ic", .Folder, 16.0, p.muted_foreground)
+                                        say_within(mut v, "name", ws.name, 380.0, TEXT_SM, MEDIUM, p.foreground)
+                                        v.space()
+                                        text_button(mut v, p, "restore", "Restore", .Outline, .RestoreWorkspace { network: net.id.clone(), id: ws.id.clone() })
+                                    }
+                                }
+                            }
+                        }
+                        if threads.len() > 0 {
+                            say(mut v, "thead", "AI Threads (${threads.len()})", TEXT_XS, SEMIBOLD, p.muted_foreground)
+                            settings_card(mut v, p, "tcard") { mut v =>
+                                for i in 0..threads.len() {
+                                    let t = threads[i]
+                                    if i > 0 { rule(mut v, "tr$i", p.border) }
+                                    let ws_name = core.client.workspace_name(net, t.workspace_id)
+                                    v.row_at("th", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                                        thread_mark(mut v, app, t.harness, p.muted_foreground)
+                                        v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
+                                            say_within(mut v, "name", t.title, 360.0, TEXT_SM, MEDIUM, p.foreground)
+                                            say(mut v, "sub", ws_name, TEXT_XS, REGULAR, p.muted_foreground)
+                                        }
+                                        v.space()
+                                        text_button(mut v, p, "restore", "Restore", .Outline, .RestoreThread { network: net.id.clone(), id: t.id.clone() })
+                                    }
+                                }
+                            }
+                        }
+                        if things.len() > 0 {
+                            say(mut v, "thhead", "Things (${things.len()})", TEXT_XS, SEMIBOLD, p.muted_foreground)
+                            settings_card(mut v, p, "thcard") { mut v =>
+                                for i in 0..things.len() {
+                                    let thing = things[i]
+                                    if i > 0 { rule(mut v, "thr$i", p.border) }
+                                    let ws_name = core.client.workspace_name(net, thing.workspace_id)
+                                    v.row_at("thing", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                                        draw_icon(mut v, "ic", thing_icon(thing.kind), 16.0, p.muted_foreground)
+                                        v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
+                                            say_within(mut v, "name", thing.name, 360.0, TEXT_SM, MEDIUM, p.foreground)
+                                            say(mut v, "sub", "${kind_name(thing.kind)} · $ws_name", TEXT_XS, REGULAR, p.muted_foreground)
+                                        }
+                                        v.space()
+                                        text_button(mut v, p, "restore", "Restore", .Outline, .RestoreThing { network: net.id.clone(), id: thing.id.clone() })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

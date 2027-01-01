@@ -11,19 +11,28 @@ priv fn say(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color
 
 /// One line of text that ends in an ellipsis when it is wider than `room`.
 priv fn say_within(mut v: ui.View<Msg>, key: str, text: str, room: f32, size: f32, face: u8, color: ui.Color) {
-    let shown = cut(mut v, text, room, ui.Font.sized(size, face))
+    let shown = cut(mut v, text, room, font_for(size, face))
     say(mut v, key, shown, size, face, color)
 }
 
-/// As much of `text` as fits in `room`.
-priv fn cut(mut v: ui.View<Msg>, text: str, room: f32, font: ui.Font) -> str {
-    let shown = text.clone()
-    let end = text.len()
-    while end > 0 && v.measure_text(shown, font) > room {
-        end = text.floor_char_boundary(end - 1)
-        shown = "${text[0..end].trim()}…"
+/// As much of `text` as fits in `room`, using O(log N) binary search on UTF-8 char boundaries.
+pub fn cut(mut v: ui.View<Msg>, text: str, room: f32, font: ui.Font) -> str {
+    if text.is_empty() || v.measure_text(text, font) <= room { return text.clone() }
+    if room <= 0.0 { return "…" }
+    let lo: u64 = 0u64
+    let hi: u64 = text.len()
+    while lo < hi {
+        let mid_raw = lo + (hi - lo + 1u64) / 2u64
+        let mid = text.floor_char_boundary(mid_raw)
+        if mid <= lo { break }
+        let candidate = "${text[0..mid].trim()}…"
+        if v.measure_text(candidate, font) <= room {
+            lo = mid
+        } else {
+            hi = text.floor_char_boundary(mid - 1u64)
+        }
     }
-    shown
+    "${text[0..lo].trim()}…"
 }
 
 priv fn first_letter(text: str) -> Option<std.text.Char> {
@@ -165,19 +174,22 @@ priv fn floating(mut v: ui.View<Msg>, p: Palette, spot: Spot, w: f32, pad: ui.In
     }
 }
 
-/// A sheet that comes up from the bottom of a phone.
+/// A sheet that comes up from the bottom of a phone. Scrolls cleanly when the keyboard shrinks the viewport.
 priv fn sheet(mut v: ui.View<Msg>, app: App, p: Palette, title: str, body: |mut ui.View<Msg>| -> ()) {
     layer(mut v, true, ui.Box { justify: .End }) { mut v =>
         let style = v.style(ui.Style {
             overlay: true, bg: .Some(p.popover), border: .Some(p.border), border_w: 1.0,
             radii: .Some(ui.CornerRadii { tl: 20.0, tr: 20.0, br: 0.0, bl: 0.0 }),
         })
+        let max_body_h = std.num.max(160.0, v.vp().h - app.bars.top - app.bars.bottom - 108.0)
         v.col("popover", ui.Box { style, pad: ui.Insets { left: 20.0, top: 20.0, right: 20.0, bottom: 20.0 + app.bars.bottom } }) { mut v =>
             v.on_click(.Ignore)
             say(mut v, "title", title, TEXT_XL, SEMIBOLD, p.popover_foreground)
             v.describe_heading()
             v.spacer("gap", .Fill, .Fixed(12.0))
-            body(mut v)
+            v.scroll("sheet-scroll", ui.Box { max_h: max_body_h }) { mut v =>
+                body(mut v)
+            }
         }
     }
 }
@@ -185,10 +197,13 @@ priv fn sheet(mut v: ui.View<Msg>, app: App, p: Palette, title: str, body: |mut 
 /// Puts `body` near the top of the window, over the dimmed page, where a phone's keyboard leaves it alone.
 priv fn dialog(mut v: ui.View<Msg>, app: App, p: Palette, w: f32, pad: ui.Insets, body: |mut ui.View<Msg>| -> ()) {
     let top = if app.state.viewport == .Phone { app.bars.top + 8.0 } else { 64.0 }
+    let max_h = std.num.max(160.0, v.vp().h - top - app.bars.bottom - 24.0)
     layer(mut v, true, ui.Box { align: .Center, pad: ui.Insets { left: 12.0, top, right: 12.0 } }) { mut v =>
         v.col("popover", ui.Box { w: .Fixed(std.num.min(w, v.vp().w - 24.0)), style: popover_style(mut v, p), pad }) { mut v =>
             v.on_click(.Ignore)
-            body(mut v)
+            v.scroll("dialog-scroll", ui.Box { max_h }) { mut v =>
+                body(mut v)
+            }
         }
     }
 }

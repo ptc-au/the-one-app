@@ -74,6 +74,11 @@ priv fn shots() -> Vec<Shot> {
         Shot { name: "desktop-light-thread-question", theme: .Light, phone: false, msgs: [thread("s1")] },
         Shot { name: "desktop-dark-thread-approval", theme: .Dark, phone: false, msgs: [thread("s6")] },
         Shot { name: "desktop-light-thread-approval", theme: .Light, phone: false, msgs: [thread("s6")] },
+        Shot { name: "desktop-dark-long-approval", theme: .Dark, phone: false, msgs: [thread("s-long")] },
+        Shot { name: "desktop-dark-split-thing", theme: .Dark, phone: false, msgs: [thread("s3"), .OpenSplit(.Thing { network: on(app.ui.ACME_URL), id: core.domain.ThingId.new("roadmap") })] },
+        Shot { name: "desktop-dark-split-files", theme: .Dark, phone: false, msgs: [thread("s3"), .OpenSplit(.Tool { network: on(app.ui.ACME_URL), workspace: core.domain.WorkspaceId.new("mobile"), thread: .Some(core.domain.ThreadId.new("s3")), tool: .Files })] },
+        Shot { name: "desktop-dark-inbox", theme: .Dark, phone: false, msgs: [.ShowInbox] },
+        Shot { name: "desktop-dark-archive", theme: .Dark, phone: false, msgs: [.ShowArchive] },
         Shot { name: "desktop-dark-thread-working", theme: .Dark, phone: false, msgs: [thread("s2")] },
         Shot { name: "desktop-dark-thread-failed", theme: .Dark, phone: false, msgs: [thread("s5")] },
         Shot { name: "desktop-dark-thread-offline", theme: .Dark, phone: false, msgs: [garden_thread("s1")] },
@@ -89,6 +94,8 @@ priv fn shots() -> Vec<Shot> {
         Shot { name: "iphone-dark-share", theme: .Dark, phone: true, msgs: [.Share] },
         Shot { name: "iphone-dark-thread", theme: .Dark, phone: true, msgs: [thread("s3")] },
         Shot { name: "iphone-light-thread", theme: .Light, phone: true, msgs: [thread("s3")] },
+        Shot { name: "iphone-dark-inbox", theme: .Dark, phone: true, msgs: [.ShowInbox] },
+        Shot { name: "iphone-dark-harness", theme: .Dark, phone: true, msgs: [thread("s3"), menu(.Harness, 0.0, 0.0)] },
         Shot { name: "iphone-dark-thread-question", theme: .Dark, phone: true, msgs: [thread("s1")] },
         Shot { name: "iphone-dark-thread-approval", theme: .Dark, phone: true, msgs: [thread("s6")] },
         Shot { name: "iphone-dark-thread-offline", theme: .Dark, phone: true, msgs: [garden_thread("s5")] },
@@ -128,6 +135,7 @@ priv fn render(shot: Shot, path: str)
         model.local_coding = true
         seed_sample_coding(mut model)
     }
+    seed_sample_10c(mut model)
     for msg in shot.msgs { model.update(msg.clone()) }
     let window = ui.Window.open(w, h, "the One App", ui_theme(shot.theme), .Headless { scale: .Retina2x })
     if !window.is_open() { fail BadRender { why: "this computer can't draw off screen (wgpu-native and a graphics driver are needed)" } }
@@ -137,12 +145,68 @@ priv fn render(shot: Shot, path: str)
     let scene = ui.Scene.open<app.ui.Msg>(4096, w, h)
     defer scene.close()
     // Text is measured while the first frames are drawn, and later ones use it.
-    for _ in 0..4 {
+    let scroll_target = model.take_scroll_to_bottom()
+    for frame_i in 0..4 {
         scene.invalidate()
         let kind = scene.step_host_with(model, mut window, app.ui.draw)
+        if frame_i == 1 {
+            if scroll_target is .Some(scroll_id) {
+                let _ = scene.set_host_scroll(scroll_id, 1_000_000.0, .Settled, 0u64)
+            }
+        }
         let _ = window.present_offscreen(mut scene, kind, true)
     }
     if !window.screenshot(path) { fail BadRender { why: "couldn't write $path" } }
+}
+
+priv fn push_sample_ev(mut net: core.client.JoinedNetwork, move ev: core.domain.Event) {
+    let seq = net.sync.last_seq + 1
+    let _ = net.receive(.EventBatch { events: [core.domain.SequencedEvent { seq, event: ev }] })
+}
+
+priv fn seed_sample_10c(mut model: app.ui.App) {
+    let acme = on(app.ui.ACME_URL)
+    let .Some(idx) = model.state.index_of(acme) else { return }
+    // Add archived workspace, thread, and thing for Archive view screenshot.
+    let arch_ws = core.domain.WorkspaceId.new("legacy-api")
+    push_sample_ev(mut model.state.networks[idx], .WorkspaceCreated { id: arch_ws.clone(), parent_id: core.domain.WorkspaceId.global(), name: "Legacy API", private: false })
+    push_sample_ev(mut model.state.networks[idx], .WorkspaceArchived { id: arch_ws })
+    let arch_t = core.domain.ThreadId.new("s-arch")
+    push_sample_ev(mut model.state.networks[idx], .ThreadCreated { id: arch_t.clone(), workspace_id: core.domain.WorkspaceId.new("product"), device_id: .Some(core.domain.DeviceId.new("ada-laptop")), title: "Migrate v1 webhooks", at_ms: 4_200_000i64 })
+    push_sample_ev(mut model.state.networks[idx], .ThreadArchived { id: arch_t, at_ms: 5_000_000i64 })
+    let arch_thing = core.domain.ThingId.new("old-spec")
+    push_sample_ev(mut model.state.networks[idx], .ThingCreated { id: arch_thing.clone(), workspace_id: core.domain.WorkspaceId.new("product"), kind: "document", name: "Deprecated v1 spec", payload_json: "{}", override_of: .None, disabled: false })
+    push_sample_ev(mut model.state.networks[idx], .ThingArchived { id: arch_thing })
+
+    // Add a 60-line command approval thread for bounded prompt scroll screenshot.
+    let long_id = core.domain.ThreadId.new("s-long")
+    push_sample_ev(mut model.state.networks[idx], .ThreadCreated { id: long_id.clone(), workspace_id: core.domain.WorkspaceId.new("mobile"), device_id: .Some(core.domain.DeviceId.new("ada-laptop")), title: "Deploy staging cluster", at_ms: 7_500_000i64 })
+    push_sample_ev(mut model.state.networks[idx], .ThreadConfigured { thread_id: long_id.clone(), device_id: .None, harness: .Some("claude-code"), model: .Some("opus"), at_ms: 7_500_000i64 })
+    push_sample_ev(mut model.state.networks[idx], .ThreadStatusChanged { thread_id: long_id.clone(), status: .NeedsYou { summary: "Run deployment script?" }, at_ms: 7_600_000i64 })
+    let long_cmd = "Run 60-line deployment script?\n"
+    for line_n in 1..61 {
+        long_cmd.push("kubectl --context staging apply -f deploy/service-$line_n.yaml && echo step-$line_n-ok\n")
+    }
+    push_sample_ev(mut model.state.networks[idx], .MessageAppended {
+        id: core.domain.MessageId.new("s-long-1"),
+        thread_id: long_id.clone(),
+        author_id: .Some(core.domain.PersonId.new("ada")),
+        role: "user",
+        content: "Roll out all staging services now.",
+        parts: [.Text { text: "Roll out all staging services now." }],
+        seq: 1,
+        created_at_ms: 7_500_000i64,
+    })
+    push_sample_ev(mut model.state.networks[idx], .MessageAppended {
+        id: core.domain.MessageId.new("s-long-2"),
+        thread_id: long_id,
+        author_id: .None,
+        role: "assistant",
+        content: "",
+        parts: [.Question { prompt: long_cmd, options: ["Allow once", "Always allow", "Reject"] }],
+        seq: 2,
+        created_at_ms: 7_600_000i64,
+    })
 }
 
 

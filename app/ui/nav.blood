@@ -67,12 +67,15 @@ fn App.close_tab(mut app: App, i: u64) {
     if shown { app.go(app.nav.tabs[app.nav.front].clone()) }
 }
 
-/// Closes a workspace's terminal PTY if no open tab still references it.
+/// Closes a workspace's terminal PTY if no open tab or split pane still references it.
 fn App.close_terminal_if_unused(mut app: App, network: core.client.NetworkId, workspace: core.domain.WorkspaceId) {
     for one in app.nav.tabs {
         if one is .Tool { network: n, workspace: ws, tool: .Terminal, .. } && n == network && ws == workspace {
             return
         }
+    }
+    if app.split is .Some(.Tool { network: n, workspace: ws, tool: .Terminal, .. }) && n == network && ws == workspace {
+        return
     }
     if app.coding.mark_terminal_closed(network, workspace) is .Some(term_id) {
         if app.local_coding {
@@ -87,10 +90,10 @@ fn App.exists(app: App, page: core.client.ActiveView) -> bool {
     let .Some(net) = app.state.network(id) else { return false }
     let snap = net.snapshot()
     match page {
-        .Workspace { id, .. } => has_workspace(snap, id),
-        .Thread { id, .. } => has_thread(snap, id),
-        .Thing { id, .. } => snap.things.get_view(id) is .Some(thing) && !thing.archived && has_workspace(snap, thing.workspace_id),
-        .Tool { workspace, thread, .. } => has_workspace(snap, workspace) && (thread is .None || thread is .Some(id) && has_thread(snap, id)),
+        .Workspace { id, .. } => has_workspace_for(net, id),
+        .Thread { id, .. } => has_thread_for(net, id),
+        .Thing { id, .. } => snap.things.get_view(id) is .Some(thing) && !thing.archived && has_workspace_for(net, thing.workspace_id),
+        .Tool { workspace, thread, .. } => has_workspace_for(net, workspace) && (thread is .None || thread is .Some(id) && has_thread_for(net, id)),
         .Home | .JoinNetwork | .Settings => true,
     }
 }
@@ -99,8 +102,16 @@ priv fn has_workspace(snap: core.domain.Snapshot, id: core.domain.WorkspaceId) -
     snap.workspaces.contains(id) && !core.domain.is_effectively_archived(snap, id)
 }
 
-priv fn has_thread(snap: core.domain.Snapshot, id: core.domain.ThreadId) -> bool {
-    snap.threads.get_view(id) is .Some(thread) && !thread.archived && has_workspace(snap, thread.workspace_id)
+priv fn has_workspace_for(net: core.client.JoinedNetwork, id: core.domain.WorkspaceId) -> bool {
+    let snap = net.snapshot()
+    has_workspace(snap, id)
+        && (core.domain.can_read(core.domain.effective_workspace_role(snap, net.person_id, id))
+            || (net.show_private && core.client.is_network_admin(net)))
+}
+
+priv fn has_thread_for(net: core.client.JoinedNetwork, id: core.domain.ThreadId) -> bool {
+    let snap = net.snapshot()
+    snap.threads.get_view(id) is .Some(thread) && !thread.archived && has_workspace_for(net, thread.workspace_id)
 }
 
 /// The Thing on screen, with its network.

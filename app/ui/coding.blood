@@ -31,6 +31,7 @@ pub struct FilesState {
     pub loaded: bool,
     pub loading: bool,
     pub entries: Map<str, Vec<FileEntry>>,
+    pub dir_errors: Map<str, str>,
     pub expanded: Set<str>,
     pub selected: Option<str>,
     pub content: Option<FileContent>,
@@ -43,6 +44,7 @@ pub fn FilesState.new() -> FilesState {
         loaded: false,
         loading: false,
         entries: Map.new(),
+        dir_errors: Map.new(),
         expanded: Set.new(),
         selected: .None,
         content: .None,
@@ -107,6 +109,8 @@ pub struct TermRun {
     pub fg: Option<u32> = .None,
     pub bg: Option<u32> = .None,
     pub bold: bool = false,
+    pub reverse: bool = false,
+    pub hidden: bool = false,
 }
 
 @derive(Eq, Show)
@@ -210,10 +214,17 @@ pub fn App.files_loaded(
     if !root_label.is_empty() { st.root_label = root_label.clone() }
     match move result {
         .Ok(list) => {
-            st.error = .None
+            if path.is_empty() { st.error = .None }
+            let _ = st.dir_errors.remove(path)
             st.entries.insert(path.clone(), move list)
         },
-        .Err(why) => { st.error = .Some(why) },
+        .Err(why) => {
+            if path.is_empty() {
+                st.error = .Some(why)
+            } else {
+                st.dir_errors.insert(path.clone(), why)
+            }
+        },
     }
     app.coding.files.insert(key, st)
 }
@@ -327,7 +338,8 @@ pub fn App.terminal_error(
 
 /// Computes `(rows, cols)` for the Terminal pane from the current window dimensions and monospace cell metrics.
 pub fn App.terminal_grid_size(app: App) -> (u16, u16) {
-    let pane_w = if app.state.viewport == .Phone { app.win_w } else { std.num.max(240.0, app.win_w - RAIL_W) }
+    let avail_w = std.num.max(240.0, app.win_w - effective_rail_w(app))
+    let pane_w = if app.has_active_split() { avail_w * 0.5 } else { avail_w }
     let chrome_h = title_height(app) + 1.0 + TABS_H + 40.0 + 1.0
     let inner_w = std.num.max(80.0, pane_w - 28.0)
     let inner_h = std.num.max(40.0, app.win_h - chrome_h - 20.0)
@@ -392,8 +404,12 @@ fn App.close_coding_for_network(mut app: App, network: core.client.NetworkId) {
 }
 
 fn App.ensure_coding_loaded(mut app: App) {
-    if !app.local_coding { return }
     let .Tool { network, workspace, tool, .. } = app.state.view else { return }
+    app.ensure_tool_loaded(network, workspace, tool)
+}
+
+fn App.ensure_tool_loaded(mut app: App, network: core.client.NetworkId, workspace: core.domain.WorkspaceId, tool: core.client.Tool) {
+    if !app.local_coding { return }
     let key = WorkspaceKey { network: network.clone(), workspace: workspace.clone() }
     match tool {
         .Files => {
@@ -425,17 +441,23 @@ fn App.ensure_coding_loaded(mut app: App) {
                 app.coding.terms.insert(key, st)
                 app.effects.push(.TerminalOpen { network: network.clone(), workspace: workspace.clone(), term_id, rows, cols })
             }
+            app.terminal_focused = true
             app.focus = .Some(.Terminal)
         },
     }
 }
 
 priv fn App.active_tool_key(app: App) -> Option<WorkspaceKey> {
-    if app.state.view is .Tool { network, workspace, .. } {
-        .Some(WorkspaceKey { network: network.clone(), workspace: workspace.clone() })
-    } else {
-        .None
+    if app.split_focused && app.split is .Some(.Tool { network, workspace, .. }) {
+        return .Some(WorkspaceKey { network: network.clone(), workspace: workspace.clone() })
     }
+    if app.state.view is .Tool { network, workspace, .. } {
+        return .Some(WorkspaceKey { network: network.clone(), workspace: workspace.clone() })
+    }
+    if app.split is .Some(.Tool { network, workspace, .. }) {
+        return .Some(WorkspaceKey { network: network.clone(), workspace: workspace.clone() })
+    }
+    .None
 }
 
 fn App.open_tool(mut app: App, tool: core.client.Tool) {
@@ -554,20 +576,39 @@ fn App.resize_terminal(mut app: App, rows: u16, cols: u16) {
 }
 
 pub fn encode_terminal_key(key: ui.KeyIn, mods: ui.Mods) -> str {
+    let ctrl = mods.ctrl || mods.cmd
     match key {
         .Enter => "\r",
-        .Backspace => "\u{007f}",
-        .Tab => "\t",
+        .Backspace => if mods.opt { "\u{001b}\u{007f}" } else { "\u{007f}" },
+        .Tab => if mods.shift { "\u{001b}[Z" } else { "\t" },
         .Escape => "\u{001b}",
         .Space => " ",
-        .Up => "\u{001b}[A",
-        .Down => "\u{001b}[B",
-        .Right => "\u{001b}[C",
-        .Left => "\u{001b}[D",
+        .Up => if mods.opt { "\u{001b}[1;3A" } else { "\u{001b}[A" },
+        .Down => if mods.opt { "\u{001b}[1;3B" } else { "\u{001b}[B" },
+        .Right => if mods.opt { "\u{001b}[1;3C" } else { "\u{001b}[C" },
+        .Left => if mods.opt { "\u{001b}[1;3D" } else { "\u{001b}[D" },
         .Home => "\u{001b}[H",
         .End => "\u{001b}[F",
+        .Insert => "\u{001b}[2~",
         .Delete => "\u{001b}[3~",
-        .Char { ch } if mods.ctrl => {
+        .PageUp => "\u{001b}[5~",
+        .PageDown => "\u{001b}[6~",
+        .F { n } => match n {
+            1u8 => "\u{001b}OP",
+            2u8 => "\u{001b}OQ",
+            3u8 => "\u{001b}OR",
+            4u8 => "\u{001b}OS",
+            5u8 => "\u{001b}[15~",
+            6u8 => "\u{001b}[17~",
+            7u8 => "\u{001b}[18~",
+            8u8 => "\u{001b}[19~",
+            9u8 => "\u{001b}[20~",
+            10u8 => "\u{001b}[21~",
+            11u8 => "\u{001b}[23~",
+            12u8 => "\u{001b}[24~",
+            _ => "",
+        },
+        .Char { ch } if ctrl => {
             if ch >= 'a' && ch <= 'z' {
                 let code = ch - 'a' + 1u32
                 let s = ""
@@ -580,7 +621,7 @@ pub fn encode_terminal_key(key: ui.KeyIn, mods: ui.Mods) -> str {
                 s
             } else { "" }
         },
-        .Char { ch } if mods.opt && !mods.cmd => {
+        .Char { ch } if mods.opt => {
             let s = "\u{001b}"
             if std.text.Char.check(ch) is .Some(c) { s.push_char(c) }
             s
@@ -639,10 +680,13 @@ priv fn draw_tool(
 // --- Files Tab ---
 
 priv const TREE_W: f32 = 240.0
+priv const MAX_RENDER_LINES: u64 = 4000u64
 
 priv fn draw_files_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: WorkspaceKey) {
     let st = app.coding.files.get_cloned(key) ?? FilesState.new()
-    let phone = app.state.viewport == .Phone
+    let avail_w = v.vp().w - effective_rail_w(app)
+    let pane_w = if app.has_active_split() { avail_w * 0.5 } else { avail_w }
+    let narrow = app.state.viewport == .Phone || pane_w < 540.0
     v.col("files-tab", ui.Box { h: .Fill }) { mut v =>
         v.row("bar", ui.Box { h: .Fixed(40.0), gap: 10.0, align: .Center, style: v.style(ui.Style { bg: .Some(p.sidebar) }), pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
             draw_icon(mut v, "ic", .Folder, 16.0, p.muted_foreground)
@@ -650,7 +694,7 @@ priv fn draw_files_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: Workspace
             say(mut v, "root", root, TEXT_SM, MEDIUM, p.foreground)
             if st.selected is .Some(sel) {
                 say(mut v, "sep", "/", TEXT_SM, REGULAR, p.muted_foreground)
-                say_within(mut v, "sel", sel, 360.0, TEXT_SM, REGULAR, p.foreground)
+                say_within(mut v, "sel", sel, std.num.max(80.0, pane_w - 180.0), TEXT_SM, REGULAR, p.foreground)
             }
             v.space()
             icon_button(mut v, p, "refresh", .RotateCw, "Refresh files", p.muted_foreground, false, .FilesRefresh)
@@ -660,37 +704,17 @@ priv fn draw_files_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: Workspace
             v.row("err", ui.Box { pad: ui.Insets.all(16.0) }) { mut v => problem(mut v, p, .Some(why.clone())) }
             return
         }
-        if phone {
-            draw_files_content(mut v, p, st, v.vp().w - 32.0)
+        if narrow {
+            v.scroll("tree-scroll", ui.Box { max_h: 180.0, style: v.style(ui.Style { bg: .Some(p.sidebar) }) }) { mut v =>
+                draw_file_tree_rows(mut v, p, st, pane_w - 16.0)
+            }
+            rule(mut v, "r1", p.border)
+            draw_files_content(mut v, p, st, std.num.max(200.0, pane_w - 24.0))
         } else {
-            let content_w = std.num.max(240.0, v.vp().w - RAIL_W - TREE_W - 1.0)
+            let content_w = std.num.max(240.0, pane_w - TREE_W - 1.0)
             v.row("split", ui.Box { h: .Fill }) { mut v =>
                 v.scroll("tree-scroll", ui.Box { w: .Fixed(TREE_W), h: .Fill, style: v.style(ui.Style { bg: .Some(p.sidebar) }) }) { mut v =>
-                    v.col("tree", ui.Box { pad: ui.Insets.xy(8.0, 8.0), gap: 2.0 }) { mut v =>
-                        let flat: Vec<(u64, FileEntry)> = []
-                        collect_file_rows(st, "", 0u64, mut flat)
-                        if flat.len() == 0 {
-                            say(mut v, "empty", if st.loading { "Loading files..." } else { "No files found" }, TEXT_SM, REGULAR, p.muted_foreground)
-                        }
-                        for i in 0..flat.len() {
-                            let (depth, entry) = flat[i]
-                            let on = st.selected == .Some(entry.path.clone())
-                            let pad_left = 8.0 + std.num.min(depth, 5u64).to_f32() * 14.0
-                            let msg: Msg = if entry.is_dir { .FilesToggleDir(entry.path.clone()) } else { .FilesOpen(entry.path.clone()) }
-                            v.row_ix(i, ui.Box { h: .Fixed(28.0), gap: 6.0, align: .Center, style: row_style(mut v, p, on), pad: ui.Insets { left: pad_left, right: 8.0 } }) { mut v =>
-                                v.on_click(msg)
-                                v.describe_label(entry.name)
-                                if entry.is_dir {
-                                    let open = st.expanded.contains(entry.path)
-                                    draw_icon(mut v, "ch", if open { .ChevronDown } else { .ChevronRight }, 12.0, p.muted_foreground)
-                                    draw_icon(mut v, "ic", if open { .FolderOpen } else { .Folder }, 14.0, p.muted_foreground)
-                                } else {
-                                    draw_icon(mut v, "ic", .FileText, 14.0, if on { p.foreground } else { p.muted_foreground })
-                                }
-                                say_within(mut v, "n", entry.name, TREE_W - pad_left - 44.0, TEXT_SM, if on { MEDIUM } else { REGULAR }, if on { p.foreground } else { p.muted_foreground })
-                            }
-                        }
-                    }
+                    draw_file_tree_rows(mut v, p, st, TREE_W)
                 }
                 upright(mut v, "sep", 1.0, p.border)
                 draw_files_content(mut v, p, st, content_w)
@@ -699,12 +723,59 @@ priv fn draw_files_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: Workspace
     }
 }
 
-priv fn collect_file_rows(st: FilesState, dir: str, depth: u64, mut out: Vec<(u64, FileEntry)>) {
+priv enum TreeLine {
+    Entry { depth: u64, entry: FileEntry },
+    DirError { depth: u64, path: str, why: str },
+}
+
+priv fn draw_file_tree_rows(mut v: ui.View<Msg>, p: Palette, st: FilesState, tree_w: f32) {
+    v.col("tree", ui.Box { pad: ui.Insets.xy(8.0, 8.0), gap: 2.0 }) { mut v =>
+        let flat: Vec<TreeLine> = []
+        collect_file_rows(st, "", 0u64, mut flat)
+        if flat.len() == 0 {
+            say(mut v, "empty", if st.loading { "Loading files..." } else { "No files found" }, TEXT_SM, REGULAR, p.muted_foreground)
+        }
+        for i in 0..flat.len() {
+            match flat[i] {
+                .Entry { depth, entry } => {
+                    let on = st.selected == .Some(entry.path.clone())
+                    let pad_left = 8.0 + std.num.min(depth, 5u64).to_f32() * 14.0
+                    let msg: Msg = if entry.is_dir { .FilesToggleDir(entry.path.clone()) } else { .FilesOpen(entry.path.clone()) }
+                    v.row_ix(i, ui.Box { h: .Fixed(28.0), gap: 6.0, align: .Center, style: row_style(mut v, p, on), pad: ui.Insets { left: pad_left, right: 8.0 } }) { mut v =>
+                        v.on_click(msg)
+                        v.describe_label(entry.name)
+                        if entry.is_dir {
+                            let open = st.expanded.contains(entry.path)
+                            draw_icon(mut v, "ch", if open { .ChevronDown } else { .ChevronRight }, 12.0, p.muted_foreground)
+                            draw_icon(mut v, "ic", if open { .FolderOpen } else { .Folder }, 14.0, p.muted_foreground)
+                        } else {
+                            draw_icon(mut v, "ic", .FileText, 14.0, if on { p.foreground } else { p.muted_foreground })
+                        }
+                        say_within(mut v, "n", entry.name, std.num.max(40.0, tree_w - pad_left - 44.0), TEXT_SM, if on { MEDIUM } else { REGULAR }, if on { p.foreground } else { p.muted_foreground })
+                    }
+                },
+                .DirError { depth, why, .. } => {
+                    let pad_left = 8.0 + std.num.min(depth, 5u64).to_f32() * 14.0
+                    v.row_ix(i, ui.Box { h: .Fixed(24.0), gap: 4.0, align: .Center, pad: ui.Insets { left: pad_left, right: 8.0 } }) { mut v =>
+                        draw_icon(mut v, "ic", .CircleAlert, 12.0, p.destructive)
+                        say_within(mut v, "err", why, std.num.max(40.0, tree_w - pad_left - 24.0), TEXT_2XS, REGULAR, p.destructive)
+                    }
+                },
+            }
+        }
+    }
+}
+
+priv fn collect_file_rows(st: FilesState, dir: str, depth: u64, mut out: Vec<TreeLine>) {
     let list = st.entries.get_cloned(dir) ?? []
     for entry in list {
-        out.push((depth, entry.clone()))
+        out.push(.Entry { depth, entry: entry.clone() })
         if entry.is_dir && st.expanded.contains(entry.path) {
-            collect_file_rows(st, entry.path, depth + 1u64, mut out)
+            if st.dir_errors.get_cloned(entry.path) is .Some(why) {
+                out.push(.DirError { depth: depth + 1u64, path: entry.path.clone(), why })
+            } else {
+                collect_file_rows(st, entry.path, depth + 1u64, mut out)
+            }
         }
     }
 }
@@ -732,8 +803,16 @@ priv fn draw_numbered_code(mut v: ui.View<Msg>, p: Palette, room: f32, lang: str
     let lexer = syntax.start(lang)
     let found: Vec<syntax.Span> = []
     let raw_lines = code.replace("\r", "").replace("\t", "    ").split("\n")
+    let truncated = raw_lines.len() > MAX_RENDER_LINES
+    let limit = std.num.min(raw_lines.len(), MAX_RENDER_LINES)
     v.col("src", ui.Box { pad: ui.Insets.xy(12.0, 12.0) }) { mut v =>
-        for i in 0..raw_lines.len() {
+        if truncated {
+            v.row("trunc", ui.Box { style: v.style(ui.Style { bg: .Some(p.accent), radius: RADIUS_SM }), pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
+                say(mut v, "msg", "Truncated — showing first 4,000 lines", TEXT_XS, MEDIUM, p.muted_foreground)
+            }
+            v.spacer("tgap", .Fill, .Fixed(8.0))
+        }
+        for i in 0..limit {
             let raw = raw_lines[i]
             syntax.lex_line(mut lexer, raw, mut found)
             let tokens: Vec<Token> = []
@@ -808,30 +887,41 @@ priv fn draw_changes_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: Workspa
             if st.selected == .Some(f.path.clone()) { active = .Some(f.clone()) }
         }
         if active.is_none() { active = st.files.get_cloned(0) }
-        if phone {
+        let avail_w = v.vp().w - effective_rail_w(app)
+        let pane_w = if app.has_active_split() { avail_w * 0.5 } else { avail_w }
+        let narrow = phone || pane_w < 540.0
+        if narrow {
+            v.scroll("list", ui.Box { max_h: 160.0, style: v.style(ui.Style { bg: .Some(p.sidebar) }) }) { mut v =>
+                draw_changes_file_list(mut v, p, st, pane_w - 16.0)
+            }
+            rule(mut v, "r1", p.border)
             if active is .Some(file) { draw_diff_pane(mut v, p, file) }
         } else {
             v.row("split", ui.Box { h: .Fill }) { mut v =>
                 v.scroll("list", ui.Box { w: .Fixed(TREE_W), h: .Fill, style: v.style(ui.Style { bg: .Some(p.sidebar) }) }) { mut v =>
-                    v.col("files", ui.Box { pad: ui.Insets.xy(8.0, 8.0), gap: 2.0 }) { mut v =>
-                        for i in 0..st.files.len() {
-                            let f = st.files[i]
-                            let on = st.selected == .Some(f.path.clone())
-                            let st_color = if f.status == "A" || f.status == "?" { p.success } else if f.status == "D" { p.destructive } else { p.muted_foreground }
-                            v.row_ix(i, ui.Box { h: .Fixed(30.0), gap: 6.0, align: .Center, style: row_style(mut v, p, on), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-                                v.on_click(.ChangesSelect(f.path.clone()))
-                                v.describe_label(f.path)
-                                say(mut v, "st", f.status, TEXT_XS, MONO_MEDIUM, st_color)
-                                say_within(mut v, "p", f.path, TREE_W - 108.0, TEXT_XS, if on { MEDIUM } else { REGULAR }, if on { p.foreground } else { p.muted_foreground })
-                                v.space()
-                                if f.added > 0 { say(mut v, "a", "+${f.added}", TEXT_2XS, MONO_REGULAR, p.success) }
-                                if f.removed > 0 { say(mut v, "d", "-${f.removed}", TEXT_2XS, MONO_REGULAR, p.destructive) }
-                            }
-                        }
-                    }
+                    draw_changes_file_list(mut v, p, st, TREE_W)
                 }
                 upright(mut v, "sep", 1.0, p.border)
                 if active is .Some(file) { draw_diff_pane(mut v, p, file) }
+            }
+        }
+    }
+}
+
+priv fn draw_changes_file_list(mut v: ui.View<Msg>, p: Palette, st: ChangesState, list_w: f32) {
+    v.col("files", ui.Box { pad: ui.Insets.xy(8.0, 8.0), gap: 2.0 }) { mut v =>
+        for i in 0..st.files.len() {
+            let f = st.files[i]
+            let on = st.selected == .Some(f.path.clone())
+            let st_color = if f.status == "A" || f.status == "?" { p.success } else if f.status == "D" { p.destructive } else { p.muted_foreground }
+            v.row_ix(i, ui.Box { h: .Fixed(30.0), gap: 6.0, align: .Center, style: row_style(mut v, p, on), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.on_click(.ChangesSelect(f.path.clone()))
+                v.describe_label(f.path)
+                say(mut v, "st", f.status, TEXT_XS, MONO_MEDIUM, st_color)
+                say_within(mut v, "p", f.path, std.num.max(60.0, list_w - 108.0), TEXT_XS, if on { MEDIUM } else { REGULAR }, if on { p.foreground } else { p.muted_foreground })
+                v.space()
+                if f.added > 0 { say(mut v, "a", "+${f.added}", TEXT_2XS, MONO_REGULAR, p.success) }
+                if f.removed > 0 { say(mut v, "d", "-${f.removed}", TEXT_2XS, MONO_REGULAR, p.destructive) }
             }
         }
     }
@@ -855,7 +945,10 @@ priv fn draw_diff_pane(mut v: ui.View<Msg>, p: Palette, file: ChangedFile) {
                 }
                 return
             }
+            let rendered_lines: u64 = 0u64
+            let truncated = false
             for h in 0..file.hunks.len() {
+                if rendered_lines >= MAX_RENDER_LINES { truncated = true; break }
                 let hunk = file.hunks[h]
                 v.col_at("hunk", h, ui.Box { style: v.style(ui.Style { bg: .Some(p.code), border: .Some(p.border), border_w: 1.0, radius: RADIUS_MD }) }) { mut v =>
                     if !hunk.header.is_empty() {
@@ -864,7 +957,11 @@ priv fn draw_diff_pane(mut v: ui.View<Msg>, p: Palette, file: ChangedFile) {
                         }
                         rule(mut v, "hr", p.border)
                     }
-                    for l in 0..hunk.lines.len() {
+                    let rem = MAX_RENDER_LINES - rendered_lines
+                    let count = std.num.min(hunk.lines.len(), rem)
+                    if count < hunk.lines.len() { truncated = true }
+                    rendered_lines += count
+                    for l in 0..count {
                         let line = hunk.lines[l]
                         let row_bg: Option<ui.Color> = match line.kind {
                             .Add => .Some(add_bg),
@@ -889,6 +986,11 @@ priv fn draw_diff_pane(mut v: ui.View<Msg>, p: Palette, file: ChangedFile) {
                             say(mut v, "code", line.text, TEXT_XS, MONO_REGULAR, p.foreground)
                         }
                     }
+                }
+            }
+            if truncated {
+                v.row("trunc", ui.Box { style: v.style(ui.Style { bg: .Some(p.accent), radius: RADIUS_SM }), pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
+                    say(mut v, "msg", "Truncated — showing first 4,000 lines", TEXT_XS, MEDIUM, p.muted_foreground)
                 }
             }
         }
@@ -931,11 +1033,18 @@ priv fn draw_terminal_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: Worksp
                         if run.start_col > at {
                             v.spacer("sp$k", .Fixed((run.start_col - at).to_f32() * col_w), .Fixed(1.0))
                         }
-                        let fg = match run.fg { .Some(hex) => ui.Color.from_rgb(hex, 1.0), .None => p.foreground }
+                        let raw_fg = match run.fg { .Some(hex) => ui.Color.from_rgb(hex, 1.0), .None => p.foreground }
+                        let raw_bg: Option<ui.Color> = match run.bg { .Some(hex) => .Some(ui.Color.from_rgb(hex, 1.0)), .None => .None }
+                        let (fg, bg): (ui.Color, Option<ui.Color>) = if run.reverse {
+                            (raw_bg ?? p.background, .Some(raw_fg))
+                        } else {
+                            (raw_fg, raw_bg)
+                        }
+                        let final_fg = if run.hidden { bg ?? p.background } else { fg }
                         let face = if run.bold { MONO_MEDIUM } else { MONO_REGULAR }
-                        let style = match run.bg {
-                            .Some(bg_hex) => v.style(ui.Style { font: font_for(TEXT_XS, face), color: .Some(fg), bg: .Some(ui.Color.from_rgb(bg_hex, 1.0)) }),
-                            .None => ink(mut v, TEXT_XS, face, fg),
+                        let style = match bg {
+                            .Some(bg_col) => v.style(ui.Style { font: font_for(TEXT_XS, face), color: .Some(final_fg), bg: .Some(bg_col) }),
+                            .None => ink(mut v, TEXT_XS, face, final_fg),
                         }
                         let w_cols = std.num.max(1u64, run.end_col.saturating_sub(run.start_col))
                         v.text_box("r$k", run.text, .Fixed(w_cols.to_f32() * col_w), .Fixed(CODE_LINE_H), style)

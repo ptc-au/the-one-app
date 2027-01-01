@@ -14,12 +14,12 @@ priv fn thread_device(net: core.client.JoinedNetwork, thread: core.domain.Thread
     if thread.device_id is .Some(id) {
         if core.domain.is_device_usable(net.snapshot(), id, .Some(net.person_id.clone()), thread.workspace_id) is .Ok(())
             && net.snapshot().devices.get_view(id) is .Some(device) {
-            return .Online(device.name.clone())
+            return .Online(device_display_name(net, device))
         }
-        return .Offline(net.snapshot().devices.get_cloned(id).map({ move device => device.name.clone() }))
+        return .Offline(net.snapshot().devices.get_cloned(id).map({ move device => device_display_name(net, device) }))
     }
     let usable = core.client.usable_devices_for_workspace(net, thread.workspace_id)
-    if usable.get_cloned(0) is .Some(device) { return .Online(device.name.clone()) }
+    if usable.get_cloned(0) is .Some(device) { return .Online(device_display_name(net, device)) }
     .Offline(.None)
 }
 
@@ -64,9 +64,9 @@ priv struct Ref { thing_id: core.domain.ThingId, kind: str, name: str }
 
 @derive(Hash)
 priv enum StreamItem {
-    User { text: str, things: Vec<Ref> },
+    User { text: str, things: Vec<Ref>, at_ms: i64 },
     Steps { key: str, live: bool, duration_s: u64, steps: Vec<StepEntry> },
-    Text { text: str },
+    Text { text: str, at_ms: i64 },
     ThingRef { thing_id: core.domain.ThingId, kind: str, name: str },
     Checkpoint { label: str, added: u64, removed: u64 },
     Mention { label: str },
@@ -74,7 +74,27 @@ priv enum StreamItem {
 
 /// Everything that the look of an item depends on.
 @derive(Copy, Hash)
-priv struct ItemRev { item: u64, open: bool, dark: bool, size: f32, room: f32 }
+priv struct ItemRev { item: u64, open: bool, dark: bool, size: f32, room: f32, tz: i64 }
+
+/// Updates an existing `StepEntry` with `call_id` inside any already-flushed `Steps` item of the current turn.
+priv fn update_flushed_step(mut out: Vec<StreamItem>, turn_start_idx: u64, call_id: str, entry: StepEntry) -> bool {
+    if call_id.is_empty() { return false }
+    let idx = out.len()
+    while idx > turn_start_idx {
+        idx -= 1
+        if out[idx] is .Steps { key, live, duration_s, steps } {
+            for k in 0..steps.len() {
+                if steps[k].call_id == call_id {
+                    let next = steps.clone()
+                    next[k] = entry.clone()
+                    out[idx] = .Steps { key: key.clone(), live, duration_s, steps: next }
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
 
 priv fn build_stream(network: core.client.NetworkId, thread: core.domain.Thread, messages: [core.domain.Message]) -> Vec<StreamItem> {
     let out: Vec<StreamItem> = []
@@ -91,6 +111,7 @@ priv fn build_stream(network: core.client.NetworkId, thread: core.domain.Thread,
     let pending_live = false
     let turn_start_ms: i64 = 0i64
     let pending_end_ms: i64 = 0i64
+    let turn_start_idx: u64 = 0u64
 
     for i in 0..messages.len() {
         let msg = messages[i]
@@ -104,36 +125,43 @@ priv fn build_stream(network: core.client.NetworkId, thread: core.domain.Thread,
             for part in msg.parts {
                 if part is .ThingRef { thing_id, kind, name } { things.push(Ref { thing_id: thing_id.clone(), kind: kind.clone(), name: name.clone() }) }
             }
-            if !text.is_empty() || things.len() > 0 { out.push(.User { text, things }) }
+            if !text.is_empty() || things.len() > 0 { out.push(.User { text, things, at_ms: msg.created_at_ms }) }
+            turn_start_idx = out.len()
             continue
         }
         if msg.created_at_ms > pending_end_ms { pending_end_ms = msg.created_at_ms }
         if msg.parts.len() == 0 {
             flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
-            if !msg.content.is_empty() { out.push(.Text { text: msg.content.clone() }) }
+            if !msg.content.is_empty() { out.push(.Text { text: msg.content.clone(), at_ms: msg.created_at_ms }) }
             continue
         }
         for part in msg.parts {
             match part {
                 .ToolCall { call_id, name, status, summary, .. } => {
-                    if pending_steps.len() == 0 { pending_live = working && in_last_turn }
                     let label = if summary.is_empty() { name.clone() } else { "$name: $summary" }
                     let failed = status == "failed" || status == "error"
+                    let entry = StepEntry { call_id: call_id.clone(), tool: name.clone(), label: label.clone(), failed }
                     let updated = false
                     if !call_id.is_empty() {
                         for k in 0..pending_steps.len() {
                             if pending_steps[k].call_id == call_id {
-                                pending_steps[k] = StepEntry { call_id: call_id.clone(), tool: name.clone(), label: label.clone(), failed }
+                                pending_steps[k] = entry.clone()
                                 updated = true
                                 break
                             }
                         }
+                        if !updated {
+                            updated = update_flushed_step(mut out, turn_start_idx, call_id, entry)
+                        }
                     }
-                    if !updated { pending_steps.push(StepEntry { call_id: call_id.clone(), tool: name.clone(), label, failed }) }
+                    if !updated {
+                        if pending_steps.len() == 0 { pending_live = working && in_last_turn }
+                        pending_steps.push(entry)
+                    }
                 },
                 .Text { text } => {
                     flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
-                    if !text.is_empty() { out.push(.Text { text: text.clone() }) }
+                    if !text.is_empty() { out.push(.Text { text: text.clone(), at_ms: msg.created_at_ms }) }
                 },
                 .ThingRef { thing_id, kind, name } => {
                     flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
@@ -151,7 +179,7 @@ priv fn build_stream(network: core.client.NetworkId, thread: core.domain.Thread,
                     flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
                     // When the thread is waiting on this question, the composer shows it above the input.
                     if !(needs_you && in_last_turn) && !prompt.is_empty() {
-                        out.push(.Text { text: prompt.clone() })
+                        out.push(.Text { text: prompt.clone(), at_ms: msg.created_at_ms })
                     }
                 },
             }
@@ -204,8 +232,9 @@ priv fn steps_label(steps: [StepEntry]) -> str {
 priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, thread: core.domain.Thread) {
     let phone = app.state.viewport == .Phone
     let side: f32 = if phone { 12.0 } else { 32.0 }
-    let page_w = if phone { v.vp().w } else { v.vp().w - RAIL_W }
-    let room = std.num.min(page_w - side * 2.0, TEXT_W)
+    let avail_w = v.vp().w - effective_rail_w(app)
+    let page_w = if app.has_active_split() { avail_w * 0.5 } else { avail_w }
+    let room = std.num.max(200.0, std.num.min(page_w - side * 2.0, TEXT_W))
     let messages = net.messages_of(thread.id)
     let stream = build_stream(net.id, thread, messages)
     let dev = thread_device(net, thread)
@@ -218,17 +247,15 @@ priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
                 v.col("column", ui.Box { max_w: TEXT_W, gap: 20.0 }) { mut v =>
                     for i in 0..stream.len() {
                         let open = stream[i] is .Steps { key, .. } && app.steps_expanded(key)
-                        // Until one of these changes, the item from the last frame is used again, so a long thread costs
-                        // no more to type in than a short one.
-                        let rev = ItemRev { item: stream[i].hash(), open, dark: app.state.theme == .Dark, size: TEXT_BASE, room }.hash()
-                        v.col_rev("item$i", rev, ui.Box {}) { mut v => draw_stream_item(mut v, p, TEXT_BASE, room, open, stream[i]) }
+                        let rev = ItemRev { item: stream[i].hash(), open, dark: app.state.theme == .Dark, size: TEXT_BASE, room, tz: app.tz_offset_min }.hash()
+                        v.col_rev("item$i", rev, ui.Box {}) { mut v => draw_stream_item(mut v, p, TEXT_BASE, room, open, app.tz_offset_min, stream[i]) }
                     }
                     if thread.status is .Failed { reason } { draw_failed(mut v, p, reason, online) }
                 }
             }
         }
-        v.col("bottom", ui.Box { align: .Center, pad: ui.Insets { left: side, top: 8.0, right: side, bottom: if phone { app.bars.bottom } else { 4.0 } } }) { mut v =>
-            v.col("column", ui.Box { max_w: COLUMN_W, gap: 8.0 }) { mut v =>
+        v.col("bottom", ui.Box { align: .Center, pad: ui.Insets { left: side, top: 6.0, right: side, bottom: if phone { app.bars.bottom } else { 4.0 } } }) { mut v =>
+            v.col("column", ui.Box { max_w: COLUMN_W, gap: 6.0 }) { mut v =>
                 if net.last_error.is_some() {
                     v.row("trouble", ui.Box { pad: ui.Insets.xy(16.0, 0.0) }) { mut v => problem(mut v, p, net.last_error) }
                 }
@@ -238,6 +265,7 @@ priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
                 } else if question is .Some(q) {
                     draw_question(mut v, p, q, room)
                 }
+                draw_presence_and_share(mut v, app, p, net, thread.workspace_id)
                 thread_composer(mut v, app, p, thread, dev, question)
             }
         }
@@ -258,17 +286,17 @@ priv fn thread_composer(mut v: ui.View<Msg>, app: App, p: Palette, thread: core.
     }
     draw_composer(mut v, app, p, Composer {
         hint,
-        harness,
+        harness: harness.clone(),
+        model_label: active_model_label(harness, thread.model),
         device,
-        online,
         ready: online && typed,
-        stops: thread.status == .Working || thread.status is .NeedsYou { .. } && !typed,
+        stops: thread.status == .Working || (thread.status is .NeedsYou { .. } && !typed),
     })
 }
 
-priv fn draw_stream_item(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, open: bool, item: StreamItem) {
+priv fn draw_stream_item(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, open: bool, tz_offset_min: i64, item: StreamItem) {
     match item {
-        .User { text, things } => draw_bubble(mut v, p, size, room, text, things),
+        .User { text, things, at_ms } => draw_bubble(mut v, p, size, room, text, things, core.client.format_clock_time(at_ms, tz_offset_min)),
         .Steps { key, live, duration_s, steps } => {
             if live {
                 v.col("item", ui.Box { gap: 6.0 }) { mut v => step_lines(mut v, p, steps, true) }
@@ -281,7 +309,7 @@ priv fn draw_stream_item(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, 
                     v.on_click(.ToggleSteps(key.clone()))
                     v.describe_label(label)
                     let took = format_duration(duration_s)
-                    say_within(mut v, "did", label, room - 80.0, TEXT_SM, REGULAR, if failed { p.destructive } else { p.muted_foreground })
+                    say_within(mut v, "did", label, std.num.max(60.0, room - 80.0), TEXT_SM, REGULAR, if failed { p.destructive } else { p.muted_foreground })
                     v.space()
                     if !took.is_empty() { say(mut v, "took", took, TEXT_XS, MEDIUM, p.muted_foreground) }
                     draw_icon(mut v, "more", if open { .ChevronDown } else { .ChevronRight }, 16.0, p.muted_foreground)
@@ -291,13 +319,19 @@ priv fn draw_stream_item(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, 
                 }
             }
         },
-        .Text { text } => draw_markdown(mut v, p, size, room, text),
+        .Text { text, at_ms } => {
+            let clock = core.client.format_clock_time(at_ms, tz_offset_min)
+            v.col("item", ui.Box { gap: 4.0 }) { mut v =>
+                draw_markdown(mut v, p, size, room, text)
+                if !clock.is_empty() { say(mut v, "time", clock, TEXT_2XS, REGULAR, p.muted_foreground) }
+            }
+        },
         .ThingRef { thing_id, kind, name } => draw_thing_card(mut v, p, size, room, thing_id, kind, name),
         .Checkpoint { label, added, removed } => {
             let style = v.style(ui.Style { border: .Some(p.border), border_w: 1.0, radius: RADIUS_LG })
             v.row("item", ui.Box { h: .Fixed(40.0), gap: 10.0, align: .Center, style, pad: ui.Insets.xy(SPACE_3, 0.0) }) { mut v =>
                 draw_icon(mut v, "icon", .GitCompare, 16.0, p.muted_foreground)
-                say_within(mut v, "label", label, room - 160.0, TEXT_SM, MONO_REGULAR, p.foreground)
+                say_within(mut v, "label", label, std.num.max(60.0, room - 160.0), TEXT_SM, MONO_REGULAR, p.foreground)
                 v.space()
                 say(mut v, "added", "+$added", TEXT_XS, MONO_MEDIUM, p.success)
                 say(mut v, "removed", "-$removed", TEXT_XS, MONO_MEDIUM, p.destructive)
@@ -310,12 +344,12 @@ priv fn draw_stream_item(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, 
 }
 
 /// What a person said, on the right.
-priv fn draw_bubble(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, text: str, things: [Ref]) {
+priv fn draw_bubble(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, text: str, things: [Ref], clock: str) {
     let font = font_for(size, REGULAR)
     let widest: f32 = 0.0
     for line in text.split("\n") { widest = std.num.max(widest, v.measure_text(line, font)) }
-    let w = std.num.min(std.f32.ceil(widest) + 1.0, room * 0.85 - 32.0)
-    v.col("item", ui.Box { gap: 8.0, align: .End }) { mut v =>
+    let w = std.num.min(std.f32.ceil(widest) + 1.0, std.num.max(80.0, room * 0.85 - 32.0))
+    v.col("item", ui.Box { gap: 4.0, align: .End }) { mut v =>
         if !text.is_empty() {
             v.col("bubble", ui.Box { w: .Hug, style: v.style(ui.Style { bg: .Some(p.accent), radius: 6.0 }), pad: ui.Insets.xy(16.0, 8.0) }) { mut v =>
                 v.text_box("content", text, .Fixed(w), .Hug, ink(mut v, size, REGULAR, p.foreground))
@@ -328,8 +362,11 @@ priv fn draw_bubble(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, text:
                 v.on_click(.OpenThing(one.thing_id.clone()))
                 v.describe_label("Open ${one.name}")
                 draw_icon(mut v, "icon", thing_icon(one.kind), 14.0, p.muted_foreground)
-                say_within(mut v, "name", one.name, room * 0.85 - 48.0, TEXT_SM, REGULAR, p.foreground)
+                say_within(mut v, "name", one.name, std.num.max(60.0, room * 0.85 - 48.0), TEXT_SM, REGULAR, p.foreground)
             }
+        }
+        if !clock.is_empty() {
+            say(mut v, "time", clock, TEXT_2XS, REGULAR, p.muted_foreground)
         }
     }
 }
@@ -355,7 +392,7 @@ priv fn draw_thing_card(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, t
             draw_icon(mut v, "icon", thing_icon(kind), 16.0, p.foreground)
         }
         v.col("about", ui.Box { w: .Hug }) { mut v =>
-            say_within(mut v, "name", name, room - 180.0, size, MEDIUM, p.foreground)
+            say_within(mut v, "name", name, std.num.max(60.0, room - 180.0), size, MEDIUM, p.foreground)
             say(mut v, "kind", kind_name(kind), TEXT_SM, REGULAR, p.muted_foreground)
         }
         v.space()

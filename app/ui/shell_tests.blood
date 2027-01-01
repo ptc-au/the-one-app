@@ -308,15 +308,15 @@ test "the network menu goes to another network, or to joining one" {
     defer s.scene.close()
     assert s.click("Switch network") && s.click("Garden")
     assert s.app.state.view == page(garden_id(), "global")
-    assert s.click("Switch network") && s.click("Join a network")
+    assert s.click("Switch network") && s.click("Join a network...")
     assert s.app.state.view == .JoinNetwork
 }
 
 test "a phone's drawer opens over the page and goes away with the next one" {
     let s = screen(.Dark, .Phone)?
     defer s.scene.close()
-    assert !s.says("Join a network")
-    assert s.click("Menu") && s.says("Join a network")
+    assert !s.says("Archive")
+    assert s.click("Menu") && s.says("Archive")
     assert s.app.back() && !s.app.drawer
     s.app.update(.Drawer)
     s.redraw()
@@ -383,12 +383,12 @@ test "an open thread changes its agent and device on the server, and the next th
     defer s.scene.close()
     s.app.update(.Show(thread_page("s3")))
     s.redraw()
-    assert s.click("OpenCode") && s.click("Codex")
+    assert s.click("Big Pickle") && s.click("GPT-6.3-Astra")
     assert s.serve()? == [core.domain.Command.ConfigureThread {
-        thread_id: chat("s3"), actor_id: .None, device_id: .None, harness: .Some("codex"), model: .None,
+        thread_id: chat("s3"), actor_id: .None, device_id: .None, harness: .Some("codex"), model: .Some("gpt-6.3-astra"),
     }]
     assert s.says("Message Codex...") && s.app.harness == "claude-code"
-    assert s.click("Ada's laptop") && s.click("Ada's laptop")
+    assert s.click("This device") && s.click("This device")
     assert s.asked().len() == 0
 }
 
@@ -401,10 +401,10 @@ test "an offline thread moves to a device that can run it" {
     ] })
     s.app.update(.Show(thread_page("s1")))
     s.redraw()
-    assert s.says("Ada's laptop is offline")
+    assert s.says("This device is offline")
     assert s.click("Switch device") && s.click("Studio Mac mini")
     assert s.serve()?.len() == 1
-    assert !s.says("Ada's laptop is offline") && s.says("Studio Mac mini")
+    assert !s.says("This device is offline") && s.says("Studio Mac mini")
 }
 
 test "a page whose Thing was removed says so" {

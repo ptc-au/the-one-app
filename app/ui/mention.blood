@@ -10,10 +10,14 @@ priv struct MentionList {
 
 priv const MENTIONS_MAX: u64 = 6
 
+priv fn is_mention_boundary(before: str) -> bool {
+    before.is_empty() || before.ends_with(" ") || before.ends_with("\n") || before.ends_with("\t") || before.ends_with("\r")
+}
+
 /// Where the mention that the draft ends in starts, past its `@`.
 priv fn mention_start(draft: str) -> Option<u64> {
     let at = draft.rfind("@") catch { std.NotFound { .. } => return .None }
-    if at > 0 && !draft[0..at].ends_with(" ") && !draft[0..at].ends_with("\n") { return .None }
+    if at > 0 && !is_mention_boundary(draft[0..at]) { return .None }
     .Some(at + 1)
 }
 
@@ -33,30 +37,48 @@ fn App.mentions(app: App) -> Vec<core.domain.Thing> {
 fn App.pick_mention(mut app: App, name: str) {
     let draft = app.draft()
     let .Some(start) = mention_start(draft) else { return }
-    app.drafts.insert(app.draft_key(), "${draft[0..start]}$name ")
+    app.set_draft(app.draft_key(), "${draft[0..start]}$name ")
     app.mention = MentionList { at: 0, hidden: true }
     app.focus = .Some(.Composer)
 }
 
 fn App.start_mention(mut app: App) {
     let draft = app.draft()
-    let gap = if draft.is_empty() || draft.ends_with(" ") || draft.ends_with("\n") { "" } else { " " }
-    if !draft.ends_with("@") { app.drafts.insert(app.draft_key(), "$draft$gap@") }
+    let gap = if is_mention_boundary(draft) { "" } else { " " }
+    if !draft.ends_with("@") { app.set_draft(app.draft_key(), "$draft$gap@") }
     app.mention = MentionList { at: 0, hidden: false }
     app.focus = .Some(.Composer)
 }
 
 /// The Things that a text mentions by their whole name.
-priv fn mentioned(net: core.client.JoinedNetwork, id: core.domain.WorkspaceId, text: str) -> Vec<core.domain.Thing> {
+/// Requires start-of-string or whitespace before `@`, and uses longest-match-wins so `@Roadmap Q3`
+/// attaches only `Roadmap Q3` (never `Roadmap` too) and `bob@Road` never matches.
+pub fn mentioned(net: core.client.JoinedNetwork, id: core.domain.WorkspaceId, text: str) -> Vec<core.domain.Thing> {
+    let candidates = core.domain.effective_things(net.snapshot(), id)
+    candidates.sort_by { a, b => b.name.len().cmp(a.name.len()).then(a.id.cmp(b.id)) }
     let out: Vec<core.domain.Thing> = []
-    for thing in core.domain.effective_things(net.snapshot(), id) {
-        let parts = text.split("@${thing.name}")
-        for i in 1..parts.len() {
-            // "@Road" isn't in "@Roadmap".
-            if first_letter(parts[i]) is .Some(c) && std.text.is_alphanumeric(c) { continue }
-            out.push(thing.clone())
+    let seen: Set<core.domain.ThingId> = Set.new()
+    let pos: u64 = 0u64
+    let n = text.len()
+    while pos < n {
+        let rest = text[pos..n]
+        let rel = rest.find("@") catch { std.NotFound { .. } => break }
+        let at = pos + rel
+        if at > 0u64 && !is_mention_boundary(text[0..at]) {
+            pos = at + 1u64
+            continue
+        }
+        let after = text[at + 1u64..n]
+        let matched_len: u64 = 0u64
+        for thing in candidates {
+            if thing.name.is_empty() || !after.starts_with(thing.name) { continue }
+            let tail = after[thing.name.len()..after.len()]
+            if first_letter(tail) is .Some(c) && std.text.is_alphanumeric(c) { continue }
+            if seen.insert(thing.id.clone()) { out.push(thing.clone()) }
+            matched_len = thing.name.len()
             break
         }
+        pos = at + 1u64 + matched_len
     }
     out
 }

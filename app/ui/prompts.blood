@@ -29,7 +29,7 @@ priv fn draw_question(mut v: ui.View<Msg>, p: Palette, q: ActiveQuestion, room: 
         v.text_box("prompt", q.prompt[0..end], .Fill, .Hug, ink(mut v, TEXT_BASE, SEMIBOLD, p.foreground))
         let rest = q.prompt[end..q.prompt.len()].trim().clone()
         if !rest.is_empty() {
-            v.col("detail", ui.Box { style: v.style(ui.Style { bg: .Some(p.accent), radius: 6.0 }), pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+            v.scroll("detail-scroll", ui.Box { max_h: 160.0, style: v.style(ui.Style { bg: .Some(p.accent), radius: 6.0 }), pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
                 v.text_box("text", rest, .Fill, .Hug, ink(mut v, TEXT_SM, MONO_REGULAR, p.foreground))
             }
         }
@@ -39,13 +39,15 @@ priv fn draw_question(mut v: ui.View<Msg>, p: Palette, q: ActiveQuestion, room: 
 
 priv fn answer_rows(mut v: ui.View<Msg>, p: Palette, options: [str]) {
     if options.len() == 0 { return }
-    v.col("answers", ui.Box {}) { mut v =>
-        for i in 0..options.len() {
-            v.row_ix(i, ui.Box { h: .Fixed(32.0), gap: 12.0, align: .Center, style: row_style(mut v, p, false) }) { mut v =>
-                v.on_click(.AnswerOption(options[i].clone()))
-                v.describe_label(options[i])
-                draw_icon(mut v, "icon", .Circle, 16.0, p.muted_foreground)
-                say(mut v, "text", options[i], TEXT_BASE, REGULAR, p.foreground)
+    v.scroll("answers-scroll", ui.Box { max_h: 180.0 }) { mut v =>
+        v.col("answers", ui.Box {}) { mut v =>
+            for i in 0..options.len() {
+                v.row_ix(i, ui.Box { h: .Fixed(32.0), gap: 12.0, align: .Center, style: row_style(mut v, p, false) }) { mut v =>
+                    v.on_click(.AnswerOption(options[i].clone()))
+                    v.describe_label(options[i])
+                    draw_icon(mut v, "icon", .Circle, 16.0, p.muted_foreground)
+                    say(mut v, "text", options[i], TEXT_BASE, REGULAR, p.foreground)
+                }
             }
         }
     }
@@ -62,7 +64,9 @@ priv fn approval_buttons(mut v: ui.View<Msg>, p: Palette, options: [str], room: 
     for o in options { if allows(o) && !allows_always(o) { order.push(o.clone()) } }
     let stacked = wide > room - 32.0
     if stacked {
-        v.col("answers", ui.Box { gap: 8.0, align: .End }) { mut v => for o in order { approval_button(mut v, p, o) } }
+        v.scroll("approvals-scroll", ui.Box { max_h: 150.0 }) { mut v =>
+            v.col("answers", ui.Box { gap: 8.0, align: .End }) { mut v => for o in order { approval_button(mut v, p, o) } }
+        }
     } else {
         v.row("answers", ui.Box { gap: 8.0, justify: .End }) { mut v => for o in order { approval_button(mut v, p, o) } }
     }

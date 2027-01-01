@@ -140,20 +140,15 @@ priv fn load_assets_once(mut host: AndroidHost, handle: u64) needs { ui.WindowHo
 }
 
 priv fn draw_android(m: AndroidModel, mut v: ui.View<app.ui.Msg>) {
-    if m.bottom_inset > 0.0 {
-        let bg = app.ui.palette(m.app.state.theme).background
-        let pad_style = v.style(ui.Style { bg: .Some(bg) })
-        v.col("android-ime-pad", ui.Box { h: .Fill, style: pad_style, pad: ui.Insets { bottom: m.bottom_inset } }) { mut v =>
-            app.ui.draw(m.app, mut v)
-        }
-    } else {
+    let bg = app.ui.palette(m.app.state.theme).background
+    let pad_style = v.style(ui.Style { bg: .Some(bg) })
+    v.col("android-ime-pad", ui.Box { h: .Fill, style: pad_style, pad: ui.Insets { bottom: m.bottom_inset } }) { mut v =>
         app.ui.draw(m.app, mut v)
     }
 }
 
 priv fn on_android(mut m: AndroidModel, move msg: app.ui.Msg, move cmds: ui.Cmds<app.ui.Msg>) -> ui.Cmds<app.ui.Msg> {
-    let base = if m.bottom_inset > 0.0 { ui.Id.root().child("android-ime-pad") } else { ui.Id.root() }
-    m.app.handle(move msg, mut cmds, base)
+    m.app.handle(move msg, mut cmds, ui.Id.root().child("android-ime-pad"))
     cmds
 }
 
@@ -377,8 +372,8 @@ priv fn carry_out_effects(mut host: AndroidHost) needs { Bridge } {
     }
 }
 
-priv fn android_base_id(state: AndroidModel) -> ui.Id {
-    if state.bottom_inset > 0.0 { ui.Id.root().child("android-ime-pad") } else { ui.Id.root() }
+priv fn android_base_id(_state: AndroidModel) -> ui.Id {
+    ui.Id.root().child("android-ime-pad")
 }
 
 /// Finds the currently focused editable field in the scene, if any, and returns `(id, current_value, placeholder, selection)`.
@@ -469,6 +464,11 @@ priv fn step_event(
             let combined = edges.combined()
             host.state.nav_bottom = edges.navigation.bottom
             let changed = host.surface.set_insets(combined)
+            let next_bars = ui.Insets { top: combined.top, left: combined.left, right: combined.right, bottom: combined.bottom }
+            if host.state.app.bars != next_bars {
+                host.state.app.bars = next_bars
+                changed = true
+            }
             if host.state.bottom_inset != combined.bottom {
                 host.state.bottom_inset = combined.bottom
                 changed = true
@@ -487,24 +487,27 @@ priv fn step_event(
         sync_active_editor(mut host, false)
         let id = host.active_field_id
         if !id.is_none() {
+            let base = android_base_id(host.state)
             let old_len = host.active_editor.value.len()
-            let applied = match host.active_editor.receive_checked(id, ev, text) {
-                .Applied => true,
-                .Conflict { value, selection, .. } => {
-                    host.active_editor.set(move value, selection.anchor, selection.caret)
-                    true
+            match host.active_editor.receive_checked(id, ev, text) {
+                .Applied => {
+                    host.last_field_value = host.active_editor.value.clone()
+                    apply_editor_text(mut host.state.app, host.active_editor.value, id, base)
+                    let change = replace_field_change(old_len, host.active_editor.value, now_ns)
+                    let _ = host.surface.inner.window.edit_field_with(mut host.state, id, change, draw_android, on_android)
+                    let sel_change = ui.FieldChange { operation: .Select, selection: host.active_editor.selection, time_ns: now_ns }
+                    let _ = host.surface.inner.window.edit_field_with(mut host.state, id, sel_change, draw_android, on_android)
+                    host.surface.inner.window.invalidate()
                 },
-                .Ignored => false,
-            }
-            if applied {
-                let base = android_base_id(host.state)
-                host.last_field_value = host.active_editor.value.clone()
-                apply_editor_text(mut host.state.app, host.active_editor.value, id, base)
-                let change = replace_field_change(old_len, host.active_editor.value, now_ns)
-                let _ = host.surface.inner.window.edit_field_with(mut host.state, id, change, draw_android, on_android)
-                let sel_change = ui.FieldChange { operation: .Select, selection: host.active_editor.selection, time_ns: now_ns }
-                let _ = host.surface.inner.window.edit_field_with(mut host.state, id, sel_change, draw_android, on_android)
-                host.surface.inner.window.invalidate()
+                .Conflict { .. } => {
+                    // Re-sync the editor to the app's newer text instead of overwriting a sent/updated draft with stale IME text.
+                    let newer = active_model_text(host.state.app, id, base)
+                    let end = newer.len()
+                    host.last_field_value = newer.clone()
+                    host.active_editor.set(move newer, end, end)
+                    host.surface.inner.window.invalidate()
+                },
+                .Ignored => {},
             }
         }
     } else if kind == ui.android.EV_SUBMIT {
@@ -538,6 +541,10 @@ priv fn step_event(
 
     ensure_network_workers(mut host)
     carry_out_effects(mut host)
+
+    if host.state.app.take_scroll_to_bottom(android_base_id(host.state)) is .Some(scroll_id) {
+        let _ = host.surface.inner.window.set_host_scroll(scroll_id, 1_000_000.0, .Settled, now_ns)
+    }
 
     if kind == ui.engine.EV_TICK {
         host.surface.frame_with(host.state, handle, draw_android)

@@ -3,17 +3,18 @@ namespace app.ui
 priv fn draw_workspace(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, id: core.domain.WorkspaceId) {
     let phone = app.state.viewport == .Phone
     let side: f32 = if phone { 12.0 } else { 32.0 }
-    let top = if phone { 24.0 } else { std.num.max(40.0, v.vp().h * 0.16) }
+    let top = if phone { 20.0 } else { std.num.max(24.0, v.vp().h * 0.11) }
     v.scroll("page", ui.Box { h: .Fill }) { mut v =>
         v.col("outer", ui.Box { align: .Center, pad: ui.Insets { left: side, top, right: side, bottom: 40.0 } }) { mut v =>
-            v.col("column", ui.Box { max_w: COLUMN_W }) { mut v =>
+            v.col("column", ui.Box { max_w: COLUMN_W, gap: 6.0 }) { mut v =>
                 start_head(mut v, app, p, net, id)
+                draw_presence_and_share(mut v, app, p, net, id)
                 let device = app.run_device(net, id)
                 draw_composer(mut v, app, p, Composer {
                     hint: "Message ${harness_name(app.harness)}...",
                     harness: app.harness.clone(),
-                    device: match device { .Some(one) => one.name.clone(), .None => "No usable device online" },
-                    online: device.is_some(),
+                    model_label: active_model_label(app.harness, app.model),
+                    device: match device { .Some(one) => device_display_name(net, one), .None => "No usable device online" },
                     ready: device.is_some() && !app.draft().trim().is_empty(),
                     stops: false,
                 })
