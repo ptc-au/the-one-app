@@ -366,7 +366,7 @@ priv fn sim_settle(
                     st.waiting_answer = false
                 },
                 .Answer { turn_id, .. } => {
-                    if st.alive != .Some(turn_id) { return false }
+                    if st.alive != .Some(turn_id) || !st.waiting_answer { return false }
                     st.waiting_answer = false
                     st.answered_last = true
                 },
@@ -411,7 +411,13 @@ test "verify property: any order of messages, stops, moves, syncs and reports up
                 }
                 w.run(archive_cmd) ?? []
             } else if k == 5 {
-                w.c.synced(w.snapshot, w.seq)
+                let rep = w.c.synced(w.snapshot, w.seq)
+                if st.alive.is_some() {
+                    for a in rep.view_of() {
+                        if a is .Post(.SetSessionStatus { .. }) { return false }
+                    }
+                }
+                rep
             } else if k == 6 && t.pick(6) == 0 {
                 st.stopped = true
                 w.c.stop_all()
@@ -428,12 +434,12 @@ test "verify property: any order of messages, stops, moves, syncs and reports up
             } else if k == 9 {
                 let should_wait = sim_owns_chat(w) && !st.cancel_sent
                 st.answered_last = false
+                st.waiting_answer = true
                 let rep = w.report(.Asked { summary: "Deploy?", options: choices() })
                 let posted = has_post(rep.view_of())
                 if !sim_owns_chat(w) && posted { return false }
                 if !sim_settle(mut w, mut st, rep) { return false }
                 if should_wait {
-                    st.waiting_answer = true
                     if !(w.status() is .NeedsYou { .. }) || !(w.turn() is .Some(.WaitingPermission { .. })) { return false }
                 } else {
                     if !st.answered_last || posted { return false }

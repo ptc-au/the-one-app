@@ -258,7 +258,13 @@ while True:
             print(json.dumps({"jsonrpc": "2.0", "id": 79, "method": "session/request_permission", "params": {"options": "not-an-array"}}), flush=True)
             reply2 = json.loads(sys.stdin.readline())
             assert reply2["error"]["code"] == -32602
-            print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "ses_mock_1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "mixed=" + chosen1 + ",bad=-32602"}}}}), flush=True)
+            print(json.dumps({"jsonrpc": "2.0", "id": 80, "method": "session/request_permission", "params": {"toolCall": {"title": "Empty"}, "options": []}}), flush=True)
+            reply3 = json.loads(sys.stdin.readline())
+            assert reply3["result"]["outcome"]["outcome"] == "cancelled"
+            print(json.dumps({"jsonrpc": "2.0", "id": 81, "method": "session/request_permission", "params": {"toolCall": {"title": "AllBad"}, "options": [{"optionId": 2}]}}), flush=True)
+            reply4 = json.loads(sys.stdin.readline())
+            assert reply4["result"]["outcome"]["outcome"] == "cancelled"
+            print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "ses_mock_1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "mixed=" + chosen1 + ",bad=-32602,empty=cancelled"}}}}), flush=True)
             print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}), flush=True)
         elif mode == "crash":
             print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "ses_mock_1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "partial"}}}}), flush=True)
@@ -452,7 +458,7 @@ while True:
             { => false },
         )?
         assert mixed_perm_res.exit_code == .Some(0i32)
-        assert mixed_perm_res.events.contains(HarnessEvent.TextDelta { text: "mixed=allow_once,bad=-32602" })
+        assert mixed_perm_res.events.contains(HarnessEvent.TextDelta { text: "mixed=allow_once,bad=-32602,empty=cancelled" })
         assert mixed_perm_res.events[mixed_perm_res.events.len() - 1] == HarnessEvent.TurnCompleted
 
         // 7. Mid-turn crash preserves streamed events, exit code, and stderr.
