@@ -5,8 +5,8 @@
   "name": "the One App",
   "folder_name": "Drafts",
   "peer_id": 1,
-  "next_seq": 2326,
-  "next_local_id": 1449,
+  "next_seq": 2695,
+  "next_local_id": 1669,
   "color_space": "srgb",
   "pages": [
     {"id":"n_1:1","name":"Desktop","order_key":"a0Q0u","file":"pages/01-desktop.jsonl"},
@@ -16,7 +16,7 @@
     {"id":"n_1:1067","name":"Networks","order_key":"a0Q0y","file":"pages/05-networks.jsonl"},
     {"id":"n_1:1151","name":"Join","order_key":"a0Q0z","file":"pages/06-join.jsonl"},
     {"id":"n_1:1485","name":"Sessions","order_key":"a0Q10","file":"pages/07-sessions.jsonl"},
-    {"id":"n_1:1847","name":"Sharing","order_key":"a0Q11","file":"pages/08-sharing.jsonl"}
+    {"id":"n_1:2326","name":"Sharing","order_key":"a0Q11","file":"pages/08-sharing.jsonl"}
   ],
   "active_modes": [],
   "assets": {
@@ -25,5 +25,5 @@
   },
   "snapshots": [],
   "created_ms": 1798768038676,
-  "updated_ms": 1798769714176
+  "updated_ms": 1798769896137
 }
