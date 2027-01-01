@@ -121,6 +121,7 @@ priv fn find_selected_model(
             for m in prov.models {
                 if m.slug == wanted { return .Some(m.clone()) }
             }
+            return .None
         }
         if prov.models.len() > 0 { return .Some(prov.models[0].clone()) }
     }
@@ -149,6 +150,50 @@ priv fn draw_model_picker_search(mut v: ui.View<Msg>, p: Palette, query: str) {
     v.spacer("search-sp", .Fill, .Fixed(6.0))
 }
 
+priv struct PillItem {
+    ix: u64,
+    label: str,
+    aria_label: str,
+    on: bool,
+    opt_id: str,
+    val: Option<str>,
+}
+
+priv fn draw_wrapped_option_pills(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    items: [PillItem],
+    avail_w: f32,
+    make_msg: |str, Option<str>| -> Msg,
+) {
+    let font = font_for(TEXT_XS, MEDIUM)
+    let rows: Vec<Vec<PillItem>> = []
+    let cur: Vec<PillItem> = []
+    let cur_w: f32 = 0.0
+    for item in items {
+        let pill_w = std.f32.ceil(v.measure_text(item.label, font)) + 16.0
+        let gap: f32 = if cur.len() > 0 { 4.0 } else { 0.0 }
+        if cur.len() > 0 && cur_w + gap + pill_w > avail_w {
+            rows.push(cur)
+            cur = []
+            cur_w = 0.0
+        }
+        cur.push(item.clone())
+        cur_w += (if cur.len() > 1 { 4.0 } else { 0.0 }) + pill_w
+    }
+    if cur.len() > 0 { rows.push(cur) }
+    v.col("pills", ui.Box { gap: 4.0 }) { mut v =>
+        for r_ix in 0..rows.len() {
+            let row_items = rows[r_ix]
+            v.row_at("prow", r_ix, ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                for pill in row_items {
+                    draw_option_pill(mut v, p, pill.ix, pill.label, pill.aria_label, pill.on, make_msg(pill.opt_id.clone(), pill.val.clone()))
+                }
+            }
+        }
+    }
+}
+
 priv fn draw_dynamic_options(
     mut v: ui.View<Msg>,
     p: Palette,
@@ -157,41 +202,51 @@ priv fn draw_dynamic_options(
     make_msg: |str, Option<str>| -> Msg,
 ) {
     if descriptors.len() == 0 { return }
+    let avail_w = if v.vp().w < PHONE_W {
+        std.num.max(120.0, v.vp().w - 56.0)
+    } else {
+        328.0
+    }
     v.col("model-options", ui.Box { gap: 6.0, pad: ui.Insets.xy(8.0, 2.0) }) { mut v =>
         for d_ix in 0..descriptors.len() {
             match descriptors[d_ix] {
                 .Select { id, label, options, .. } => {
                     let cur = std.text.lower((selected_options.get_cloned(id) ?? "").trim())
+                    let pills: Vec<PillItem> = [PillItem {
+                        ix: 0u64,
+                        label: "Default",
+                        aria_label: "$label Default",
+                        on: cur.is_empty(),
+                        opt_id: id.clone(),
+                        val: .None,
+                    }]
+                    for c_ix in 0..options.len() {
+                        let choice = options[c_ix]
+                        let on = cur == std.text.lower(choice.id.trim())
+                        pills.push(PillItem {
+                            ix: c_ix + 1,
+                            label: choice.label.clone(),
+                            aria_label: "$label ${choice.label}",
+                            on,
+                            opt_id: id.clone(),
+                            val: .Some(choice.id.clone()),
+                        })
+                    }
                     v.col_at("opt", d_ix, ui.Box { gap: 4.0 }) { mut v =>
                         say(mut v, "lbl", label, TEXT_XS, MEDIUM, p.muted_foreground)
-                        v.row("pills", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                            let def_on = cur.is_empty()
-                            draw_option_pill(mut v, p, 0, "Default", "$label Default", def_on, make_msg(id.clone(), .None))
-                            for c_ix in 0..options.len() {
-                                let choice = options[c_ix]
-                                let on = cur == std.text.lower(choice.id.trim())
-                                draw_option_pill(
-                                    mut v,
-                                    p,
-                                    c_ix + 1,
-                                    choice.label,
-                                    "$label ${choice.label}",
-                                    on,
-                                    make_msg(id.clone(), .Some(choice.id.clone())),
-                                )
-                            }
-                        }
+                        draw_wrapped_option_pills(mut v, p, pills.view_of(), avail_w, make_msg)
                     }
                 },
                 .Boolean { id, label, .. } => {
                     let cur = std.text.lower((selected_options.get_cloned(id) ?? "").trim())
+                    let pills: Vec<PillItem> = [
+                        PillItem { ix: 0u64, label: "Default", aria_label: "$label Default", on: cur.is_empty(), opt_id: id.clone(), val: .None },
+                        PillItem { ix: 1u64, label: "On", aria_label: "$label On", on: cur == "true", opt_id: id.clone(), val: .Some("true") },
+                        PillItem { ix: 2u64, label: "Off", aria_label: "$label Off", on: cur == "false", opt_id: id.clone(), val: .Some("false") },
+                    ]
                     v.col_at("opt", d_ix, ui.Box { gap: 4.0 }) { mut v =>
                         say(mut v, "lbl", label, TEXT_XS, MEDIUM, p.muted_foreground)
-                        v.row("pills", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                            draw_option_pill(mut v, p, 0, "Default", "$label Default", cur.is_empty(), make_msg(id.clone(), .None))
-                            draw_option_pill(mut v, p, 1, "On", "$label On", cur == "true", make_msg(id.clone(), .Some("true")))
-                            draw_option_pill(mut v, p, 2, "Off", "$label Off", cur == "false", make_msg(id.clone(), .Some("false")))
-                        }
+                        draw_wrapped_option_pills(mut v, p, pills.view_of(), avail_w, make_msg)
                     }
                 },
             }
@@ -354,7 +409,7 @@ priv fn draw_provider_model_list(
     if searching && shown_providers == 0 {
         menu_label(mut v, p, "No models match \"${query.trim()}\"")
     } else if hidden_matches > 0 {
-        menu_label(mut v, p, "+$hidden_matches more — refine search")
+        menu_label(mut v, p, "+$hidden_matches more - refine search")
     }
 }
 

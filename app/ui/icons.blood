@@ -5,7 +5,7 @@ priv enum Icon {
     Plus, Search, Folder, FolderOpen, FileText, LayoutGrid, Layers, Settings, ArrowLeft, ArrowRight, ArrowUp, Terminal, X,
     ChevronRight, ChevronDown, UserPlus, Laptop, Monitor, GitCompare, Menu, Circle, CircleDot, CircleAlert, MessageSquare,
     Plug, ScrollText, CornerDownRight, RotateCw, PanelLeft, Inbox, Archive, Columns, MoreHorizontal, Check,
-    Hash, AtSign, Bot, Users, Clock, Lock, Pin, Eye, EyeOff,
+    Hash, AtSign, Bot, Users, Clock, Lock, Pin, Eye, EyeOff, Copy,
 }
 
 priv fn draw_icon(mut v: ui.View<Msg>, key: str, icon: Icon, size: f32, color: ui.Color) {
@@ -54,6 +54,7 @@ priv fn draw_icon(mut v: ui.View<Msg>, key: str, icon: Icon, size: f32, color: u
             .Pin => trace(mut c, size, color, PIN),
             .Eye => trace(mut c, size, color, EYE),
             .EyeOff => trace(mut c, size, color, EYE_OFF),
+            .Copy => trace(mut c, size, color, COPY),
         }
     }
 }

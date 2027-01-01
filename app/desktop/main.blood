@@ -11,6 +11,7 @@ priv struct Args {
     @cli.Command(help: "only show the networks, and run no agents on this computer") priv no_runner: bool,
     @cli.Command(help: "use the light theme") priv light: bool,
     @cli.Command(value_name: "DIR", help: "save a picture of every screen with sample data, and quit") priv headless_render: Option<str>,
+    @cli.Command(value_name: "SUBSTR", help: "only render shots whose name contains SUBSTR") priv shot_filter: Option<str>,
 }
 
 priv const MAX_LOG_BYTES: u64 = 1_048_576
@@ -50,7 +51,7 @@ priv fn start(args: Args)
     fails { BadStart, BadRender, app.ui.BadArt, std.sys.IoError, core.client.CacheError, sql.Error }
 {
     if args.headless_render is .Some(dir) {
-        for path in render_all(dir)? { std.sys.Stdio.write_out("$path\n")? }
+        for path in render_all(dir, args.shot_filter)? { std.sys.Stdio.write_out("$path\n")? }
         return
     }
     let dir = data_dir(args)?

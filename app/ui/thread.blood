@@ -60,7 +60,38 @@ priv struct StepEntry {
     call_id: str,
     tool: str,
     label: str,
+    raw_label: str,
     failed: bool,
+}
+
+priv const LIVE_STEP_LIMIT: u64 = 3u64
+priv const STEP_LABEL_MAX_CHARS: u64 = 90u64
+
+/// Collapses newlines/tabs/repeated whitespace into a single clean line, clamped to `max_chars` characters.
+pub fn sanitize_step_label(raw: str, max_chars: u64 = STEP_LABEL_MAX_CHARS) -> str {
+    let out = ""
+    let count: u64 = 0u64
+    let prev_space = true
+    let truncated = for c in raw.chars() {
+        let is_ws = c == ' ' || c == '\n' || c == '\r' || c == '\t'
+        if is_ws {
+            if !prev_space {
+                if count + 1u64 >= max_chars { break true }
+                out.push(" ")
+                count += 1u64
+                prev_space = true
+            }
+            continue
+        }
+        if count + 1u64 >= max_chars { break true }
+        out.push_char(c)
+        count += 1u64
+        prev_space = false
+    } else {
+        false
+    }
+    let clean = out.trim().clone()
+    if truncated { "$clean…" } else { clean }
 }
 
 @derive(Hash)
@@ -78,7 +109,7 @@ priv enum StreamItem {
 
 /// Everything that the look of an item depends on.
 @derive(Copy, Hash)
-priv struct ItemRev { item: u64, open: bool, dark: bool, size: f32, room: f32, tz: i64 }
+priv struct ItemRev { item: u64, open: bool, dark: bool, size: f32, room: f32, tz: i64, copied: u64, sel_active: bool }
 
 /// Updates an existing `StepEntry` with `call_id` inside any already-flushed `Steps` item of the current turn.
 priv fn update_flushed_step(mut out: Vec<StreamItem>, turn_start_idx: u64, call_id: str, entry: StepEntry) -> bool {
@@ -142,9 +173,10 @@ priv fn build_stream(network: core.client.NetworkId, thread: core.domain.Thread,
         for part in msg.parts {
             match part {
                 .ToolCall { call_id, name, status, summary, .. } => {
-                    let label = if summary.is_empty() { name.clone() } else { "$name: $summary" }
+                    let raw_label = if summary.is_empty() { name.clone() } else { "$name: $summary" }
+                    let label = sanitize_step_label(raw_label)
                     let failed = status == "failed" || status == "error"
-                    let entry = StepEntry { call_id: call_id.clone(), tool: name.clone(), label: label.clone(), failed }
+                    let entry = StepEntry { call_id: call_id.clone(), tool: name.clone(), label, raw_label, failed }
                     let updated = false
                     if !call_id.is_empty() {
                         for k in 0..pending_steps.len() {
@@ -550,15 +582,22 @@ priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
         v.scroll("messages", ui.Box { h: .Fill }) { mut v =>
             v.col("outer", ui.Box { align: .Center, pad: ui.Insets { left: pad_l, top: 20.0, right: pad_r, bottom: 24.0 } }) { mut v =>
                 v.col("column", ui.Box { max_w: TEXT_W, gap: 20.0 }) { mut v =>
+                    let scope = "${net.id.as_str()}:${thread.id.as_str()}"
+                    let copied_hash: u64 = match app.copied_key {
+                        .Some(k) if app.is_copied(k) => k.hash(),
+                        _ => 0u64,
+                    }
                     for i in 0..stream.len() {
                         let open = stream[i] is .Steps { key, .. } && app.steps_expanded(key)
-                        let rev = ItemRev { item: stream[i].hash(), open, dark: app.state.theme == .Dark, size: TEXT_BASE, room, tz: app.tz_offset_min }.hash()
-                        v.col_rev("item$i", rev, ui.Box {}) { mut v => draw_stream_item(mut v, p, TEXT_BASE, room, open, app.tz_offset_min, stream[i]) }
+                        let item_scope = "$scope:$i"
+                        let sel_active = app.has_active_select_in(item_scope)
+                        let rev = ItemRev { item: stream[i].hash(), open, dark: app.state.theme == .Dark, size: TEXT_BASE, room, tz: app.tz_offset_min, copied: copied_hash, sel_active }.hash()
+                        v.col_rev("item$i", rev, ui.Box {}) { mut v => draw_stream_item(mut v, app, p, TEXT_BASE, room, open, app.tz_offset_min, item_scope, stream[i]) }
                     }
                     if children.len() > 0 {
                         draw_subagents_card(mut v, app, p, net, thread, children, room)
                     }
-                    if thread.status is .Failed { reason } { draw_failed(mut v, p, net.id, thread.id, reason, online) }
+                    if thread.status is .Failed { reason } { draw_failed(mut v, app, p, net.id, thread.id, reason, online) }
                     if !question_in_bottom && !(dev is .Offline(_)) && question is .Some(q) {
                         draw_question(mut v, p, net.id, thread.id, q, room, visible_h, max_q_from_vis)
                     }
@@ -626,12 +665,26 @@ priv fn thread_composer(
     })
 }
 
-priv fn draw_stream_item(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, open: bool, tz_offset_min: i64, item: StreamItem) {
+priv fn draw_stream_item(mut v: ui.View<Msg>, app: App, p: Palette, size: f32, room: f32, open: bool, tz_offset_min: i64, item_scope: str, item: StreamItem) {
     match item {
-        .User { text, things, at_ms } => draw_bubble(mut v, p, size, room, text, things, core.client.format_clock_time(at_ms, tz_offset_min)),
+        .User { text, things, at_ms } => draw_bubble(mut v, app, p, size, room, item_scope, text, things, core.client.format_clock_time(at_ms, tz_offset_min)),
         .Steps { key, live, duration_s, steps } => {
             if live {
-                v.col("item", ui.Box { gap: 6.0 }) { mut v => step_lines(mut v, p, steps, true) }
+                v.col("item", ui.Box { gap: 6.0 }) { mut v =>
+                    let live_lbl = if steps.len() == 1 { "Working · 1 step" } else { "Working · ${steps.len()} steps" }
+                    v.row("toggle", ui.Box { h: .Fixed(26.0), gap: 8.0, align: .Center, style: row_style(mut v, p, false) }) { mut v =>
+                        v.on_click(.ToggleSteps(key.clone()))
+                        v.describe_label(live_lbl)
+                        draw_icon(mut v, "dot", .CircleDot, 14.0, p.muted_foreground)
+                        say_within(mut v, "did", live_lbl, std.num.max(60.0, room - 64.0), TEXT_SM, MEDIUM, p.muted_foreground)
+                        v.space()
+                        draw_icon(mut v, "more", if open { .ChevronDown } else { .ChevronRight }, 16.0, p.muted_foreground)
+                    }
+                    let start: u64 = if open || steps.len() <= LIVE_STEP_LIMIT { 0u64 } else { steps.len() - LIVE_STEP_LIMIT }
+                    v.col("live-steps", ui.Box { gap: 4.0, pad: ui.Insets { left: 12.0 } }) { mut v =>
+                        step_lines(mut v, app, p, key, steps, start, room - 12.0, true, open)
+                    }
+                }
                 return
             }
             v.col("item", ui.Box { gap: 8.0 }) { mut v =>
@@ -647,15 +700,18 @@ priv fn draw_stream_item(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, 
                     draw_icon(mut v, "more", if open { .ChevronDown } else { .ChevronRight }, 16.0, p.muted_foreground)
                 }
                 if open {
-                    v.col("expanded", ui.Box { gap: 6.0, pad: ui.Insets { left: 12.0 } }) { mut v => step_lines(mut v, p, steps, false) }
+                    v.col("expanded", ui.Box { gap: 6.0, pad: ui.Insets { left: 12.0 } }) { mut v => step_lines(mut v, app, p, key, steps, 0u64, room - 12.0, false, true) }
                 }
             }
         },
         .Text { text, at_ms } => {
             let clock = core.client.format_clock_time(at_ms, tz_offset_min)
             v.col("item", ui.Box { gap: 4.0 }) { mut v =>
-                draw_markdown(mut v, p, size, room, text)
-                if !clock.is_empty() { say(mut v, "time", clock, TEXT_2XS, REGULAR, p.muted_foreground) }
+                draw_markdown(mut v, p, size, room, text, .Some(app), item_scope)
+                v.row("foot", ui.Box { h: .Fixed(24.0), gap: 8.0, align: .Center }) { mut v =>
+                    if !clock.is_empty() { say(mut v, "time", clock, TEXT_2XS, REGULAR, p.muted_foreground) }
+                    if !text.is_empty() { copy_button(mut v, app, p, "copy", "msg:$item_scope", text, true) }
+                }
             }
         },
         .ThingRef { thing_id, kind, name } => draw_thing_card(mut v, p, size, room, thing_id, kind, name),
@@ -676,7 +732,7 @@ priv fn draw_stream_item(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, 
 }
 
 /// What a person said, on the right.
-priv fn draw_bubble(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, text: str, things: [Ref], clock: str) {
+priv fn draw_bubble(mut v: ui.View<Msg>, app: App, p: Palette, size: f32, room: f32, item_scope: str, text: str, things: [Ref], clock: str) {
     let font = font_for(size, REGULAR)
     let widest: f32 = 0.0
     for line in text.split("\n") { widest = std.num.max(widest, v.measure_text(line, font)) }
@@ -684,7 +740,7 @@ priv fn draw_bubble(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, text:
     v.col("item", ui.Box { gap: 4.0, align: .End }) { mut v =>
         if !text.is_empty() {
             v.col("bubble", ui.Box { w: .Hug, style: v.style(ui.Style { bg: .Some(p.accent), radius: 6.0 }), pad: ui.Insets.xy(16.0, 8.0) }) { mut v =>
-                v.text_box("content", text, .Fixed(w), .Hug, ink(mut v, size, REGULAR, p.foreground))
+                selectable_text(mut v, .Some(app), "content", item_scope, text, .Fixed(w), size, REGULAR, p.foreground, true)
             }
         }
         for i in 0..things.len() {
@@ -697,22 +753,28 @@ priv fn draw_bubble(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, text:
                 say_within(mut v, "name", one.name, std.num.max(60.0, room * 0.85 - 48.0), TEXT_SM, REGULAR, p.foreground)
             }
         }
-        if !clock.is_empty() {
-            say(mut v, "time", clock, TEXT_2XS, REGULAR, p.muted_foreground)
+        if !clock.is_empty() || !text.is_empty() {
+            v.row("foot", ui.Box { w: .Hug, h: .Fixed(22.0), gap: 6.0, align: .Center }) { mut v =>
+                if !text.is_empty() { copy_button(mut v, app, p, "copy", "user:$item_scope", text, true) }
+                if !clock.is_empty() { say(mut v, "time", clock, TEXT_2XS, REGULAR, p.muted_foreground) }
+            }
         }
     }
 }
 
-priv fn step_lines(mut v: ui.View<Msg>, p: Palette, steps: [StepEntry], live: bool) {
-    for i in 0..steps.len() {
+priv fn step_lines(mut v: ui.View<Msg>, app: App, p: Palette, step_scope: str, steps: [StepEntry], start: u64, room: f32, live: bool, show_copy: bool) {
+    let text_room = std.num.max(60.0, room - (if live { 22.0 } else { 0.0 }) - (if show_copy { 68.0 } else { 0.0 }))
+    for i in start..steps.len() {
         let color = if steps[i].failed { p.destructive } else { p.muted_foreground }
-        v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
+        v.row_ix(i, ui.Box { h: .Fixed(24.0), gap: 8.0, align: .Center }) { mut v =>
             if live {
-                v.col("mark", ui.Box { w: .Hug, pad: ui.Insets { top: 3.0 } }) { mut v =>
-                    draw_icon(mut v, "icon", if i + 1 == steps.len() { .CircleDot } else { .Circle }, 14.0, p.muted_foreground)
-                }
+                draw_icon(mut v, "icon", if i + 1 == steps.len() { .CircleDot } else { .Circle }, 12.0, p.muted_foreground)
             }
-            v.text_box("text", steps[i].label, .Fill, .Hug, ink(mut v, TEXT_SM, REGULAR, color))
+            say_within(mut v, "text", steps[i].label, text_room, TEXT_SM, REGULAR, color)
+            if show_copy && !steps[i].raw_label.is_empty() {
+                v.space()
+                copy_button(mut v, app, p, "copy", "step:$step_scope:$i", steps[i].raw_label, true)
+            }
         }
     }
 }
@@ -733,12 +795,17 @@ priv fn draw_thing_card(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, t
 }
 
 /// Without its device, the card over the composer offers the retry.
-priv fn draw_failed(mut v: ui.View<Msg>, p: Palette, network: core.client.NetworkId, thread: core.domain.ThreadId, reason: str, online: bool) {
+priv fn draw_failed(mut v: ui.View<Msg>, app: App, p: Palette, network: core.client.NetworkId, thread: core.domain.ThreadId, reason: str, online: bool) {
+    let err_key = "err:${network.as_str()}:${thread.as_str()}"
+    let copied = app.is_copied(err_key)
     v.col("failed", ui.Box { gap: 12.0 }) { mut v =>
         v.row("why", ui.Box { gap: 8.0 }) { mut v =>
             v.col("mark", ui.Box { w: .Hug, pad: ui.Insets { top: 2.0 } }) { mut v => draw_icon(mut v, "icon", .CircleAlert, 16.0, p.destructive) }
-            v.text_box("reason", reason, .Fill, .Hug, ink(mut v, TEXT_SM, REGULAR, p.destructive))
+            selectable_text(mut v, .Some(app), "reason", err_key, reason, .Fill, TEXT_SM, REGULAR, p.destructive, false)
         }
-        if online { text_button(mut v, p, "retry", "Retry", .Outline, .RetryThreadFor { network: network.clone(), thread: thread.clone() }, .Some(.RotateCw)) }
+        v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            if online { text_button(mut v, p, "retry", "Retry", .Outline, .RetryThreadFor { network: network.clone(), thread: thread.clone() }, .Some(.RotateCw)) }
+            text_button(mut v, p, "copy-err", if copied { "Copied" } else { "Copy" }, .Outline, .CopyText { key: err_key, text: reason.clone() }, .Some(if copied { .Check } else { .Copy }))
+        }
     }
 }

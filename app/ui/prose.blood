@@ -12,7 +12,7 @@ priv const CHIP_PAD: f32 = 4.0
 priv struct Look { size: f32, face: u8, color: ui.Color }
 
 /// An agent's reply, in a column `room` wide.
-priv fn draw_markdown(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, text: str) {
+priv fn draw_markdown(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, text: str, app: Option<view App> = .None, copy_prefix: str = "") {
     let blocks = read_markdown(text)
     v.col("prose", ui.Box {}) { mut v =>
         for i in 0..blocks.len() {
@@ -20,10 +20,11 @@ priv fn draw_markdown(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, tex
             let gap = if i == 0 { 0.0 } else if block.depth > 0 && blocks[i - 1].depth == 0 { 12.0 } else { gap_above(block) }
             // The bars of a quote run on between its blocks.
             let joined = i > 0 && block.quotes > 0 && blocks[i - 1].quotes > 0
+            let block_key = if copy_prefix.is_empty() { "" } else { "$copy_prefix:b$i" }
             v.row_ix(i, ui.Box { pad: ui.Insets { top: if joined { 0.0 } else { gap } } }) { mut v =>
                 let used = draw_margin(mut v, p, size, room, block, if joined { gap } else { 0.0 })
                 v.col("body", ui.Box { pad: ui.Insets { top: if joined { gap } else { 0.0 } } }) { mut v =>
-                    draw_block(mut v, p, size, room - used, block)
+                    draw_block(mut v, p, size, room - used, block, app, block_key)
                 }
             }
         }
@@ -63,15 +64,15 @@ priv fn draw_margin(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, block
     used + outer + w
 }
 
-priv fn draw_block(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, block: Block) {
+priv fn draw_block(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, block: Block, app: Option<view App>, block_key: str) {
     match block.kind {
         .Words { level, spans } => {
             let color = if block.quotes > 0 { p.muted_foreground } else { p.foreground }
             let look = if level == 0 { Look { size, face: REGULAR, color } } else { Look { size: heading_size(size, level), face: SEMIBOLD, color } }
-            draw_words(mut v, p, look, room, spans)
+            draw_words(mut v, p, look, room, spans, app, block_key)
             if level > 0 { v.describe_heading() }
         },
-        .Code { lang, text } => draw_code(mut v, p, room, lang, text),
+        .Code { lang, text } => draw_code(mut v, p, room, lang, text, app, block_key),
         .Row { cells, head } => draw_cells(mut v, p, size, room, cells, head),
         .Rule => rule(mut v, "rule", p.border),
     }
@@ -91,7 +92,7 @@ priv fn draw_cells(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, cells:
     let look = Look { size, face: if head { SEMIBOLD } else { REGULAR }, color: p.foreground }
     v.row("cells", ui.Box { pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
         for c in 0..cells.len() {
-            v.col_ix(c, ui.Box { w: .Fixed(w), pad: ui.Insets { right: CELL_GAP } }) { mut v => draw_words(mut v, p, look, w - CELL_GAP, cells[c]) }
+            v.col_ix(c, ui.Box { w: .Fixed(w), pad: ui.Insets { right: CELL_GAP } }) { mut v => draw_words(mut v, p, look, w - CELL_GAP, cells[c], .None, "") }
         }
     }
     rule(mut v, "under", p.border)
@@ -107,10 +108,10 @@ priv struct Bit { span: u64, text: str, w: f32 }
 
 priv struct Flow { room: f32, lines: Vec<Vec<Run>>, x: f32, gap: f32, word: Vec<Bit> }
 
-priv fn draw_words(mut v: ui.View<Msg>, p: Palette, look: Look, room: f32, spans: [Span]) {
+priv fn draw_words(mut v: ui.View<Msg>, p: Palette, look: Look, room: f32, spans: [Span], app: Option<view App>, block_key: str) {
     let text = spans_text(spans)
     if spans.len() == 1 && spans[0] == (Span { text: text.clone() }) {
-        v.text_box("content", text, .Fill, .Hug, full_line(mut v, look))
+        selectable_text(mut v, app, "content", block_key, text, .Fill, look.size, look.face, look.color, false)
         return
     }
     let line_h = line_height_for(look.size)
@@ -244,26 +245,57 @@ priv fn is_wide(c: std.text.Char) -> bool { c >= 0x2e80 && c < 0xfe00 || c >= 0x
 /// Code in one color, at a column of its line.
 priv struct Token { col: u64, text: str, cols: u64, tone: syntax.Tone }
 
-priv fn draw_code(mut v: ui.View<Msg>, p: Palette, room: f32, lang: str, code: str) {
+priv fn draw_code(mut v: ui.View<Msg>, p: Palette, room: f32, lang: str, code: str, app: Option<view App> = .None, block_key: str = "") {
     let card = v.style(ui.Style { bg: .Some(p.code), border: .Some(p.border), border_w: 1.0, radius: RADIUS_MD })
-    let col_w = width_of(mut v, "0", TEXT_XS, MONO_REGULAR)
-    let cols = std.num.max(((room - SPACE_3 * 2.0) / col_w).to_u64(), 8)
-    let lines = code_lines(lang, code, cols)
+    let has_copy = app.is_some() && !block_key.is_empty() && !code.is_empty()
+    let use_selectable = match app {
+        .Some(a) => !block_key.is_empty() && a.selectable_text_enabled() && a.active_select_key == .Some(block_key.clone()),
+        .None => false,
+    }
+    let can_activate = match app {
+        .Some(a) => !block_key.is_empty() && !code.is_empty() && a.selectable_text_enabled() && !use_selectable,
+        .None => false,
+    }
     v.col("code", ui.Box { style: card, pad: ui.Insets.xy(SPACE_3, 10.0) }) { mut v =>
         v.describe_label(code)
-        if !lang.is_empty() {
-            say(mut v, "lang", lang, TEXT_2XS, REGULAR, p.muted_foreground)
+        if !lang.is_empty() || has_copy {
+            v.row("code-head", ui.Box { h: .Fixed(22.0), gap: 8.0, align: .Center }) { mut v =>
+                if !lang.is_empty() { say(mut v, "lang", lang, TEXT_2XS, REGULAR, p.muted_foreground) }
+                v.space()
+                if app is .Some(a) && has_copy {
+                    copy_button(mut v, a, p, "copy", block_key, code, true)
+                }
+            }
             v.spacer("gap", .Fill, .Fixed(6.0))
         }
-        for l in 0..lines.len() {
-            v.row_ix(l, ui.Box { h: .Fixed(CODE_LINE_H), align: .Center }) { mut v =>
-                let at: u64 = 0
-                for t in 0..lines[l].len() {
-                    let token = lines[l][t]
-                    if token.col > at { v.spacer("gap$t", .Fixed((token.col - at).to_f32() * col_w), .Fixed(1.0)) }
-                    v.text_box("token$t", token.text, .Fixed(token.cols.to_f32() * col_w), .Fixed(CODE_LINE_H), ink(mut v, TEXT_XS, MONO_REGULAR, tone_color(p, token.tone)))
-                    v.decorative()
-                    at = token.col + token.cols
+        if use_selectable {
+            selectable_text(mut v, app, "code-text", block_key, code, .Fill, TEXT_XS, MONO_REGULAR, p.foreground, false)
+        } else {
+            let col_w = width_of(mut v, "0", TEXT_XS, MONO_REGULAR)
+            let cols = std.num.max(((room - SPACE_3 * 2.0) / col_w).to_u64(), 8)
+            let lines = code_lines(lang, code, cols)
+            v.col("code-lines", ui.Box {}) { mut v =>
+                for l in 0..lines.len() {
+                    v.row_ix(l, ui.Box { h: .Fixed(CODE_LINE_H), align: .Center }) { mut v =>
+                        let at: u64 = 0
+                        for t in 0..lines[l].len() {
+                            let token = lines[l][t]
+                            if token.col > at { v.spacer("gap$t", .Fixed((token.col - at).to_f32() * col_w), .Fixed(1.0)) }
+                            v.text_box("token$t", token.text, .Fixed(token.cols.to_f32() * col_w), .Fixed(CODE_LINE_H), ink(mut v, TEXT_XS, MONO_REGULAR, tone_color(p, token.tone)))
+                            v.decorative()
+                            at = token.col + token.cols
+                        }
+                    }
+                }
+            }
+            if can_activate {
+                let dk = block_key.clone()
+                let txt = code.clone()
+                v.on_input_masked(ui.InputMask.of(.Move).with(.Down)) { move e =>
+                    match e.kind {
+                        .Move | .Down { button: .Left, .. } => .Send(.ActivateSelect { key: dk.clone(), text: txt.clone() }),
+                        _ => .Pass,
+                    }
                 }
             }
         }

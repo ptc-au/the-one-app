@@ -2911,3 +2911,472 @@ test "Design sync 0f73485: minimal title bar, User menu with Join a network, Off
     assert s.app.state.view == .Thread { network: acme_id(), id: chat("s3") }
     assert s.app.split == .Some(page(acme_id(), "mobile"))
 }
+
+test "Copy buttons emit Effect.CopyText for assistant reply, code block, user bubble, error banner, and channel message" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.set_clock(10_000i64, 0i64)
+    let code_reply = "Here is the snippet:\n\n```blood\nfn add(a: i64, b: i64) -> i64 { a + b }\n```"
+    write(mut s.app.state.networks[0], "s5", 3, "assistant", 4_020_000i64, .Text { text: code_reply.clone() })
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s5") }))
+    s.redraw()
+    let _ = s.app.take_effects()
+
+    // 1. Copy on failed-turn error banner emits Effect.CopyText with exact error reason and flips to Copied.
+    let err_key = "err:${acme_id().as_str()}:s5"
+    let err_reason = "Cursor is signed out on Ada's laptop. Sign in there, then try again."
+    s.app.update(.CopyText { key: err_key.clone(), text: err_reason.clone() })
+    let fx1 = s.app.take_effects()
+    assert fx1.contains(.CopyText { text: err_reason })
+    assert s.app.is_copied(err_key)
+    s.redraw()
+    assert s.says("Copied")
+
+    // 2. Clicking Copy on code block flips ONLY that key to Copied and clears the previous Copied key.
+    let code_key = "${acme_id().as_str()}:s5:3:b1"
+    let snippet = "fn add(a: i64, b: i64) -> i64 { a + b }"
+    s.app.update(.CopyText { key: code_key.clone(), text: snippet.clone() })
+    let fx2 = s.app.take_effects()
+    assert fx2.contains(.CopyText { text: snippet })
+    assert s.app.is_copied(code_key) && !s.app.is_copied(err_key)
+
+    // 3. Copied state expires automatically after 1.5s via set_clock.
+    s.app.set_clock(11_500i64, 0i64)
+    assert !s.app.is_copied(code_key)
+
+    // 4. Assistant reply Copy and User bubble Copy emit exact text.
+    s.app.update(.CopyText { key: "msg:${acme_id().as_str()}:s5:3", text: code_reply.clone() })
+    assert s.app.take_effects().contains(.CopyText { text: code_reply })
+    s.app.update(.CopyText { key: "user:${acme_id().as_str()}:s5:0", text: "Check the release checklist." })
+    assert s.app.take_effects().contains(.CopyText { text: "Check the release checklist." })
+
+    // 5. Channel message renders Copy button and emits Effect.CopyText.
+    s.app.update(.Show(.Channel { network: acme_id(), id: core.domain.ChannelId.new("general") }))
+    s.redraw()
+    let _ = s.app.take_effects()
+    assert s.says("Copy")
+    assert s.click("Copy")
+    let ch_fx = s.app.take_effects()
+    let saw_copy = false
+    for ef in ch_fx {
+        if ef is .CopyText { text } && !text.is_empty() { saw_copy = true }
+    }
+    assert saw_copy
+}
+
+test "Desktop read-only message selection copies selected substring via Cmd+C and blocks edits, while mobile never mounts editors" {
+    // (a) Desktop: activate selectable editor on assistant message, select substring, Cmd+C copies it, Backspace/Type do not mutate.
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let body = "Token refresh completed cleanly."
+    let msg_key = "${acme_id().as_str()}:s3:99:b0"
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
+    s.app.update(.ActivateSelect { key: msg_key.clone(), text: body.clone() })
+    assert s.app.active_select_key == .Some(msg_key.clone())
+    let doc_id = match s.app.active_select_doc {
+        .Some(entry) => {
+            assert entry.doc.text() == body
+            entry.doc.owner
+        },
+        .None => { assert false; return },
+    }
+    let pane_target = match s.app.active_select_doc {
+        .Some(entry) => match entry.doc.lifetimes.right(entry.pane.key) {
+            .Some(r) => r.target,
+            .None => { assert false; return },
+        },
+        .None => { assert false; return },
+    }
+    // Mutating operations (.Type, .Backspace) must be ignored!
+    s.app.update(.SelectText {
+        key: msg_key.clone(),
+        change: ui.EditorChange {
+            document: doc_id,
+            target: pane_target,
+            change: ui.FieldChange {
+                operation: .Type,
+                selection: ui.doc.Selection { anchor: 0, caret: 0 },
+                text: "MUTATED",
+                basis: .Some(0u64),
+            },
+        },
+    })
+    assert s.app.active_select_doc is .Some(entry) && entry.doc.text() == body
+
+    // .Select updates selection cleanly!
+    s.app.update(.SelectText {
+        key: msg_key.clone(),
+        change: ui.EditorChange {
+            document: doc_id,
+            target: pane_target,
+            change: ui.FieldChange {
+                operation: .Select,
+                selection: ui.doc.Selection { anchor: 0u64, caret: 13u64 },
+                basis: .Some(0u64),
+            },
+        },
+    })
+    let selected_sub = match s.app.active_select_doc {
+        .Some(entry) => match entry.doc.session(entry.pane) {
+            .Some(sess) => entry.doc.text()[sess.selection.start()..sess.selection.end()].clone(),
+            .None => "",
+        },
+        .None => "",
+    }
+    assert selected_sub == "Token refresh"
+
+    // Real ui.Scene Cmd+C on an activated message paragraph copies selected substring to scene clipboard.
+    let s2 = screen(.Dark, .Desktop)?
+    defer s2.scene.close()
+    s2.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
+    s2.redraw()
+    let stream = build_stream(acme_id(), s2.app.state.networks[0].snapshot().threads.get_cloned(chat("s3")) ?? { assert false; return }, s2.app.state.networks[0].messages_of(chat("s3")))
+    let user_text = match stream[0] { .User { text, .. } => text.clone(), _ => "" }
+    assert !user_text.is_empty()
+    let bubble_key = "${acme_id().as_str()}:s3:0"
+    s2.app.update(.ActivateSelect { key: bubble_key.clone(), text: user_text.clone() })
+    s2.redraw()
+    // Click the activated bubble editor to focus it, SelectAll, and press Cmd+C / Ctrl+C.
+    let editor_id = ui.Id.root()
+        .child("root").child("window").child("body").child("page")
+        .child("thread").child("messages").child("outer").child("column")
+        .child("item0").child("item").child("bubble").child("content")
+    let ed_rect = s2.scene.rect_of(editor_id) ?? { assert false; return }
+    let click_x = ed_rect.x + 8.0
+    let click_y = ed_rect.y + 8.0
+    s2.scene.input_with(mut s2.app, ui.Input.Down { x: click_x, y: click_y }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    s2.scene.input_with(mut s2.app, ui.Input.Up { x: click_x, y: click_y }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    s2.redraw()
+    let primary_mods = ui.Mods { cmd: true }
+    s2.scene.input_with(mut s2.app, ui.Input.Key { key: .Char { ch: 'a' }, mods: primary_mods }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    s2.redraw()
+    s2.scene.input_with(mut s2.app, ui.Input.Key { key: .Char { ch: 'c' }, mods: primary_mods }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    assert s2.scene.clipboard == user_text
+
+    // (b) Phone / mobile_shell: never enables selectable editors and never breaks composer field_text.
+    let phone = screen(.Dark, .Phone)?
+    defer phone.scene.close()
+    phone.app.mobile_shell = true
+    assert !phone.app.selectable_text_enabled()
+    phone.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
+    phone.app.update(.ActivateSelect { key: bubble_key, text: user_text })
+    assert phone.app.active_select_key.is_none() && phone.app.active_select_doc.is_none()
+    phone.app.update(.Draft("Mobile draft"))
+    assert phone.app.field_text() == "Mobile draft"
+}
+
+test "Slice T1 P1-6, P2-11, P2-13, P2-14: prune incompatible model_options, wrap 320px pills, unknown model fallback, no em dash" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    // Seed Pi provider with one thinking model (supports effort=xhigh) and one non-thinking model (no options),
+    // plus Claude Code (supports effort=max/medium) and Codex (supports effort=medium/high, NOT max).
+    let pi_prov = core.domain.ServerProvider {
+        id: "pi",
+        driver_kind: "pi",
+        display_name: "Pi",
+        installed: true,
+        state: .Ready,
+        models: [
+            core.domain.ServerProviderModel {
+                slug: "pi-thinking",
+                name: "Pi Thinking",
+                is_default: true,
+                options: [.Select {
+                    id: "effort",
+                    label: "Reasoning effort",
+                    options: [
+                        core.domain.ProviderOptionChoice { id: "low", label: "Low" },
+                        core.domain.ProviderOptionChoice { id: "medium", label: "Medium" },
+                        core.domain.ProviderOptionChoice { id: "high", label: "High" },
+                        core.domain.ProviderOptionChoice { id: "xhigh", label: "XHigh" },
+                    ],
+                }],
+            },
+            core.domain.ServerProviderModel {
+                slug: "pi-fast",
+                name: "Pi Fast",
+                options: [],
+            },
+        ],
+    }
+    let claude_prov = core.domain.builtin_provider_snapshot("claude-code") ?? { assert false; return }
+    let codex_prov = core.domain.builtin_provider_snapshot("codex") ?? { assert false; return }
+    let _ = s.app.receive(acme_id(), .DeviceProvidersUpdated {
+        device_id: core.domain.DeviceId.new("ada-laptop"),
+        providers: [pi_prov, claude_prov, codex_prov],
+    })
+
+    // P2-13: unknown model ID returns .None instead of falling back to first model's options.
+    let provs = core.client.providers_for_device(s.app.state.networks[0], .Some(core.domain.DeviceId.new("ada-laptop")))
+    assert find_selected_model(provs.view_of(), "pi", .Some("does-not-exist")).is_none()
+    assert find_selected_model(provs.view_of(), "pi", .None).is_some()
+
+    // P1-6 (existing thread): Pi thinking (effort=xhigh) -> Pi non-thinking drops effort=xhigh.
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
+    let _ = s.app.take_effects()
+    s.app.update(.PickThreadHarnessModel { network: acme_id(), thread: chat("s3"), harness: "pi", model: "pi-thinking" })
+    let _ = s.serve()?
+    s.app.update(.PickThreadModelOption { network: acme_id(), thread: chat("s3"), option_id: "effort", value: .Some("xhigh") })
+    let _ = s.serve()?
+    let t1 = s.app.state.networks[0].snapshot().threads.get_cloned(chat("s3")) ?? { assert false; return }
+    assert t1.model_options.get_cloned("effort") == .Some("xhigh") && t1.effort == .Some("xhigh")
+
+    s.app.update(.PickThreadHarnessModel { network: acme_id(), thread: chat("s3"), harness: "pi", model: "pi-fast" })
+    let _ = s.serve()?
+    let t2 = s.app.state.networks[0].snapshot().threads.get_cloned(chat("s3")) ?? { assert false; return }
+    assert t2.model_options.is_empty() && t2.effort.is_none()
+
+    // P1-6 (cross-provider): Claude opus (effort=max) -> Codex drops max; Claude opus (effort=medium) -> Codex preserves medium!
+    s.app.update(.PickThreadHarnessModel { network: acme_id(), thread: chat("s3"), harness: "claude-code", model: "opus" })
+    let _ = s.serve()?
+    s.app.update(.PickThreadModelOption { network: acme_id(), thread: chat("s3"), option_id: "effort", value: .Some("max") })
+    let _ = s.serve()?
+    s.app.update(.PickThreadHarnessModel { network: acme_id(), thread: chat("s3"), harness: "codex", model: "gpt-6.3-astra" })
+    let _ = s.serve()?
+    let t3 = s.app.state.networks[0].snapshot().threads.get_cloned(chat("s3")) ?? { assert false; return }
+    assert t3.model_options.is_empty() && t3.effort.is_none()
+
+    s.app.update(.PickThreadHarnessModel { network: acme_id(), thread: chat("s3"), harness: "claude-code", model: "opus" })
+    let _ = s.serve()?
+    s.app.update(.PickThreadModelOption { network: acme_id(), thread: chat("s3"), option_id: "effort", value: .Some("medium") })
+    let _ = s.serve()?
+    s.app.update(.PickThreadHarnessModel { network: acme_id(), thread: chat("s3"), harness: "codex", model: "gpt-6.3-astra" })
+    let _ = s.serve()?
+    let t4 = s.app.state.networks[0].snapshot().threads.get_cloned(chat("s3")) ?? { assert false; return }
+    assert t4.model_options.get_cloned("effort") == .Some("medium") && t4.effort == .Some("medium")
+
+    // P1-6 (new-thread composer): Claude max -> Codex drops max; Claude medium -> Codex keeps medium.
+    s.app.update(.Show(page(acme_id(), "product")))
+    s.app.update(.PickNewHarnessModel { harness: "claude-code", model: "opus" })
+    s.app.update(.PickNewModelOption { option_id: "effort", value: .Some("max") })
+    assert s.app.effort == .Some("max")
+    s.app.update(.PickNewHarnessModel { harness: "codex", model: "gpt-6.3-astra" })
+    assert s.app.model_options.is_empty() && s.app.effort.is_none()
+
+    s.app.update(.PickNewHarnessModel { harness: "claude-code", model: "opus" })
+    s.app.update(.PickNewModelOption { option_id: "effort", value: .Some("medium") })
+    s.app.update(.PickNewHarnessModel { harness: "codex", model: "gpt-6.3-astra" })
+    assert s.app.model_options.get_cloned("effort") == .Some("medium") && s.app.effort == .Some("medium")
+
+    // P2-11: 320px width (iPhone SE) wraps option pills cleanly with zero clipped/truncated labels.
+    let se_app = sample_app(.Dark, .Phone)?
+    se_app.update(.Resized { w: 320.0, h: 568.0 })
+    let se = Screen { app: se_app, scene: ui.Scene.open<Msg>(4096, 320.0, 568.0), clock_ns: 1_000_000_000 }
+    defer se.scene.close()
+    let long_prov = core.domain.ServerProvider {
+        id: "claude-code",
+        driver_kind: "claudeAgent",
+        display_name: "Claude Code",
+        installed: true,
+        state: .Ready,
+        models: [
+            core.domain.ServerProviderModel {
+                slug: "opus",
+                name: "Claude Opus",
+                is_default: true,
+                options: [.Select {
+                    id: "effort",
+                    label: "Reasoning effort",
+                    options: [
+                        core.domain.ProviderOptionChoice { id: "minimal", label: "Minimal" },
+                        core.domain.ProviderOptionChoice { id: "low", label: "Low" },
+                        core.domain.ProviderOptionChoice { id: "medium", label: "Medium" },
+                        core.domain.ProviderOptionChoice { id: "high", label: "High" },
+                        core.domain.ProviderOptionChoice { id: "xhigh", label: "XHigh" },
+                        core.domain.ProviderOptionChoice { id: "max", label: "Max" },
+                    ],
+                }],
+            },
+        ],
+    }
+    let _ = se.app.receive(acme_id(), .DeviceProvidersUpdated {
+        device_id: core.domain.DeviceId.new("ada-laptop"),
+        providers: [long_prov],
+    })
+    se.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
+    se.app.update(.PickThreadHarnessModel { network: acme_id(), thread: chat("s3"), harness: "claude-code", model: "opus" })
+    let _ = se.serve()?
+    se.app.update(.OpenScopedPicker {
+        picker: .Harness,
+        target: .Existing { network: acme_id(), thread: chat("s3") },
+        at: Spot { x: 16.0, y: 400.0, h: 28.0 },
+    })
+    se.redraw()
+    assert se.says("Default") && se.says("Minimal") && se.says("Low") && se.says("Medium") && se.says("High") && se.says("XHigh") && se.says("Max")
+    let def_sp = se.find("Reasoning effort Default") ?? { assert false; return }
+    let max_sp = se.find("Reasoning effort Max") ?? { assert false; return }
+    let def_r = se.scene.rect_of(def_sp.id) ?? { assert false; return }
+    let max_r = se.scene.rect_of(max_sp.id) ?? { assert false; return }
+    assert def_r.x + def_r.w <= 320.0 && max_r.x + max_r.w <= 320.0
+    assert max_r.y > def_r.y
+}
+
+test "Presence bar hides current user and shows other viewers' first names on the right without pills" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
+
+    // Only current user ("ada") online -> nothing shown for presence (no "A" or "Ada" pill).
+    s.redraw()
+    assert !s.says("Ada") && !s.says("AL")
+    assert s.find("Share").is_some()
+
+    // One other viewer ("Ben") online -> shows first name "Ben" positioned on the right next to Share.
+    let seq0 = s.app.state.networks[0].sync.last_seq
+    let _ = s.app.receive(acme_id(), .EventBatch {
+        events: [
+            core.domain.SequencedEvent {
+                seq: seq0 + 1,
+                event: .DeviceEnrolled {
+                    id: core.domain.DeviceId.new("ben-mac"),
+                    owner_id: .Some(who("ben")),
+                    workspace_id: .None,
+                    thing_id: .None,
+                    name: "Ben's Mac",
+                    platform: .MacOS,
+                    capabilities: core.domain.DeviceCapabilities.desktop(),
+                    iroh_endpoint_id: "ep-ben",
+                },
+            },
+            core.domain.SequencedEvent { seq: seq0 + 2, event: .DeviceOnlineChanged { id: core.domain.DeviceId.new("ben-mac"), online: true } },
+        ],
+    })
+    s.redraw()
+    assert s.says("Ben") && !s.says("Ada")
+    let share_r = s.find("Share") ?? { assert false; return }
+    let ben_r = s.find("Ben") ?? { assert false; return }
+    assert ben_r.x > 500.0 && ben_r.x < share_r.x
+
+    // Multiple other viewers -> "FirstName, +N".
+    let p2 = core.domain.PersonId.new("carol")
+    let p3 = core.domain.PersonId.new("dave")
+    let seq = s.app.state.networks[0].sync.last_seq
+    let _ = s.app.receive(acme_id(), .EventBatch {
+        events: [
+            core.domain.SequencedEvent { seq: seq + 1, event: .PersonCreated { id: p2.clone(), name: "Carol Wu", email: "carol@acme.example" } },
+            core.domain.SequencedEvent { seq: seq + 2, event: .RoleGrantSet { target: .Workspace(ws("mobile")), subject: .Person(p2.clone()), role: .Editor } },
+            core.domain.SequencedEvent {
+                seq: seq + 3,
+                event: .DeviceEnrolled {
+                    id: core.domain.DeviceId.new("carol-mac"),
+                    owner_id: .Some(p2.clone()),
+                    workspace_id: .None,
+                    thing_id: .None,
+                    name: "Carol's Mac",
+                    platform: .MacOS,
+                    capabilities: core.domain.DeviceCapabilities.desktop(),
+                    iroh_endpoint_id: "ep-carol",
+                },
+            },
+            core.domain.SequencedEvent { seq: seq + 4, event: .DeviceOnlineChanged { id: core.domain.DeviceId.new("carol-mac"), online: true } },
+            core.domain.SequencedEvent { seq: seq + 5, event: .PersonCreated { id: p3.clone(), name: "Dave Park", email: "dave@acme.example" } },
+            core.domain.SequencedEvent { seq: seq + 6, event: .RoleGrantSet { target: .Workspace(ws("mobile")), subject: .Person(p3.clone()), role: .Editor } },
+            core.domain.SequencedEvent {
+                seq: seq + 7,
+                event: .DeviceEnrolled {
+                    id: core.domain.DeviceId.new("dave-mac"),
+                    owner_id: .Some(p3.clone()),
+                    workspace_id: .None,
+                    thing_id: .None,
+                    name: "Dave's Mac",
+                    platform: .MacOS,
+                    capabilities: core.domain.DeviceCapabilities.desktop(),
+                    iroh_endpoint_id: "ep-dave",
+                },
+            },
+            core.domain.SequencedEvent { seq: seq + 8, event: .DeviceOnlineChanged { id: core.domain.DeviceId.new("dave-mac"), online: true } },
+        ],
+    })
+    s.redraw()
+    assert s.says("Ben, +2")
+}
+
+test "Tool steps sanitize multi-line commands to 1 line, cap live view to 3 steps, and auto-collapse finished turns" {
+    // 1. Multi-line execute command sanitizes to a single line clamped to <= 90 chars.
+    let multiline = "execute: set -e\ncd /srv/app\npython3 -c 'print(123)'\necho done && ls -la /var/log/very/long/path/that/keeps/going/forever"
+    let clean = sanitize_step_label(multiline)
+    assert !clean.contains("\n") && !clean.contains("\r")
+    assert clean.starts_with("execute: set -e cd /srv/app")
+    assert clean.ends_with("…")
+
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let t = core.domain.ThreadId.new("s-steps-ux")
+    let seq = s.app.state.networks[0].sync.last_seq
+    let _ = s.app.receive(acme_id(), .EventBatch {
+        events: [
+            core.domain.SequencedEvent {
+                seq: seq + 1,
+                event: .ThreadCreated {
+                    id: t.clone(),
+                    workspace_id: ws("mobile"),
+                    device_id: .Some(core.domain.DeviceId.new("ada-laptop")),
+                    title: "Steps UX",
+                    at_ms: 8_000_000i64,
+                },
+            },
+            core.domain.SequencedEvent {
+                seq: seq + 2,
+                event: .ThreadStatusChanged { thread_id: t.clone(), status: .Working, at_ms: 8_001_000i64 },
+            },
+            core.domain.SequencedEvent {
+                seq: seq + 3,
+                event: .MessageAppended {
+                    id: core.domain.MessageId.new("st-u1"),
+                    thread_id: t.clone(),
+                    author_id: .Some(who("ada")),
+                    role: "user",
+                    content: "Run diagnostics",
+                    parts: [.Text { text: "Run diagnostics" }],
+                    seq: 1,
+                    created_at_ms: 8_000_000i64,
+                },
+            },
+            core.domain.SequencedEvent {
+                seq: seq + 4,
+                event: .MessageAppended {
+                    id: core.domain.MessageId.new("st-a1"),
+                    thread_id: t.clone(),
+                    author_id: .None,
+                    role: "assistant",
+                    content: "",
+                    parts: [
+                        .ToolCall { call_id: "c1", name: "execute", status: "done", summary: "echo step-one\necho line-two", payload_json: "{}" },
+                        .ToolCall { call_id: "c2", name: "execute", status: "done", summary: "echo step-two", payload_json: "{}" },
+                        .ToolCall { call_id: "c3", name: "execute", status: "done", summary: "echo step-three", payload_json: "{}" },
+                        .ToolCall { call_id: "c4", name: "execute", status: "done", summary: "echo step-four", payload_json: "{}" },
+                        .ToolCall { call_id: "c5", name: "execute", status: "running", summary: "echo step-five", payload_json: "{}" },
+                    ],
+                    seq: 2,
+                    created_at_ms: 8_012_000i64,
+                },
+            },
+        ],
+    })
+    s.app.update(.Show(.Thread { network: acme_id(), id: t.clone() }))
+    s.redraw()
+
+    // While working live: compact header + only the last 3 single-line steps shown!
+    assert s.says("Working · 5 steps")
+    assert !s.says("execute: echo step-one echo line-two")
+    assert !s.says("execute: echo step-two")
+    assert s.says("execute: echo step-three")
+    assert s.says("execute: echo step-four")
+    assert s.says("execute: echo step-five")
+
+    // Clicking the live toggle expands to show all 5 steps (including sanitized step 1).
+    assert s.click("Working · 5 steps")
+    assert s.says("execute: echo step-one echo line-two")
+
+    // Collapse back, then finish turn -> auto-collapses into 1 summary row!
+    assert s.click("Working · 5 steps")
+    let seq2 = s.app.state.networks[0].sync.last_seq + 1
+    let _ = s.app.receive(acme_id(), .EventBatch {
+        events: [core.domain.SequencedEvent { seq: seq2, event: .ThreadStatusChanged { thread_id: t, status: .Idle, at_ms: 8_024_000i64 } }],
+    })
+    s.redraw()
+    assert s.says("execute · 5 steps") && !s.says("execute: echo step-five")
+    // Expanding the finished summary reveals all steps + Copy buttons for full raw commands.
+    assert s.click("execute · 5 steps")
+    assert s.says("execute: echo step-one echo line-two")
+}

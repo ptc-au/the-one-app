@@ -243,6 +243,9 @@ pub enum Msg {
 
     ToggleFoldThread { network: core.client.NetworkId, thread: core.domain.ThreadId },
     ToggleSubagentsCard { network: core.client.NetworkId, thread: core.domain.ThreadId },
+    CopyText { key: str, text: str },
+    ActivateSelect { key: str, text: str },
+    SelectText { key: str, change: ui.EditorChange },
 
     Share,
     ShareText(str),
@@ -310,6 +313,8 @@ pub enum Effect {
     TerminalClose { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, term_id: u64 },
     /// Desktop-only: read the system clipboard and paste its text into the workspace's PTY.
     TerminalPaste { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, term_id: u64 },
+    /// Write plain text to the system clipboard (Desktop, iOS, Android).
+    CopyText { text: str },
 }
 
 /// Text on its way to a thread, kept until the server has it.
@@ -478,6 +483,12 @@ pub struct App {
     pub terminal_focused: bool,
     pub focused_term: Option<WorkspaceKey>,
     pub lock_phone: bool,
+    /// True on iOS/Android shells so tapping message text never opens a soft keyboard.
+    pub mobile_shell: bool = false,
+    pub copied_key: Option<str> = .None,
+    pub copied_at_ms: i64 = 0i64,
+    priv active_select_key: Option<str> = .None,
+    priv active_select_doc: Option<BodyDoc> = .None,
     pub now_ms: i64,
     pub tz_offset_min: i64,
     pub win_w: f32,
@@ -645,6 +656,70 @@ priv fn draft_of(page: core.client.ActiveView) -> str { "$page" }
 pub fn App.set_clock(mut app: App, now_ms: i64, tz_offset_min: i64 = 0i64) {
     app.now_ms = now_ms
     app.tz_offset_min = tz_offset_min
+    if app.copied_key.is_some() && app.copied_at_ms > 0i64 && now_ms >= app.copied_at_ms + 1500i64 {
+        app.copied_key = .None
+        app.copied_at_ms = 0i64
+    }
+}
+
+pub fn App.is_copied(app: App, key: str) -> bool {
+    if app.copied_key != .Some(key.clone()) { return false }
+    if app.now_ms > 0i64 && app.copied_at_ms > 0i64 && app.now_ms >= app.copied_at_ms + 1500i64 {
+        return false
+    }
+    true
+}
+
+/// Whether read-only message text should mount selectable `ui.View.editor` instances (Desktop only, never mobile).
+pub fn App.selectable_text_enabled(app: App) -> bool {
+    app.state.viewport == .Desktop && !app.mobile_shell && !app.lock_phone
+}
+
+/// Whether the active selectable editor belongs to a message block under `prefix`.
+pub fn App.has_active_select_in(app: App, prefix: str) -> bool {
+    match app.active_select_key {
+        .Some(k) => k == prefix || k.starts_with("$prefix:"),
+        .None => false,
+    }
+}
+
+/// Activates a single on-demand read-only `SharedDocument` for Desktop text selection.
+pub fn App.activate_select_doc(mut app: App, key: str, text: str) {
+    if !app.selectable_text_enabled() || key.is_empty() || text.is_empty() { return }
+    if app.active_select_key == .Some(key.clone()) {
+        if app.active_select_doc is .Some(entry) && entry.doc.text() == text {
+            return
+        }
+    }
+    let doc_id = ui.key("sel-doc").child(app.fresh_id("sdoc"))
+    if ui.SharedDocument.new(doc_id, text.clone(), ui.doc.HistoryLimit {}, 2u64) is .Some(doc) {
+        if doc.mount(ui.key("sel-pane"), 1u64) is .Some(pane) {
+            app.active_select_key = .Some(key.clone())
+            app.active_select_doc = .Some(BodyDoc { doc: move doc, pane })
+        }
+    }
+}
+
+pub fn App.clear_active_select(mut app: App) {
+    app.active_select_key = .None
+    app.active_select_doc = .None
+}
+
+/// Programmatically sets the selection range on the active read-only selectable document (used by tests & headless renders).
+pub fn App.select_active_range(mut app: App, anchor: u64, caret: u64) {
+    let .Some(entry) = std.mem.replace(mut app.active_select_doc, .None) else { return }
+    let rev = entry.doc.rev()
+    let _ = entry.doc.position(entry.pane, rev, ui.doc.Selection { anchor, caret }, 0.0)
+    app.active_select_doc = .Some(move entry)
+}
+
+/// Applies ONLY selection changes to the active read-only selectable message document, ignoring all mutating edits.
+priv fn App.apply_select_text(mut app: App, key: str, change: ui.EditorChange) {
+    if !(change.change.operation is .Select) { return }
+    if app.active_select_key != .Some(key.clone()) { return }
+    let .Some(entry) = std.mem.replace(mut app.active_select_doc, .None) else { return }
+    let _ = entry.doc.apply_change(change)
+    app.active_select_doc = .Some(move entry)
 }
 
 fn App.ensure_draft_doc(mut app: App, key: str, text: str) {
@@ -1698,6 +1773,17 @@ pub fn App.update(mut app: App, move msg: Msg) {
                 let _ = app.collapsed_subagent_cards.insert(key)
             }
         },
+        .CopyText { key, text } => {
+            app.copied_key = .Some(key)
+            app.copied_at_ms = app.now_ms
+            app.effects.push(.CopyText { text })
+        },
+        .ActivateSelect { key, text } => {
+            app.activate_select_doc(key, text)
+        },
+        .SelectText { key, change } => {
+            app.apply_select_text(key, change)
+        },
 
         .Share => {
             let open = !app.state.share_open
@@ -1797,6 +1883,8 @@ priv fn App.resize(mut app: App, w: f32, h: f32) {
                 app.go(.Workspace { network: app.state.networks[0].id.clone(), id: core.domain.WorkspaceId.global() })
             }
         }
+    } else {
+        app.clear_active_select()
     }
     if !app.has_active_split() {
         app.split_focused = false
@@ -1885,6 +1973,9 @@ fn App.arrived(mut app: App, beside: bool = false) {
         app.close_terminal_if_unused(network, workspace)
     }
     app.close_floating()
+    app.copied_key = .None
+    app.copied_at_ms = 0i64
+    app.clear_active_select()
     app.clear_revealed_secret()
     app.tell_presence()
     app.sync_thing_editor()
@@ -1985,6 +2076,7 @@ fn App.close_split(mut app: App) {
     let prev = std.mem.replace(mut app.split, .None)
     app.split_focused = false
     app.clear_revealed_secret()
+    app.clear_active_select()
     match app.state.view {
         .Tool { network, workspace, tool: .Terminal, .. } => {
             app.terminal_focused = true
@@ -2251,19 +2343,58 @@ priv fn App.clear_thread_config_pending_for_network(mut app: App, network: core.
     for k in drop_keys { let _ = app.thread_config_pending.remove(k) }
 }
 
+/// Keeps only entries in `current` whose key exists in the target model's option descriptors
+/// and whose value is a valid choice for that option.
+priv fn prune_model_options(
+    providers: [core.domain.ServerProvider],
+    harness: str,
+    model_slug: Option<str>,
+    current: Map<str, str>,
+) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    if current.is_empty() { return out }
+    let .Some(target_model) = find_selected_model(providers, harness, model_slug) else { return out }
+    if target_model.options.is_empty() { return out }
+    for desc in target_model.options {
+        match desc {
+            .Select { id, options, .. } => {
+                if current.get_cloned(id) is .Some(raw) {
+                    let norm = std.text.lower(raw.trim())
+                    for choice in options {
+                        if std.text.lower(choice.id.trim()) == norm {
+                            out.insert(id.clone(), choice.id.clone())
+                            break
+                        }
+                    }
+                }
+            },
+            .Boolean { id, .. } => {
+                if current.get_cloned(id) is .Some(raw) {
+                    let norm = std.text.lower(raw.trim())
+                    if norm == "true" || norm == "false" {
+                        out.insert(id.clone(), norm)
+                    }
+                }
+            },
+        }
+    }
+    out
+}
+
 priv fn App.pick_new_harness_model(mut app: App, harness: str, model: str) {
     let model_opt: Option<str> = if model.is_empty() { .None } else { .Some(model.clone()) }
-    let same = app.harness == harness
+    let providers = picker_providers(app, app.picker_target)
+    let candidate = app.model_options.clone()
+    if core.domain.synced_effort_from_options(candidate).is_none() {
+        if app.effort is .Some(e) && !e.is_empty() { candidate.insert("effort", e.clone()) }
+    }
+    let next_opts = prune_model_options(providers.view_of(), harness, model_opt, candidate)
     app.harness = harness.clone()
     app.model = model_opt
+    app.model_options = next_opts
+    app.effort = core.domain.synced_effort_from_options(app.model_options)
     app.model_picker_query = ""
     app.expanded_providers = Set.new()
-    if !same {
-        let keep_effort: Option<str> = if harness_supports_effort(harness) { app.effort.clone() } else { .None }
-        app.model_options = Map.new()
-        if keep_effort is .Some(e) { app.model_options.insert("effort", e.clone()) }
-        app.effort = keep_effort
-    }
 }
 
 priv fn App.pick_new_model_option(mut app: App, option_id: str, value: Option<str>) {
@@ -2304,7 +2435,7 @@ priv fn App.pick_harness_model(mut app: App, harness: str, model: str) {
     app.pick_harness_model_for(net.id.clone(), thread.id.clone(), harness, model)
 }
 
-/// Changes the agent and model of a specific `(network, thread_id)`, preserving its options when staying on the same harness.
+/// Changes the agent and model of a specific `(network, thread_id)`, keeping only options valid on the target model.
 priv fn App.pick_harness_model_for(mut app: App, network: core.client.NetworkId, thread_id: core.domain.ThreadId, harness: str, model: str) {
     app.model_picker_query = ""
     app.expanded_providers = Set.new()
@@ -2313,16 +2444,13 @@ priv fn App.pick_harness_model_for(mut app: App, network: core.client.NetworkId,
     let .Some(thread) = net.snapshot().threads.get_cloned(thread_id) else { return }
     let (cur_h, cur_m, cur_e, cur_dev) = app.effective_thread_config(network, thread)
     let cur_opts = app.effective_thread_model_options(network, thread)
-    let same_harness = cur_h == harness
-    let next_opts: Map<str, str> = if same_harness { cur_opts } else { Map.new() }
-    let next_e: Option<str> = if same_harness {
-        match core.domain.synced_effort_from_options(next_opts) {
-            .Some(e) => .Some(e),
-            .None => cur_e.clone(),
-        }
-    } else {
-        .None
+    let providers = core.client.providers_for_device(net, cur_dev)
+    let candidate = cur_opts.clone()
+    if core.domain.synced_effort_from_options(candidate).is_none() {
+        if cur_e is .Some(e) && !e.is_empty() { candidate.insert("effort", e.clone()) }
     }
+    let next_opts = prune_model_options(providers.view_of(), harness, model_opt, candidate)
+    let next_e = core.domain.synced_effort_from_options(next_opts)
     if !is_waiting(app.configuring, network, thread_id)
         && cur_h == harness
         && cur_m == model_opt

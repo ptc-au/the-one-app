@@ -428,6 +428,9 @@ priv fn carry_out(
                     let _ = term_asks.send(.Input { term_id, data: text })
                 }
             },
+            .CopyText { text } => {
+                let _ = runner.with_window(.Main) { w => let _ = w.clipboard_write(text) }
+            },
         }
     }
     if err.is_ok() {

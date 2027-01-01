@@ -36,6 +36,7 @@ priv fn open_phone(move start: Start, data: str, ca_path: str = "") -> (Phone, D
     let initial_vp: core.client.Viewport = if start.is_phone { .Phone } else { .Desktop }
     let model = app.ui.App.new(.Dark, initial_vp, start.id_seed)
     model.lock_phone = start.is_phone
+    model.mobile_shell = true
     // `BloodViewController` keeps its surface inside the safe area, and paints the rest in the page's color.
     model.bars = ui.Insets { top: 0.0, bottom: 0.0 }
     if !start.invite.is_empty() {
@@ -89,7 +90,7 @@ pub fn Phone.event(mut phone: Phone, handle: u64, ev: ui.engine.HostEvent, text:
     phone.model.set_clock(wall.ns / 1_000_000i64, tz_min)
     phone.listen()
     phone.route(ev, text)
-    phone.carry_out()
+    phone.carry_out(handle)
     // Every event, as the keyboard's copy of a field's text follows the frame.
     let waiting = phone.waiting
     if phone.model.take_scroll_request() is .Some((scroll_id, force)) {
@@ -201,7 +202,7 @@ priv fn resolve_join_person(
 }
 
 /// Hands what the app asked for to the worker.
-priv fn Phone.carry_out(mut phone: Phone) {
+priv fn Phone.carry_out(mut phone: Phone, handle: u64) needs { ui.WindowHost } {
     let changed: Vec<core.client.NetworkId> = []
     for effect in phone.model.take_effects() {
         match effect {
@@ -299,6 +300,9 @@ priv fn Phone.carry_out(mut phone: Phone) {
             },
             .SetThreadPin { network, thread_id, pinned, pinned_at_ms } => {
                 phone.ask(.SetThreadPin { network: network.clone(), thread_id: thread_id.clone(), pinned, pinned_at_ms })
+            },
+            .CopyText { text } => {
+                if handle != 0u64 { let _ = ui.engine.host_clipboard_write(handle, text) }
             },
             .LoadFiles { .. } | .ReadFile { .. } | .LoadChanges { .. }
             | .TerminalOpen { .. } | .TerminalInput { .. } | .TerminalResize { .. } | .TerminalClose { .. } | .TerminalPaste { .. } => {},

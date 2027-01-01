@@ -193,29 +193,37 @@ priv fn share_button(mut v: ui.View<Msg>, app: App, p: Palette) {
     }
 }
 
-/// Live Presence avatars (initials + green dot) + Share button placed right above the composer.
+/// Live Presence (other viewers' first names, no pill border) + Share button placed right above the composer.
 priv fn draw_presence_and_share(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, workspace_id: core.domain.WorkspaceId) {
-    let online = core.client.workspace_presence(net.snapshot(), workspace_id)
+    let others: Vec<core.domain.Person> = [
+        person.clone()
+        for person in core.client.workspace_presence(net.snapshot(), workspace_id)
+        if person.id != net.person_id
+    ]
     v.row("presence-bar", ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
-        if online.len() > 0 {
-            v.row("avatars", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                let shown = std.num.min(online.len(), 5u64)
-                for i in 0..shown {
-                    let person = online[i]
-                    let init = initials_of(person.name)
-                    v.row_at("av", i, ui.Box { w: .Hug, h: .Fixed(22.0), gap: 4.0, align: .Center, style: v.style(ui.Style { bg: .Some(p.accent), border: .Some(p.border), border_w: 1.0, radius: 11.0 }), pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
-                        dot(mut v, "dot", p.success)
-                        say(mut v, "init", init, TEXT_2XS, MEDIUM, p.foreground)
-                    }
-                }
-                if online.len() > shown {
-                    say(mut v, "more", "+${online.len() - shown}", TEXT_2XS, REGULAR, p.muted_foreground)
-                }
+        v.space()
+        if others.len() > 0 {
+            let label = presence_label(others.view_of())
+            v.row("viewing", ui.Box { w: .Hug, h: .Fixed(BUTTON_H), gap: 6.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                dot(mut v, "dot", p.success)
+                say(mut v, "who", label, TEXT_XS, REGULAR, p.muted_foreground)
             }
         }
-        v.space()
         share_button(mut v, app, p)
     }
+}
+
+priv fn first_name_of(name: str) -> str {
+    let trimmed = name.trim()
+    if trimmed.is_empty() { return "Someone" }
+    let ix = trimmed.find(" ") ?? trimmed.len()
+    if ix > 0u64 { trimmed[0u64..ix].clone() } else { trimmed.clone() }
+}
+
+priv fn presence_label(others: [core.domain.Person]) -> str {
+    if others.len() == 0 { return "" }
+    let first = first_name_of(others[0].name)
+    if others.len() == 1 { first } else { "$first, +${others.len() - 1}" }
 }
 
 priv fn initials_of(name: str) -> str {

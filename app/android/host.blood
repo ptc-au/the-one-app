@@ -73,7 +73,7 @@ priv fn with_hub_blocking(owner: u64, body: |NetHub| -> ()) needs { Bridge } {
     }
 }
 
-priv fn make_host() -> AndroidHost needs { Bridge, std.sys.Clock, std.sys.Random } {
+priv fn make_host() -> AndroidHost needs { Bridge, ui.WindowHost, std.sys.Clock, std.sys.Random } {
     let owner = Bridge.active_owner()
     let server_url: Option<str> = .None
     let person = ""
@@ -103,6 +103,7 @@ priv fn make_host() -> AndroidHost needs { Bridge, std.sys.Clock, std.sys.Random
         app.ui.App.new(.Dark, initial_vp, seed)
     }
     model.lock_phone = is_phone
+    model.mobile_shell = true
     model.bars = ui.Insets.zero()
     if server_url is .Some(url) && !url.is_empty() {
         model.default_server = .Some(url.clone())
@@ -120,7 +121,7 @@ priv fn make_host() -> AndroidHost needs { Bridge, std.sys.Clock, std.sys.Random
         device,
         demo,
     }
-    carry_out_effects(mut host)
+    carry_out_effects(mut host, 0u64)
     host
 }
 
@@ -178,7 +179,7 @@ priv fn send_cmd(owner: u64, move cmd: NetCmd) needs { Bridge } {
     }
 }
 
-priv fn drain_worker(mut host: AndroidHost) -> bool needs { Bridge } {
+priv fn drain_worker(mut host: AndroidHost, handle: u64) -> bool needs { Bridge, ui.WindowHost } {
     let heard: Vec<Said> = []
     with_hub_blocking(host.owner) { h =>
         let _ = h.said_rx.drain(mut heard)
@@ -188,7 +189,7 @@ priv fn drain_worker(mut host: AndroidHost) -> bool needs { Bridge } {
         apply_news(mut host, move news)
     }
     ensure_network_workers(mut host)
-    carry_out_effects(mut host)
+    carry_out_effects(mut host, handle)
     host.surface.inner.window.invalidate()
     true
 }
@@ -346,7 +347,7 @@ priv fn resolve_join_person(
     existing_person.clone() ?? core.domain.PersonId.new(default_person)
 }
 
-priv fn carry_out_effects(mut host: AndroidHost) needs { Bridge } {
+priv fn carry_out_effects(mut host: AndroidHost, handle: u64) needs { Bridge, ui.WindowHost } {
     let changed: Vec<core.client.NetworkId> = []
     for effect in host.state.app.take_effects() {
         match effect {
@@ -475,6 +476,9 @@ priv fn carry_out_effects(mut host: AndroidHost) needs { Bridge } {
                     pinned,
                     pinned_at_ms,
                 })
+            },
+            .CopyText { text } => {
+                if handle != 0u64 { let _ = ui.engine.host_clipboard_write(handle, text) }
             },
             .LoadFiles { .. } | .ReadFile { .. } | .LoadChanges { .. }
             | .TerminalOpen { .. } | .TerminalInput { .. } | .TerminalResize { .. } | .TerminalClose { .. } | .TerminalPaste { .. } => {},
@@ -627,14 +631,14 @@ priv fn step_event(
         .Err(_) => 0i64,
     }
     host.state.app.set_clock(wall.ns / 1_000_000i64, tz_min)
-    let _ = drain_worker(mut host)
+    let _ = drain_worker(mut host, handle)
 
     host.surface.inner.window.prefer(if reduce_motion { .Reduced } else { .Full })
     let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
 
     if kind == ui.android.EV_EXTERNAL {
         if a == EV_WAKE {
-            let _ = drain_worker(mut host)
+            let _ = drain_worker(mut host, handle)
         }
     } else if kind == ui.android.EV_EDGES {
         let _ = apply_android_edges(mut host, text)
@@ -695,7 +699,7 @@ priv fn step_event(
     }
 
     ensure_network_workers(mut host)
-    carry_out_effects(mut host)
+    carry_out_effects(mut host, handle)
 
     if host.state.app.take_scroll_request(android_base_id(host.state)) is .Some((scroll_id, force)) {
         let _ = app.ui.apply_scroll_request(mut host.surface.inner.window, scroll_id, force, now_ns)

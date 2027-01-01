@@ -172,6 +172,18 @@ uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_
     return 0;
 }
 
+uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t len) {
+    (void)host;
+    if (!text || len == 0) {
+        UIPasteboard.generalPasteboard.string = @"";
+        return 1;
+    }
+    NSString *str = [[NSString alloc] initWithBytes:text length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+    if (!str) return 0;
+    UIPasteboard.generalPasteboard.string = str;
+    return 1;
+}
+
 @interface OneWindow () <UIEditMenuInteractionDelegate>
 @end
 

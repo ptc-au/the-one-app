@@ -4,7 +4,7 @@ namespace app.desktop
 priv struct BadRender { why: str }
 
 /// What one picture shows.
-priv struct Shot { name: str, theme: core.client.ThemeMode, phone: bool, msgs: Vec<app.ui.Msg> }
+priv struct Shot { name: str, theme: core.client.ThemeMode, phone: bool, msgs: Vec<app.ui.Msg>, w: f32 = 0.0, h: f32 = 0.0, select_range: Option<(u64, u64)> = .None }
 
 priv fn on(network: str) -> core.client.NetworkId { core.client.NetworkId.new(network) }
 
@@ -205,17 +205,50 @@ priv fn shots() -> Vec<Shot> {
         Shot { name: "iphone-dark-scheduled-thread", theme: .Dark, phone: true, msgs: [thread("s-sched")] },
         Shot { name: "iphone-dark-child-scheduled", theme: .Dark, phone: true, msgs: [thread("s-sub-1")] },
         Shot { name: "iphone-dark-join", theme: .Dark, phone: true, msgs: [.Show(.JoinNetwork)] },
+        Shot { name: "desktop-dark-thread-copy", theme: .Dark, phone: false, msgs: [thread("s-copy-demo")] },
+        Shot {
+            name: "desktop-dark-selected-text",
+            theme: .Dark,
+            phone: false,
+            msgs: [
+                thread("s-copy-demo"),
+                .ActivateSelect {
+                    key: "${app.ui.ACME_URL}:s-copy-demo:2:b0",
+                    text: "Patched the token refresh race and verified all 42 tests pass on macOS and Linux.",
+                },
+            ],
+            select_range: .Some((12u64, 30u64)),
+        },
+        Shot {
+            name: "iphone-320-picker-wrap",
+            theme: .Dark,
+            phone: true,
+            msgs: [
+                .Resized { w: 320.0, h: 568.0 },
+                thread("s3"),
+                .PickThreadHarnessModel { network: on(app.ui.ACME_URL), thread: core.domain.ThreadId.new("s3"), harness: "claude-code", model: "opus" },
+                .PickThreadModelOption { network: on(app.ui.ACME_URL), thread: core.domain.ThreadId.new("s3"), option_id: "effort", value: .Some("medium") },
+                .OpenScopedPicker {
+                    picker: .Harness,
+                    target: .Existing { network: on(app.ui.ACME_URL), thread: core.domain.ThreadId.new("s3") },
+                    at: app.ui.Spot { x: 16.0, y: 400.0, h: 28.0 },
+                },
+            ],
+            w: 320.0,
+            h: 568.0,
+        },
     ]
 }
 
 /// Draws the sample app off screen and saves one PNG per screen into `dir`.
-priv fn render_all(dir: str) -> Vec<str>
+priv fn render_all(dir: str, filter: Option<str> = .None) -> Vec<str>
     needs { ui.WindowHost, std.sys.Fs, std.sys.Process }
     fails { BadRender, app.ui.BadArt, std.sys.IoError }
 {
     std.sys.Fs.make_dir_all(dir)?
     let out: Vec<str> = []
     for shot in shots() {
+        if filter is .Some(f) && !f.is_empty() && !shot.name.contains(f) { continue }
         let path = "$dir/${shot.name}.png"
         render(shot, path)?
         out.push(path)
@@ -227,7 +260,13 @@ priv fn render(shot: Shot, path: str)
     needs { ui.WindowHost, std.sys.Fs, std.sys.Process }
     fails { BadRender, app.ui.BadArt }
 {
-    let (w, h): (f32, f32) = if shot.phone { (390.0, 844.0) } else { (1280.0, 800.0) }
+    let (w, h): (f32, f32) = if shot.w > 0.0 && shot.h > 0.0 {
+        (shot.w, shot.h)
+    } else if shot.phone {
+        (390.0, 844.0)
+    } else {
+        (1280.0, 800.0)
+    }
     let model = app.ui.sample_app(shot.theme, if shot.phone { .Phone } else { .Desktop }) catch {
         e => fail BadRender { why: "the sample data is wrong: $e" },
     }
@@ -237,6 +276,9 @@ priv fn render(shot: Shot, path: str)
     }
     seed_sample_10c(mut model)
     for msg in shot.msgs { model.update(msg.clone()) }
+    if shot.select_range is .Some((lo, hi)) {
+        model.select_active_range(lo, hi)
+    }
     let window = ui.Window.open(w, h, "the One App", ui_theme(shot.theme), .Headless { scale: .Retina2x })
     if !window.is_open() { fail BadRender { why: "this computer can't draw off screen (wgpu-native and a graphics driver are needed)" } }
     defer window.close()
@@ -252,6 +294,17 @@ priv fn render(shot: Shot, path: str)
         if frame_i == 1 {
             if scroll_target is .Some(scroll_id) {
                 let _ = scene.set_host_scroll(scroll_id, 1_000_000.0, .Settled, 0u64)
+            }
+            if shot.select_range is .Some((lo, hi)) {
+                let editor_id = ui.Id.root()
+                    .child("root").child("window").child("body").child("page")
+                    .child("thread").child("messages").child("outer").child("column")
+                    .child("item2").child("item").child("prose").index(0u64).child("body").child("content")
+                if scene.rect_of(editor_id) is .Some(r) {
+                    scene.input_with(mut model, ui.Input.Down { x: r.x + 8.0, y: r.y + 8.0 }, app.ui.draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+                    scene.input_with(mut model, ui.Input.Up { x: r.x + 8.0, y: r.y + 8.0 }, app.ui.draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+                    model.select_active_range(lo, hi)
+                }
             }
         }
         let _ = window.present_offscreen(mut scene, kind, true)
@@ -384,6 +437,63 @@ priv fn seed_sample_10c(mut model: app.ui.App) {
     let _ = model.receive(acme, .DeviceProvidersUpdated {
         device_id: core.domain.DeviceId.new("ada-laptop"),
         providers: live_provs,
+    })
+
+    // Seed a rich AI Thread (`s-copy-demo`) showing collapsed tool steps, assistant reply + fenced code block with Copy,
+    // user bubble with Copy, clean presence bar (no self pill), and error banner with Copy + Retry.
+    let copy_id = core.domain.ThreadId.new("s-copy-demo")
+    push_sample_ev(mut model.state.networks[idx], .ThreadCreated {
+        id: copy_id.clone(),
+        workspace_id: core.domain.WorkspaceId.new("mobile"),
+        device_id: .Some(core.domain.DeviceId.new("ada-laptop")),
+        title: "Verify token refresh",
+        at_ms: 8_100_000i64,
+    })
+    push_sample_ev(mut model.state.networks[idx], .ThreadConfigured {
+        thread_id: copy_id.clone(),
+        device_id: .None,
+        harness: .Some("claude-code"),
+        model: .Some("opus"),
+        at_ms: 8_100_000i64,
+    })
+    push_sample_ev(mut model.state.networks[idx], .MessageAppended {
+        id: core.domain.MessageId.new("sc-u1"),
+        thread_id: copy_id.clone(),
+        author_id: .Some(core.domain.PersonId.new("ada")),
+        role: "user",
+        content: "Fix the token refresh race and run the test suite.",
+        parts: [.Text { text: "Fix the token refresh race and run the test suite." }],
+        seq: 1,
+        created_at_ms: 8_100_000i64,
+    })
+    push_sample_ev(mut model.state.networks[idx], .MessageAppended {
+        id: core.domain.MessageId.new("sc-a1"),
+        thread_id: copy_id.clone(),
+        author_id: .None,
+        role: "assistant",
+        content: "",
+        parts: [
+            .ToolCall { call_id: "t1", name: "Read", status: "done", summary: "src/thread_store.blood", payload_json: "{}" },
+            .ToolCall { call_id: "t2", name: "execute", status: "done", summary: "set -e\ncargo test --workspace\necho ok", payload_json: "{}" },
+            .ToolCall { call_id: "t3", name: "Check", status: "done", summary: "42 tests passed", payload_json: "{}" },
+            .Text { text: "Patched the token refresh race and verified all 42 tests pass on macOS and Linux.\n\n```blood\npub fn Store.token(mut s: Store) -> str fails { SignedOut } {\n    if s.expires_ms <= now_ms() + 30_000 { s.refresh()? }\n    s.token.clone()\n}\n```" },
+        ],
+        seq: 2,
+        created_at_ms: 8_124_000i64,
+    })
+    push_sample_ev(mut model.state.networks[idx], .ThreadStatusChanged {
+        thread_id: copy_id,
+        status: .Failed { reason: "Provider rate limit reached (HTTP 429). Retry in a moment." },
+        at_ms: 8_126_000i64,
+    })
+    let _ = model.receive(acme, .PresenceUpdate {
+        entries: [core.wire.PresenceEntry {
+            client_id: 1u64,
+            person_id: .Some(core.domain.PersonId.new("ada")),
+            device_id: .None,
+            workspace_id: .Some(core.domain.WorkspaceId.new("mobile")),
+            thread_id: .Some(core.domain.ThreadId.new("s-copy-demo")),
+        }],
     })
 }
 

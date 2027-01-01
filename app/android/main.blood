@@ -112,7 +112,7 @@ pub fn one_android_run_job(job_id: u64) {
 @export("blood_android_open")
 pub fn blood_android_open(saved: [u8]) -> u64 {
     let _ = saved
-    provide { Bridge, std.sys.Host } {
+    provide { Bridge, std.sys.Host, ui.WindowHost } {
         let host = make_host()
         match std.hot.try_box_new<AndroidHost>(move host) {
             .Ok(id) => id,

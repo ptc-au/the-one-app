@@ -70,6 +70,75 @@ priv fn quiet_button(mut v: ui.View<Msg>, key: str, label: str, size: f32, color
     v.button_box(key, label, .Hug, .Hug, style, msg)
 }
 
+/// Subtle `Copy` button that flips to `Copied` with a checkmark when `copy_key` is active.
+priv fn copy_button(mut v: ui.View<Msg>, app: App, p: Palette, key: str, copy_key: str, text: str, compact: bool = false) {
+    let copied = app.is_copied(copy_key)
+    let icon: Icon = if copied { .Check } else { .Copy }
+    let label = if copied { "Copied" } else { "Copy" }
+    let color = if copied { p.foreground } else { p.muted_foreground }
+    let h: f32 = if compact { 22.0 } else { 24.0 }
+    v.row(key, ui.Box {
+        w: .Hug, h: .Fixed(h), gap: 4.0, align: .Center,
+        style: row_style(mut v, p, false),
+        pad: ui.Insets.xy(6.0, 0.0),
+    }) { mut v =>
+        v.on_click(.CopyText { key: copy_key.clone(), text: text.clone() })
+        v.describe_label(if copied { "Copied" } else { "Copy" })
+        draw_icon(mut v, "ic", icon, 12.0, color)
+        say(mut v, "lbl", label, TEXT_2XS, MEDIUM, color)
+    }
+}
+
+/// Renders read-only text that is drag-selectable and `Cmd+C`/`Ctrl+C` copyable on Desktop
+/// (mounting a single on-demand `v.editor` on hover/press so `v.col_rev` memoization stays 100% intact for all other messages),
+/// while staying a plain non-focusable `text_box` on mobile so tapping never opens the soft keyboard.
+priv fn selectable_text(
+    mut v: ui.View<Msg>,
+    app: Option<view App>,
+    key: str,
+    doc_key: str,
+    text: str,
+    w: ui.Sizing,
+    size: f32,
+    face: u8,
+    color: ui.Color,
+    trim_lh: bool = false,
+) {
+    let base_font = font_for(size, face)
+    let font = ui.Font { trim_line_height: trim_lh, ..base_font }
+    if app is .Some(a) && !doc_key.is_empty() && a.selectable_text_enabled() {
+        if a.active_select_key == .Some(doc_key.clone()) {
+            if a.active_select_doc is .Some(entry) && entry.doc.text() == text {
+                let style = v.style(ui.Style {
+                    font,
+                    color: .Some(color),
+                    caret_ink: .Some(ui.Color.clear()),
+                    bg: .Some(ui.Color.clear()),
+                    pad: ui.Insets.zero(),
+                })
+                let dk = doc_key.clone()
+                v.editor(key, text, entry.doc, entry.pane, ui.EditorSpec { w, h: .Hug, font: .Some(font), style }) { move change =>
+                    .SelectText { key: dk.clone(), change }
+                }
+                return
+            }
+        }
+        let style = v.style(ui.Style { font, color: .Some(color) })
+        v.text_box(key, text, w, .Hug, style)
+        let dk = doc_key.clone()
+        let txt = text.clone()
+        v.on_input_masked(ui.InputMask.of(.Move).with(.Down)) { move e =>
+            match e.kind {
+                .Move | .Down { button: .Left, .. } => .Send(.ActivateSelect { key: dk.clone(), text: txt.clone() }),
+                _ => .Pass,
+            }
+        }
+        return
+    }
+    let style = v.style(ui.Style { font, color: .Some(color) })
+    v.text_box(key, text, w, .Hug, style)
+}
+
 @derive(Copy)
 priv struct FieldLook { h: f32, size: f32, pad: f32 = 12.0, boxed: bool = true }
 

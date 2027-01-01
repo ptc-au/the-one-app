@@ -426,15 +426,18 @@ priv enum ActionChip {
     React { ix: u64, emoji: str, count: u64, mine: bool },
     AddReact,
     Reply,
+    Copy { copy_key: str, text: str },
 }
 
-/// Draws reaction chips + `+` + `Reply` wrapped across rows so narrow screens never clip counts or actions.
+/// Draws reaction chips + `+` + `Reply` + `Copy` wrapped across rows so narrow screens never clip counts or actions.
 priv fn draw_channel_action_chips(
     mut v: ui.View<Msg>,
+    app: App,
     p: Palette,
     net: core.client.JoinedNetwork,
     channel: core.domain.Channel,
     msg: core.domain.ChannelMessage,
+    text: str,
     body_room: f32,
     show_reply_controls: bool,
 ) {
@@ -449,6 +452,11 @@ priv fn draw_channel_action_chips(
     chips.push((.AddReact, 24.0))
     if show_reply_controls {
         chips.push((.Reply, std.f32.ceil(v.measure_text("Reply", font)) + 14.0))
+    }
+    if !text.is_empty() {
+        let ck = "chmsg:${net.id.as_str()}:${msg.id.as_str()}"
+        let clbl = if app.is_copied(ck) { "Copied" } else { "Copy" }
+        chips.push((.Copy { copy_key: ck, text: text.clone() }, std.f32.ceil(v.measure_text(clbl, font)) + 28.0))
     }
     let rows: Vec<Vec<ActionChip>> = []
     let cur: Vec<ActionChip> = []
@@ -509,6 +517,9 @@ priv fn draw_channel_action_chips(
                                 v.describe_label("Reply in thread")
                                 say(mut v, "lbl", "Reply", TEXT_XS, MEDIUM, p.muted_foreground)
                             }
+                        },
+                        .Copy { copy_key, text: copy_body } => {
+                            copy_button(mut v, app, p, "copy-btn", copy_key, copy_body, false)
                         },
                     }
                 }
@@ -589,9 +600,10 @@ priv fn draw_channel_message(
             let steps: Vec<StepEntry> = []
             for part in msg.parts {
                 if part is .ToolCall { call_id, name, status, summary, .. } {
-                    let label = if summary.is_empty() { name.clone() } else { "$name: $summary" }
+                    let raw_label = if summary.is_empty() { name.clone() } else { "$name: $summary" }
+                    let label = sanitize_step_label(raw_label)
                     let failed = status == "failed" || status == "error"
-                    steps.push(StepEntry { call_id: call_id.clone(), tool: name.clone(), label, failed })
+                    steps.push(StepEntry { call_id: call_id.clone(), tool: name.clone(), label, raw_label, failed })
                 }
             }
             if steps.len() > 0 {
@@ -601,22 +613,23 @@ priv fn draw_channel_message(
                 let failed = steps.find_index({ s => s.failed }).is_some()
                 v.col("steps", ui.Box { gap: 6.0 }) { mut v =>
                     v.row("toggle", ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center, style: row_style(mut v, p, false), pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
-                        v.on_click(.ToggleSteps(step_key))
+                        v.on_click(.ToggleSteps(step_key.clone()))
                         v.describe_label(label)
                         say_within(mut v, "did", label, std.num.max(80.0, body_room - 48.0), TEXT_SM, REGULAR, if failed { p.destructive } else { p.muted_foreground })
                         v.space()
                         draw_icon(mut v, "more", if open { .ChevronDown } else { .ChevronRight }, 16.0, p.muted_foreground)
                     }
                     if open {
-                        v.col("expanded", ui.Box { gap: 6.0, pad: ui.Insets { left: 12.0 } }) { mut v => step_lines(mut v, p, steps, false) }
+                        v.col("expanded", ui.Box { gap: 6.0, pad: ui.Insets { left: 12.0 } }) { mut v => step_lines(mut v, app, p, step_key, steps, 0u64, body_room - 12.0, false, true) }
                     }
                 }
             }
 
             // Markdown body
             let text = channel_message_text(msg)
+            let ch_copy_prefix = "ch:${net.id.as_str()}:${msg.id.as_str()}"
             if !text.is_empty() {
-                draw_markdown(mut v, p, TEXT_BASE, body_room, text)
+                draw_markdown(mut v, p, TEXT_BASE, body_room, text, .Some(app), ch_copy_prefix)
             }
 
             // Inline Question options (wrapped so long choices never truncate on phone or narrow splits)
@@ -632,10 +645,10 @@ priv fn draw_channel_message(
                 }
             }
 
-            // Wrapped reactions + quick `+` reaction picker + Reply action
+            // Wrapped reactions + quick `+` reaction picker + Reply + Copy actions
             let picker_open = app.channel_react_picker == .Some(msg.id.clone())
-            if msg.reactions.len() > 0 || show_reply_controls || picker_open {
-                draw_channel_action_chips(mut v, p, net, channel, msg, body_room, show_reply_controls)
+            if msg.reactions.len() > 0 || show_reply_controls || picker_open || !text.is_empty() {
+                draw_channel_action_chips(mut v, app, p, net, channel, msg, text, body_room, show_reply_controls)
             }
 
             if picker_open {
