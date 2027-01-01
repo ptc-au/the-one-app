@@ -3,8 +3,8 @@ namespace core.store
 @tag("pg")
 test "postgres concurrent migrate and concurrent writers serialize cleanly and rerun idempotently" {
     provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, crypto.Unaudited, tls.Disabled } {
-        let .Some(url) = std.sys.Env.var("PTC_ROAM_PG_URL") else {
-            std.test.fail_msg("PTC_ROAM_PG_URL must be set to run @tag(\"pg\") tests")
+        let .Some(url) = std.sys.Env.var("ONE_PG_URL") else {
+            std.test.fail_msg("ONE_PG_URL must be set to run @tag(\"pg\") tests")
             return
         }
         let pool = sql.pg.Pool.open_url(url)?
@@ -180,18 +180,18 @@ priv fn replace_pg_db_name(url: str, new_db: str) -> str {
 @tag("pg")
 test "populated v2 database upgrades cleanly to v3 on Postgres with replay parity" {
     provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, crypto.Unaudited, tls.Disabled } {
-        let .Some(url) = std.sys.Env.var("PTC_ROAM_PG_URL") else {
-            std.test.fail_msg("PTC_ROAM_PG_URL must be set to run @tag(\"pg\") tests")
+        let .Some(url) = std.sys.Env.var("ONE_PG_URL") else {
+            std.test.fail_msg("ONE_PG_URL must be set to run @tag(\"pg\") tests")
             return
         }
         let admin_pool = sql.pg.Pool.open_url(url)?
         defer sql.pg.Pool.close(move admin_pool)
         provide { sql.pg.Pooled(admin_pool) } {
-            let _ = sql"DROP DATABASE IF EXISTS ptc_roam_v2_upgrade WITH (FORCE)".exec()?
-            let _ = sql"CREATE DATABASE ptc_roam_v2_upgrade".exec()?
+            let _ = sql"DROP DATABASE IF EXISTS one_v2_upgrade WITH (FORCE)".exec()?
+            let _ = sql"CREATE DATABASE one_v2_upgrade".exec()?
         }
 
-        let tmp_url = replace_pg_db_name(url, "ptc_roam_v2_upgrade")
+        let tmp_url = replace_pg_db_name(url, "one_v2_upgrade")
         {
             let pool = sql.pg.Pool.open_url(tmp_url)?
             defer sql.pg.Pool.close(move pool)
@@ -269,7 +269,65 @@ test "populated v2 database upgrades cleanly to v3 on Postgres with replay parit
             }
         }
         provide { sql.pg.Pooled(admin_pool) } {
-            let _ = sql"DROP DATABASE IF EXISTS ptc_roam_v2_upgrade WITH (FORCE)".exec()?
+            let _ = sql"DROP DATABASE IF EXISTS one_v2_upgrade WITH (FORCE)".exec()?
+        }
+    }
+}
+
+@tag("pg")
+test "populated v3 database upgrades cleanly to v4 on Postgres without re-running v3 event upgrade" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, crypto.Unaudited, tls.Disabled } {
+        let .Some(url) = std.sys.Env.var("ONE_PG_URL") else {
+            std.test.fail_msg("ONE_PG_URL must be set to run @tag(\"pg\") tests")
+            return
+        }
+        let admin_pool = sql.pg.Pool.open_url(url)?
+        defer sql.pg.Pool.close(move admin_pool)
+        provide { sql.pg.Pooled(admin_pool) } {
+            let _ = sql"DROP DATABASE IF EXISTS one_v3_to_v4_upgrade WITH (FORCE)".exec()?
+            let _ = sql"CREATE DATABASE one_v3_to_v4_upgrade".exec()?
+        }
+
+        let tmp_url = replace_pg_db_name(url, "one_v3_to_v4_upgrade")
+        {
+            let pool = sql.pg.Pool.open_url(tmp_url)?
+            defer sql.pg.Pool.close(move pool)
+            provide { sql.pg.Pooled(pool) } {
+                let v3_migs: Vec<sql.Migration> = [
+                    sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
+                    sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
+                    sql.Migration { version: 3i64, name: "device_session_parts_v3", up: MIGRATION_V3 },
+                ]
+                let _ = sql.migrate(v3_migs.view_of())?
+
+                let sentinel = """
+                    {"MessageAppended":{"id":{"raw":"m-pg-v3-sentinel"},"session_id":{"raw":"s-1"},"author_id":null,"role":"user","content":"untouched","seq":1}}
+                    """
+                let _ = sql"INSERT INTO events (seq, payload_json) VALUES (1, ${sentinel})".exec()?
+
+                migrate()?
+                migrate()?
+
+                let after_row = sql"SELECT payload_json FROM events WHERE seq = 1".scalar<str>()?
+                assert after_row == sentinel
+
+                let defaults = load_network_config()?
+                assert defaults.name == "the One App"
+                assert defaults.icon == "ring"
+
+                let updated = NetworkConfig {
+                    name: "PG Studio",
+                    icon: "ring",
+                    iroh_relay_url: "https://relay.example.com",
+                    invite_token: "pg-token-123",
+                    updated_at_ms: 1_700_000_000_000i64,
+                }
+                save_network_config(updated)?
+                assert load_network_config()? == updated
+            }
+        }
+        provide { sql.pg.Pooled(admin_pool) } {
+            let _ = sql"DROP DATABASE IF EXISTS one_v3_to_v4_upgrade WITH (FORCE)".exec()?
         }
     }
 }

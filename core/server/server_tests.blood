@@ -145,7 +145,7 @@ priv fn rest_command(base: str, cmd: core.domain.Command) -> http.ClientResponse
     http.Client.execute(http.ClientRequest.post("$base/api/commands").with_json(cmd))?
 }
 
-priv fn use_rest(port: u16) needs { http.Client } fails { http.ClientError } {
+priv fn use_rest(port: u16) needs { http.Client } fails { http.ClientError, std.json.Bad } {
     let base = "http://127.0.0.1:$port"
     let health = http.Client.get("$base/health")?
     assert health.status == 200 && health.text()? == "{\"ok\":true,\"seq\":0}"
@@ -227,13 +227,22 @@ priv fn use_rest(port: u16) needs { http.Client } fails { http.ClientError } {
     }
     assert body.seq == 7 && body.snapshot == replayed
 
-    // POST /mcp exposes the injected PTC Roam MCP tool surface over HTTP.
+    // POST /mcp exposes the injected MCP tool surface over HTTP.
     let mcp_req = """
         {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}
         """
     let mcp_res = http.Client.post("$base/mcp", http.ClientBody.Text(mcp_req))?
     assert mcp_res.status == 200
     assert mcp_res.text()?.contains("things_list")
+
+    // GET /api/network returns public NetworkInfo and never leaks invite_token.
+    let net_res = http.Client.get("$base/api/network")?
+    assert net_res.status == 200
+    let net_raw = net_res.text()?
+    assert !net_raw.contains("invite_token")
+    let net_info = std.json.decode<core.store.NetworkInfo>(net_raw)?
+    assert net_info.name == "the One App"
+    assert net_info.icon == "ring"
 }
 
 test "REST routes read and write the store and report errors cleanly" {
@@ -324,5 +333,115 @@ priv fn meet_and_leave(mut a: TestClient, port: u16) -> core.wire.ClientSync
 test "WebSocket clients converge through live events, presence, and a reconnect" {
     provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, sql.sqlite.Memory, tls.Disabled, http.LiteralLookup, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
         serve_script(.LiveSync)?
+    }
+}
+
+test "CLI arg parsing handles default serve, explicit serve, and init subcommands" {
+    let default_action = parse_cli(["--listen", "127.0.0.1:9090", "--db", "/tmp/one.db"])?
+    assert default_action == CliAction.Serve(ServeArgs { listen: "127.0.0.1:9090", db: "/tmp/one.db" })
+
+    let serve_action = parse_cli(["serve", "--listen", "0.0.0.0:8080", "--db", "memory"])?
+    assert serve_action == CliAction.Serve(ServeArgs { listen: "0.0.0.0:8080", db: "memory" })
+
+    let init_action = parse_cli([
+        "init",
+        "--db", "/tmp/net.db",
+        "--name", "Acme Network",
+        "--icon", "ring",
+        "--relay", "https://relay.example.com",
+        "--public-url", "https://app.example.com/",
+        "--admin-name", "Alice Admin",
+        "--admin-email", "alice@example.com",
+        "--json",
+    ])?
+    assert init_action == CliAction.Init(InitArgs {
+        db: "/tmp/net.db",
+        name: "Acme Network",
+        icon: "ring",
+        relay: "https://relay.example.com",
+        public_url: "https://app.example.com/",
+        admin_name: "Alice Admin",
+        admin_email: "alice@example.com",
+        rotate_invite: false,
+        json: true,
+    })
+}
+
+test "headless init bootstraps NetworkConfig, idempotent admin grant, JSON output, and GET /api/network without leaking invite_token" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, sql.sqlite.Memory, tls.Disabled, http.LiteralLookup, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        let init_args = InitArgs {
+            db: "memory",
+            name: "Studio Net",
+            icon: "gold-ring",
+            relay: "https://relay.example.com",
+            public_url: "https://studio.example.com/",
+            admin_name: "Alice Admin",
+            admin_email: "alice@example.com",
+            rotate_invite: false,
+            json: true,
+        }
+
+        let first = run_init_in_db(init_args)?
+        assert first.name == "Studio Net"
+        assert first.icon == "gold-ring"
+        assert first.iroh_relay_url == "https://relay.example.com"
+        assert first.invite_token.len() == 64
+        assert first.invite_link == "https://studio.example.com/join?token=${first.invite_token}"
+        assert first.admin_person_id == .Some("p-admin")
+        assert first.admin_created
+
+        // JSON formatting round-trips cleanly.
+        let json_out = format_init_output(first, true)
+        let decoded = std.json.decode<InitResult>(json_out)?
+        assert decoded == first
+
+        // Human-readable output includes network name and invite link.
+        let human_out = format_init_output(first, false)
+        assert human_out.contains("Studio Net")
+        assert human_out.contains(first.invite_link)
+
+        // Idempotent rerun keeps the same invite token and does not recreate the admin.
+        let second = run_init_in_db(init_args)?
+        assert second.invite_token == first.invite_token
+        assert second.admin_person_id == .Some("p-admin")
+        assert !second.admin_created
+
+        // Admin has Role.Admin on Global.
+        let role = core.store.effective_role(
+            core.domain.PersonId.new("p-admin"),
+            core.domain.GrantTarget.Workspace(core.domain.WorkspaceId.global()),
+        )?
+        assert role == core.domain.Role.Admin
+
+        // Start HTTP server against the initialized DB and verify GET /api/network never leaks invite_token.
+        let signals = std.sys.Signals.open([.Term])?
+        defer { let _ = try signals.close() }
+        let (server, handle) = http.BoundServer.bind(.{ drain_ms: 200 })?
+        defer handle.release()
+        let port = server.port()
+        let expected_token = first.invite_token.clone()
+        scope {
+            let client = fork {
+                defer handle.shutdown()
+                let res = http.Client.get("http://127.0.0.1:$port/api/network")?
+                assert res.status == 200
+                let raw = res.text()?
+                assert !raw.contains("invite_token")
+                assert !raw.contains(expected_token)
+                let info = res.json<core.store.NetworkInfo>()?
+                assert info == core.store.NetworkInfo {
+                    name: "Studio Net",
+                    icon: "gold-ring",
+                    iroh_relay_url: "https://relay.example.com",
+                }
+            }
+            serve(move server, signals) catch {
+                e => {
+                    client.cancel()
+                    fail e
+                },
+            }
+            client.join()?
+        }
     }
 }

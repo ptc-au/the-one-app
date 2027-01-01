@@ -80,7 +80,7 @@ priv fn join_json(items: [str]) -> str {
 /// Encodes an ACP v1 `initialize` JSON-RPC request.
 pub fn encode_initialize(
     id: jsonrpc.Id,
-    client_name: str = "ptc-roam",
+    client_name: str = "the-one-app",
     client_version: str = "0.1.0",
 ) -> str fails { HarnessError } {
     let cname = std.json.encode(client_name)
@@ -95,7 +95,7 @@ pub fn encode_initialize(
 }
 
 /// Encodes an ACP v1 `session/new` JSON-RPC request using the real `mcpServers` schema
-/// (`{"type":"http","name":"ptc-roam","url":...,"headers":[...]}`).
+/// (`{"type":"http","name":"the-one-app","url":...,"headers":[...]}`).
 pub fn encode_session_new(
     id: jsonrpc.Id,
     cwd: str,
@@ -116,7 +116,7 @@ pub fn encode_session_new(
         }
         let u = std.json.encode(url)
         let h = join_json(headers.view_of())
-        servers.push("{\"type\":\"http\",\"name\":\"ptc-roam\",\"url\":$u,\"headers\":[$h]}")
+        servers.push("{\"type\":\"http\",\"name\":\"the-one-app\",\"url\":$u,\"headers\":[$h]}")
     }
     let cwd_j = std.json.encode(cwd)
     let srv_j = join_json(servers.view_of())
@@ -630,16 +630,16 @@ pub fn run_acp_prompt_stream(
 
     let overrides: Vec<(str, str)> = []
     if config.mcp_url is .Some(url) {
-        overrides.push(("PTC_ROAM_MCP_URL", url.clone()))
+        overrides.push(("ONE_MCP_URL", url.clone()))
     }
     if config.session_id is .Some(sid) {
-        overrides.push(("PTC_ROAM_SESSION_ID", sid.clone()))
+        overrides.push(("ONE_SESSION_ID", sid.clone()))
     }
     if config.actor_id is .Some(aid) {
-        overrides.push(("PTC_ROAM_ACTOR_ID", aid.clone()))
+        overrides.push(("ONE_ACTOR_ID", aid.clone()))
     }
     if config.model is .Some(m) {
-        overrides.push(("PTC_ROAM_MODEL", m.clone()))
+        overrides.push(("ONE_MODEL", m.clone()))
     }
     for pair in config.extra_env {
         overrides.push((pair.0.clone(), pair.1.clone()))

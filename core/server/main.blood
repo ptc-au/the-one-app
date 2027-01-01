@@ -1,12 +1,65 @@
 namespace core.server
 
-@derive(cli.Command)
-priv struct Args {
-    @cli.Command(default: "127.0.0.1:8080", value_name: "HOST:PORT", help: "address to listen on") listen: str,
-    @cli.Command(default: "memory", value_name: "DB", help: "SQLite file path, memory, or a postgres:// URL") db: str,
+@derive(Eq, Show, cli.Command)
+pub struct ServeArgs {
+    @cli.Command(default: "127.0.0.1:8080", value_name: "HOST:PORT", help: "address to listen on") pub listen: str,
+    @cli.Command(default: "memory", value_name: "DB", help: "SQLite file path, memory, or a postgres:// URL") pub db: str,
+}
+
+@derive(Eq, Show, cli.Command)
+pub struct InitArgs {
+    @cli.Command(default: "memory", value_name: "DB", help: "SQLite file path, memory, or a postgres:// URL") pub db: str,
+    @cli.Command(default: "", value_name: "NAME", help: "network display name") pub name: str,
+    @cli.Command(default: "", value_name: "ICON", help: "network icon identifier") pub icon: str,
+    @cli.Command(default: "", value_name: "URL", help: "iroh relay URL") pub relay: str,
+    @cli.Command(default: "", value_name: "URL", help: "public base URL for invite links") pub public_url: str,
+    @cli.Command(default: "", value_name: "NAME", help: "initial admin display name") pub admin_name: str,
+    @cli.Command(default: "", value_name: "EMAIL", help: "initial admin email") pub admin_email: str,
+    @cli.Command(help: "generate a new invite token even if one exists") pub rotate_invite: bool,
+    @cli.Command(help: "output structured JSON") pub json: bool,
+}
+
+@derive(Eq, Show)
+pub enum CliAction {
+    Serve(ServeArgs),
+    Init(InitArgs),
+}
+
+@derive(Eq, Show, std.Json)
+pub struct InitResult {
+    pub name: str,
+    pub icon: str,
+    pub iroh_relay_url: str,
+    pub invite_token: str,
+    pub invite_link: str,
+    pub admin_person_id: Option<str>,
+    pub admin_created: bool,
 }
 
 priv struct BadListen { text: str }
+priv struct BadInit { why: str }
+
+pub fn parse_cli(args: [str]) -> CliAction fails { cli.Usage } {
+    if args.len() > 0 && args[0] == "init" {
+        let rest: Vec<str> = []
+        for i in 1..args.len() {
+            rest.push(args[i].clone())
+        }
+        CliAction.Init(cli.parse_versioned<InitArgs>("one-server init", "0.1.0", rest)?)
+    } else if args.len() > 0 && args[0] == "serve" {
+        let rest: Vec<str> = []
+        for i in 1..args.len() {
+            rest.push(args[i].clone())
+        }
+        CliAction.Serve(cli.parse_versioned<ServeArgs>("one-server serve", "0.1.0", rest)?)
+    } else {
+        let all: Vec<str> = []
+        for a in args {
+            all.push(a.clone())
+        }
+        CliAction.Serve(cli.parse_versioned<ServeArgs>("one-server", "0.1.0", all)?)
+    }
+}
 
 priv fn parse_listen(text: str) -> (u32, u16) fails { BadListen } {
     let parts = text.split(":")
@@ -18,43 +71,206 @@ priv fn parse_listen(text: str) -> (u32, u16) fails { BadListen } {
     (addr.bits(), port.to_u16())
 }
 
-pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, log.Stderr(.{}) } {
-        cli.run_as<Args>("ptc-roam-server", "0.1.0") { args =>
-            let problem = try {
-                run(args)?
-                return 0
-            } catch {
-                BadListen { text } => "--listen needs an IPv4 address and port such as 127.0.0.1:8080, not $text",
-                core.store.StoreError.Domain(e) => "$e",
-                core.store.StoreError.Sql(e) => "database: $e",
-                core.store.StoreError.Codec(e) | core.store.StoreError.Integrity(e) => "database: $e",
-                sql.Error.Connection | sql.Error.Timeout | sql.Error.Busy => "can't open the database, or another process holds it",
-                sql.Error.MigrationMismatch { version } => "the database's migration $version differs from this server's",
-                sql.Error.UniqueViolation
-                | sql.Error.ForeignKeyViolation
-                | sql.Error.Constraint
-                | sql.Error.Syntax { .. }
-                | sql.Error.NotFound
-                | sql.Error.Decode
-                | sql.Error.Transaction
-                | sql.Error.Usage
-                | sql.Error.Internal => "the database couldn't be set up, so it may not be a PTC Roam database",
-                std.sys.IoError { path, kind } => "$path: ${kind.message()}",
-                http.RouteConflict.Duplicate { .. }
-                | http.RouteConflict.AmbiguousParam { .. }
-                | http.RouteConflict.AmbiguousAffix { .. }
-                | http.RouteConflict.DuplicateRouteId { .. }
-                | http.RouteConflict.InvalidPattern { .. }
-                | http.RouteConflict.BacktrackLimitExceeded { .. } => "the server's own routes clash",
-            }
-            std.sys.Stdio.eprintln("ptc-roam-server: $problem")
-            1
-        }
+priv fn trim_trailing_slashes(raw: str) -> str {
+    let end = raw.len()
+    while end > 0 && raw.byte(end - 1) == 47u8 {
+        end = end - 1
+    }
+    raw[0..end].clone()
+}
+
+priv fn build_invite_link(public_url: str, token: str) -> str {
+    let base = trim_trailing_slashes(public_url)
+    if base.is_empty() {
+        "one://join?token=$token"
+    } else {
+        "$base/join?token=$token"
     }
 }
 
-priv fn run(args: Args)
+priv fn generate_hex_token(num_bytes: u64) -> str needs { std.sys.Random } fails { BadInit } {
+    let bytes = std.sys.Random.bytes(num_bytes) catch {
+        _ => fail BadInit { why: "failed to read random bytes for invite token" },
+    }
+    std.enc.hex_str(bytes.view_of())
+}
+
+priv fn find_person_by_email(snap: core.domain.Snapshot, email: str) -> Option<core.domain.PersonId> {
+    for pid in snap.people.keys_view() {
+        if snap.people.get_view(pid) is .Some(p) && p.email == email {
+            return .Some(pid.clone())
+        }
+    }
+    .None
+}
+
+priv fn has_global_admin_grant(snap: core.domain.Snapshot, person_id: core.domain.PersonId) -> bool {
+    let target = core.domain.GrantTarget.Workspace(core.domain.WorkspaceId.global())
+    let subject = core.domain.GrantSubject.Person(person_id.clone())
+    for g in snap.grants {
+        if g.target == target && g.subject == subject && g.role == core.domain.Role.Admin {
+            return true
+        }
+    }
+    false
+}
+
+pub fn run_init_in_db(args: InitArgs) -> InitResult
+    needs { sql.Db, std.Log, std.sys.Clock, std.sys.Random }
+    fails { BadInit, core.store.StoreError, sql.Error }
+{
+    let has_name = !args.admin_name.is_empty()
+    let has_email = !args.admin_email.is_empty()
+    if has_name != has_email {
+        fail BadInit { why: "--admin-name and --admin-email must be provided together" }
+    }
+
+    core.store.migrate()?
+    let existing = core.store.load_network_config()?
+
+    let name = if !args.name.is_empty() { args.name.clone() } else { existing.name.clone() }
+    let icon = if !args.icon.is_empty() { args.icon.clone() } else { existing.icon.clone() }
+    let iroh_relay_url = if !args.relay.is_empty() { args.relay.clone() } else { existing.iroh_relay_url.clone() }
+    let invite_token = if existing.invite_token.is_empty() || args.rotate_invite {
+        generate_hex_token(32u64)?
+    } else {
+        existing.invite_token.clone()
+    }
+    let updated_at_ms = std.sys.Clock.wall().ns / 1_000_000i64
+
+    core.store.save_network_config(core.store.NetworkConfig {
+        name: name.clone(),
+        icon: icon.clone(),
+        iroh_relay_url: iroh_relay_url.clone(),
+        invite_token: invite_token.clone(),
+        updated_at_ms,
+    })?
+
+    let admin_person_id: Option<str> = .None
+    let admin_created = false
+    if has_name && has_email {
+        let snap = core.store.load_snapshot()?
+        let pid = match find_person_by_email(snap, args.admin_email) {
+            .Some(found) => found,
+            .None => {
+                let candidate = core.domain.PersonId.new("p-admin")
+                let chosen = if !snap.people.contains(candidate) {
+                    candidate
+                } else {
+                    let suffix = generate_hex_token(4u64)?
+                    core.domain.PersonId.new("p-admin-$suffix")
+                }
+                let _ = core.store.apply(core.domain.Command.CreatePerson {
+                    id: chosen.clone(),
+                    name: args.admin_name.clone(),
+                    email: args.admin_email.clone(),
+                })?
+                admin_created = true
+                chosen
+            },
+        }
+        if !has_global_admin_grant(snap, pid) {
+            let _ = core.store.apply(core.domain.Command.SetRoleGrant {
+                target: core.domain.GrantTarget.Workspace(core.domain.WorkspaceId.global()),
+                subject: core.domain.GrantSubject.Person(pid.clone()),
+                role: core.domain.Role.Admin,
+            })?
+        }
+        admin_person_id = .Some(pid.as_str().to_owned())
+    }
+
+    let invite_link = build_invite_link(args.public_url, invite_token)
+    InitResult {
+        name,
+        icon,
+        iroh_relay_url,
+        invite_token,
+        invite_link,
+        admin_person_id,
+        admin_created,
+    }
+}
+
+pub fn format_init_output(res: InitResult, json: bool) -> str {
+    if json {
+        return std.json.encode(res)
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("Network: ${res.name} (icon: ${res.icon})\n")
+    if !res.iroh_relay_url.is_empty() {
+        out.push_str("Relay: ${res.iroh_relay_url}\n")
+    }
+    if res.admin_person_id is .Some(pid) {
+        let status = if res.admin_created { "created" } else { "existing" }
+        out.push_str("Admin: $pid ($status)\n")
+    }
+    out.push_str("Invite link: ${res.invite_link}\n")
+    out.into_str_lossy()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, log.Stderr(.{}) } {
+        let raw_args = std.os.args()
+        let action = parse_cli(raw_args.view_of()) catch {
+            u => return cli.report(move u),
+        }
+        let problem = try {
+            match action {
+                CliAction.Serve(args) => run_serve(args)?,
+                CliAction.Init(args) => run_init(args)?,
+            }
+            return 0
+        } catch {
+            BadListen { text } => "--listen needs an IPv4 address and port such as 127.0.0.1:8080, not $text",
+            BadInit { why } => why,
+            core.store.StoreError.Domain(e) => "$e",
+            core.store.StoreError.Sql(e) => "database: $e",
+            core.store.StoreError.Codec(e) | core.store.StoreError.Integrity(e) => "database: $e",
+            sql.Error.Connection | sql.Error.Timeout | sql.Error.Busy => "can't open the database, or another process holds it",
+            sql.Error.MigrationMismatch { version } => "the database's migration $version differs from this server's",
+            sql.Error.UniqueViolation
+            | sql.Error.ForeignKeyViolation
+            | sql.Error.Constraint
+            | sql.Error.Syntax { .. }
+            | sql.Error.NotFound
+            | sql.Error.Decode
+            | sql.Error.Transaction
+            | sql.Error.Usage
+            | sql.Error.Internal => "the database couldn't be set up, so it may not be a the One App database",
+            std.sys.IoError { path, kind } => "$path: ${kind.message()}",
+            http.RouteConflict.Duplicate { .. }
+            | http.RouteConflict.AmbiguousParam { .. }
+            | http.RouteConflict.AmbiguousAffix { .. }
+            | http.RouteConflict.DuplicateRouteId { .. }
+            | http.RouteConflict.InvalidPattern { .. }
+            | http.RouteConflict.BacktrackLimitExceeded { .. } => "the server's own routes clash",
+        }
+        std.sys.Stdio.eprintln("one-server: $problem")
+        1
+    }
+}
+
+priv fn run_init(args: InitArgs)
+    needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.TlsRoots, std.sys.Stdio }
+    fails { BadInit, core.store.StoreError, sql.Error, std.sys.IoError }
+{
+    let as_json = args.json
+    let result = if args.db == "memory" {
+        provide { sql.sqlite.Memory } { run_init_in_db(args)? }
+    } else if args.db.starts_with("postgres://") || args.db.starts_with("postgresql://") {
+        provide { crypto.Unaudited, tls.Disabled } {
+            let pool = sql.pg.Pool.open_url(args.db)?
+            defer sql.pg.Pool.close(move pool)
+            provide { sql.pg.Pooled(pool) } { run_init_in_db(args)? }
+        }
+    } else {
+        provide { sql.sqlite.Open(args.db, .{}) } { run_init_in_db(args)? }
+    }
+    let output = format_init_output(result, as_json)
+    std.sys.Stdio.write_out(output)?
+}
+
+priv fn run_serve(args: ServeArgs)
     needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Signals, std.sys.TlsRoots, std.tasks.Tasks }
     fails { BadListen, core.store.StoreError, sql.Error, std.sys.IoError, http.RouteConflict }
 {

@@ -427,3 +427,51 @@ test "v3 migration normalizes iPadOS/iPhone/iOS/Windows/Android variants and upg
         assert decoded.len() == 5
     }
 }
+
+test "v3 database upgrades cleanly to v4 without re-running v3 event upgrade and persists NetworkConfig" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        let v3_migs: Vec<sql.Migration> = [
+            sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
+            sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
+            sql.Migration { version: 3i64, name: "device_session_parts_v3", up: MIGRATION_V3 },
+        ]
+        let _ = sql.migrate(v3_migs.view_of())?
+
+        // Plant a legacy-formatted sentinel event at v3; migrating v3 -> v4 must NOT touch it.
+        let sentinel = """
+            {"MessageAppended":{"id":{"raw":"m-v3-sentinel"},"session_id":{"raw":"s-1"},"author_id":null,"role":"user","content":"untouched","seq":1}}
+            """
+        let _ = sql"INSERT INTO events (seq, payload_json) VALUES (1, ${sentinel})".exec()?
+
+        migrate()?
+        migrate()?
+
+        let after_row = sql"SELECT payload_json FROM events WHERE seq = 1".scalar<str>()?
+        assert after_row == sentinel
+
+        let defaults = load_network_config()?
+        assert defaults == NetworkConfig {
+            name: "the One App",
+            icon: "ring",
+            iroh_relay_url: "",
+            invite_token: "",
+            updated_at_ms: 0i64,
+        }
+
+        let updated = NetworkConfig {
+            name: "Acme Studio",
+            icon: "spark",
+            iroh_relay_url: "https://relay.example.com",
+            invite_token: "secret-hex-token",
+            updated_at_ms: 1_700_000_000_000i64,
+        }
+        save_network_config(updated)?
+        let reloaded = load_network_config()?
+        assert reloaded == updated
+        assert reloaded.info() == NetworkInfo {
+            name: "Acme Studio",
+            icon: "spark",
+            iroh_relay_url: "https://relay.example.com",
+        }
+    }
+}

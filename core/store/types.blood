@@ -30,6 +30,39 @@ pub struct ApplyResult {
     pub effects: Vec<OutboxItem>,
 }
 
+@derive(Eq, Show, std.Json)
+pub struct NetworkConfig {
+    pub name: str,
+    pub icon: str,
+    pub iroh_relay_url: str,
+    pub invite_token: str,
+    pub updated_at_ms: i64,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct NetworkInfo {
+    pub name: str,
+    pub icon: str,
+    pub iroh_relay_url: str,
+}
+
+pub fn NetworkConfig.info(cfg: NetworkConfig) -> NetworkInfo {
+    NetworkInfo {
+        name: cfg.name.clone(),
+        icon: cfg.icon.clone(),
+        iroh_relay_url: cfg.iroh_relay_url.clone(),
+    }
+}
+
+@derive(sql.Row)
+priv struct NetworkConfigRow {
+    name: str,
+    icon: str,
+    iroh_relay_url: str,
+    invite_token: str,
+    updated_at_ms: i64,
+}
+
 @derive(Copy, sql.Row)
 priv struct StoreMetaRow {
     next_event_seq: i64,

@@ -80,22 +80,39 @@ priv fn direct_role_on(
     best
 }
 
-pub fn effective_workspace_role(snap: Snapshot, person_id: PersonId, ws_id: WorkspaceId) -> Role {
-    if !snap.workspaces.contains(ws_id) { return Role.None }
+priv fn resolve_workspace_role(snap: Snapshot, person_id: PersonId, ws_id: WorkspaceId) -> (Role, bool) {
+    if !snap.workspaces.contains(ws_id) { return (Role.None, false) }
     let groups = person_group_ids(snap, person_id)
     let group_slice = groups.view_of()
-    let best = Role.None
+    let local_role = Role.None
+    let inherited_admin = false
+    let crossed_private = false
     let chain = workspace_ancestors(snap, ws_id)
     for cur_id in chain {
         let direct = direct_role_on(snap, GrantTarget.Workspace(cur_id.clone()), person_id, group_slice)
-        best = Role.max(best, direct)
-        // A Private workspace still honors grants on itself and its descendants,
-        // but stops inheritance from any ancestor above it.
+        if !crossed_private {
+            local_role = Role.max(local_role, direct)
+        } else if direct == Role.Admin {
+            inherited_admin = true
+        }
+        // Crossing a Private workspace stops non-Admin inheritance; Admin still inherits through.
         if snap.workspaces.get_view(cur_id) is .Some(ws) && ws.private {
-            break
+            crossed_private = true
         }
     }
-    best
+    (local_role, inherited_admin)
+}
+
+pub fn effective_workspace_role(snap: Snapshot, person_id: PersonId, ws_id: WorkspaceId) -> Role {
+    let (local_role, inherited_admin) = resolve_workspace_role(snap, person_id, ws_id)
+    if inherited_admin { Role.Admin } else { local_role }
+}
+
+/// True when `person_id` only has `Role.Admin` on `ws_id` via an ancestor above a `Private`
+/// boundary, with no direct or non-crossing grant on `ws_id` itself.
+pub fn is_inherited_admin_only(snap: Snapshot, person_id: PersonId, ws_id: WorkspaceId) -> bool {
+    let (local_role, inherited_admin) = resolve_workspace_role(snap, person_id, ws_id)
+    local_role == Role.None && inherited_admin
 }
 
 pub fn effective_thing_role(snap: Snapshot, person_id: PersonId, thing_id: ThingId) -> Role {

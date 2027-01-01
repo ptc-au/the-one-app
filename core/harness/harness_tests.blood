@@ -43,7 +43,7 @@ test "ACP v1 wire format, partial tool_call_update merge, non-model configId, an
     let .Some(std.json.Value.List { items: servers }) = obj_get(new_params, "mcpServers") else { assert false }
     assert servers.len() == 1
     assert obj_str(servers[0], "type") == .Some("http")
-    assert obj_str(servers[0], "name") == .Some("ptc-roam")
+    assert obj_str(servers[0], "name") == .Some("the-one-app")
     assert obj_get(servers[0], "headers") is .Some(std.json.Value.List { items }) && items.len() == 2
 
     let prompt_raw = encode_session_prompt(jsonrpc.Id.int(3i64), "ses_abc", "hello")?
@@ -422,7 +422,7 @@ test "checkpoints preserve ignored files when .gitignore changes, avoid token co
             cd '$repo' &&
             git init -q &&
             git config user.name 'Test' &&
-            git config user.email 'test@ptc.local' &&
+            git config user.email 'test@one.local' &&
             printf '.env\n' > .gitignore &&
             printf '.env\n' > 'café/.gitignore' &&
             printf 'line1\nline2\n' > notes.txt &&
@@ -487,7 +487,7 @@ test "checkpoints preserve ignored files when .gitignore changes, avoid token co
         })
         assert fail_cp is .Err(HarnessError.Git(_))
         let git_dir = run_shell("git -C '$wt' rev-parse --absolute-git-dir")?.trim().clone()
-        let leaked = run_shell("ls '$git_dir' | grep 'ptc-cp-idx-' || true")?.trim().clone()
+        let leaked = run_shell("ls '$git_dir' | grep 'one-cp-idx-' || true")?.trim().clone()
         assert leaked == ""
 
         remove_worktree(repo, wt)?

@@ -152,6 +152,21 @@ ALTER TABLE sessions ADD COLUMN status_json TEXT NOT NULL DEFAULT '';
 ALTER TABLE messages ADD COLUMN parts_json TEXT NOT NULL DEFAULT '[]';
 """
 
+priv const MIGRATION_V4: str = """
+CREATE TABLE IF NOT EXISTS network_config (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    name TEXT NOT NULL DEFAULT 'the One App',
+    icon TEXT NOT NULL DEFAULT 'ring',
+    iroh_relay_url TEXT NOT NULL DEFAULT '',
+    invite_token TEXT NOT NULL DEFAULT '',
+    updated_at_ms BIGINT NOT NULL DEFAULT 0
+);
+
+INSERT INTO network_config (id, name, icon, iroh_relay_url, invite_token, updated_at_ms)
+VALUES (1, 'the One App', 'ring', '', '', 0)
+ON CONFLICT (id) DO NOTHING;
+"""
+
 priv const PG_MIGRATE_ADVISORY_LOCK_KEY: i64 = 739_104_211i64
 
 @derive(std.Json)
@@ -293,6 +308,12 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
         sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
         sql.Migration { version: 3i64, name: "device_session_parts_v3", up: MIGRATION_V3 },
     ]
+    let with_v4: Vec<sql.Migration> = [
+        sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
+        sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
+        sql.Migration { version: 3i64, name: "device_session_parts_v3", up: MIGRATION_V3 },
+        sql.Migration { version: 4i64, name: "network_config_v4", up: MIGRATION_V4 },
+    ]
     let applied = if sql.Db.dialect() == sql.Dialect.Postgres {
         sql.tx_write { mut tx =>
             let _ = tx.exec(sql"SELECT pg_advisory_xact_lock(${PG_MIGRATE_ADVISORY_LOCK_KEY})")?
@@ -302,7 +323,8 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
                 if n_v3 > 0u64 {
                     let _ = upgrade_legacy_events_paged(tx, EVENT_UPGRADE_PAGE_SIZE)?
                 }
-                n_pre + n_v3
+                let n_v4 = run_migrations(with_v4.view_of())?
+                n_pre + n_v3 + n_v4
             }
         }?
     } else {
@@ -313,7 +335,8 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
                 let _ = upgrade_legacy_events_paged(tx, EVENT_UPGRADE_PAGE_SIZE)?
             }?
         }
-        n_pre + n_v3
+        let n_v4 = sql.migrate(with_v4.view_of())?
+        n_pre + n_v3 + n_v4
     }
     std.Log.info("core.store.migrate.ok", [.Uint("applied", applied)])
 }

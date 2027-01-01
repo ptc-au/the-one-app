@@ -186,6 +186,8 @@ test "permissions respect inheritance, groups, private cutoffs, and thing grants
     // Alice's direct grant on `secret` flows down into `sub`.
     assert effective_role(snap, alice, GrantTarget.Workspace(secret.clone())) == Role.Admin
     assert effective_role(snap, alice, GrantTarget.Workspace(sub.clone())) == Role.Admin
+    assert !is_inherited_admin_only(snap, alice, secret)
+    assert !is_inherited_admin_only(snap, alice, sub)
     assert can_manage(effective_role(snap, alice, GrantTarget.Thing(thing_id.clone())))
 
     // Revoking with Role.None removes the grant.
@@ -195,6 +197,80 @@ test "permissions respect inheritance, groups, private cutoffs, and thing grants
         role: Role.None,
     })?
     assert effective_role(snap, bob, GrantTarget.Thing(thing_id.clone())) == Role.None
+}
+
+test "inherited Admin crosses nested private boundaries while lower roles stop and is_inherited_admin_only tracks boundary crossing" {
+    let snap = Snapshot.empty()
+    let eng = WorkspaceId.new("ws-eng")
+    let priv1 = WorkspaceId.new("ws-priv-1")
+    let priv2 = WorkspaceId.new("ws-priv-2")
+    let leaf = WorkspaceId.new("ws-leaf")
+    let global_admin = PersonId.new("p-gadmin")
+    let group_admin = PersonId.new("p-grpadmin")
+    let eng_editor = PersonId.new("p-editor")
+    let eng_participant = PersonId.new("p-part")
+    let eng_viewer = PersonId.new("p-viewer")
+    let admins_group = GroupId.new("g-admins")
+
+    let _ = run_cmd(mut snap, Command.CreatePerson { id: global_admin.clone(), name: "Global Admin", email: "ga@example.com" })?
+    let _ = run_cmd(mut snap, Command.CreatePerson { id: group_admin.clone(), name: "Group Admin", email: "grp@example.com" })?
+    let _ = run_cmd(mut snap, Command.CreatePerson { id: eng_editor.clone(), name: "Editor", email: "ed@example.com" })?
+    let _ = run_cmd(mut snap, Command.CreatePerson { id: eng_participant.clone(), name: "Participant", email: "pt@example.com" })?
+    let _ = run_cmd(mut snap, Command.CreatePerson { id: eng_viewer.clone(), name: "Viewer", email: "vw@example.com" })?
+    let _ = run_cmd(mut snap, Command.CreateGroup { id: admins_group.clone(), name: "Admins" })?
+    let _ = run_cmd(mut snap, Command.AddGroupMember { group_id: admins_group.clone(), person_id: group_admin.clone() })?
+
+    let _ = run_cmd(mut snap, Command.CreateWorkspace { id: eng.clone(), parent_id: WorkspaceId.global(), name: "Eng", private: false })?
+    let _ = run_cmd(mut snap, Command.CreateWorkspace { id: priv1.clone(), parent_id: eng.clone(), name: "Priv 1", private: true })?
+    let _ = run_cmd(mut snap, Command.CreateWorkspace { id: priv2.clone(), parent_id: priv1.clone(), name: "Priv 2", private: true })?
+    let _ = run_cmd(mut snap, Command.CreateWorkspace { id: leaf.clone(), parent_id: priv2.clone(), name: "Leaf", private: false })?
+
+    let _ = run_cmd(mut snap, Command.SetRoleGrant { target: GrantTarget.Workspace(WorkspaceId.global()), subject: GrantSubject.Person(global_admin.clone()), role: Role.Admin })?
+    let _ = run_cmd(mut snap, Command.SetRoleGrant { target: GrantTarget.Workspace(eng.clone()), subject: GrantSubject.Group(admins_group.clone()), role: Role.Admin })?
+    let _ = run_cmd(mut snap, Command.SetRoleGrant { target: GrantTarget.Workspace(eng.clone()), subject: GrantSubject.Person(eng_editor.clone()), role: Role.Editor })?
+    let _ = run_cmd(mut snap, Command.SetRoleGrant { target: GrantTarget.Workspace(eng.clone()), subject: GrantSubject.Person(eng_participant.clone()), role: Role.Participant })?
+    let _ = run_cmd(mut snap, Command.SetRoleGrant { target: GrantTarget.Workspace(eng.clone()), subject: GrantSubject.Person(eng_viewer.clone()), role: Role.Viewer })?
+
+    // Inherited Admin (both direct person and group) passes through single and nested Private workspaces.
+    assert effective_workspace_role(snap, global_admin, eng) == Role.Admin
+    assert !is_inherited_admin_only(snap, global_admin, eng)
+    assert effective_workspace_role(snap, global_admin, priv1) == Role.Admin
+    assert is_inherited_admin_only(snap, global_admin, priv1)
+    assert effective_workspace_role(snap, global_admin, priv2) == Role.Admin
+    assert is_inherited_admin_only(snap, global_admin, priv2)
+    assert effective_workspace_role(snap, global_admin, leaf) == Role.Admin
+    assert is_inherited_admin_only(snap, global_admin, leaf)
+
+    assert effective_workspace_role(snap, group_admin, priv1) == Role.Admin
+    assert is_inherited_admin_only(snap, group_admin, priv1)
+    assert effective_workspace_role(snap, group_admin, priv2) == Role.Admin
+    assert is_inherited_admin_only(snap, group_admin, priv2)
+    assert effective_workspace_role(snap, group_admin, leaf) == Role.Admin
+    assert is_inherited_admin_only(snap, group_admin, leaf)
+
+    // Lower inherited roles (Editor, Participant, Viewer) stop at Private.
+    assert effective_workspace_role(snap, eng_editor, priv1) == Role.None
+    assert effective_workspace_role(snap, eng_participant, priv1) == Role.None
+    assert effective_workspace_role(snap, eng_viewer, priv1) == Role.None
+    assert !is_inherited_admin_only(snap, eng_editor, priv1)
+    assert !is_inherited_admin_only(snap, eng_viewer, leaf)
+
+    // A direct grant on a private workspace clears `is_inherited_admin_only` for that workspace
+    // and its non-private descendants, while a deeper nested private workspace remains inherited-only.
+    let _ = run_cmd(mut snap, Command.SetRoleGrant { target: GrantTarget.Workspace(priv1.clone()), subject: GrantSubject.Person(global_admin.clone()), role: Role.Viewer })?
+    assert effective_workspace_role(snap, global_admin, priv1) == Role.Admin
+    assert !is_inherited_admin_only(snap, global_admin, priv1)
+    assert effective_workspace_role(snap, global_admin, priv2) == Role.Admin
+    assert is_inherited_admin_only(snap, global_admin, priv2)
+
+    let _ = run_cmd(mut snap, Command.SetRoleGrant { target: GrantTarget.Workspace(priv2.clone()), subject: GrantSubject.Person(global_admin.clone()), role: Role.Admin })?
+    assert !is_inherited_admin_only(snap, global_admin, priv2)
+    assert !is_inherited_admin_only(snap, global_admin, leaf)
+
+    // Unknown workspace returns Role.None and false.
+    let missing = WorkspaceId.new("ws-missing")
+    assert effective_workspace_role(snap, global_admin, missing) == Role.None
+    assert !is_inherited_admin_only(snap, global_admin, missing)
 }
 
 test "overrides handle archived intermediates, reject duplicates, reject stranded moves, and validate JSON" {
@@ -819,20 +895,20 @@ test "verify property: arbitrary workspace move sequences preserve acyclicity" {
     }
 }
 
-test "verify property: private cutoff blocks ancestor roles while honoring local and descendant grants" {
+test "verify property: private cutoff blocks non-Admin ancestor roles while inherited Admin crosses" {
     verify.property(seed: 202, trials: 150) { mut t =>
         let snap = Snapshot.empty()
         let person = PersonId.new("p-1")
-        apply_event(mut snap, Event.PersonCreated { id: person.clone(), name: "P", email: "p@ptc.com" })
+        apply_event(mut snap, Event.PersonCreated { id: person.clone(), name: "P", email: "p@example.com" })
 
         let depth = t.uint_span(2, 6)
-        let private_idx = t.uint_span(1, depth)
         let chain: Vec<WorkspaceId> = [WorkspaceId.global()]
+        let is_privs: Vec<bool> = [false]
         let roles: Vec<Role> = [Role.None]
 
         for i in 1..=depth {
             let ws_id = WorkspaceId.new("ws-$i")
-            let is_priv = i == private_idx
+            let is_priv = t.pick(2) == 1
             apply_event(mut snap, Event.WorkspaceCreated {
                 id: ws_id.clone(),
                 parent_id: chain[i - 1].clone(),
@@ -840,6 +916,7 @@ test "verify property: private cutoff blocks ancestor roles while honoring local
                 private: is_priv,
             })
             chain.push(move ws_id)
+            is_privs.push(is_priv)
             roles.push(Role.None)
         }
 
@@ -854,13 +931,40 @@ test "verify property: private cutoff blocks ancestor roles while honoring local
             })
         }
 
-        for idx in private_idx..chain.len() {
-            let expected = Role.None
-            for j in private_idx..=idx {
-                expected = Role.max(expected, roles[j])
+        for idx in 0..chain.len() {
+            // Find the lowest private workspace on the path from idx up to root (if any).
+            let cutoff: Option<u64> = .None
+            let j = idx
+            while true {
+                if is_privs[j] {
+                    cutoff = .Some(j)
+                    break
+                }
+                if j == 0 { break }
+                j = j - 1
             }
+
+            let local_start = match cutoff {
+                .Some(c) => c,
+                .None => 0u64,
+            }
+            let local_best = Role.None
+            for k in local_start..=idx {
+                local_best = Role.max(local_best, roles[k])
+            }
+            let ancestor_admin = false
+            for k in 0..local_start {
+                if roles[k] == Role.Admin {
+                    ancestor_admin = true
+                }
+            }
+            let expected = if ancestor_admin { Role.Admin } else { local_best }
             let actual = effective_role(snap, person, GrantTarget.Workspace(chain[idx].clone()))
             if actual != expected { return false }
+            let expected_inherited_only = local_best == Role.None && ancestor_admin
+            if is_inherited_admin_only(snap, person, chain[idx]) != expected_inherited_only {
+                return false
+            }
         }
         true
     }

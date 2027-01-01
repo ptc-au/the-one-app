@@ -148,7 +148,7 @@ priv fn parse_numstat(output: str) -> (u64, u64) {
 }
 
 /// Captures the full working tree state (tracked + untracked files) into a hidden Git ref
-/// `refs/ptc-checkpoints/<safe_session>/<safe_turn>` without creating commits on user branches
+/// `refs/one-checkpoints/<safe_session>/<safe_turn>` without creating commits on user branches
 /// or touching the real Git index. Supports unborn `HEAD` (zero-commit repos) and per-turn
 /// diff stats against `spec.prev_ref`.
 pub fn capture_checkpoint(
@@ -164,7 +164,7 @@ pub fn capture_checkpoint(
 
     let safe_sess = safe_ref_token(spec.session_id)
     let safe_turn = safe_ref_token(spec.turn_id)
-    let tmp_index = "$git_dir/ptc-cp-idx-$safe_sess-$safe_turn"
+    let tmp_index = "$git_dir/one-cp-idx-$safe_sess-$safe_turn"
     defer remove_file_quiet(tmp_index)
 
     let idx_env: Vec<(str, str)> = [("GIT_INDEX_FILE", tmp_index.clone())]
@@ -175,10 +175,10 @@ pub fn capture_checkpoint(
     let tree_oid = git_run_env(toplevel, ["write-tree"], idx_env.view_of())?.trim().clone()
 
     let commit_env: Vec<(str, str)> = [
-        ("GIT_AUTHOR_NAME", "PTC Roam"),
-        ("GIT_AUTHOR_EMAIL", "roam@ptc.local"),
-        ("GIT_COMMITTER_NAME", "PTC Roam"),
-        ("GIT_COMMITTER_EMAIL", "roam@ptc.local"),
+        ("GIT_AUTHOR_NAME", "the One App"),
+        ("GIT_AUTHOR_EMAIL", "checkpoint@one.local"),
+        ("GIT_COMMITTER_NAME", "the One App"),
+        ("GIT_COMMITTER_EMAIL", "checkpoint@one.local"),
     ]
     let commit_args: Vec<str> = ["commit-tree", tree_oid.clone()]
     if head_oid is .Some(h) {
@@ -189,7 +189,7 @@ pub fn capture_checkpoint(
     commit_args.push(spec.label.clone())
     let commit_oid = git_run_env(toplevel, commit_args.view_of(), commit_env.view_of())?.trim().clone()
 
-    let ref_name = "refs/ptc-checkpoints/$safe_sess/$safe_turn"
+    let ref_name = "refs/one-checkpoints/$safe_sess/$safe_turn"
     let _ = git_run(toplevel, ["update-ref", ref_name.clone(), commit_oid.clone()])?
 
     let base_tree = match spec.prev_ref {
@@ -257,7 +257,7 @@ pub fn restore_checkpoint(
     let _ = git_run(toplevel, ["rev-parse", "--verify", tree_ref.clone()])?
 
     let safe_ref = safe_ref_token(ref_name)
-    let tmp_index = "$git_dir/ptc-cp-restore-$safe_ref"
+    let tmp_index = "$git_dir/one-cp-restore-$safe_ref"
     defer remove_file_quiet(tmp_index)
 
     let idx_env: Vec<(str, str)> = [("GIT_INDEX_FILE", tmp_index.clone())]

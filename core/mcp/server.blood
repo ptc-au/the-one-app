@@ -7,7 +7,7 @@ pub struct McpServer {
 }
 
 pub fn McpServer.new(ctx: McpContext = McpContext {}) -> McpServer fails { mcp.Error } {
-    let config = mcp.Session.Config.new("ptc-roam", "0.1.0")
+    let config = mcp.Session.Config.new("the-one-app", "0.1.0")
     let catalog = mcp.Catalog.new(mcp.Catalog.Spec { tools: builtin_tools()? })?
     let session = mcp.Session.new(move config, move catalog)?
     McpServer { session, ctx: ctx.clone() }

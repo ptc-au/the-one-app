@@ -707,3 +707,31 @@ pub fn mark_outbox_published(seq: u64) -> u64 needs { sql.Db } fails { StoreErro
     """.exec() catch { e => fail StoreError.Sql(e) }
     changed.to_u64()
 }
+
+pub fn load_network_config() -> NetworkConfig needs { sql.Db } fails { StoreError } {
+    let row = sql"""
+        SELECT name, icon, iroh_relay_url, invite_token, updated_at_ms
+        FROM network_config
+        WHERE id = 1
+    """.query_one<NetworkConfigRow>() catch { e => fail StoreError.Sql(e) }
+    NetworkConfig {
+        name: row.name,
+        icon: row.icon,
+        iroh_relay_url: row.iroh_relay_url,
+        invite_token: row.invite_token,
+        updated_at_ms: row.updated_at_ms,
+    }
+}
+
+pub fn save_network_config(cfg: NetworkConfig) needs { sql.Db } fails { StoreError } {
+    let n = sql"""
+        UPDATE network_config
+        SET name = ${cfg.name},
+            icon = ${cfg.icon},
+            iroh_relay_url = ${cfg.iroh_relay_url},
+            invite_token = ${cfg.invite_token},
+            updated_at_ms = ${cfg.updated_at_ms}
+        WHERE id = 1
+    """.exec() catch { e => fail StoreError.Sql(e) }
+    require_affected(n, 1i64, "save network_config")?
+}

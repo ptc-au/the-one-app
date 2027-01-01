@@ -9,6 +9,7 @@ priv const ROUTE_EVENTS: u32 = 6
 priv const ROUTE_WS: u32 = 7
 priv const ROUTE_MCP: u32 = 8
 priv const ROUTE_MCP_GET: u32 = 9
+priv const ROUTE_NETWORK: u32 = 10
 
 @derive(Copy, std.Json)
 priv struct HealthBody {
@@ -34,6 +35,7 @@ pub layer ControlPlane(inbox: view HubInbox): http.Exchange needs { sql.Db, std.
         b.add(.Get, "/ws", ROUTE_WS)?
         b.add(.Post, "/mcp", ROUTE_MCP)?
         b.add(.Get, "/mcp", ROUTE_MCP_GET)?
+        b.add(.Get, "/api/network", ROUTE_NETWORK)?
     }
 
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -98,6 +100,7 @@ priv fn respond(req: http.Request, inbox: HubInbox) -> http.Response needs { sql
             }
         },
         ROUTE_MCP_GET => http.Response.wrong_method("POST"),
+        ROUTE_NETWORK => http.Response.json(200, core.store.load_network_config()?.info()),
         _ => http.Response.status_json(404),
     }
 }
