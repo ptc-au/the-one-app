@@ -332,7 +332,7 @@ test "a mention picks a Thing, and the message refers to it" {
         s.redraw()
         assert s.type_in("Message Antigravity...", "Add it to ")
         assert s.click("Mention a Thing")
-        assert [t.name.clone() for t in s.app.mentions()] == ["Tracker", "Writing style", "Studio Mac mini", "Roadmap"]
+        assert [t.name.clone() for t in s.app.mentions()] == ["Tracker", "Writing style", "Studio Mac mini", "Roadmap", "Campus"]
         s.point(.Key { key: .Down }, .Left)
         s.point(.Key { key: .Enter }, .Left)
         assert s.app.draft() == "Add it to @Writing style " && s.app.mentions().len() == 0

@@ -93,6 +93,8 @@ fn App.exists(app: App, page: core.client.ActiveView) -> bool {
         .Workspace { id, .. } => has_workspace_for(net, id),
         .Thread { id, .. } => has_thread_for(net, id),
         .Thing { id, .. } => snap.things.get_view(id) is .Some(thing) && !thing.archived && has_workspace_for(net, thing.workspace_id),
+        .Channel { id, .. } => snap.channels.get_view(id) is .Some(ch) && !ch.archived && has_workspace_for(net, ch.workspace_id),
+        .ChannelThread { channel_id, .. } => snap.channels.get_view(channel_id) is .Some(ch) && !ch.archived && has_workspace_for(net, ch.workspace_id),
         .Tool { workspace, thread, .. } => has_workspace_for(net, workspace) && (thread is .None || thread is .Some(id) && has_thread_for(net, id)),
         .Home | .JoinNetwork | .Settings => true,
     }
@@ -140,12 +142,20 @@ priv fn page_name(app: App, page: core.client.ActiveView) -> str {
             .Some(net) => net.snapshot().things.get_cloned(id).map({ move t => t.name.clone() }),
             .None => .None,
         },
+        .Channel { network, id } => match app.state.network(network) {
+            .Some(net) => net.snapshot().channels.get_cloned(id).map({ move c => c.name.clone() }),
+            .None => .None,
+        },
+        .ChannelThread { .. } => .Some("Thread"),
     }
     name ?? gone
 }
 
 /// The page above the one on screen.
 fn App.page_above(app: App) -> core.client.ActiveView {
+    if app.state.view is .ChannelThread { network, channel_id, .. } {
+        return .Channel { network: network.clone(), id: channel_id.clone() }
+    }
     if app.state.view is .Tool { network, workspace, thread, .. } {
         return match thread {
             .Some(id) => .Thread { network: network.clone(), id: id.clone() },
@@ -269,6 +279,8 @@ priv fn page_mark(mut v: ui.View<Msg>, app: App, page: core.client.ActiveView, c
             }
             draw_icon(mut v, "mark", thing_icon(kind), 16.0, color)
         },
+        .Channel { .. } => draw_icon(mut v, "mark", .Hash, 16.0, color),
+        .ChannelThread { .. } => draw_icon(mut v, "mark", .MessageSquare, 16.0, color),
         .Tool { tool, .. } => draw_icon(mut v, "mark", tool_icon(tool), 16.0, color),
         _ => draw_icon(mut v, "mark", .Folder, 16.0, color),
     }

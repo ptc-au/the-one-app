@@ -39,6 +39,10 @@ pub const GARDEN_URL: str = "https://garden.example"
 
 priv fn ws(id: str) -> core.domain.WorkspaceId { core.domain.WorkspaceId.new(id) }
 
+priv fn ch(id: str) -> core.domain.ChannelId { core.domain.ChannelId.new(id) }
+
+priv fn cmsg(id: str) -> core.domain.ChannelMessageId { core.domain.ChannelMessageId.new(id) }
+
 priv fn who(id: str) -> core.domain.PersonId { core.domain.PersonId.new(id) }
 
 priv fn chat(id: str) -> core.domain.ThreadId { core.domain.ThreadId.new(id) }
@@ -119,6 +123,67 @@ priv fn write(mut net: core.client.JoinedNetwork, thread: str, n: u64, role: str
     let _ = net.receive(.EventBatch { events: [core.domain.SequencedEvent { seq, event }] })
 }
 
+priv fn post_channel_msg(
+    mut net: core.client.JoinedNetwork,
+    id: str,
+    channel_id: str,
+    parent_id: Option<str>,
+    author_id: Option<str>,
+    agent_thing_id: Option<str>,
+    content: str,
+    parts: Vec<core.domain.MessagePart>,
+    seq: u64,
+    at_ms: i64,
+) {
+    let event = core.domain.Event.ChannelMessagePosted {
+        id: cmsg(id),
+        channel_id: ch(channel_id),
+        parent_id: parent_id.clone().map({ move p => cmsg(p) }),
+        author_id: author_id.clone().map({ move a => who(a) }),
+        agent_thing_id: agent_thing_id.clone().map({ move a => core.domain.ThingId.new(a) }),
+        content: content.clone(),
+        parts: parts.clone(),
+        seq,
+        created_at_ms: at_ms,
+    }
+    let gseq = net.sync.last_seq + 1
+    let _ = net.receive(.EventBatch { events: [core.domain.SequencedEvent { seq: gseq, event }] })
+}
+
+priv fn react_channel_msg(
+    mut net: core.client.JoinedNetwork,
+    channel_id: core.domain.ChannelId,
+    message_id: core.domain.ChannelMessageId,
+    emoji: str,
+    person_id: core.domain.PersonId,
+) {
+    let event = core.domain.Event.ReactionToggled {
+        channel_id: channel_id.clone(),
+        message_id: message_id.clone(),
+        emoji: emoji.clone(),
+        person_id: person_id.clone(),
+        added: true,
+    }
+    let gseq = net.sync.last_seq + 1
+    let _ = net.receive(.EventBatch { events: [core.domain.SequencedEvent { seq: gseq, event }] })
+}
+
+priv const CAMPUS_INSTRUCTIONS: str = """
+# Campus
+
+## Tone
+- Use plain English and short sentences.
+- Keep status updates factual and concise.
+
+## Releases
+- Track open blockers in Roadmap before Friday.
+- Flag any failing check or missing test immediately.
+
+## Approvals
+- Never merge or deploy without a human sign-off.
+- Draft release notes first and share them in #general.
+"""
+
 priv fn acme() -> core.client.JoinedNetwork fails { core.domain.DomainError } {
     let net = network(ACME_URL, "Acme")
     commit(mut net, [
@@ -156,7 +221,43 @@ priv fn acme() -> core.client.JoinedNetwork fails { core.domain.DomainError } {
             args: [],
             headers: Map.new(),
         })),
+        .CreateChannel { id: ch("general"), workspace_id: ws("product"), name: "general", topic: "Spring release coordination and daily updates", private: false },
+        .CreateChannel { id: ch("mobile-app"), workspace_id: ws("product"), name: "mobile-app", topic: "iOS and Android builds", private: false },
+        thing("campus-agent", ws("product"), core.domain.AGENT_KIND, "Campus", std.json.encode(core.domain.AgentConfig {
+            handle: "Campus",
+            instructions: CAMPUS_INSTRUCTIONS,
+            harness: "claude-code",
+            model: .Some("opus"),
+            effort: .Some("medium"),
+            device_id: .Some(core.domain.DeviceId.new("studio")),
+            mention_trigger: true,
+            schedules: [
+                core.domain.AgentSchedule {
+                    id: "sch-weekly",
+                    cron_label: "Every Friday 16:00",
+                    prompt: "Post open release blockers",
+                    channel_id: .Some(ch("general")),
+                    enabled: true,
+                },
+            ],
+        })),
     ])?
+    post_channel_msg(mut net, "cm-1", "general", .None, .Some("ben"), .None, "Spring release branch is cut. Mobile builds are next.", [.Text { text: "Spring release branch is cut. Mobile builds are next." }], 1, 7_100_000i64)
+    react_channel_msg(mut net, ch("general"), cmsg("cm-1"), "🎉", who("ada"))
+    react_channel_msg(mut net, ch("general"), cmsg("cm-1"), "🎉", who("cleo"))
+    react_channel_msg(mut net, ch("general"), cmsg("cm-1"), "👍", who("ben"))
+    post_channel_msg(mut net, "cm-2", "general", .None, .Some("cleo"), .None, "I can run the tablet QA pass after lunch. Are the screenshots ready?", [.Text { text: "I can run the tablet QA pass after lunch. Are the screenshots ready?" }], 2, 7_250_000i64)
+    post_channel_msg(mut net, "cm-3", "general", .None, .Some("ada"), .None, "@Campus can you check which release items are still open in Roadmap?", [.Text { text: "@Campus can you check which release items are still open in Roadmap?" }], 3, 7_400_000i64)
+    post_channel_msg(mut net, "cm-4", "general", .Some("cm-3"), .None, .Some("campus-agent"), "Two items are still open before tagging:\n\n- **Fast sync**: Android offline replay test\n- **Clear permissions**: final sign-off on workspace roles", [
+        .ToolCall { call_id: "ch-c1", name: "Read", status: "done", summary: "Roadmap", payload_json: "{}" },
+        .ToolCall { call_id: "ch-c2", name: "Check", status: "done", summary: "Open tasks in Tracker", payload_json: "{}" },
+        .Text { text: "Two items are still open before tagging:\n\n- **Fast sync**: Android offline replay test\n- **Clear permissions**: final sign-off on workspace roles" },
+    ], 4, 7_412_000i64)
+    post_channel_msg(mut net, "cm-5", "general", .Some("cm-3"), .Some("ben"), .None, "@Campus I just finished the Android replay test. Can you re-check on Friday?", [.Text { text: "@Campus I just finished the Android replay test. Can you re-check on Friday?" }], 5, 7_520_000i64)
+    react_channel_msg(mut net, ch("general"), cmsg("cm-3"), "✅", who("ada"))
+    // Unread message in #mobile-app so sidebar shows bold white unread state.
+    post_channel_msg(mut net, "cm-m1", "mobile-app", .None, .Some("cleo"), .None, "Uploaded build 42 to TestFlight and Play internal track.", [.Text { text: "Uploaded build 42 to TestFlight and Play internal track." }], 1, 7_800_000i64)
+    core.client.mark_channel_read(mut net, ch("general"))
     start(mut net, chat("s1"), ws("product"), "Plan the spring release", "claude-code", .NeedsYou { summary: "Pick a date" })?
     start(mut net, chat("s2"), ws("website"), "Rebuild the pricing page", "codex", .Working)?
     start(mut net, chat("s3"), ws("mobile"), "Fix the login crash", "opencode", .Idle)?

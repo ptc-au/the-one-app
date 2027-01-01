@@ -12,11 +12,11 @@ pub struct Hit {
 }
 
 @derive(Eq, Show)
-pub struct Hits { pub threads: Vec<Hit>, pub things: Vec<Hit>, pub workspaces: Vec<Hit> }
+pub struct Hits { pub threads: Vec<Hit>, pub channels: Vec<Hit> = [], pub things: Vec<Hit>, pub workspaces: Vec<Hit> }
 
 /// Finds what the sidebar can reach on every network by name, best match first. No text finds the first few of each.
 pub fn search(networks: [JoinedNetwork], text: str, limit: u64) -> Hits {
-    let all = Hits { threads: [], things: [], workspaces: [] }
+    let all = Hits { threads: [], channels: [], things: [], workspaces: [] }
     for net in networks {
         collect(mut all, net, core.domain.WorkspaceId.global())
         for ws in visible_workspaces(net) {
@@ -31,6 +31,7 @@ pub fn search(networks: [JoinedNetwork], text: str, limit: u64) -> Hits {
     }
     Hits {
         threads: best(all.threads, text, limit),
+        channels: best(all.channels, text, limit),
         things: best(all.things, text, limit),
         workspaces: best(all.workspaces, text, limit),
     }
@@ -38,6 +39,14 @@ pub fn search(networks: [JoinedNetwork], text: str, limit: u64) -> Hits {
 
 priv fn collect(mut all: Hits, net: JoinedNetwork, id: core.domain.WorkspaceId) {
     let place = workspace_name(net, id)
+    for ch in visible_channels(net, id) {
+        all.channels.push(Hit {
+            page: .Channel { network: net.id.clone(), id: ch.id.clone() },
+            name: ch.name.clone(),
+            place: place.clone(),
+            mark: "channel",
+        })
+    }
     for thread in threads_in(net, id) {
         all.threads.push(Hit {
             page: .Thread { network: net.id.clone(), id: thread.id.clone() },

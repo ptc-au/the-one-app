@@ -7,9 +7,13 @@ priv enum NetCmd {
     Connect { base_url: str, token: str, network: core.client.NetworkId },
     Send { network: core.client.NetworkId, msg: core.wire.ClientMsg },
     Fetch { network: core.client.NetworkId, base_url: str, token: str, thread: core.domain.ThreadId },
+    FetchChannel { network: core.client.NetworkId, base_url: str, token: str, channel: core.domain.ChannelId },
     SaveNetwork(core.client.JoinedNetwork),
     SaveMessages { network: core.client.NetworkId, messages: Vec<core.domain.Message> },
     SaveLog { network: core.client.JoinedNetwork, thread: core.domain.ThreadId },
+    SaveChannelMessages { network: core.client.NetworkId, messages: Vec<core.domain.ChannelMessage> },
+    SaveChannelLog { network: core.client.JoinedNetwork, channel: core.domain.ChannelId },
+    SaveChannelRead { network: core.client.JoinedNetwork, channel: core.domain.ChannelId },
     ForgetNetwork(core.client.NetworkId),
     SaveTheme(core.client.ThemeMode),
 }
@@ -24,6 +28,8 @@ priv enum Said {
     Heard { network: core.client.NetworkId, msg: core.wire.ServerMsg },
     Fetched { network: core.client.NetworkId, thread: core.domain.ThreadId, messages: Vec<core.domain.Message> },
     FetchFailed { network: core.client.NetworkId, thread: core.domain.ThreadId, why: str },
+    ChannelMessages { network: core.client.NetworkId, channel: core.domain.ChannelId, messages: Vec<core.domain.ChannelMessage> },
+    ChannelFetchFailed { network: core.client.NetworkId, channel: core.domain.ChannelId, why: str },
 }
 
 /// What one network's link is asked for.
@@ -49,6 +55,14 @@ priv linear enum Job {
         token: str,
         network: core.client.NetworkId,
         thread: core.domain.ThreadId,
+    },
+    FetchChannel {
+        owner: u64,
+        ca_path: str,
+        base_url: str,
+        token: str,
+        network: core.client.NetworkId,
+        channel: core.domain.ChannelId,
     },
     NetLink {
         owner: u64,
@@ -94,7 +108,7 @@ priv fn drop_hub(move hub: NetHub) {
 
 priv fn drop_job(move job: Job) {
     match move job {
-        .Join { .. } | .Fetch { .. } => {},
+        .Join { .. } | .Fetch { .. } | .FetchChannel { .. } => {},
         .NetLink { asks, .. } => std.sync.Channel.release(move asks),
     }
 }
@@ -256,6 +270,7 @@ priv fn job_ca_path(job: Job) -> str {
     match job {
         .Join { ca_path, .. } => ca_path.clone(),
         .Fetch { ca_path, .. } => ca_path.clone(),
+        .FetchChannel { ca_path, .. } => ca_path.clone(),
         .NetLink { ca_path, .. } => ca_path.clone(),
     }
 }
@@ -293,6 +308,16 @@ priv fn execute_job(move job: Job)
                         .Err(e) => {
                             log_link_error("fetch", base_url, e)
                             .FetchFailed { network: network.clone(), thread: thread.clone(), why: e.describe() }
+                        },
+                    }
+                    tell(owner, news)
+                },
+                .FetchChannel { owner, base_url, token, network, channel, .. } => {
+                    let news: Said = match try core.client.fetch_channel_messages(base_url, token, channel) {
+                        .Ok(messages) => .ChannelMessages { network: network.clone(), channel: channel.clone(), messages: messages.clone() },
+                        .Err(e) => {
+                            log_link_error("fetch_channel", base_url, e)
+                            .ChannelFetchFailed { network: network.clone(), channel: channel.clone(), why: e.describe() }
                         },
                     }
                     tell(owner, news)
@@ -523,6 +548,17 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
                         thread: thread.clone(),
                     })
                 },
+                .Ok(.FetchChannel { network, base_url, token, channel }) => {
+                    got_any = true
+                    spawn_detached(owner, .FetchChannel {
+                        owner,
+                        ca_path: ca_path.clone(),
+                        base_url: base_url.clone(),
+                        token: token.clone(),
+                        network: network.clone(),
+                        channel: channel.clone(),
+                    })
+                },
                 .Ok(.Connect { base_url, token, network }) => {
                     got_any = true
                     if find_sink(sinks.view_linear(), network) is .Some(i) {
@@ -566,6 +602,27 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
                     match try core.client.save_log(network, thread) {
                         .Ok(_) => { dirty = true },
                         .Err(e) => log_warn("save_log failed: $e"),
+                    }
+                },
+                .Ok(.SaveChannelMessages { network, messages }) => {
+                    got_any = true
+                    match try core.client.save_channel_messages(network, messages) {
+                        .Ok(_) => { dirty = true },
+                        .Err(e) => log_warn("save_channel_messages failed: $e"),
+                    }
+                },
+                .Ok(.SaveChannelLog { network, channel }) => {
+                    got_any = true
+                    match try core.client.save_channel_log(network, channel) {
+                        .Ok(_) => { dirty = true },
+                        .Err(e) => log_warn("save_channel_log failed: $e"),
+                    }
+                },
+                .Ok(.SaveChannelRead { network, channel }) => {
+                    got_any = true
+                    match try core.client.save_channel_read(network, channel) {
+                        .Ok(_) => { dirty = true },
+                        .Err(e) => log_warn("save_channel_read failed: $e"),
                     }
                 },
                 .Ok(.ForgetNetwork(network)) => {

@@ -302,6 +302,7 @@ priv fn carry_out(
             },
             .Run { network, req_id, cmd } => ask(workers.view_linear(), network, .Send(.Command { req_id: req_id.clone(), cmd: cmd.clone() })),
             .FetchMessages { network, thread } => ask(workers.view_linear(), network, .Fetch(thread.clone())),
+            .FetchChannelMessages { network, channel } => ask(workers.view_linear(), network, .FetchChannel(channel.clone())),
             .Presence { network, workspace, thread } => {
                 if model.state.network(network) is .Some(net) && net.connected {
                     ask(workers.view_linear(), network, .Send(.Presence { workspace_id: workspace.clone(), thread_id: thread.clone() }))
@@ -315,6 +316,15 @@ priv fn carry_out(
             },
             .SaveLog { network, thread } => {
                 if err.is_ok() && model.state.network(network) is .Some(net) { err = try core.client.save_log(net, thread) }
+            },
+            .SaveChannelMessages { network, messages } => {
+                if err.is_ok() { err = try core.client.save_channel_messages(network, messages) }
+            },
+            .SaveChannelLog { network, channel } => {
+                if err.is_ok() && model.state.network(network) is .Some(net) { err = try core.client.save_channel_log(net, channel) }
+            },
+            .SaveChannelRead { network, channel } => {
+                if err.is_ok() && model.state.network(network) is .Some(net) { err = try core.client.save_channel_read(net, channel) }
             },
             .ForgetNetwork { network } => {
                 workers = stop_worker_for_network(move workers, network)

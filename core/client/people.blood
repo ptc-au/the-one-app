@@ -15,6 +15,23 @@ pub fn workspace_presence(snap: core.domain.Snapshot, id: core.domain.WorkspaceI
     [p.clone() for p in online_people(snap) if core.domain.can_read(core.domain.effective_workspace_role(snap, p.id, id))]
 }
 
+/// All active people who can open the workspace, by name.
+pub fn workspace_members(snap: core.domain.Snapshot, id: core.domain.WorkspaceId) -> Vec<core.domain.Person> {
+    let out: Vec<core.domain.Person> = []
+    for person in snap.people.values_view() {
+        if person.active && core.domain.can_read(core.domain.effective_workspace_role(snap, person.id, id)) {
+            out.push(person.clone())
+        }
+    }
+    out.sort_by { a, b => a.name.cmp(b.name).then(a.id.cmp(b.id)) }
+    out
+}
+
+/// Whether a person currently has any online device.
+pub fn person_is_online(snap: core.domain.Snapshot, person: core.domain.PersonId) -> bool {
+    has_device_online(snap, person)
+}
+
 priv fn has_device_online(snap: core.domain.Snapshot, person: core.domain.PersonId) -> bool {
     for device in snap.devices.values_view() {
         if device.online && device.owner_id is .Some(owner) && owner == person { return true }

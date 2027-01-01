@@ -20,12 +20,14 @@ pub enum ActiveView {
     Workspace { network: NetworkId, id: core.domain.WorkspaceId },
     Thread { network: NetworkId, id: core.domain.ThreadId },
     Thing { network: NetworkId, id: core.domain.ThingId },
+    Channel { network: NetworkId, id: core.domain.ChannelId },
+    ChannelThread { network: NetworkId, channel_id: core.domain.ChannelId, root_id: core.domain.ChannelMessageId },
     Tool { network: NetworkId, workspace: core.domain.WorkspaceId, thread: Option<core.domain.ThreadId>, tool: Tool },
 }
 
 pub fn ActiveView.network(view: ActiveView) -> Option<NetworkId> {
     match view {
-        .Workspace { network, .. } | .Thread { network, .. } | .Thing { network, .. } | .Tool { network, .. } => .Some(network.clone()),
+        .Workspace { network, .. } | .Thread { network, .. } | .Thing { network, .. } | .Channel { network, .. } | .ChannelThread { network, .. } | .Tool { network, .. } => .Some(network.clone()),
         .Home | .JoinNetwork | .Settings => .None,
     }
 }

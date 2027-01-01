@@ -222,6 +222,7 @@ priv fn Phone.carry_out(mut phone: Phone) {
                 what: .Send(.Command { req_id: req_id.clone(), cmd: cmd.clone() }),
             }),
             .FetchMessages { network, thread } => phone.ask(.Ask { network: network.clone(), what: .Fetch(thread.clone()) }),
+            .FetchChannelMessages { network, channel } => phone.ask(.Ask { network: network.clone(), what: .FetchChannel(channel.clone()) }),
             .Presence { network, workspace, thread } => {
                 if phone.model.state.network(network) is .Some(net) && net.connected {
                     phone.ask(.Ask {
@@ -239,6 +240,19 @@ priv fn Phone.carry_out(mut phone: Phone) {
                     let messages: Map<core.domain.ThreadId, Vec<core.domain.Message>> = Map.new()
                     messages.insert(thread.clone(), net.messages_of(thread))
                     phone.ask(.SaveLog { net: for_cache(net, messages), thread: thread.clone() })
+                }
+            },
+            .SaveChannelMessages { network, messages } => phone.ask(.SaveChannelMessages { network: network.clone(), messages: messages.clone() }),
+            .SaveChannelLog { network, channel } => {
+                if phone.model.state.network(network) is .Some(net) {
+                    let copy = for_cache(net, Map.new())
+                    if net.channel_messages.get_cloned(channel) is .Some(log) { copy.channel_messages.insert(channel.clone(), log) }
+                    phone.ask(.SaveChannelLog { net: copy, channel: channel.clone() })
+                }
+            },
+            .SaveChannelRead { network, channel } => {
+                if phone.model.state.network(network) is .Some(net) {
+                    phone.ask(.SaveChannelRead { net: for_cache(net, Map.new()), channel: channel.clone() })
                 }
             },
             .ForgetNetwork { network } => {
@@ -268,6 +282,7 @@ priv fn for_cache(
     let copy = core.client.JoinedNetwork.new(net.base_url, net.invite_token, net.info.clone(), net.person_id, net.device_id)
     copy.show_private = net.show_private
     copy.restore(net.sync.clone(), messages)
+    copy.channel_reads = net.channel_reads.clone()
     copy
 }
 

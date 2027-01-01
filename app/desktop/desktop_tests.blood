@@ -549,3 +549,27 @@ test "Wave 6: healthy WAL database with uncheckpointed -wal sidecar is never fla
         }
     }
 }
+
+test "Slice 11B: desktop channel fetch and read cursor persistence round-trip" {
+    provide { std.sys.Host } {
+        let model = app.ui.sample_app(.Dark, .Desktop)?
+        let acme = on(app.ui.ACME_URL)
+        let mobile_ch = core.domain.ChannelId.new("mobile-app")
+        assert core.client.channel_has_unread(model.state.networks[0], mobile_ch)
+        model.update(.Show(.Channel { network: acme.clone(), id: mobile_ch.clone() }))
+        let effs = model.take_effects()
+        assert effs.find_index({ e => e is .SaveChannelRead { channel, .. } && channel == mobile_ch }).is_some()
+        assert !core.client.channel_has_unread(model.state.networks[0], mobile_ch)
+
+        provide { sql.sqlite.Memory } {
+            core.client.migrate_cache()?
+            core.client.save_network(model.state.networks[0])?
+            core.client.save_channel_log(model.state.networks[0], mobile_ch)?
+            core.client.save_channel_read(model.state.networks[0], mobile_ch)?
+            let restored = core.client.load_networks()?
+            assert restored.len() == 1
+            assert !core.client.channel_has_unread(restored[0], mobile_ch)
+            assert core.client.channel_top_messages(restored[0], mobile_ch).len() == 1
+        }
+    }
+}

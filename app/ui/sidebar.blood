@@ -158,19 +158,44 @@ priv fn tree_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.Joi
             }
             if !phone { attach_context_right_click(mut v, target) }
         },
+        .Channel { channel, depth } => {
+            let page = core.client.ActiveView.Channel { network: net.id.clone(), id: channel.id.clone() }
+            let on = app.special_page == .None && match app.state.view {
+                .Channel { network: vn, id: vid } => vn == net.id && vid == channel.id,
+                .ChannelThread { network: vn, channel_id: vid, .. } => vn == net.id && vid == channel.id,
+                _ => false,
+            }
+            let unread = !on && core.client.channel_has_unread(net, channel.id)
+            let target = ContextTarget.Channel { network: net.id.clone(), id: channel.id.clone() }
+            let face = if unread { SEMIBOLD } else if on { MEDIUM } else { REGULAR }
+            let color = if unread || on { p.sidebar_foreground } else { p.muted_foreground }
+            v.row_ix(ix, rail_box(mut v, app, p, depth, on)) { mut v =>
+                v.on_click(.Show(page.clone()))
+                v.describe_label("#${channel.name}")
+                draw_icon(mut v, "icon", .Hash, 16.0, color)
+                let extra = if phone { 38.0 } else { 0.0 }
+                say_within(mut v, "name", channel.name, std.num.max(32.0, w - indent(depth) - 44.0 - extra), rail_size(app), face, color)
+                if phone {
+                    v.space()
+                    phone_more_button(mut v, p, "#${channel.name}", target.clone())
+                }
+            }
+            if !phone { attach_context_right_click(mut v, target) }
+        },
         .Thing { thing, depth } => {
             let page = core.client.ActiveView.Thing { network: net.id.clone(), id: thing.id.clone() }
             let on = app.special_page == .None && app.state.view == page
             let target = ContextTarget.Thing { network: net.id.clone(), id: thing.id.clone() }
+            let display = if thing.kind == core.domain.AGENT_KIND { "@${agent_handle_label(thing)}" } else { thing.name.clone() }
             v.row_ix(ix, rail_box(mut v, app, p, depth, on)) { mut v =>
                 v.on_click(.Show(page.clone()))
-                v.describe_label(thing.name)
+                v.describe_label(display)
                 draw_icon(mut v, "icon", thing_icon(thing.kind), 16.0, tint(p, on))
                 let extra = if phone { 38.0 } else { 0.0 }
-                say_within(mut v, "name", thing.name, std.num.max(32.0, w - indent(depth) - 44.0 - extra), rail_size(app), if on { MEDIUM } else { REGULAR }, tint(p, on))
+                say_within(mut v, "name", display, std.num.max(32.0, w - indent(depth) - 44.0 - extra), rail_size(app), if on { MEDIUM } else { REGULAR }, tint(p, on))
                 if phone {
                     v.space()
-                    phone_more_button(mut v, p, thing.name, target.clone())
+                    phone_more_button(mut v, p, display, target.clone())
                 }
             }
             if !phone { attach_context_right_click(mut v, target) }

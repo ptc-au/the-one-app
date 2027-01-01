@@ -9,7 +9,7 @@ pub const SPLIT_MIN_W: f32 = 840.0
 pub enum ScrollRequest { None, Force, IfNearBottom }
 
 @derive(Copy, Eq, Show)
-pub enum Picker { Harness, Device, Network, New, Add }
+pub enum Picker { Harness, Device, AgentHarness, AgentDevice, Network, New, Add }
 
 @derive(Copy, Eq, Show)
 pub enum SpecialPage { None, Inbox, Archive }
@@ -17,6 +17,7 @@ pub enum SpecialPage { None, Inbox, Archive }
 @derive(Eq, Show)
 pub enum ContextTarget {
     Thread { network: core.client.NetworkId, id: core.domain.ThreadId },
+    Channel { network: core.client.NetworkId, id: core.domain.ChannelId },
     Workspace { network: core.client.NetworkId, id: core.domain.WorkspaceId },
     Thing { network: core.client.NetworkId, id: core.domain.ThingId },
 }
@@ -41,6 +42,7 @@ pub enum Msg {
     ShowInbox,
     ShowArchive,
     RestoreWorkspace { network: core.client.NetworkId, id: core.domain.WorkspaceId },
+    RestoreChannel { network: core.client.NetworkId, id: core.domain.ChannelId },
     RestoreThread { network: core.client.NetworkId, id: core.domain.ThreadId },
     RestoreThing { network: core.client.NetworkId, id: core.domain.ThingId },
     AnswerInboxOption { network: core.client.NetworkId, thread: core.domain.ThreadId, answer: str },
@@ -49,10 +51,13 @@ pub enum Msg {
     FocusSplit(bool),
     ContextMenu { target: ContextTarget, at: Spot },
     ArchiveThread { network: core.client.NetworkId, id: core.domain.ThreadId },
+    ArchiveChannel { network: core.client.NetworkId, id: core.domain.ChannelId },
     ArchiveWorkspace { network: core.client.NetworkId, id: core.domain.WorkspaceId },
     ArchiveThing { network: core.client.NetworkId, id: core.domain.ThingId },
     ToggleThingDisabled { network: core.client.NetworkId, id: core.domain.ThingId },
     NewThreadIn { network: core.client.NetworkId, workspace: core.domain.WorkspaceId },
+    NewChannelIn { network: core.client.NetworkId, workspace: core.domain.WorkspaceId },
+    NewAgentIn { network: core.client.NetworkId, workspace: core.domain.WorkspaceId },
     NewWorkspaceIn { network: core.client.NetworkId, parent: core.domain.WorkspaceId },
     ShareWorkspace { network: core.client.NetworkId, workspace: core.domain.WorkspaceId },
     /// Closes whatever floats over the page.
@@ -80,6 +85,7 @@ pub enum Msg {
     SearchGo,
 
     NewThread,
+    NewChannel,
     NewWorkspace,
     NewThing,
     NewThingOf(str),
@@ -115,6 +121,31 @@ pub enum Msg {
     ThingArchiveStart { network: core.client.NetworkId, id: core.domain.ThingId },
     ThingArchiveConfirm { network: core.client.NetworkId, id: core.domain.ThingId },
     ThingArchiveCancel { network: core.client.NetworkId, id: core.domain.ThingId },
+
+    ToggleChannelMembers,
+    ToggleReaction { network: core.client.NetworkId, channel: core.domain.ChannelId, message: core.domain.ChannelMessageId, emoji: str },
+    ToggleReactionPicker(core.domain.ChannelMessageId),
+    OpenChannelThread { network: core.client.NetworkId, channel: core.domain.ChannelId, root: core.domain.ChannelMessageId },
+    ChannelDraft { page: core.client.ActiveView, text: str },
+    ChannelDraftEdit { page: core.client.ActiveView, change: ui.EditorChange },
+    ChannelSend(core.client.ActiveView),
+    ChannelEnter(core.client.ActiveView),
+    ChannelStartMention(core.client.ActiveView),
+    ChannelPickMention { page: core.client.ActiveView, label: str },
+    ChannelAnswerOption { network: core.client.NetworkId, channel: core.domain.ChannelId, parent_id: Option<core.domain.ChannelMessageId>, answer: str },
+
+    AgentHandle(str),
+    AgentPickHarnessModel { network: core.client.NetworkId, id: core.domain.ThingId, harness: str, model: str },
+    AgentPickEffort { network: core.client.NetworkId, id: core.domain.ThingId, effort: str },
+    AgentPickDevice { network: core.client.NetworkId, id: core.domain.ThingId, device: Option<core.domain.DeviceId> },
+    AgentToggleMentionTrigger { network: core.client.NetworkId, id: core.domain.ThingId },
+    AgentToggleSchedule { network: core.client.NetworkId, id: core.domain.ThingId, schedule_id: str },
+    AgentRemoveSchedule { network: core.client.NetworkId, id: core.domain.ThingId, schedule_id: str },
+    AgentScheduleFormOpen(bool),
+    AgentScheduleCron(str),
+    AgentSchedulePrompt(str),
+    AgentScheduleChannel(Option<core.domain.ChannelId>),
+    AgentAddSchedule { network: core.client.NetworkId, id: core.domain.ThingId },
 
     FilesRefresh(WorkspaceKey),
     FilesToggleDir { key: WorkspaceKey, path: str },
@@ -168,6 +199,7 @@ pub enum Effect {
     /// The server's answer names `req_id`. Commands for one network run in order.
     Run { network: core.client.NetworkId, req_id: str, cmd: core.domain.Command },
     FetchMessages { network: core.client.NetworkId, thread: core.domain.ThreadId },
+    FetchChannelMessages { network: core.client.NetworkId, channel: core.domain.ChannelId },
     /// Tell the network where this person is.
     Presence { network: core.client.NetworkId, workspace: Option<core.domain.WorkspaceId>, thread: Option<core.domain.ThreadId> },
     /// A plugin's own button or field was used. Answer with `plugin_event`.
@@ -177,6 +209,9 @@ pub enum Effect {
     SaveMessages { network: core.client.NetworkId, messages: Vec<core.domain.Message> },
     /// Keep the thread's messages in place of the ones kept before.
     SaveLog { network: core.client.NetworkId, thread: core.domain.ThreadId },
+    SaveChannelMessages { network: core.client.NetworkId, messages: Vec<core.domain.ChannelMessage> },
+    SaveChannelLog { network: core.client.NetworkId, channel: core.domain.ChannelId },
+    SaveChannelRead { network: core.client.NetworkId, channel: core.domain.ChannelId },
     /// Remove a network from local cache and disconnect its worker.
     ForgetNetwork { network: core.client.NetworkId },
     /// Persist the user's chosen theme locally.
@@ -256,6 +291,9 @@ pub struct App {
     pub device: Option<core.domain.DeviceId>,
     pub picker: Option<Picker>,
     pub context_menu: Option<ContextTarget>,
+    pub channel_members_open: bool = false,
+    pub channel_react_picker: Option<core.domain.ChannelMessageId> = .None,
+    pub agent_schedule_form: Option<AgentScheduleForm> = .None,
     pub special_page: SpecialPage,
     pub rail_collapsed: bool,
     pub split: Option<core.client.ActiveView>,
@@ -387,6 +425,15 @@ pub fn App.open_thread(app: App) -> Option<(view core.client.JoinedNetwork, core
     .Some((net, thread))
 }
 
+/// The channel on screen, with its network.
+pub fn App.open_channel(app: App) -> Option<(view core.client.JoinedNetwork, core.domain.Channel)> {
+    let .Channel { network, id } = app.state.view else { return .None }
+    if !app.exists(app.state.view) { return .None }
+    let .Some(net) = app.state.network(network) else { return .None }
+    let .Some(ch) = net.snapshot().channels.get_cloned(id) else { return .None }
+    .Some((net, ch))
+}
+
 /// The workspace that the page on screen belongs to, with its network.
 pub fn App.open_workspace_or_thread(app: App) -> Option<(view core.client.JoinedNetwork, core.domain.WorkspaceId)> {
     let .Some(network) = app.state.view.network() else { return .None }
@@ -397,6 +444,8 @@ pub fn App.open_workspace_or_thread(app: App) -> Option<(view core.client.Joined
         .Tool { workspace, .. } => workspace.clone(),
         .Thread { id, .. } => match net.snapshot().threads.get_cloned(id) { .Some(thread) => thread.workspace_id.clone(), .None => return .None },
         .Thing { id, .. } => match net.snapshot().things.get_cloned(id) { .Some(thing) => thing.workspace_id.clone(), .None => return .None },
+        .Channel { id, .. } => match net.snapshot().channels.get_cloned(id) { .Some(ch) => ch.workspace_id.clone(), .None => return .None },
+        .ChannelThread { channel_id, .. } => match net.snapshot().channels.get_cloned(channel_id) { .Some(ch) => ch.workspace_id.clone(), .None => return .None },
         .Home | .JoinNetwork | .Settings => return .None,
     }
     .Some((net, id))
@@ -459,9 +508,8 @@ fn App.set_draft(mut app: App, key: str, text: str) {
     app.reset_draft_doc(key, text)
 }
 
-priv fn App.apply_draft_change(mut app: App, change: ui.EditorChange) {
-    let key = app.draft_key()
-    if !app.draft_docs.contains(key) { app.ensure_draft_doc(key, app.draft()) }
+priv fn App.apply_draft_change_for(mut app: App, key: str, change: ui.EditorChange) {
+    if !app.draft_docs.contains(key) { app.ensure_draft_doc(key, app.drafts.get_cloned(key) ?? "") }
     let .Some(entry) = app.draft_docs.remove(key) else { return }
     let _ = entry.doc.apply_change(change)
     let text = entry.doc.text().to_owned()
@@ -470,8 +518,13 @@ priv fn App.apply_draft_change(mut app: App, change: ui.EditorChange) {
     if text.is_empty() {
         let _ = app.drafts.remove(key)
     } else {
-        app.drafts.insert(key, text)
+        app.drafts.insert(key.clone(), text)
     }
+}
+
+priv fn App.apply_draft_change(mut app: App, change: ui.EditorChange) {
+    let key = app.draft_key()
+    app.apply_draft_change_for(key, change)
 }
 
 pub fn App.is_cancelling(app: App, network: core.client.NetworkId, thread: core.domain.ThreadId) -> bool {
@@ -597,6 +650,23 @@ pub fn App.fetched(mut app: App, network: core.client.NetworkId, thread: core.do
     }
 }
 
+/// Puts a channel's messages in place, as its network's server has them.
+pub fn App.fetched_channel(mut app: App, network: core.client.NetworkId, channel: core.domain.ChannelId, move messages: Vec<core.domain.ChannelMessage>) {
+    let .Some(i) = app.state.index_of(network) else { return }
+    app.state.networks[i].set_channel_messages(channel, messages)
+    app.effects.push(.SaveChannelLog { network: network.clone(), channel: channel.clone() })
+    let viewing = match app.state.view {
+        .Channel { network: vn, id: vid } => vn == network && vid == channel,
+        .ChannelThread { network: vn, channel_id: vid, .. } => vn == network && vid == channel,
+        _ => false,
+    }
+    let split_viewing = app.split is .Some(.ChannelThread { network: sn, channel_id: sid, .. }) && sn == network && sid == channel
+    if viewing || split_viewing {
+        app.mark_channel_read_and_save(network, channel)
+        if viewing { app.scroll_bottom = .Force }
+    }
+}
+
 /// The server answers, but not with the thread's messages.
 pub fn App.fetch_failed(mut app: App, network: core.client.NetworkId, why: str) {
     if app.state.index_of(network) is .Some(i) { app.state.networks[i].fetch_failed(why) }
@@ -622,6 +692,8 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
             app.thing_save_ok(network, req_id)
             let messages = app.state.networks[i].messages_in(events)
             if messages.len() > 0 { app.effects.push(.SaveMessages { network: network.clone(), messages }) }
+            let ch_messages = app.state.networks[i].channel_messages_in(events)
+            if ch_messages.len() > 0 { app.effects.push(.SaveChannelMessages { network: network.clone(), messages: ch_messages }) }
             for item in events {
                 if item.event is .MessageAppended { id, thread_id, .. } {
                     let was_sent = app.sent_message(network, id)
@@ -631,17 +703,36 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                         else if app.scroll_bottom == .None { app.scroll_bottom = .IfNearBottom }
                     }
                 }
+                if item.event is .ChannelMessagePosted { channel_id, author_id, agent_thing_id, .. } {
+                    let viewing = match app.state.view {
+                        .Channel { network: vn, id: vid } => vn == network && vid == channel_id,
+                        .ChannelThread { network: vn, channel_id: vid, .. } => vn == network && vid == channel_id,
+                        _ => false,
+                    }
+                    let split_viewing = app.split is .Some(.ChannelThread { network: sn, channel_id: sid, .. }) && sn == network && sid == channel_id
+                    if viewing || split_viewing {
+                        app.mark_channel_read_and_save(network, channel_id)
+                        if viewing {
+                            let mine = agent_thing_id.is_none() && author_id == .Some(app.state.networks[i].person_id.clone())
+                            if mine { app.scroll_bottom = .Force }
+                            else if app.scroll_bottom == .None { app.scroll_bottom = .IfNearBottom }
+                        }
+                    }
+                }
                 if item.event is .ThreadStatusChanged { thread_id, .. } {
                     app.retrying.retain { one => one.network != network || one.thread != thread_id }
                     app.answering.retain { one => one.network != network || one.thread != thread_id }
                     app.cancelling.retain { one => one.network != network || one.thread != thread_id }
                 }
                 if item.event is .ThingArchived { id } { app.handle_thing_archived(network, id) }
+                if item.event is .ChannelArchived { id, .. } { app.handle_channel_archived(network, id) }
             }
         },
         .EventBatch { events } => {
             let messages = app.state.networks[i].messages_in(events)
             if messages.len() > 0 { app.effects.push(.SaveMessages { network: network.clone(), messages }) }
+            let ch_messages = app.state.networks[i].channel_messages_in(events)
+            if ch_messages.len() > 0 { app.effects.push(.SaveChannelMessages { network: network.clone(), messages: ch_messages }) }
             for item in events {
                 if item.event is .MessageAppended { id, thread_id, .. } {
                     let was_sent = app.sent_message(network, id)
@@ -649,6 +740,22 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                     if app.state.view == (.Thread { network: network.clone(), id: thread_id.clone() }) {
                         if was_sent.is_some() { app.scroll_bottom = .Force }
                         else if app.scroll_bottom == .None { app.scroll_bottom = .IfNearBottom }
+                    }
+                }
+                if item.event is .ChannelMessagePosted { channel_id, author_id, agent_thing_id, .. } {
+                    let viewing = match app.state.view {
+                        .Channel { network: vn, id: vid } => vn == network && vid == channel_id,
+                        .ChannelThread { network: vn, channel_id: vid, .. } => vn == network && vid == channel_id,
+                        _ => false,
+                    }
+                    let split_viewing = app.split is .Some(.ChannelThread { network: sn, channel_id: sid, .. }) && sn == network && sid == channel_id
+                    if viewing || split_viewing {
+                        app.mark_channel_read_and_save(network, channel_id)
+                        if viewing {
+                            let mine = agent_thing_id.is_none() && author_id == .Some(app.state.networks[i].person_id.clone())
+                            if mine { app.scroll_bottom = .Force }
+                            else if app.scroll_bottom == .None { app.scroll_bottom = .IfNearBottom }
+                        }
                     }
                 }
                 if item.event is .ThreadStatusChanged { thread_id, .. } {
@@ -661,6 +768,7 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                 }
                 if item.event is .ThingUpdated { id, .. } { app.thing_save_updated(network, id) }
                 if item.event is .ThingArchived { id } { app.handle_thing_archived(network, id) }
+                if item.event is .ChannelArchived { id, .. } { app.handle_channel_archived(network, id) }
             }
         },
         .Snapshot { .. } => {
@@ -685,6 +793,10 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
         app.go(page)
     } else if app.state.view is .Thread { network: open, id } && open == network && app.state.networks[i].needs_messages(id) {
         app.effects.push(.FetchMessages { network: network.clone(), thread: id.clone() })
+    } else if app.state.view is .Channel { network: open, id } && open == network && app.state.networks[i].needs_channel_messages(id) {
+        app.effects.push(.FetchChannelMessages { network: network.clone(), channel: id.clone() })
+    } else if app.state.view is .ChannelThread { network: open, channel_id, .. } && open == network && app.state.networks[i].needs_channel_messages(channel_id) {
+        app.effects.push(.FetchChannelMessages { network: network.clone(), channel: channel_id.clone() })
     }
     if app.special_page == .Inbox && msg is .Snapshot { .. } | .EventBatch { .. } | .CommandOk { .. } {
         app.fetch_inbox_messages_for(network)
@@ -740,6 +852,9 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .RestoreWorkspace { network, id } => {
             let _ = app.run(network, .UnarchiveWorkspace { id })
         },
+        .RestoreChannel { network, id } => {
+            let _ = app.run(network, .UnarchiveChannel { id })
+        },
         .RestoreThread { network, id } => {
             let _ = app.run(network, .UnarchiveThread { id })
         },
@@ -769,6 +884,10 @@ pub fn App.update(mut app: App, move msg: Msg) {
             app.close_floating()
             let _ = app.run(network, .ArchiveThread { id })
         },
+        .ArchiveChannel { network, id } => {
+            app.close_floating()
+            let _ = app.run(network, .ArchiveChannel { id })
+        },
         .ArchiveWorkspace { network, id } => {
             app.close_floating()
             let _ = app.run(network, .ArchiveWorkspace { id })
@@ -783,12 +902,18 @@ pub fn App.update(mut app: App, move msg: Msg) {
         },
         .NewThreadIn { network, workspace } => {
             app.close_floating()
-            app.go(.Workspace { network, id: workspace }, app.state.view is .Thread { .. } | .Thing { .. } | .Tool { .. })
+            app.go(.Workspace { network, id: workspace }, app.state.view is .Thread { .. } | .Thing { .. } | .Tool { .. } | .Channel { .. } | .ChannelThread { .. })
             app.focus = .Some(.Composer)
+        },
+        .NewChannelIn { network, workspace } => app.open_channel_form(network, workspace),
+        .NewAgentIn { network, workspace } => {
+            app.close_floating()
+            app.form = .Some(NewForm { network, parent: workspace, kind: .Some(core.domain.AGENT_KIND), is_channel: false, name: "", error: .None, waiting: .None })
+            app.focus = .Some(.Form)
         },
         .NewWorkspaceIn { network, parent } => {
             app.close_floating()
-            app.form = .Some(NewForm { network, parent, kind: .None, name: "", error: .None, waiting: .None })
+            app.form = .Some(NewForm { network, parent, kind: .None, is_channel: false, name: "", error: .None, waiting: .None })
             app.focus = .Some(.Form)
         },
         .ShareWorkspace { network, workspace } => {
@@ -829,6 +954,7 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .SearchGo => if app.search is .Some(search) && app.found().get_cloned(search.at) is .Some(hit) { app.go(hit.page) },
 
         .NewThread => app.new_thread(),
+        .NewChannel => app.open_channel_form_here(),
         .NewWorkspace => app.open_form(.None),
         .NewThing => app.open_form(.Some(KINDS[0].clone())),
         .NewThingOf(kind) => app.open_form(.Some(kind)),
@@ -874,6 +1000,71 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .ThingArchiveStart { network, id } => app.start_thing_archive(network, id),
         .ThingArchiveConfirm { network, id } => app.confirm_thing_archive(network, id),
         .ThingArchiveCancel { network, id } => app.cancel_thing_archive(network, id),
+
+        .ToggleChannelMembers => {
+            let open = !app.channel_members_open
+            app.close_floating()
+            app.channel_members_open = open
+        },
+        .ToggleReaction { network, channel, message, emoji } => app.toggle_channel_reaction(network, channel, message, emoji),
+        .ToggleReactionPicker(msg_id) => {
+            app.channel_react_picker = if app.channel_react_picker == .Some(msg_id.clone()) { .None } else { .Some(msg_id) }
+        },
+        .OpenChannelThread { network, channel, root } => app.open_channel_thread_view(network, channel, root),
+        .ChannelDraft { page, text } => {
+            app.clear_terminal_focus()
+            app.mention = MentionList { at: 0, hidden: false }
+            app.set_draft(draft_of(page), text)
+        },
+        .ChannelDraftEdit { page, change } => {
+            app.clear_terminal_focus()
+            app.apply_draft_change_for(draft_of(page), change)
+        },
+        .ChannelSend(page) => {
+            app.clear_terminal_focus()
+            app.send_channel_message(page)
+        },
+        .ChannelEnter(page) => {
+            app.clear_terminal_focus()
+            if app.mentions_for(page).get_cloned(app.mention.at) is .Some(thing) {
+                let label = if thing.kind == core.domain.AGENT_KIND { agent_handle_label(thing) } else { thing.name.clone() }
+                app.pick_mention_for(page, label)
+            } else {
+                app.send_channel_message(page)
+            }
+        },
+        .ChannelStartMention(page) => {
+            app.clear_terminal_focus()
+            app.start_mention_for(page)
+        },
+        .ChannelPickMention { page, label } => app.pick_mention_for(page, label),
+        .ChannelAnswerOption { network, channel, parent_id, answer } => app.send_channel_answer(network, channel, parent_id, answer),
+
+        .AgentHandle(handle) => if app.thing_editor.clone() is .Some(ed) {
+            app.thing_editor = .Some(ThingEditor { agent_handle: handle, error: .None, ..ed })
+            app.store_active_editor()
+        },
+        .AgentPickHarnessModel { network, id, harness, model } => app.agent_pick_harness_model(network, id, harness, model),
+        .AgentPickEffort { network, id, effort } => app.agent_pick_effort(network, id, effort),
+        .AgentPickDevice { network, id, device } => app.agent_pick_device(network, id, device),
+        .AgentToggleMentionTrigger { network, id } => app.agent_toggle_mention_trigger(network, id),
+        .AgentToggleSchedule { network, id, schedule_id } => app.agent_toggle_schedule(network, id, schedule_id),
+        .AgentRemoveSchedule { network, id, schedule_id } => app.agent_remove_schedule(network, id, schedule_id),
+        .AgentScheduleFormOpen(open) => {
+            if open {
+                let default_ch: Option<core.domain.ChannelId> = match app.open_agent_thing() {
+                    .Some((net, thing)) => core.client.visible_channels(net, thing.workspace_id).get_cloned(0).map({ move c => c.id }),
+                    .None => .None,
+                }
+                app.agent_schedule_form = .Some(AgentScheduleForm { cron_label: "", prompt: "", channel_id: default_ch })
+            } else {
+                app.agent_schedule_form = .None
+            }
+        },
+        .AgentScheduleCron(cron) => if app.agent_schedule_form.clone() is .Some(f) { app.agent_schedule_form = .Some(AgentScheduleForm { cron_label: cron, ..f }) },
+        .AgentSchedulePrompt(prompt) => if app.agent_schedule_form.clone() is .Some(f) { app.agent_schedule_form = .Some(AgentScheduleForm { prompt, ..f }) },
+        .AgentScheduleChannel(ch) => if app.agent_schedule_form.clone() is .Some(f) { app.agent_schedule_form = .Some(AgentScheduleForm { channel_id: ch, ..f }) },
+        .AgentAddSchedule { network, id } => app.agent_add_schedule(network, id),
 
         .FilesRefresh(key) => app.refresh_files(key),
         .FilesToggleDir { key, path } => app.toggle_files_dir(key, path),
@@ -989,7 +1180,7 @@ pub fn App.can_go_back(app: App) -> bool {
 
 /// Whether something floats over the page.
 priv fn App.is_covered(app: App) -> bool {
-    app.state.share_open || app.picker.is_some() || app.context_menu.is_some() || app.state.admin_menu.is_some() || app.search.is_some() || app.form.is_some()
+    app.state.share_open || app.channel_members_open || app.channel_react_picker.is_some() || app.picker.is_some() || app.context_menu.is_some() || app.state.admin_menu.is_some() || app.search.is_some() || app.form.is_some()
         || (app.state.viewport == .Phone && app.drawer) || app.mentions().len() > 0
 }
 
@@ -1047,6 +1238,8 @@ priv fn App.resize(mut app: App, w: f32, h: f32) {
 fn App.close_floating(mut app: App) {
     app.picker = .None
     app.context_menu = .None
+    app.channel_members_open = false
+    app.channel_react_picker = .None
     app.state.share_open = false
     app.state.admin_menu = .None
     app.search = .None
@@ -1113,7 +1306,7 @@ fn App.arrived(mut app: App, beside: bool = false) {
     app.tell_presence()
     app.sync_thing_editor()
     app.ensure_coding_loaded()
-    if app.state.view is .Workspace { .. } | .Thread { .. } {
+    if app.state.view is .Workspace { .. } | .Thread { .. } | .Channel { .. } | .ChannelThread { .. } {
         let key = app.draft_key()
         app.ensure_draft_doc(key, app.draft())
     }
@@ -1123,9 +1316,23 @@ fn App.arrived(mut app: App, beside: bool = false) {
             app.effects.push(.FetchMessages { network, thread: id })
         }
     }
+    if app.state.view.clone() is .Channel { network, id } {
+        app.scroll_bottom = .Force
+        app.mark_channel_read_and_save(network, id)
+        if app.state.network(network) is .Some(net) && net.needs_channel_messages(id) {
+            app.effects.push(.FetchChannelMessages { network, channel: id })
+        }
+    }
+    if app.state.view.clone() is .ChannelThread { network, channel_id, .. } {
+        app.scroll_bottom = .Force
+        app.mark_channel_read_and_save(network, channel_id)
+        if app.state.network(network) is .Some(net) && net.needs_channel_messages(channel_id) {
+            app.effects.push(.FetchChannelMessages { network, channel: channel_id })
+        }
+    }
 }
 
-priv fn App.open_split(mut app: App, page: core.client.ActiveView) {
+fn App.open_split(mut app: App, page: core.client.ActiveView) {
     app.close_floating()
     if app.state.viewport == .Phone || app.win_w < SPLIT_MIN_W {
         app.go(page, true)
@@ -1146,6 +1353,14 @@ priv fn App.open_split(mut app: App, page: core.client.ActiveView) {
     }
     if page is .Tool { network, workspace, tool, .. } {
         app.ensure_tool_loaded(network, workspace, tool)
+    }
+    if page.clone() is .ChannelThread { network, channel_id, .. } {
+        let key = draft_of(page)
+        app.ensure_draft_doc(key, app.drafts.get_cloned(key) ?? "")
+        app.mark_channel_read_and_save(network, channel_id)
+        if app.state.network(network) is .Some(net) && net.needs_channel_messages(channel_id) {
+            app.effects.push(.FetchChannelMessages { network, channel: channel_id })
+        }
     }
     app.sync_thing_editor()
     app.resize_open_terminals()

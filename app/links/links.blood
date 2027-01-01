@@ -4,6 +4,7 @@ namespace app.links
 pub enum Ask {
     Send(core.wire.ClientMsg),
     Fetch(core.domain.ThreadId),
+    FetchChannel(core.domain.ChannelId),
     /// Drop the connection, which may have died while the app was asleep, and make a new one at once.
     Reconnect,
     /// The network was joined again, maybe with a new token. Connect again with that one.
@@ -18,6 +19,7 @@ pub enum Said {
     Down { network: core.client.NetworkId, why: Option<str> },
     Heard { network: core.client.NetworkId, msg: core.wire.ServerMsg },
     Fetched { network: core.client.NetworkId, thread: core.domain.ThreadId, messages: Vec<core.domain.Message> },
+    ChannelMessages { network: core.client.NetworkId, channel: core.domain.ChannelId, messages: Vec<core.domain.ChannelMessage> },
     FetchFailed { network: core.client.NetworkId, why: str },
 }
 
@@ -167,6 +169,16 @@ priv fn talk(base_url: str, mut token: str, network: core.client.NetworkId, mut 
                     }
                     tell(said, news)
                 },
+                .Ok(.FetchChannel(channel)) => {
+                    let news: Said = match try core.client.fetch_channel_messages(base_url, token, channel) {
+                        .Ok(messages) => .ChannelMessages { network: network.clone(), channel: channel.clone(), messages: messages.clone() },
+                        .Err(e) => {
+                            log_link_error("fetch_channel", base_url, e)
+                            .FetchFailed { network: network.clone(), why: e.describe() }
+                        },
+                    }
+                    tell(said, news)
+                },
                 .Ok(.Reconnect) => return true,
                 .Ok(.Rejoined { token: new }) => {
                     token = new.clone()
@@ -218,6 +230,10 @@ pub fn hear(mut model: app.ui.App, news: Said) -> Option<(core.client.NetworkId,
         },
         .Fetched { network, thread, messages } => {
             model.fetched(network, thread, messages.clone())
+            .None
+        },
+        .ChannelMessages { network, channel, messages } => {
+            model.fetched_channel(network, channel, messages.clone())
             .None
         },
         .FetchFailed { network, why } => {

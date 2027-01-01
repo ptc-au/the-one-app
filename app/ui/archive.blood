@@ -15,13 +15,14 @@ priv fn draw_archive(mut v: ui.View<Msg>, app: App, p: Palette) {
     let total: u64 = 0
     for net in app.state.networks {
         total += core.client.archived_workspaces(net).len()
+        total += core.client.archived_channels(net).len()
         total += core.client.archived_threads(net).len()
         total += core.client.archived_things(net).len()
     }
     if total == 0 {
         v.col("archive-empty", ui.Box { h: .Fill, pad: ui.Insets { left: pad_l, top: if first_network_error(app).is_some() { 16.0 } else { 0.0 }, right: pad_r, bottom: if phone { app.bars.bottom } else { 0.0 } } }) { mut v =>
             draw_global_error_banner(mut v, app, p)
-            bare_page(mut v, p, .Archive, "Archive is empty", "Archived workspaces, AI threads, and Things can be restored here")
+            bare_page(mut v, p, .Archive, "Archive is empty", "Archived workspaces, channels, AI threads, and Things can be restored here")
         }
         return
     }
@@ -39,9 +40,10 @@ priv fn draw_archive(mut v: ui.View<Msg>, app: App, p: Palette) {
                 for n_ix in 0..app.state.networks.len() {
                     let net = app.state.networks[n_ix]
                     let workspaces = core.client.archived_workspaces(net)
+                    let channels = core.client.archived_channels(net)
                     let threads = core.client.archived_threads(net)
                     let things = core.client.archived_things(net)
-                    if workspaces.len() + threads.len() + things.len() == 0 { continue }
+                    if workspaces.len() + channels.len() + threads.len() + things.len() == 0 { continue }
                     v.col_at("net", n_ix, ui.Box { gap: 14.0 }) { mut v =>
                         if app.state.networks.len() > 1 {
                             say(mut v, "nname", net.info.name, TEXT_SM, SEMIBOLD, p.muted_foreground)
@@ -58,6 +60,24 @@ priv fn draw_archive(mut v: ui.View<Msg>, app: App, p: Palette) {
                                             say_within(mut v, "name", ws.name, title_room, TEXT_SM, MEDIUM, p.foreground)
                                         }
                                         text_button(mut v, p, "restore", "Restore", .Outline, .RestoreWorkspace { network: net.id.clone(), id: ws.id.clone() })
+                                    }
+                                }
+                            }
+                        }
+                        if channels.len() > 0 {
+                            say(mut v, "chead", "Channels (${channels.len()})", TEXT_XS, SEMIBOLD, p.muted_foreground)
+                            settings_card(mut v, p, "ccard") { mut v =>
+                                for i in 0..channels.len() {
+                                    let ch = channels[i]
+                                    if i > 0 { rule(mut v, "cr$i", p.border) }
+                                    let ws_name = core.client.workspace_name(net, ch.workspace_id)
+                                    v.row_at("ch", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                                        draw_icon(mut v, "ic", .Hash, 16.0, p.muted_foreground)
+                                        v.col("meta", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                            say_within(mut v, "name", "#${ch.name}", title_room, TEXT_SM, MEDIUM, p.foreground)
+                                            say_within(mut v, "sub", ws_name, title_room, TEXT_XS, REGULAR, p.muted_foreground)
+                                        }
+                                        text_button(mut v, p, "restore", "Restore", .Outline, .RestoreChannel { network: net.id.clone(), id: ch.id.clone() })
                                     }
                                 }
                             }

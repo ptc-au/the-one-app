@@ -6,6 +6,7 @@ pub struct ThingEditor {
     pub thing_id: core.domain.ThingId,
     pub kind: str,
     pub name: str,
+    pub agent_handle: str = "",
     pub body: str,
     pub mcp_url: str,
     pub mcp_command: str,
@@ -53,6 +54,8 @@ priv fn default_payload_for_kind(kind: str) -> str {
         std.json.encode(DocPayload { content: "" })
     } else if kind == "mcp" {
         std.json.encode(McpPayload {})
+    } else if kind == core.domain.AGENT_KIND {
+        default_agent_payload("Agent")
     } else {
         "{}"
     }
@@ -216,7 +219,7 @@ fn App.sync_thing_editor(mut app: App) {
     if app.thing_editor.is_none() && app.state.view is .Thing { network, id } {
         let key = thing_draft_key(network, id)
         if app.thing_drafts.get_cloned(key) is .Some(draft) {
-            if draft.kind == "document" || draft.kind == "instructions" {
+            if draft.kind == "document" || draft.kind == "instructions" || draft.kind == core.domain.AGENT_KIND {
                 app.ensure_body_doc(key, draft.body)
             }
             app.thing_editor = .Some(draft)
@@ -224,7 +227,7 @@ fn App.sync_thing_editor(mut app: App) {
     }
 }
 
-priv fn App.lookup_thing(app: App, network: core.client.NetworkId, id: core.domain.ThingId) -> Option<(view core.client.JoinedNetwork, core.domain.Thing)> {
+fn App.lookup_thing(app: App, network: core.client.NetworkId, id: core.domain.ThingId) -> Option<(view core.client.JoinedNetwork, core.domain.Thing)> {
     let .Some(net) = app.state.network(network) else { return .None }
     let .Some(thing) = net.snapshot().things.get_cloned(id) else { return .None }
     if thing.archived { return .None }
@@ -242,20 +245,30 @@ fn App.start_thing_edit(mut app: App, network: core.client.NetworkId, id: core.d
     let key = thing_draft_key(net_id, thing.id)
     if app.thing_drafts.get_cloned(key) is .Some(draft) {
         let ed = ThingEditor { confirm_archive: false, ..draft }
-        if ed.kind == "document" || ed.kind == "instructions" {
+        if ed.kind == "document" || ed.kind == "instructions" || ed.kind == core.domain.AGENT_KIND {
             app.ensure_body_doc(key, ed.body)
         }
         app.thing_drafts.insert(key, ed.clone())
         app.thing_editor = .Some(ed)
         return
     }
-    let body = doc_content_of(thing.payload_json)
+    let body = if thing.kind == core.domain.AGENT_KIND {
+        agent_config_of(thing).instructions
+    } else {
+        doc_content_of(thing.payload_json)
+    }
+    let agent_handle = if thing.kind == core.domain.AGENT_KIND {
+        agent_handle_label(thing)
+    } else {
+        ""
+    }
     let mcp = mcp_payload_of(thing.payload_json)
     let ed = ThingEditor {
         network: net_id.clone(),
         thing_id: thing.id.clone(),
         kind: thing.kind.clone(),
         name: thing.name.clone(),
+        agent_handle,
         body: body.clone(),
         mcp_url: mcp.url,
         mcp_command: mcp.command,
@@ -267,7 +280,7 @@ fn App.start_thing_edit(mut app: App, network: core.client.NetworkId, id: core.d
         confirm_archive: false,
         saving_req: .None,
     }
-    if ed.kind == "document" || ed.kind == "instructions" {
+    if ed.kind == "document" || ed.kind == "instructions" || ed.kind == core.domain.AGENT_KIND {
         app.reset_body_doc(key, body)
     }
     app.thing_drafts.insert(key, ed.clone())
@@ -319,7 +332,24 @@ fn App.save_thing_edit(mut app: App, network: core.client.NetworkId, id: core.do
         app.thing_editor = .Some(next)
         return
     }
-    let payload_json = if ed.kind == "document" || ed.kind == "instructions" {
+    let payload_json = if ed.kind == core.domain.AGENT_KIND {
+        // Preserve all other AgentConfig fields from the latest snapshot (runtime, triggers, schedules).
+        let base_cfg = match app.lookup_thing(ed.network, ed.thing_id) {
+            .Some((_, cur)) => agent_config_of(cur),
+            .None => match try std.json.decode<core.domain.AgentConfig>(ed.original_payload_json) {
+                .Ok(c) => c,
+                .Err(_) => core.domain.AgentConfig { handle: name.clone(), instructions: "", harness: HARNESSES[0].id.clone() },
+            },
+        }
+        let clean_handle = ed.agent_handle.trim()
+        if clean_handle.starts_with("@") { clean_handle = clean_handle[1..clean_handle.len()].trim() }
+        let final_handle = if clean_handle.is_empty() { name.clone() } else { clean_handle.clone() }
+        std.json.encode(core.domain.AgentConfig {
+            handle: final_handle,
+            instructions: ed.body.clone(),
+            ..base_cfg
+        })
+    } else if ed.kind == "document" || ed.kind == "instructions" {
         merge_json_object(ed.original_payload_json, [("content", .Str { value: ed.body.clone() })])
     } else if ed.kind == "mcp" {
         let args = match parse_mcp_args(ed.mcp_args) {
@@ -577,6 +607,10 @@ priv fn draw_thing(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.J
         .None => false,
     }
     let ws_name = core.client.workspace_name(net, thing.workspace_id)
+    if thing.kind == core.domain.AGENT_KIND {
+        draw_agent_thing(mut v, app, p, net, thing, ws_name, editing, saving, confirming_archive)
+        return
+    }
     v.scroll("thing", ui.Box { h: .Fill }) { mut v =>
         v.col("outer", ui.Box { align: .Center, pad: ui.Insets.xy(side, if phone { 20.0 } else { 40.0 }) }) { mut v =>
             v.col("column", ui.Box { max_w: TEXT_W, gap: 16.0 }) { mut v =>

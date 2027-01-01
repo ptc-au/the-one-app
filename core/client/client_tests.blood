@@ -91,6 +91,7 @@ priv fn tree(net: JoinedNetwork, all_things: bool) -> Vec<str> {
     for row in sidebar_rows(net, all_things) {
         out.push(match row {
             .Workspace { name, depth, empty, .. } => if empty { "$depth $name, empty" } else { "$depth $name" },
+            .Channel { channel, depth } => "$depth ch:${channel.name}",
             .Thing { thing, depth } => "$depth *${thing.name}",
             .Thread { thread, depth } => "$depth #${thread.title}",
             .Inherited { count, depth, .. } => "$depth +$count",

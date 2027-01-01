@@ -37,6 +37,7 @@ priv struct AndroidHost {
     last_field_value: str = "",
     connected_nets: Vec<core.client.NetworkId> = [],
     fetching: Vec<(core.client.NetworkId, core.domain.ThreadId)> = [],
+    fetching_channels: Vec<(core.client.NetworkId, core.domain.ChannelId)> = [],
     person: str = "",
     person_explicit: bool = false,
     device: str = "",
@@ -219,6 +220,33 @@ priv fn is_fetching(fetching: [(core.client.NetworkId, core.domain.ThreadId)], n
     false
 }
 
+priv fn remove_fetching_channel(mut fetching: Vec<(core.client.NetworkId, core.domain.ChannelId)>, network: core.client.NetworkId, channel: core.domain.ChannelId) {
+    let keep = 0u64
+    for i in 0u64..fetching.len() {
+        if fetching[i].0 == network && fetching[i].1 == channel { continue }
+        if keep != i { fetching[keep] = (fetching[i].0.clone(), fetching[i].1.clone()) }
+        keep += 1u64
+    }
+    fetching.truncate(keep)
+}
+
+priv fn clear_fetching_channels_network(mut fetching: Vec<(core.client.NetworkId, core.domain.ChannelId)>, network: core.client.NetworkId) {
+    let keep = 0u64
+    for i in 0u64..fetching.len() {
+        if fetching[i].0 == network { continue }
+        if keep != i { fetching[keep] = (fetching[i].0.clone(), fetching[i].1.clone()) }
+        keep += 1u64
+    }
+    fetching.truncate(keep)
+}
+
+priv fn is_fetching_channel(fetching: [(core.client.NetworkId, core.domain.ChannelId)], network: core.client.NetworkId, channel: core.domain.ChannelId) -> bool {
+    for pair in fetching {
+        if pair.0 == network && pair.1 == channel { return true }
+    }
+    false
+}
+
 priv fn apply_news(mut host: AndroidHost, move news: Said) needs { Bridge } {
     match move news {
         .Restored(saved) => { let _ = apply_restored(mut host.state.app, host.demo, move saved) },
@@ -235,6 +263,7 @@ priv fn apply_news(mut host: AndroidHost, move news: Said) needs { Bridge } {
         },
         .Down { network, why } => {
             clear_fetching_network(mut host.fetching, network)
+            clear_fetching_channels_network(mut host.fetching_channels, network)
             host.state.app.disconnected(network, why)
         },
         .Heard { network, msg } => {
@@ -255,6 +284,14 @@ priv fn apply_news(mut host: AndroidHost, move news: Said) needs { Bridge } {
         },
         .FetchFailed { network, thread, why } => {
             remove_fetching(mut host.fetching, network, thread)
+            host.state.app.fetch_failed(network, why)
+        },
+        .ChannelMessages { network, channel, messages } => {
+            remove_fetching_channel(mut host.fetching_channels, network, channel)
+            host.state.app.fetched_channel(network, channel, move messages)
+        },
+        .ChannelFetchFailed { network, channel, why } => {
+            remove_fetching_channel(mut host.fetching_channels, network, channel)
             host.state.app.fetch_failed(network, why)
         },
     }
@@ -282,6 +319,7 @@ priv fn clone_network_for_save(net: core.client.JoinedNetwork, thread_for_log: O
     copy.sync.last_seq = net.sync.last_seq
     copy.sync.snapshot = net.sync.snapshot.clone()
     copy.sync.epoch = net.sync.epoch.clone()
+    copy.channel_reads = net.channel_reads.clone()
     if thread_for_log is .Some(sid) {
         let msgs: Vec<core.domain.Message> = []
         for m in net.messages_of(sid) { msgs.push(m.clone()) }
@@ -337,6 +375,18 @@ priv fn carry_out_effects(mut host: AndroidHost) needs { Bridge } {
                     })
                 }
             },
+            .FetchChannelMessages { network, channel } => {
+                if is_fetching_channel(host.fetching_channels.view_of(), network, channel) { continue }
+                if host.state.app.state.network(network) is .Some(net) {
+                    host.fetching_channels.push((network.clone(), channel.clone()))
+                    send_cmd(host.owner, .FetchChannel {
+                        network: network.clone(),
+                        base_url: net.base_url.clone(),
+                        token: net.invite_token.clone(),
+                        channel: channel.clone(),
+                    })
+                }
+            },
             .Presence { network, workspace, thread } => {
                 if host.state.app.state.network(network) is .Some(net) && net.connected {
                     send_cmd(host.owner, .Send {
@@ -360,9 +410,25 @@ priv fn carry_out_effects(mut host: AndroidHost) needs { Bridge } {
                     })
                 }
             },
+            .SaveChannelMessages { network, messages } => {
+                send_cmd(host.owner, .SaveChannelMessages { network: network.clone(), messages: messages.clone() })
+            },
+            .SaveChannelLog { network, channel } => {
+                if host.state.app.state.network(network) is .Some(net) {
+                    let copy = clone_network_for_save(net, .None)
+                    if net.channel_messages.get_cloned(channel) is .Some(log) { copy.channel_messages.insert(channel.clone(), log) }
+                    send_cmd(host.owner, .SaveChannelLog { network: copy, channel: channel.clone() })
+                }
+            },
+            .SaveChannelRead { network, channel } => {
+                if host.state.app.state.network(network) is .Some(net) {
+                    send_cmd(host.owner, .SaveChannelRead { network: clone_network_for_save(net, .None), channel: channel.clone() })
+                }
+            },
             .ForgetNetwork { network } => {
                 host.connected_nets.retain { id => id != network }
                 clear_fetching_network(mut host.fetching, network)
+                clear_fetching_channels_network(mut host.fetching_channels, network)
                 send_cmd(host.owner, .ForgetNetwork(network.clone()))
             },
             .SaveTheme { mode } => send_cmd(host.owner, .SaveTheme(mode)),

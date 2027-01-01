@@ -24,6 +24,14 @@ priv fn thing(id: str) -> app.ui.Msg {
     .Open(.Thing { network: on(app.ui.ACME_URL), id: core.domain.ThingId.new(id) })
 }
 
+priv fn channel(id: str) -> app.ui.Msg {
+    .Show(.Channel { network: on(app.ui.ACME_URL), id: core.domain.ChannelId.new(id) })
+}
+
+priv fn channel_thread(channel_id: str, root_id: str) -> app.ui.Msg {
+    .OpenChannelThread { network: on(app.ui.ACME_URL), channel: core.domain.ChannelId.new(channel_id), root: core.domain.ChannelMessageId.new(root_id) }
+}
+
 priv fn tool(tool: core.client.Tool) -> app.ui.Msg {
     .Open(.Tool { network: on(app.ui.ACME_URL), workspace: core.domain.WorkspaceId.new("mobile"), thread: .Some(core.domain.ThreadId.new("s3")), tool })
 }
@@ -50,6 +58,11 @@ priv fn shots() -> Vec<Shot> {
         Shot { name: "desktop-dark-thing", theme: .Dark, phone: false, msgs: [thread("s3"), thing("roadmap")] },
         Shot { name: "desktop-light-thing", theme: .Light, phone: false, msgs: [thread("s3"), thing("roadmap")] },
         Shot { name: "desktop-dark-thing-mcp", theme: .Dark, phone: false, msgs: [thread("s3"), thing("github-mcp")] },
+        Shot { name: "desktop-dark-channel", theme: .Dark, phone: false, msgs: [channel("general"), channel_thread("general", "cm-3")] },
+        Shot { name: "desktop-light-channel", theme: .Light, phone: false, msgs: [channel("general"), channel_thread("general", "cm-3")] },
+        Shot { name: "desktop-dark-channel-members", theme: .Dark, phone: false, msgs: [channel("general"), .ToggleChannelMembers] },
+        Shot { name: "desktop-dark-agent", theme: .Dark, phone: false, msgs: [.Show(.Thing { network: on(app.ui.ACME_URL), id: core.domain.ThingId.new("campus-agent") })] },
+        Shot { name: "desktop-light-agent", theme: .Light, phone: false, msgs: [.Show(.Thing { network: on(app.ui.ACME_URL), id: core.domain.ThingId.new("campus-agent") })] },
         Shot { name: "desktop-dark-files", theme: .Dark, phone: false, msgs: [thread("s3"), tool(.Files)] },
         Shot { name: "desktop-dark-changes", theme: .Dark, phone: false, msgs: [thread("s3"), tool(.Changes)] },
         Shot { name: "desktop-dark-terminal", theme: .Dark, phone: false, msgs: [thread("s3"), tool(.Terminal)] },
@@ -104,6 +117,9 @@ priv fn shots() -> Vec<Shot> {
         Shot { name: "iphone-dark-settings", theme: .Dark, phone: true, msgs: [.Show(.Settings)] },
         Shot { name: "iphone-dark-settings-detail", theme: .Dark, phone: true, msgs: [.Show(.Settings), .SettingsSection(.Preferences)] },
         Shot { name: "iphone-dark-thing", theme: .Dark, phone: true, msgs: [thread("s3"), thing("roadmap")] },
+        Shot { name: "iphone-dark-channel", theme: .Dark, phone: true, msgs: [channel("general")] },
+        Shot { name: "iphone-dark-channel-thread", theme: .Dark, phone: true, msgs: [channel("general"), channel_thread("general", "cm-3")] },
+        Shot { name: "iphone-dark-agent", theme: .Dark, phone: true, msgs: [.Show(.Thing { network: on(app.ui.ACME_URL), id: core.domain.ThingId.new("campus-agent") })] },
         Shot { name: "iphone-dark-join", theme: .Dark, phone: true, msgs: [.Show(.JoinNetwork)] },
     ]
 }

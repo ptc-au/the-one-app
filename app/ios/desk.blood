@@ -11,6 +11,9 @@ priv enum Job {
     SaveNetwork(core.client.JoinedNetwork),
     SaveMessages { network: core.client.NetworkId, messages: Vec<core.domain.Message> },
     SaveLog { net: core.client.JoinedNetwork, thread: core.domain.ThreadId },
+    SaveChannelMessages { network: core.client.NetworkId, messages: Vec<core.domain.ChannelMessage> },
+    SaveChannelLog { net: core.client.JoinedNetwork, channel: core.domain.ChannelId },
+    SaveChannelRead { net: core.client.JoinedNetwork, channel: core.domain.ChannelId },
     ForgetNetwork(core.client.NetworkId),
     SaveTheme(core.client.ThemeMode),
 }
@@ -238,6 +241,9 @@ priv fn save(job: Job) needs { sql.Db } fails { core.client.CacheError } {
         .SaveNetwork(net) => core.client.save_network(net)?,
         .SaveMessages { network, messages } => core.client.save_messages(network, messages)?,
         .SaveLog { net, thread } => core.client.save_log(net, thread)?,
+        .SaveChannelMessages { network, messages } => core.client.save_channel_messages(network, messages)?,
+        .SaveChannelLog { net, channel } => core.client.save_channel_log(net, channel)?,
+        .SaveChannelRead { net, channel } => core.client.save_channel_read(net, channel)?,
         .ForgetNetwork(id) => core.client.forget_network(id)?,
         .SaveTheme(mode) => core.client.save_theme(mode)?,
         .Connect { .. } | .Ask { .. } | .Reconnect | .Join(_) => {},
@@ -317,7 +323,7 @@ priv fn serve(jobs: std.sync.Channel<Job>, said: std.sync.Sink<app.links.Said>)
                     workers = stop_worker_for_network(move workers, id)
                     save(.ForgetNetwork(id.clone())) catch { core.client.CacheError.Sql(e) => std.sys.Stdio.eprintln("one: couldn't save to the cache: $e") }
                 },
-                .SaveNetwork(_) | .SaveMessages { .. } | .SaveLog { .. } | .SaveTheme(_) => {
+                .SaveNetwork(_) | .SaveMessages { .. } | .SaveLog { .. } | .SaveChannelMessages { .. } | .SaveChannelLog { .. } | .SaveChannelRead { .. } | .SaveTheme(_) => {
                     save(job) catch { core.client.CacheError.Sql(e) => std.sys.Stdio.eprintln("one: couldn't save to the cache: $e") }
                 },
             }

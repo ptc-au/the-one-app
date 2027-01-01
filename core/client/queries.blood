@@ -60,6 +60,7 @@ pub fn workspace_is_private(net: JoinedNetwork, id: core.domain.WorkspaceId) -> 
 pub enum TreeRow {
     /// `empty` only says so while the workspace is open.
     Workspace { id: core.domain.WorkspaceId, name: str, private: bool, depth: u64, open: bool, empty: bool },
+    Channel { channel: core.domain.Channel, depth: u64 },
     Thing { thing: core.domain.Thing, depth: u64 },
     Thread { thread: core.domain.Thread, depth: u64 },
     /// The Things that a workspace gets from the ones above it. They follow while it is open.
@@ -86,6 +87,7 @@ priv fn push_level(
     depth: u64,
     all_things: bool,
 ) {
+    for ch in visible_channels(net, parent) { out.push(.Channel { channel: ch.clone(), depth }) }
     if !parent.is_global() {
         for thing in things_in(net, parent) { out.push(.Thing { thing: thing.clone(), depth }) }
     }

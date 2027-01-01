@@ -28,6 +28,7 @@ pub fn draw(app: App, mut v: ui.View<Msg>) {
         v.key(.Char { ch: '`' }, ui.Mods { ctrl: true }, .OpenTool(.Terminal))
         if app.state.viewport == .Phone { draw_phone(mut v, app, p) } else { draw_desktop(mut v, app, p) }
         draw_share(mut v, app, p)
+        draw_channel_members(mut v, app, p)
         draw_menu(mut v, app, p)
         draw_context_menu(mut v, app, p)
         draw_admin_menu(mut v, app, p)
@@ -115,6 +116,12 @@ priv fn draw_specific_page(mut v: ui.View<Msg>, app: App, p: Palette, page: core
         },
         .Thing { network, id } => if app.state.network(network) is .Some(net) && net.snapshot().things.get_cloned(id) is .Some(thing) {
             draw_thing(mut v, app, p, net, thing)
+        },
+        .Channel { network, id } => if app.state.network(network) is .Some(net) && net.snapshot().channels.get_cloned(id) is .Some(channel) {
+            draw_channel(mut v, app, p, net, channel)
+        },
+        .ChannelThread { network, channel_id, root_id } => if app.state.network(network) is .Some(net) && net.snapshot().channels.get_cloned(channel_id) is .Some(channel) {
+            draw_channel_thread(mut v, app, p, net, channel, root_id)
         },
         .Tool { network, workspace, tool, .. } => draw_tool(mut v, app, p, network, workspace, tool),
     }

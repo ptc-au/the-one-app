@@ -539,3 +539,26 @@ test "Wave 5: tablet split chat composer never writes into Thing body, Done in T
     model.update(.CloseSplit)
     assert model.thing_editor.is_none()
 }
+
+test "Slice 11B: Android IME routes cleanly to Channel composer and split ChannelThread composer" {
+    let model = app.ui.sample_app(.Dark, .Desktop)?
+    model.win_w = 1024.0
+    model.win_h = 700.0
+    let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+    let ch_id = core.domain.ChannelId.new("general")
+    let root_id = core.domain.ChannelMessageId.new("cm-3")
+    let ch_view = core.client.ActiveView.Channel { network: acme.clone(), id: ch_id.clone() }
+    let th_view = core.client.ActiveView.ChannelThread { network: acme.clone(), channel_id: ch_id.clone(), root_id: root_id.clone() }
+    model.update(.Show(ch_view))
+    model.update(.OpenChannelThread { network: acme.clone(), channel: ch_id.clone(), root: root_id.clone() })
+    let base = ui.Id.root().child("android-ime-pad")
+    let side_prompt = base.child("root").child("window").child("body").child("page").child("panes").child("side").child("side-body").child("ch-thread").child("bottom").child("column").child("composer").child("prompt-$th_view")
+
+    // Typing into the split ChannelThread composer updates ONLY the thread draft and submits a threaded reply.
+    apply_editor_text(mut model, "Android split reply", side_prompt, base)
+    assert active_model_text(model, side_prompt, base) == "Android split reply"
+    let _ = model.take_effects()
+    assert apply_editor_submit(mut model, side_prompt, base)
+    let effs = model.take_effects()
+    assert effs.find_index({ e => e is .Run { cmd: .PostChannelMessage { parent_id: .Some(p), content: "Android split reply", .. }, .. } && p == root_id }).is_some()
+}

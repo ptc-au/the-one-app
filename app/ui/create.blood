@@ -7,6 +7,7 @@ pub struct NewForm {
     pub parent: core.domain.WorkspaceId,
     /// A Thing's kind, or nothing for a workspace.
     pub kind: Option<str>,
+    pub is_channel: bool = false,
     pub name: str,
     pub error: Option<str>,
     /// The request that the server has, and the page that opens once it is done.
@@ -29,8 +30,19 @@ fn App.new_thread(mut app: App) {
 fn App.open_form(mut app: App, kind: Option<str>) {
     let .Some((network, parent)) = app.target() else { return }
     app.close_floating()
-    app.form = .Some(NewForm { network, parent, kind: kind.clone(), name: "", error: .None, waiting: .None })
+    app.form = .Some(NewForm { network, parent, kind: kind.clone(), is_channel: false, name: "", error: .None, waiting: .None })
     app.focus = .Some(.Form)
+}
+
+fn App.open_channel_form(mut app: App, network: core.client.NetworkId, parent: core.domain.WorkspaceId) {
+    app.close_floating()
+    app.form = .Some(NewForm { network: network.clone(), parent: parent.clone(), kind: .None, is_channel: true, name: "", error: .None, waiting: .None })
+    app.focus = .Some(.Form)
+}
+
+fn App.open_channel_form_here(mut app: App) {
+    let .Some((network, parent)) = app.target() else { return }
+    app.open_channel_form(network, parent)
 }
 
 fn App.create(mut app: App) {
@@ -42,18 +54,32 @@ fn App.create(mut app: App) {
         app.form = .Some(NewForm { error: .Some("Can't reach the server"), ..form })
         return
     }
-    let (page, command): (core.client.ActiveView, core.domain.Command) = match form.kind {
-        .None => {
-            let id = core.domain.WorkspaceId.new(app.fresh_id("w"))
-            (.Workspace { network, id: id.clone() }, .CreateWorkspace { id, parent_id: form.parent.clone(), name, private: false })
-        },
-        .Some(kind) => {
-            let id = core.domain.ThingId.new(app.fresh_id("t"))
-            let payload_json = default_payload_for_kind(kind)
-            (.Thing { network, id: id.clone() }, .CreateThing {
-                id, workspace_id: form.parent.clone(), kind: kind.clone(), name, payload_json, override_of: .None, disabled: false,
-            })
-        },
+    let (page, command): (core.client.ActiveView, core.domain.Command) = if form.is_channel {
+        let ch_name = normalize_channel_name(name)
+        if ch_name.is_empty() {
+            app.form = .Some(NewForm { error: .Some("Channel name must have letters or numbers"), ..form })
+            return
+        }
+        let id = core.domain.ChannelId.new(app.fresh_id("c"))
+        (.Channel { network, id: id.clone() }, .CreateChannel { id, workspace_id: form.parent.clone(), name: ch_name, topic: "", private: false })
+    } else {
+        match form.kind {
+            .None => {
+                let id = core.domain.WorkspaceId.new(app.fresh_id("w"))
+                (.Workspace { network, id: id.clone() }, .CreateWorkspace { id, parent_id: form.parent.clone(), name, private: false })
+            },
+            .Some(kind) => {
+                let id = core.domain.ThingId.new(app.fresh_id("t"))
+                let payload_json = if kind == core.domain.AGENT_KIND {
+                    default_agent_payload(name)
+                } else {
+                    default_payload_for_kind(kind)
+                }
+                (.Thing { network, id: id.clone() }, .CreateThing {
+                    id, workspace_id: form.parent.clone(), kind: kind.clone(), name, payload_json, override_of: .None, disabled: false,
+                })
+            },
+        }
     }
     let .Some(req_id) = app.run(form.network, command) else { return }
     app.form = .Some(NewForm { error: .None, waiting: .Some((req_id, page)), ..form })
@@ -80,13 +106,23 @@ priv fn draw_form(mut v: ui.View<Msg>, app: App, p: Palette) {
     let .Some(net) = app.state.network(form.network) else { return }
     dialog(mut v, app, p, 440.0, ui.Insets.all(20.0)) { mut v =>
         v.row("head", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { bottom: 16.0 } }) { mut v =>
-            say(mut v, "title", if form.kind.is_some() { "New thing" } else { "New workspace" }, TEXT_BASE, SEMIBOLD, p.popover_foreground)
+            let title = if form.is_channel {
+                "New channel"
+            } else if form.kind == .Some(core.domain.AGENT_KIND) {
+                "New AI Agent"
+            } else if form.kind.is_some() {
+                "New thing"
+            } else {
+                "New workspace"
+            }
+            say(mut v, "title", title, TEXT_BASE, SEMIBOLD, p.popover_foreground)
             v.describe_heading()
             v.space()
             draw_icon(mut v, "icon", .Folder, 16.0, p.muted_foreground)
             say_within(mut v, "place", core.client.workspace_name(net, form.parent), 180.0, TEXT_SM, REGULAR, p.muted_foreground)
         }
-        typed(mut v, p, "name", "Name", form.name, FieldLook { h: 40.0, size: body_size(app.state.viewport) }) { move text => .NewName(text) }
+        let hint = if form.is_channel { "e.g. mobile-app" } else { "Name" }
+        typed(mut v, p, "name", hint, form.name, FieldLook { h: 40.0, size: body_size(app.state.viewport) }) { move text => .NewName(text) }
         v.key(.Enter, ui.Mods {}, .Create)
         if form.kind is .Some(kind) {
             v.col("kinds", ui.Box { pad: ui.Insets { top: 12.0 } }) { mut v =>

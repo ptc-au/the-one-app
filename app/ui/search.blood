@@ -17,7 +17,8 @@ priv fn App.hits(app: App) -> core.client.Hits {
 /// All that was found, in the order it is listed.
 fn App.found(app: App) -> Vec<core.client.Hit> {
     let hits = app.hits()
-    let out = hits.threads.clone()
+    let out = hits.channels.clone()
+    out.append_cloned(hits.threads)
     out.append_cloned(hits.things)
     out.append_cloned(hits.workspaces)
     out
@@ -47,12 +48,14 @@ priv fn draw_search(mut v: ui.View<Msg>, app: App, p: Palette) {
         }
         rule(mut v, "line", p.border)
         let hits = app.hits()
-        let things = hits.threads.len()
+        let threads = hits.channels.len()
+        let things = threads + hits.threads.len()
         let workspaces = things + hits.things.len()
         v.scroll("found", ui.Box { h: .Hug, max_h: v.vp().h - 180.0 }) { mut v =>
             v.col("hits", ui.Box { pad: ui.Insets.all(8.0) }) { mut v =>
                 if workspaces + hits.workspaces.len() == 0 { menu_label(mut v, p, "Nothing found") }
-                hit_group(mut v, app, p, "AI Threads", hits.threads, 0, search.at)
+                hit_group(mut v, app, p, "Channels", hits.channels, 0, search.at)
+                hit_group(mut v, app, p, "AI Threads", hits.threads, threads, search.at)
                 hit_group(mut v, app, p, "Things", hits.things, things, search.at)
                 hit_group(mut v, app, p, "Workspaces", hits.workspaces, workspaces, search.at)
             }
@@ -68,6 +71,7 @@ priv fn hit_group(mut v: ui.View<Msg>, app: App, p: Palette, name: str, hits: [c
         for i in 0..hits.len() {
             menu_row(mut v, app, p, i, hits[i].name, hits[i].place, from + i == at, .Show(hits[i].page.clone())) { mut v =>
                 match hits[i].page {
+                    .Channel { .. } => draw_icon(mut v, "mark", .Hash, 16.0, p.popover_foreground),
                     .Thread { .. } => thread_mark(mut v, app, .Some(hits[i].mark.clone()), p.popover_foreground),
                     .Thing { .. } => draw_icon(mut v, "mark", thing_icon(hits[i].mark), 16.0, p.popover_foreground),
                     _ => draw_icon(mut v, "mark", .Folder, 16.0, p.popover_foreground),

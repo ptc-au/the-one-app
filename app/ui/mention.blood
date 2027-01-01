@@ -21,31 +21,88 @@ priv fn mention_start(draft: str) -> Option<u64> {
     .Some(at + 1)
 }
 
-/// The Things on offer for the mention that the draft ends in.
-fn App.mentions(app: App) -> Vec<core.domain.Thing> {
-    if app.mention.hidden || !(app.state.view is .Workspace { .. } | .Thread { .. }) { return [] }
-    let draft = app.draft()
+/// The Things and AI Agents on offer for the mention that `page`'s draft ends in.
+fn App.mentions_for(app: App, page: core.client.ActiveView) -> Vec<core.domain.Thing> {
+    if app.mention.hidden { return [] }
+    let (net, ws_id): (view core.client.JoinedNetwork, core.domain.WorkspaceId) = match page {
+        .Workspace { network, id } => match app.state.network(network) { .Some(n) => (n, id.clone()), .None => return [] },
+        .Thread { network, id } => match app.state.network(network) {
+            .Some(n) => match n.snapshot().threads.get_cloned(id) { .Some(t) => (n, t.workspace_id.clone()), .None => return [] },
+            .None => return [],
+        },
+        .Channel { network, id } => match app.state.network(network) {
+            .Some(n) => match n.snapshot().channels.get_cloned(id) { .Some(c) => (n, c.workspace_id.clone()), .None => return [] },
+            .None => return [],
+        },
+        .ChannelThread { network, channel_id, .. } => match app.state.network(network) {
+            .Some(n) => match n.snapshot().channels.get_cloned(channel_id) { .Some(c) => (n, c.workspace_id.clone()), .None => return [] },
+            .None => return [],
+        },
+        _ => return [],
+    }
+    let draft = app.drafts.get_cloned(draft_of(page)) ?? ""
     let .Some(start) = mention_start(draft) else { return [] }
-    let .Some((net, id)) = app.open_workspace_or_thread() else { return [] }
     let text = draft[start..draft.len()].clone()
-    let found = core.client.mentionable(net, id, text, MENTIONS_MAX)
-    // Once there is a space, it is a name of more words, or the mention is over.
-    if text.contains(" ") || text.contains("\n") { found.retain { thing => std.text.lower(thing.name).starts_with(std.text.lower(text)) } }
+    let low = std.text.lower(text)
+    let all = core.domain.effective_things(net.snapshot(), ws_id)
+    // Put AI Agents first when in a channel, then other Things; filter by name or @handle.
+    let found: Vec<core.domain.Thing> = []
+    let is_channel_view = page is .Channel { .. } | .ChannelThread { .. }
+    for pass in 0..2 {
+        let want_agent = (pass == 0) == is_channel_view
+        for thing in all {
+            if (thing.kind == core.domain.AGENT_KIND) != want_agent { continue }
+            let handle = if thing.kind == core.domain.AGENT_KIND { agent_handle_label(thing) } else { thing.name.clone() }
+            let low_name = std.text.lower(thing.name)
+            let low_handle = std.text.lower(handle)
+            let matches = if low.is_empty() {
+                true
+            } else if text.contains(" ") || text.contains("\n") {
+                low_name.starts_with(low) || low_handle.starts_with(low)
+            } else {
+                low_name.contains(low) || low_handle.contains(low)
+            }
+            if matches {
+                found.push(thing.clone())
+                if found.len() >= MENTIONS_MAX { return found }
+            }
+        }
+    }
     found
 }
 
+/// The Things on offer for the mention that the draft ends in.
+fn App.mentions(app: App) -> Vec<core.domain.Thing> {
+    let active: core.client.ActiveView = if app.has_active_split() && app.split_focused {
+        app.split.clone() ?? app.state.view.clone()
+    } else {
+        app.state.view.clone()
+    }
+    app.mentions_for(active)
+}
+
 fn App.pick_mention(mut app: App, name: str) {
-    let draft = app.draft()
+    app.pick_mention_for(app.state.view.clone(), name)
+}
+
+fn App.pick_mention_for(mut app: App, page: core.client.ActiveView, name: str) {
+    let key = draft_of(page)
+    let draft = app.drafts.get_cloned(key) ?? ""
     let .Some(start) = mention_start(draft) else { return }
-    app.set_draft(app.draft_key(), "${draft[0..start]}$name ")
+    app.set_draft(key, "${draft[0..start]}$name ")
     app.mention = MentionList { at: 0, hidden: true }
     app.focus = .Some(.Composer)
 }
 
 fn App.start_mention(mut app: App) {
-    let draft = app.draft()
+    app.start_mention_for(app.state.view.clone())
+}
+
+fn App.start_mention_for(mut app: App, page: core.client.ActiveView) {
+    let key = draft_of(page)
+    let draft = app.drafts.get_cloned(key) ?? ""
     let gap = if is_mention_boundary(draft) { "" } else { " " }
-    if !draft.ends_with("@") { app.set_draft(app.draft_key(), "$draft$gap@") }
+    if !draft.ends_with("@") { app.set_draft(key, "$draft$gap@") }
     app.mention = MentionList { at: 0, hidden: false }
     app.focus = .Some(.Composer)
 }
@@ -71,11 +128,18 @@ pub fn mentioned(net: core.client.JoinedNetwork, id: core.domain.WorkspaceId, te
         let after = text[at + 1u64..n]
         let matched_len: u64 = 0u64
         for thing in candidates {
-            if thing.name.is_empty() || !after.starts_with(thing.name) { continue }
-            let tail = after[thing.name.len()..after.len()]
+            let label = if thing.kind == core.domain.AGENT_KIND { agent_handle_label(thing) } else { thing.name.clone() }
+            let matched = if !thing.name.is_empty() && after.starts_with(thing.name) {
+                thing.name.clone()
+            } else if !label.is_empty() && after.starts_with(label) {
+                label
+            } else {
+                continue
+            }
+            let tail = after[matched.len()..after.len()]
             if first_letter(tail) is .Some(c) && std.text.is_alphanumeric(c) { continue }
             if seen.insert(thing.id.clone()) { out.push(thing.clone()) }
-            matched_len = thing.name.len()
+            matched_len = matched.len()
             break
         }
         pos = at + 1u64 + matched_len
