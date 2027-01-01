@@ -22,6 +22,9 @@ pub fn App.handle(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>, base: ui.
     if std.mem.replace(mut app.pending_copy_clear_seq, .None) is .Some(seq) {
         cmds.after(std.time.millis(1500), .ClearCopied { seq })
     }
+    if std.mem.replace(mut app.pending_select_focus, .None) is .Some(target_id) {
+        cmds.focus(target_id)
+    }
     let .Some(field) = std.mem.replace(mut app.focus, .None) else { return }
     cmds.focus(app.field_id(field, base.child("root")))
 }

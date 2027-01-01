@@ -115,31 +115,44 @@ priv fn draw_words(mut v: ui.View<Msg>, p: Palette, look: Look, room: f32, spans
         selectable_text(mut v, app, "content", block_key, text, .Fill, look.size, look.face, look.color, false)
         return
     }
-    if app is .Some(a) && !block_key.is_empty() && !text.is_empty() && a.selectable_text_enabled() {
-        if a.active_select_key == .Some(block_key.clone()) {
-            selectable_text(mut v, app, "content", block_key, text, .Fill, look.size, look.face, look.color, false)
-            return
-        }
-    }
     let line_h = line_height_for(look.size)
-    let lines = flow(mut v, look, room, spans)
+    let can_select = match app {
+        .Some(a) => !block_key.is_empty() && !text.is_empty() && a.selectable_text_enabled(),
+        .None => false,
+    }
+    let active = match app {
+        .Some(a) => can_select && a.active_select_key == .Some(block_key.clone())
+            && a.active_select_doc is .Some(entry) && entry.doc.text() == text,
+        .None => false,
+    }
     v.col("content", ui.Box {}) { mut v =>
-        v.describe_label(text)
-        for l in 0..lines.len() {
-            v.row_ix(l, ui.Box { h: .Fixed(line_h), align: .Center }) { mut v =>
-                for r in 0..lines[l].len() { draw_run(mut v, p, look, r, lines[l][r], spans[lines[l][r].span]) }
+        if active && app is .Some(a) && a.active_select_doc is .Some(entry) {
+            let base_font = font_for(look.size, look.face)
+            let font = ui.Font { line_height: line_h, trim_line_height: false, ..base_font }
+            let style = v.style(ui.Style {
+                font,
+                color: .Some(look.color),
+                caret_ink: .Some(ui.Color.clear()),
+                bg: .Some(ui.Color.clear()),
+                pad: ui.Insets.zero(),
+            })
+            let dk = block_key.clone()
+            v.editor("ed", text, entry.doc, entry.pane, ui.EditorSpec { w: .Fill, h: .Hug, font: .Some(font), style }) { move change =>
+                .SelectText { key: dk.clone(), change }
+            }
+        } else {
+            let lines = flow(mut v, look, room, spans)
+            v.describe_label(text)
+            for l in 0..lines.len() {
+                v.row_ix(l, ui.Box { h: .Fixed(line_h), align: .Center }) { mut v =>
+                    for r in 0..lines[l].len() { draw_run(mut v, p, look, r, lines[l][r], spans[lines[l][r].span]) }
+                }
             }
         }
     }
-    if app is .Some(a) && !block_key.is_empty() && !text.is_empty() && a.selectable_text_enabled() {
-        let dk = block_key.clone()
-        let txt = text.clone()
-        v.on_input_masked(ui.InputMask.of(.Down)) { move e =>
-            match e.kind {
-                .Down { button: .Left, .. } => .Send(.ActivateSelect { key: dk.clone(), text: txt.clone(), force: true }),
-                _ => .Pass,
-            }
-        }
+    if can_select && app is .Some(a) {
+        let target_ed = v.last_id().child("ed")
+        attach_select_drag(mut v, block_key, text, look.size, look.face, line_h, target_ed, active, a.select_dragging)
     }
 }
 
@@ -285,13 +298,25 @@ priv fn draw_code(mut v: ui.View<Msg>, p: Palette, room: f32, lang: str, code: s
             }
             v.spacer("gap", .Fill, .Fixed(6.0))
         }
-        if use_selectable {
-            selectable_text(mut v, app, "code-text", block_key, code, .Fill, TEXT_XS, MONO_REGULAR, p.foreground, false, CODE_LINE_H)
-        } else {
-            let col_w = width_of(mut v, "0", TEXT_XS, MONO_REGULAR)
-            let cols = std.num.max(((room - SPACE_3 * 2.0) / col_w).to_u64(), 8)
-            let lines = code_lines(lang, code, cols)
-            v.col("code-lines", ui.Box {}) { mut v =>
+        v.col("code-lines", ui.Box {}) { mut v =>
+            if use_selectable && app is .Some(a) && a.active_select_doc is .Some(entry) {
+                let base_font = font_for(TEXT_XS, MONO_REGULAR)
+                let font = ui.Font { line_height: CODE_LINE_H, trim_line_height: false, ..base_font }
+                let style = v.style(ui.Style {
+                    font,
+                    color: .Some(p.foreground),
+                    caret_ink: .Some(ui.Color.clear()),
+                    bg: .Some(ui.Color.clear()),
+                    pad: ui.Insets.zero(),
+                })
+                let dk = block_key.clone()
+                v.editor("ed", code, entry.doc, entry.pane, ui.EditorSpec { w: .Fill, h: .Hug, font: .Some(font), style }) { move change =>
+                    .SelectText { key: dk.clone(), change }
+                }
+            } else {
+                let col_w = width_of(mut v, "0", TEXT_XS, MONO_REGULAR)
+                let cols = std.num.max(((room - SPACE_3 * 2.0) / col_w).to_u64(), 8)
+                let lines = code_lines(lang, code, cols)
                 for l in 0..lines.len() {
                     v.row_ix(l, ui.Box { h: .Fixed(CODE_LINE_H), align: .Center }) { mut v =>
                         let at: u64 = 0
@@ -305,16 +330,10 @@ priv fn draw_code(mut v: ui.View<Msg>, p: Palette, room: f32, lang: str, code: s
                     }
                 }
             }
-            if can_activate {
-                let dk = block_key.clone()
-                let txt = code.clone()
-                v.on_input_masked(ui.InputMask.of(.Down)) { move e =>
-                    match e.kind {
-                        .Down { button: .Left, .. } => .Send(.ActivateSelect { key: dk.clone(), text: txt.clone(), force: true }),
-                        _ => .Pass,
-                    }
-                }
-            }
+        }
+        if (can_activate || use_selectable) && app is .Some(a) {
+            let target_ed = v.last_id().child("ed")
+            attach_select_drag(mut v, block_key, code, TEXT_XS, MONO_REGULAR, CODE_LINE_H, target_ed, use_selectable, a.select_dragging)
         }
     }
 }

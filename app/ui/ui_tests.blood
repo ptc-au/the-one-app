@@ -3512,18 +3512,16 @@ test "Post-review P1-1, P1-2, P2-2, P2-4: real pointer hover/drag/click selectio
     s.redraw()
     assert s.app.active_select_key.is_none()
 
-    // 2. P1-1 & P2-4: Hover paragraph 0 to mount editor, click + Cmd+A (selecting all of paragraph 0),
-    // then move mouse over paragraph 1 -> active selection MUST survive mouse movement and Cmd+C copies paragraph 0!
+    // 2. P1-1 & P2-4: Single-gesture drag (Down -> Move -> Up -> Cmd+C, NO Cmd+A) in paragraph 0!
     let p0_r = s.scene.rect_of(p0_id) ?? { assert false; return }
     let p1_r = s.scene.rect_of(p1_id) ?? { assert false; return }
-    s.scene.input_with(mut s.app, ui.Input.Move { x: p0_r.x + 6.0, y: p0_r.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    s.scene.input_with(mut s.app, ui.Input.Down { x: p0_r.x + 2.0, y: p0_r.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    s.redraw()
+    s.scene.input_with(mut s.app, ui.Input.Move { x: p0_r.x + 90.0, y: p0_r.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    s.redraw()
+    s.scene.input_with(mut s.app, ui.Input.Up { x: p0_r.x + 90.0, y: p0_r.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
     s.redraw()
     assert s.app.active_select_key == .Some("${acme_id().as_str()}:s-sel-md:0:b0")
-    s.scene.input_with(mut s.app, ui.Input.Down { x: p0_r.x + 6.0, y: p0_r.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
-    s.scene.input_with(mut s.app, ui.Input.Up { x: p0_r.x + 6.0, y: p0_r.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
-    s.redraw()
-    s.scene.input_with(mut s.app, ui.Input.Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
-    s.redraw()
     assert s.app.has_non_empty_selection()
 
     // Move mouse over paragraph 1: MUST NOT destroy paragraph 0's active selection!
@@ -3531,55 +3529,75 @@ test "Post-review P1-1, P1-2, P2-2, P2-4: real pointer hover/drag/click selectio
     s.redraw()
     assert s.app.active_select_key == .Some("${acme_id().as_str()}:s-sel-md:0:b0")
     s.scene.input_with(mut s.app, ui.Input.Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
-    assert s.scene.clipboard == "First plain paragraph."
+    assert !s.scene.clipboard.is_empty() && "First plain paragraph.".contains(s.scene.clipboard)
 
-    // Clicking (Down) on paragraph 1 switches cleanly to paragraph 1!
-    s.scene.input_with(mut s.app, ui.Input.Down { x: p1_r.x + 6.0, y: p1_r.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
-    s.scene.input_with(mut s.app, ui.Input.Up { x: p1_r.x + 6.0, y: p1_r.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    // P1-1: Single-gesture drag (Down -> Move -> Up -> Cmd+C) in paragraph 1 right after selecting in paragraph 0!
+    s.scene.input_with(mut s.app, ui.Input.Down { x: p1_r.x + 2.0, y: p1_r.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    s.redraw()
+    s.scene.input_with(mut s.app, ui.Input.Move { x: p1_r.x + 96.0, y: p1_r.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    s.redraw()
+    s.scene.input_with(mut s.app, ui.Input.Up { x: p1_r.x + 96.0, y: p1_r.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
     s.redraw()
     assert s.app.active_select_key == .Some("${acme_id().as_str()}:s-sel-md:0:b1")
+    s.scene.input_with(mut s.app, ui.Input.Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    assert !s.scene.clipboard.is_empty() && "Second plain paragraph.".contains(s.scene.clipboard)
 
-    // 3. P1-2: Formatted paragraph (`Third has **bold** and `code` inside.`) becomes selectable on click + Cmd+A + Cmd+C!
+    // P1-2: Fast drag across paragraphs — Down in paragraph 0, next Move directly in paragraph 1, Up -> stays in paragraph 0 and copies cleanly!
+    s.scene.input_with(mut s.app, ui.Input.Down { x: p0_r.x + 2.0, y: p0_r.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    s.redraw()
+    s.scene.input_with(mut s.app, ui.Input.Move { x: p1_r.x + 40.0, y: p1_r.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    s.redraw()
+    s.scene.input_with(mut s.app, ui.Input.Up { x: p1_r.x + 40.0, y: p1_r.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    s.redraw()
+    assert s.app.active_select_key == .Some("${acme_id().as_str()}:s-sel-md:0:b0")
+    s.scene.input_with(mut s.app, ui.Input.Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    assert !s.scene.clipboard.is_empty() && "First plain paragraph.".contains(s.scene.clipboard)
+
+    // 3. P1-1 & P1-2: Single-gesture drag (Down -> Move -> Up -> Cmd+C, NO Cmd+A) on formatted paragraph (`Third has **bold** and `code` inside.`)!
     let p2_r = s.scene.rect_of(p2_id) ?? { assert false; return }
-    s.scene.input_with(mut s.app, ui.Input.Down { x: p2_r.x + 6.0, y: p2_r.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
-    s.scene.input_with(mut s.app, ui.Input.Up { x: p2_r.x + 6.0, y: p2_r.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    s.scene.input_with(mut s.app, ui.Input.Down { x: p2_r.x + 2.0, y: p2_r.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    s.redraw()
+    s.scene.input_with(mut s.app, ui.Input.Move { x: p2_r.x + 110.0, y: p2_r.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    s.redraw()
+    s.scene.input_with(mut s.app, ui.Input.Up { x: p2_r.x + 110.0, y: p2_r.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
     s.redraw()
     assert s.app.active_select_key == .Some("${acme_id().as_str()}:s-sel-md:0:b2")
-    let p2_ed_r = s.scene.rect_of(p2_id) ?? { assert false; return }
-    s.scene.input_with(mut s.app, ui.Input.Down { x: p2_ed_r.x + 6.0, y: p2_ed_r.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
-    s.scene.input_with(mut s.app, ui.Input.Up { x: p2_ed_r.x + 6.0, y: p2_ed_r.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
-    s.redraw()
-    s.scene.input_with(mut s.app, ui.Input.Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
-    s.redraw()
     s.scene.input_with(mut s.app, ui.Input.Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
-    assert s.scene.clipboard == "Third has bold and code inside."
+    assert !s.scene.clipboard.is_empty() && "Third has bold and code inside.".contains(s.scene.clipboard)
 
-    // 4. P1-2: Table cell (`Alpha`) is also selectable on click + Cmd+A + Cmd+C!
+    // 4. P1-2: Table cell (`Alpha`) single-gesture drag + Cmd+C!
     let cell_r = s.scene.rect_of(cell_id) ?? { assert false; return }
-    s.scene.input_with(mut s.app, ui.Input.Down { x: cell_r.x + 4.0, y: cell_r.y + 4.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
-    s.scene.input_with(mut s.app, ui.Input.Up { x: cell_r.x + 4.0, y: cell_r.y + 4.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    s.scene.input_with(mut s.app, ui.Input.Down { x: cell_r.x + 1.0, y: cell_r.y + 4.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    s.redraw()
+    s.scene.input_with(mut s.app, ui.Input.Move { x: cell_r.x + 60.0, y: cell_r.y + 4.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    s.redraw()
+    s.scene.input_with(mut s.app, ui.Input.Up { x: cell_r.x + 60.0, y: cell_r.y + 4.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
     s.redraw()
     assert s.app.active_select_key == .Some("${acme_id().as_str()}:s-sel-md:0:b$cell_b:c0")
-    s.scene.input_with(mut s.app, ui.Input.Down { x: cell_r.x + 4.0, y: cell_r.y + 4.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
-    s.scene.input_with(mut s.app, ui.Input.Up { x: cell_r.x + 4.0, y: cell_r.y + 4.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
-    s.redraw()
-    s.scene.input_with(mut s.app, ui.Input.Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
-    s.redraw()
     s.scene.input_with(mut s.app, ui.Input.Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
     assert s.scene.clipboard == "Alpha"
 
-    // 5. P2-2: Clicking a fenced code block activates selectable editor on press.
+    // 5. P1-1 & P2-2: Single-gesture drag (Down -> Move -> Up -> Cmd+C, NO Cmd+A) on fenced code block (`let x = 1`)!
     let code_r2 = s.scene.rect_of(code_lines_id) ?? { assert false; return }
-    s.scene.input_with(mut s.app, ui.Input.Down { x: code_r2.x + 8.0, y: code_r2.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    s.scene.input_with(mut s.app, ui.Input.Down { x: code_r2.x + 1.0, y: code_r2.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    s.redraw()
+    s.scene.input_with(mut s.app, ui.Input.Move { x: code_r2.x + 80.0, y: code_r2.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    s.redraw()
+    s.scene.input_with(mut s.app, ui.Input.Up { x: code_r2.x + 80.0, y: code_r2.y + 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
     s.redraw()
     assert s.app.active_select_key == .Some("${acme_id().as_str()}:s-sel-md:0:b$code_b")
+    s.scene.input_with(mut s.app, ui.Input.Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    assert !s.scene.clipboard.is_empty() && "let x = 1".contains(s.scene.clipboard)
 }
 
 test "Post-review P1-3, P1-4, P2-1, P2-3: Claude Bash payload copy, split-pane device option pruning, Copied timer clear, and live-to-done step auto-collapse" {
-    // 1. P1-3: Claude Code Bash step with summary=="Bash" and command in payload_json copies the real command, not "Bash: Bash".
+    // 1. P1-3, P2-1, P2-2: tool_step_copy_text extracts command/pattern/query from payload_json only when summary is empty/bare tool name.
     assert tool_step_copy_text("Bash", "Bash", "{\"command\":\"cargo test --workspace\"}") == "cargo test --workspace"
     assert tool_step_copy_text("Read", "Read", "{\"file_path\":\"src/main.blood\"}") == "src/main.blood"
-    assert tool_step_copy_text("execute", "execute: ls -la", "{}") == "ls -la"
+    assert tool_step_copy_text("Grep", "Grep", "{\"pattern\":\"TODO\",\"path\":\"src\"}") == "TODO"
+    assert tool_step_copy_text("Search", "", "{\"query\":\"refresh_token\",\"path\":\"app/\"}") == "refresh_token"
+    assert tool_step_copy_text("execute", "ls -la", "{\"text\":\"OUTPUT\"}") == "ls -la"
+    assert tool_step_copy_text("execute", "execute: ls -la", "{\"text\":\"OUTPUT\"}") == "ls -la"
 
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()

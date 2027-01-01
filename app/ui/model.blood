@@ -247,6 +247,9 @@ pub enum Msg {
     CopyText { key: str, text: str },
     ClearCopied { seq: u64 },
     ActivateSelect { key: str, text: str, force: bool = false },
+    SelectDragStart { key: str, text: str, anchor: u64, node: ui.Id },
+    SelectDragMove { key: str, caret: u64 },
+    SelectDragEnd,
     SelectText { key: str, change: ui.EditorChange },
 
     Share,
@@ -493,6 +496,10 @@ pub struct App {
     priv pending_copy_clear_seq: Option<u64> = .None,
     priv active_select_key: Option<str> = .None,
     priv active_select_doc: Option<BodyDoc> = .None,
+    priv select_dragging: bool = false,
+    priv select_drag_anchor: u64 = 0u64,
+    priv select_drag_node: ui.Id = ui.Id.none(),
+    priv pending_select_focus: Option<ui.Id> = .None,
     pub now_ms: i64,
     pub tz_offset_min: i64,
     pub win_w: f32,
@@ -719,6 +726,35 @@ pub fn App.activate_select_doc(mut app: App, key: str, text: str, force: bool = 
 pub fn App.clear_active_select(mut app: App) {
     app.active_select_key = .None
     app.active_select_doc = .None
+    app.select_dragging = false
+    app.select_drag_anchor = 0u64
+    app.select_drag_node = ui.Id.none()
+    app.pending_select_focus = .None
+}
+
+/// Starts a single-gesture drag selection on a message text block, mounting and focusing its read-only editor immediately.
+priv fn App.start_select_drag(mut app: App, key: str, text: str, anchor: u64, node: ui.Id) {
+    if !app.selectable_text_enabled() || key.is_empty() || text.is_empty() { return }
+    app.activate_select_doc(key, text, true)
+    let clamped = text.floor_char_boundary(std.num.min(anchor, text.len()))
+    app.select_dragging = true
+    app.select_drag_anchor = clamped
+    app.select_drag_node = node
+    app.select_active_range(clamped, clamped)
+    if !node.is_none() { app.pending_select_focus = .Some(node) }
+}
+
+/// Extends an active single-gesture drag selection to `caret`.
+priv fn App.move_select_drag(mut app: App, key: str, caret: u64) {
+    if !app.select_dragging || app.active_select_key != .Some(key.clone()) { return }
+    app.select_active_range(app.select_drag_anchor, caret)
+    if !app.select_drag_node.is_none() { app.pending_select_focus = .Some(app.select_drag_node) }
+}
+
+/// Ends an active single-gesture drag selection while keeping the editor focused and selected for Cmd+C.
+priv fn App.end_select_drag(mut app: App) {
+    app.select_dragging = false
+    if !app.select_drag_node.is_none() { app.pending_select_focus = .Some(app.select_drag_node) }
 }
 
 /// Programmatically sets the selection range on the active read-only selectable document (used by tests & headless renders).
@@ -1809,6 +1845,15 @@ pub fn App.update(mut app: App, move msg: Msg) {
         },
         .ActivateSelect { key, text, force } => {
             app.activate_select_doc(key, text, force)
+        },
+        .SelectDragStart { key, text, anchor, node } => {
+            app.start_select_drag(key, text, anchor, node)
+        },
+        .SelectDragMove { key, caret } => {
+            app.move_select_drag(key, caret)
+        },
+        .SelectDragEnd => {
+            app.end_select_drag()
         },
         .SelectText { key, change } => {
             app.apply_select_text(key, change)

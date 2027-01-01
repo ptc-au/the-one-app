@@ -95,7 +95,7 @@ pub fn sanitize_step_label(raw: str, max_chars: u64 = STEP_LABEL_MAX_CHARS) -> s
 }
 
 priv const TOOL_PAYLOAD_KEYS: [str; 11] = [
-    "command", "cmd", "script", "file_path", "path", "pattern", "query", "url", "prompt", "input", "text",
+    "command", "cmd", "script", "pattern", "query", "file_path", "path", "url", "prompt", "input", "text",
 ]
 
 priv fn extract_tool_payload_value(payload_json: str) -> Option<str> {
@@ -128,15 +128,17 @@ priv fn strip_tool_prefix(raw: str, name: str) -> str {
     s.clone()
 }
 
-/// Extracts the clean copyable command/input for a tool call, preferring `payload_json` fields
-/// (so Claude Code `Bash` steps copy the actual command instead of `"Bash: Bash"`).
+/// Extracts the clean copyable command/input for a tool call.
+/// Keeps a non-redundant `summary` (stripping any redundant tool prefix) so ACP tool output in `payload_json`
+/// never replaces the command; falls back to `payload_json` fields when `summary` is empty or just the bare tool name.
 pub fn tool_step_copy_text(name: str, summary: str, payload_json: str) -> str {
+    let cleaned = strip_tool_prefix(summary, name)
+    let redundant = cleaned.is_empty() || std.text.lower(cleaned) == std.text.lower(name.trim())
+    if !redundant {
+        return cleaned
+    }
     if extract_tool_payload_value(payload_json) is .Some(val) {
         return val
-    }
-    let cleaned = strip_tool_prefix(summary, name)
-    if !cleaned.is_empty() && std.text.lower(cleaned) != std.text.lower(name.trim()) {
-        return cleaned
     }
     let raw_payload = payload_json.trim()
     if !raw_payload.is_empty() && raw_payload != "{}" {
