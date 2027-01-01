@@ -1756,3 +1756,66 @@ test "Slice 11B review fixes: rapid Agent edits layer optimistically, unknown JS
     let .Some(kept) = s.app.agent_schedule_form else { assert false; return }
     assert kept.network == acme_id() && kept.thing_id == agent_id && kept.cron_label == "Every Tuesday 10:00" && kept.error.is_some()
 }
+
+test "Slice 11B sign-off fixes: pending name/disabled preserved across rapid UpdateThing and Search close marks visible channel read" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let agent_id = core.domain.ThingId.new("campus-agent")
+    let general_ch = core.domain.ChannelId.new("general")
+
+    // 1. Rename + Save, then immediate Effort before server responds -> second UpdateThing keeps the new name!
+    s.app.update(.Show(.Thing { network: acme_id(), id: agent_id.clone() }))
+    s.app.update(.ThingEdit { network: acme_id(), id: agent_id.clone() })
+    s.app.update(.ThingName("Campus Renamed"))
+    let _ = s.app.take_effects()
+    s.app.update(.ThingSave { network: acme_id(), id: agent_id.clone() })
+    s.app.update(.AgentPickEffort { network: acme_id(), id: agent_id.clone(), effort: "high" })
+    let cmds1 = s.asked()
+    assert cmds1.len() == 2
+    assert cmds1[1].1 is .UpdateThing { name: "Campus Renamed", payload_json, .. }
+        && payload_json.contains("\"effort\":\"high\"")
+
+    // 2. Effort, then immediate Disable on Agent page -> Disable preserves pending name AND effort!
+    s.app.update(.ThingToggleDisabled { network: acme_id(), id: agent_id.clone() })
+    let cmds2 = s.asked()
+    assert cmds2.len() == 1
+    assert cmds2[0].1 is .UpdateThing { name: "Campus Renamed", payload_json, disabled: .Some(true), .. }
+        && payload_json.contains("\"effort\":\"high\"")
+
+    // 3. Effort, then immediate Disable in Settings -> Settings toggle preserves pending name, effort, AND flips pending disabled!
+    s.app.update(.AgentPickEffort { network: acme_id(), id: agent_id.clone(), effort: "low" })
+    let _ = s.app.take_effects()
+    s.app.update(.SettingsToggleThing { network: acme_id(), id: agent_id.clone() })
+    let cmds3 = s.asked()
+    assert cmds3.len() == 1
+    assert cmds3[0].1 is .UpdateThing { name: "Campus Renamed", payload_json, disabled: .Some(false), .. }
+        && payload_json.contains("\"effort\":\"low\"")
+
+    // 4. Message arrives while Search is open -> stays unread; closing Search immediately marks visible channel read!
+    s.app.update(.Show(.Channel { network: acme_id(), id: general_ch.clone() }))
+    s.app.update(.Search)
+    let _ = s.app.take_effects()
+    let seq_s = s.app.state.networks[0].sync.last_seq + 1
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [
+        core.domain.SequencedEvent {
+            seq: seq_s,
+            event: .ChannelMessagePosted {
+                id: core.domain.ChannelMessageId.new("cm-while-search"),
+                channel_id: general_ch.clone(),
+                parent_id: .None,
+                author_id: .Some(who("ben")),
+                agent_thing_id: .None,
+                content: "Arrived while Search was open",
+                parts: [.Text { text: "Arrived while Search was open" }],
+                seq: 6,
+                created_at_ms: 8_300_000i64,
+            },
+        },
+    ] })
+    assert core.client.channel_has_unread(s.app.state.networks[0], general_ch)
+    let _ = s.app.take_effects()
+    s.app.update(.CloseFloating)
+    assert !core.client.channel_has_unread(s.app.state.networks[0], general_ch)
+    let close_effs = s.app.take_effects()
+    assert close_effs.find_index({ e => e is .SaveChannelRead { channel, .. } && channel == general_ch }).is_some()
+}

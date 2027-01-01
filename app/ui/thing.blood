@@ -344,12 +344,15 @@ fn App.save_thing_edit(mut app: App, network: core.client.NetworkId, id: core.do
         app.thing_editor = .Some(next)
         return
     }
-    let next_agent_cfg: Option<core.domain.AgentConfig> = .None
+    let cur_disabled = match app.lookup_thing(ed.network, ed.thing_id) {
+        .Some((_, cur)) => app.effective_thing_fields(ed.network, cur).2,
+        .None => false,
+    }
     let payload_json = if ed.kind == core.domain.AGENT_KIND {
         // Preserve all other AgentConfig fields (including optimistic pending updates) and unknown JSON keys.
         let (base_cfg, orig_json): (core.domain.AgentConfig, str) = match app.lookup_thing(ed.network, ed.thing_id) {
             .Some((_, cur)) => match app.effective_agent_config(ed.network, cur) {
-                .Ok(c) => (c, cur.payload_json.clone()),
+                .Ok(c) => (c, app.effective_thing_fields(ed.network, cur).1),
                 .Err(why) => {
                     let next = ThingEditor { error: .Some(why), ..ed }
                     app.thing_drafts.insert(key, next.clone())
@@ -375,7 +378,6 @@ fn App.save_thing_edit(mut app: App, network: core.client.NetworkId, id: core.do
             instructions: ed.body.clone(),
             ..base_cfg
         }
-        next_agent_cfg = .Some(updated_cfg.clone())
         encode_agent_payload(orig_json, updated_cfg)
     } else if ed.kind == "document" || ed.kind == "instructions" {
         merge_json_object(ed.original_payload_json, [("content", .Str { value: ed.body.clone() })])
@@ -409,14 +411,17 @@ fn App.save_thing_edit(mut app: App, network: core.client.NetworkId, id: core.do
     }
     match app.run(ed.network, .UpdateThing {
         id: ed.thing_id.clone(),
-        name,
-        payload_json,
+        name: name.clone(),
+        payload_json: payload_json.clone(),
         disabled: .None,
     }) {
         .Some(req_id) => {
-            if next_agent_cfg is .Some(cfg) {
-                app.agent_pending.insert(key.clone(), (req_id.clone(), cfg))
-            }
+            app.thing_pending.insert(key.clone(), PendingThing {
+                req_id: req_id.clone(),
+                name,
+                payload_json,
+                disabled: cur_disabled,
+            })
             let next = ThingEditor { saving_req: .Some(req_id), error: .None, ..ed }
             app.thing_drafts.insert(key, next.clone())
             app.thing_editor = .Some(next)
@@ -520,12 +525,18 @@ fn App.toggle_thing_disabled(mut app: App, network: core.client.NetworkId, id: c
     let .Some((net, thing)) = app.lookup_thing(network, id) else { return }
     if thing.kind == "device" { return }
     let net_id = net.id.clone()
-    let _ = app.run(net_id, .UpdateThing {
-        id: thing.id,
-        name: thing.name,
-        payload_json: thing.payload_json,
-        disabled: .Some(!thing.disabled),
-    })
+    let thing_id = thing.id.clone()
+    let (cur_name, cur_payload, cur_disabled) = app.effective_thing_fields(net_id, thing)
+    let next_disabled = !cur_disabled
+    if app.run(net_id, .UpdateThing {
+        id: thing_id.clone(),
+        name: cur_name.clone(),
+        payload_json: cur_payload.clone(),
+        disabled: .Some(next_disabled),
+    }) is .Some(req_id) {
+        let key = thing_draft_key(net_id, thing_id)
+        app.thing_pending.insert(key, PendingThing { req_id, name: cur_name, payload_json: cur_payload, disabled: next_disabled })
+    }
 }
 
 fn App.start_thing_archive(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId) {

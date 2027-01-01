@@ -266,6 +266,14 @@ priv struct SentChannel {
     back_in: Option<str>,
 }
 
+/// Latest optimistic Thing fields while an `UpdateThing` is in flight, so rapid rename/config/disable edits layer cleanly.
+priv struct PendingThing {
+    req_id: str,
+    name: str,
+    payload_json: str,
+    disabled: bool,
+}
+
 /// In-flight answer to a channel Question so double-clicks don't send duplicates.
 priv struct WaitingChannelAnswer {
     network: core.client.NetworkId,
@@ -316,7 +324,7 @@ pub struct App {
     pub channel_members_open: bool = false,
     pub channel_react_picker: Option<core.domain.ChannelMessageId> = .None,
     pub agent_schedule_form: Option<AgentScheduleForm> = .None,
-    priv agent_pending: Map<str, (str, core.domain.AgentConfig)> = Map.new(),
+    priv thing_pending: Map<str, PendingThing> = Map.new(),
     pub special_page: SpecialPage,
     pub rail_collapsed: bool,
     pub split: Option<core.client.ActiveView>,
@@ -631,7 +639,7 @@ pub fn App.disconnected(mut app: App, network: core.client.NetworkId, why: Optio
     app.answering_channel.retain { one => one.network != network }
     app.cancelling.retain { one => one.network != network }
     app.configuring.retain { one => one.network != network }
-    app.clear_agent_pending_for_network(network)
+    app.clear_thing_pending_for_network(network)
     app.form_lost(network)
     app.thing_save_lost(network, why)
     let k = app.sent.len()
@@ -803,7 +811,7 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
             app.answering_channel.retain { one => one.network != network || one.req_id != req_id }
             app.cancelling.retain { one => one.network != network || !one.req_ids.contains(req_id) }
             app.configuring.retain { one => one.network != network || !one.req_ids.contains(req_id) }
-            app.settle_agent_pending(network, req_id)
+            app.settle_thing_pending(network, req_id)
             if app.form_refused(network, req_id, msg) { app.state.networks[i].last_error = error_before.clone() }
             if app.thing_save_refused(network, req_id, msg) { app.state.networks[i].last_error = error_before.clone() }
             app.refused(network, req_id, error_before)
@@ -812,7 +820,7 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
         .CommandOk { req_id, events } => {
             app.configuring.retain { one => one.network != network || !one.req_ids.contains(req_id) }
             app.answering_channel.retain { one => one.network != network || one.req_id != req_id }
-            app.settle_agent_pending(network, req_id)
+            app.settle_thing_pending(network, req_id)
             app.thing_save_ok(network, req_id)
             let messages = app.state.networks[i].messages_in(events)
             if messages.len() > 0 { app.effects.push(.SaveMessages { network: network.clone(), messages }) }
@@ -858,7 +866,7 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                     app.cancelling.retain { one => one.network != network || one.thread != thread_id }
                 }
                 if item.event is .ThingArchived { id } {
-                    let _ = app.agent_pending.remove(thing_draft_key(network, id))
+                    let _ = app.thing_pending.remove(thing_draft_key(network, id))
                     app.handle_thing_archived(network, id)
                 }
                 if item.event is .ChannelArchived { id, .. } { app.handle_channel_archived(network, id) }
@@ -913,7 +921,7 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                 }
                 if item.event is .ThingUpdated { id, .. } { app.thing_save_updated(network, id) }
                 if item.event is .ThingArchived { id } {
-                    let _ = app.agent_pending.remove(thing_draft_key(network, id))
+                    let _ = app.thing_pending.remove(thing_draft_key(network, id))
                     app.handle_thing_archived(network, id)
                 }
                 if item.event is .ChannelArchived { id, .. } { app.handle_channel_archived(network, id) }
@@ -1420,6 +1428,7 @@ fn App.close_floating(mut app: App) {
     app.form = .None
     app.drawer = false
     app.mention.hidden = true
+    app.mark_visible_channels_read()
 }
 
 /// Clears terminal keyboard focus so global shortcuts work immediately in non-terminal panes.

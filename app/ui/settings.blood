@@ -111,12 +111,19 @@ fn App.settings_set_person_role(mut app: App, person: core.domain.PersonId, role
 fn App.settings_toggle_thing(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId) {
     let .Some(net) = app.state.network(network) else { return }
     let .Some(thing) = net.snapshot().things.get_cloned(id) else { return }
-    let _ = app.run(network, .UpdateThing {
-        id: thing.id,
-        name: thing.name,
-        payload_json: thing.payload_json,
-        disabled: .Some(!thing.disabled),
-    })
+    let net_id = net.id.clone()
+    let thing_id = thing.id.clone()
+    let (cur_name, cur_payload, cur_disabled) = app.effective_thing_fields(net_id, thing)
+    let next_disabled = !cur_disabled
+    if app.run(net_id, .UpdateThing {
+        id: thing_id.clone(),
+        name: cur_name.clone(),
+        payload_json: cur_payload.clone(),
+        disabled: .Some(next_disabled),
+    }) is .Some(req_id) {
+        let key = thing_draft_key(net_id, thing_id)
+        app.thing_pending.insert(key, PendingThing { req_id, name: cur_name, payload_json: cur_payload, disabled: next_disabled })
+    }
 }
 
 priv const SETTINGS_INDEX_W: f32 = 232.0

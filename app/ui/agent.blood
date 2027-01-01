@@ -43,14 +43,27 @@ pub fn encode_agent_payload(existing_json: str, cfg: core.domain.AgentConfig) ->
     merge_json_object(existing_json, updates.view_of())
 }
 
+/// Returns the latest optimistic `(name, payload_json, disabled)` for `(network, thing)` if an `UpdateThing` is in flight,
+/// or the snapshot's fields otherwise.
+fn App.effective_thing_fields(app: App, network: core.client.NetworkId, thing: core.domain.Thing) -> (str, str, bool) {
+    let key = thing_draft_key(network, thing.id)
+    if app.thing_pending.get_cloned(key) is .Some(p) {
+        return (p.name, p.payload_json, p.disabled)
+    }
+    (thing.name.clone(), thing.payload_json.clone(), thing.disabled)
+}
+
 /// Returns the latest optimistic `AgentConfig` for `(network, thing)` if an update is in flight,
 /// or strictly parses the snapshot's `payload_json`.
 fn App.effective_agent_config(app: App, network: core.client.NetworkId, thing: core.domain.Thing) -> Result<core.domain.AgentConfig, str> {
-    let key = thing_draft_key(network, thing.id)
-    if app.agent_pending.get_cloned(key) is .Some((_, pending_cfg)) {
-        return .Ok(pending_cfg)
+    let (_, payload_json, _) = app.effective_thing_fields(network, thing)
+    if thing.kind != core.domain.AGENT_KIND {
+        return .Err("This AI Agent's configuration couldn't be read. Fix the payload before editing.")
     }
-    parse_agent_config_strict(thing)
+    match try std.json.decode<core.domain.AgentConfig>(payload_json) {
+        .Ok(cfg) => .Ok(cfg),
+        .Err(_) => .Err("This AI Agent's configuration couldn't be read. Fix the payload before editing."),
+    }
 }
 
 /// Finds the AI Agent Thing targeted by an open Agent picker (explicit target first, falling back to open pane).
@@ -90,8 +103,7 @@ priv fn App.update_agent_config(
     if thing.kind != core.domain.AGENT_KIND { return false }
     let net_id = net.id.clone()
     let thing_id = thing.id.clone()
-    let thing_name = thing.name.clone()
-    let orig_json = thing.payload_json.clone()
+    let (cur_name, cur_payload, cur_disabled) = app.effective_thing_fields(net_id, thing)
     let cfg = match app.effective_agent_config(net_id, thing) {
         .Ok(c) => c,
         .Err(why) => {
@@ -100,16 +112,16 @@ priv fn App.update_agent_config(
         },
     }
     mutate(mut cfg)
-    let payload_json = encode_agent_payload(orig_json, cfg)
+    let payload_json = encode_agent_payload(cur_payload, cfg)
     match app.run(net_id, .UpdateThing {
         id: thing_id.clone(),
-        name: thing_name,
-        payload_json,
+        name: cur_name.clone(),
+        payload_json: payload_json.clone(),
         disabled: .None,
     }) {
         .Some(req_id) => {
             let key = thing_draft_key(net_id, thing_id)
-            app.agent_pending.insert(key, (req_id, cfg))
+            app.thing_pending.insert(key, PendingThing { req_id, name: cur_name, payload_json, disabled: cur_disabled })
             true
         },
         .None => false,
@@ -191,27 +203,27 @@ fn App.agent_add_schedule(mut app: App, network: core.client.NetworkId, id: core
     }
 }
 
-/// Clears any pending optimistic `AgentConfig` whose request completed or failed.
-fn App.settle_agent_pending(mut app: App, network: core.client.NetworkId, req_id: str) {
+/// Clears any pending optimistic Thing update whose request completed or failed.
+fn App.settle_thing_pending(mut app: App, network: core.client.NetworkId, req_id: str) {
     let matched: Option<str> = .None
     let prefix = "${network.as_str()}\u{0000}"
-    for key in app.agent_pending.keys() {
+    for key in app.thing_pending.keys() {
         if !key.starts_with(prefix) { continue }
-        if app.agent_pending.get_cloned(key) is .Some((rid, _)) && rid == req_id {
+        if app.thing_pending.get_view(key) is .Some(p) && p.req_id == req_id {
             matched = .Some(key.clone())
             break
         }
     }
-    if matched is .Some(k) { let _ = app.agent_pending.remove(k) }
+    if matched is .Some(k) { let _ = app.thing_pending.remove(k) }
 }
 
-fn App.clear_agent_pending_for_network(mut app: App, network: core.client.NetworkId) {
+fn App.clear_thing_pending_for_network(mut app: App, network: core.client.NetworkId) {
     let prefix = "${network.as_str()}\u{0000}"
     let keys: Vec<str> = []
-    for key in app.agent_pending.keys() {
+    for key in app.thing_pending.keys() {
         if key.starts_with(prefix) { keys.push(key.clone()) }
     }
-    for k in keys { let _ = app.agent_pending.remove(k) }
+    for k in keys { let _ = app.thing_pending.remove(k) }
 }
 
 /// Picker body for choosing an AI Agent's provider & model.
