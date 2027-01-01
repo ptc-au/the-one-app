@@ -110,15 +110,10 @@ pub fn App.take_scroll_to_bottom(mut app: App, base: ui.Id = ui.Id.root()) -> Op
 
 fn composer_prompt_key(app: App) -> str { "prompt-${app.draft_key()}" }
 
-/// The scene `ui.Id` of a specific field inside the Thing editor.
-pub fn App.thing_field_id(app: App, field: ThingField, base: ui.Id = ui.Id.root()) -> ui.Id {
-    let steps: Vec<str> = if app.state.viewport == .Phone {
-        ["root", "window", "page", "thing", "outer", "column", "editor"]
-    } else {
-        ["root", "window", "body", "page", "thing", "outer", "column", "editor"]
-    }
+priv fn thing_field_id_with_prefix(prefix: [str], field: ThingField, base: ui.Id) -> ui.Id {
     let id = base
-    for step in steps { id = id.child(step) }
+    for step in prefix { id = id.child(step) }
+    for step in ["thing", "outer", "column", "editor"] { id = id.child(step) }
     match field {
         .Name => id.child("name"),
         .Body => id.child("body-scroll").child("body"),
@@ -130,12 +125,46 @@ pub fn App.thing_field_id(app: App, field: ThingField, base: ui.Id = ui.Id.root(
     }
 }
 
+/// The scene `ui.Id` of a specific field inside the Thing editor.
+pub fn App.thing_field_id(app: App, field: ThingField, base: ui.Id = ui.Id.root()) -> ui.Id {
+    let prefix: Vec<str> = if app.state.viewport == .Phone {
+        ["root", "window", "page"]
+    } else if app.has_active_split() {
+        let in_side = match (app.thing_editor, app.split) {
+            (.Some(ed), .Some(.Thing { network, id })) if ed.network == network && ed.thing_id == id => {
+                let in_main = app.state.view is .Thing { network: mn, id: mid } && mn == network && mid == id
+                !in_main || app.split_focused
+            },
+            _ => app.split_focused,
+        }
+        if in_side {
+            ["root", "window", "body", "page", "panes", "side", "side-body"]
+        } else {
+            ["root", "window", "body", "page", "panes", "main"]
+        }
+    } else {
+        ["root", "window", "body", "page"]
+    }
+    thing_field_id_with_prefix(prefix.view_of(), field, base)
+}
+
 /// Maps a focused scene `ui.Id` to its Thing editor field, if it belongs to the Thing editor.
 pub fn App.thing_field_for_id(app: App, focused: ui.Id, base: ui.Id = ui.Id.root()) -> Option<ThingField> {
     if focused.is_none() { return .None }
     let all: [ThingField; 7] = [.Name, .Body, .McpUrl, .McpCommand, .McpArgs, .McpHeaders, .RawJson]
-    for f in all {
-        if app.thing_field_id(f, base) == focused { return .Some(f) }
+    let prefixes: Vec<Vec<str>> = if app.state.viewport == .Phone {
+        [["root", "window", "page"]]
+    } else {
+        [
+            ["root", "window", "body", "page"],
+            ["root", "window", "body", "page", "panes", "main"],
+            ["root", "window", "body", "page", "panes", "side", "side-body"],
+        ]
+    }
+    for prefix in prefixes {
+        for f in all {
+            if thing_field_id_with_prefix(prefix.view_of(), f, base) == focused { return .Some(f) }
+        }
     }
     .None
 }

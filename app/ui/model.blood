@@ -116,11 +116,11 @@ pub enum Msg {
     ThingArchiveConfirm { network: core.client.NetworkId, id: core.domain.ThingId },
     ThingArchiveCancel { network: core.client.NetworkId, id: core.domain.ThingId },
 
-    FilesRefresh,
-    FilesToggleDir(str),
-    FilesOpen(str),
-    ChangesRefresh,
-    ChangesSelect(str),
+    FilesRefresh(WorkspaceKey),
+    FilesToggleDir { key: WorkspaceKey, path: str },
+    FilesOpen { key: WorkspaceKey, path: str },
+    ChangesRefresh(WorkspaceKey),
+    ChangesSelect { key: WorkspaceKey, path: str },
     TermFocus(WorkspaceKey),
     TermRestart(WorkspaceKey),
     TermInput { key: WorkspaceKey, data: str },
@@ -284,6 +284,8 @@ pub struct App {
     pub tz_offset_min: i64,
     pub win_w: f32,
     pub win_h: f32,
+    /// Active bottom keyboard/IME inset in dp (Android keeps `win_h` full-window while `ime_inset` grows; iOS shrinks `win_h`).
+    pub ime_inset: f32,
     priv mention: MentionList,
     priv focus: Option<Focus>,
     priv scroll_bottom: ScrollRequest,
@@ -342,6 +344,7 @@ pub fn App.new(theme: core.client.ThemeMode, viewport: core.client.Viewport, id_
         tz_offset_min: 0i64,
         win_w: if viewport == .Phone { 390.0 } else { 1280.0 },
         win_h: if viewport == .Phone { 844.0 } else { 820.0 },
+        ime_inset: 0.0,
         mention: MentionList { at: 0, hidden: false },
         focus: .None,
         scroll_bottom: .None,
@@ -357,6 +360,12 @@ pub fn App.new(theme: core.client.ThemeMode, viewport: core.client.Viewport, id_
         id_seed: id_seed.clone(),
         id_count: 0,
     }
+}
+
+/// Real visible height above any soft keyboard / bottom inset.
+pub fn App.visible_h(app: App, vp_h: f32 = 0.0) -> f32 {
+    let base = if vp_h > 0.0 { vp_h } else { app.win_h }
+    std.num.max(120.0, base - app.ime_inset)
 }
 
 pub fn App.take_effects(mut app: App) -> Vec<Effect> { std.mem.replace(mut app.effects, []) }
@@ -866,11 +875,11 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .ThingArchiveConfirm { network, id } => app.confirm_thing_archive(network, id),
         .ThingArchiveCancel { network, id } => app.cancel_thing_archive(network, id),
 
-        .FilesRefresh => app.refresh_files(),
-        .FilesToggleDir(path) => app.toggle_files_dir(path),
-        .FilesOpen(path) => app.open_local_file(path),
-        .ChangesRefresh => app.refresh_changes(),
-        .ChangesSelect(path) => app.select_changed_file(path),
+        .FilesRefresh(key) => app.refresh_files(key),
+        .FilesToggleDir { key, path } => app.toggle_files_dir(key, path),
+        .FilesOpen { key, path } => app.open_local_file(key, path),
+        .ChangesRefresh(key) => app.refresh_changes(key),
+        .ChangesSelect { key, path } => app.select_changed_file(key, path),
         .TermFocus(key) => app.focus_terminal(key),
         .TermRestart(key) => app.restart_terminal(key),
         .TermInput { key, data } => app.send_terminal_input(key, data),
@@ -1019,6 +1028,16 @@ priv fn App.resize(mut app: App, w: f32, h: f32) {
                 app.go(app.nav.tabs[app.nav.front].clone())
             } else {
                 app.go(.Workspace { network: app.state.networks[0].id.clone(), id: core.domain.WorkspaceId.global() })
+            }
+        }
+    }
+    if !app.has_active_split() {
+        app.split_focused = false
+        if app.terminal_focused {
+            let main_is_focused = app.state.view is .Tool { network, workspace, tool: .Terminal, .. }
+                && app.focused_term == .Some(WorkspaceKey { network: network.clone(), workspace: workspace.clone() })
+            if !main_is_focused {
+                app.clear_terminal_focus()
             }
         }
     }

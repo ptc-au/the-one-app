@@ -398,3 +398,111 @@ test "Wave 3: Android phone stays Phone in landscape while Android tablet stays 
     apply_resize(mut tablet, 16384i32, 5760i32)
     assert tablet.state.viewport == .Desktop && !tablet.lock_phone
 }
+
+priv fn render_android_frame(mut host: AndroidHost, w: f32, h: f32, ime_dp: f32) {
+    apply_resize(mut host.state.app, (w * 16.0).to_i32(), (h * 16.0).to_i32())
+    host.state.bottom_inset = ime_dp
+    host.state.app.ime_inset = ime_dp
+    host.surface.inner.window.input_with(mut host.state, ui.Input.Resize { width: w, height: h }, draw_android, on_android)
+    host.surface.inner.window.invalidate()
+    let _ = host.surface.inner.window.step_with(host.state, mut ui.FakeShell {}, ui.OutlineText {}, draw_android)
+}
+
+test "P1-1: Android tablet split Thing focus maps Name field in both main and side split panes without falling back to Body" {
+    provide { std.sys.Host } {
+        let model = app.ui.sample_app(.Dark, .Desktop)?
+        model.lock_phone = false
+        model.bars = ui.Insets.zero()
+        let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+        let roadmap = core.domain.ThingId.new("roadmap")
+        let s1 = core.domain.ThreadId.new("s1")
+        // Open Thread in main and Thing (roadmap) in side split pane on an 840dp+ tablet viewport.
+        model.update(.Show(.Thread { network: acme.clone(), id: s1 }))
+        model.update(.OpenSplit(.Thing { network: acme.clone(), id: roadmap.clone() }))
+        model.update(.ThingEdit { network: acme.clone(), id: roadmap.clone() })
+        let host = AndroidHost {
+            owner: 0u64,
+            surface: ui.android.Surface.new<app.ui.Msg>(4096u64, .Dark),
+            state: AndroidModel { app: move model },
+        }
+        render_android_frame(mut host, 960.0, 700.0, 0.0)
+        assert host.state.app.state.viewport == .Desktop
+
+        let base = android_base_id(host.state)
+        let side_name_id = host.state.app.thing_field_id(.Name, base)
+        assert host.surface.inner.window.rect_of(side_name_id).is_some()
+        // Focus the Name field in the side split pane and type via Android IME routing.
+        host.surface.inner.window.input_with(mut host.state, ui.Input.Focus { id: side_name_id }, draw_android, on_android)
+        let focused = host.surface.inner.window.focused()
+        assert focused == side_name_id
+        assert host.state.app.thing_field_for_id(focused, base) == .Some(.Name)
+        let orig_body = host.state.app.thing_editor.clone().map({ move e => e.body }) ?? ""
+        apply_editor_text(mut host.state.app, "Q2 Split Roadmap", focused, base)
+        assert active_model_text(host.state.app, focused, base) == "Q2 Split Roadmap"
+        assert host.state.app.thing_editor is .Some(ed) && ed.name == "Q2 Split Roadmap" && ed.body == orig_body
+    }
+}
+
+test "P1-3: Android phone thread composer stays strictly inside 0..visible_h above keyboard on s1 and s6" {
+    provide { std.sys.Host } {
+        let cases: [(f32, f32, f32, str); 6] = [
+            (320.0, 568.0, 260.0, "s1"),
+            (320.0, 568.0, 260.0, "s6"),
+            (360.0, 640.0, 300.0, "s1"),
+            (360.0, 640.0, 300.0, "s6"),
+            (844.0, 390.0, 200.0, "s1"),
+            (844.0, 390.0, 200.0, "s6"),
+        ]
+        for (w, h, kb, tid) in cases {
+            let model = app.ui.sample_app(.Dark, .Phone)?
+            model.lock_phone = true
+            model.bars = ui.Insets.zero()
+            model.update(.Show(.Thread { network: core.client.NetworkId.new(app.ui.ACME_URL), id: core.domain.ThreadId.new(tid) }))
+            let host = AndroidHost {
+                owner: 0u64,
+                surface: ui.android.Surface.new<app.ui.Msg>(4096u64, .Dark),
+                state: AndroidModel { app: move model },
+            }
+            render_android_frame(mut host, w, h, kb)
+            let visible_h = h - kb
+            let base = android_base_id(host.state)
+            let prompt_id = base.child("root").child("window").child("page").child("thread").child("bottom").child("column").child("composer").child("prompt-${host.state.app.state.view}")
+            let .Some(rect) = host.surface.inner.window.rect_of(prompt_id) else {
+                assert false
+                return
+            }
+            assert rect.h > 0.0
+            assert rect.y >= 0.0
+            assert rect.y + rect.h <= visible_h + 0.5
+        }
+    }
+}
+
+test "P1-4: Android phone Share sheet input stays strictly inside 0..visible_h with keyboard open" {
+    provide { std.sys.Host } {
+        let cases: [(f32, f32, f32); 2] = [(320.0, 568.0, 260.0), (844.0, 390.0, 200.0)]
+        for (w, h, kb) in cases {
+            let model = app.ui.sample_app(.Dark, .Phone)?
+            model.lock_phone = true
+            model.bars = ui.Insets.zero()
+            model.update(.Show(.Workspace { network: core.client.NetworkId.new(app.ui.ACME_URL), id: core.domain.WorkspaceId.new("product") }))
+            model.update(.Share)
+            let host = AndroidHost {
+                owner: 0u64,
+                surface: ui.android.Surface.new<app.ui.Msg>(4096u64, .Dark),
+                state: AndroidModel { app: move model },
+            }
+            render_android_frame(mut host, w, h, kb)
+            let visible_h = h - kb
+            let base = android_base_id(host.state)
+            let who_id = base.child("root").child("float").child("popover").child("sheet-scroll").child("who")
+            let .Some(rect) = host.surface.inner.window.rect_of(who_id) else {
+                assert false
+                return
+            }
+            assert rect.h > 0.0
+            assert rect.y >= 0.0
+            assert rect.y + rect.h <= visible_h + 0.5
+        }
+    }
+}

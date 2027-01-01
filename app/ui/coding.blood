@@ -448,17 +448,17 @@ fn App.ensure_tool_loaded(mut app: App, network: core.client.NetworkId, workspac
     }
 }
 
-priv fn App.active_tool_key(app: App) -> Option<WorkspaceKey> {
-    if app.split_focused && app.split is .Some(.Tool { network, workspace, .. }) {
-        return .Some(WorkspaceKey { network: network.clone(), workspace: workspace.clone() })
+priv fn App.focus_tool_pane(mut app: App, key: WorkspaceKey, tool: core.client.Tool) {
+    app.clear_terminal_focus()
+    let in_main = app.state.view is .Tool { network, workspace, tool: t, .. }
+        && t == tool && network == key.network && workspace == key.workspace
+    let in_side = app.split is .Some(.Tool { network, workspace, tool: t, .. })
+        && t == tool && network == key.network && workspace == key.workspace
+    if in_side && !in_main {
+        app.split_focused = true
+    } else if in_main && !in_side {
+        app.split_focused = false
     }
-    if app.state.view is .Tool { network, workspace, .. } {
-        return .Some(WorkspaceKey { network: network.clone(), workspace: workspace.clone() })
-    }
-    if app.split is .Some(.Tool { network, workspace, .. }) {
-        return .Some(WorkspaceKey { network: network.clone(), workspace: workspace.clone() })
-    }
-    .None
 }
 
 fn App.open_tool(mut app: App, tool: core.client.Tool) {
@@ -471,9 +471,9 @@ fn App.open_tool(mut app: App, tool: core.client.Tool) {
     app.go(.Tool { network: net.id.clone(), workspace, thread, tool }, true)
 }
 
-fn App.refresh_files(mut app: App) {
+fn App.refresh_files(mut app: App, key: WorkspaceKey) {
     if !app.local_coding { return }
-    let .Some(key) = app.active_tool_key() else { return }
+    app.focus_tool_pane(key, .Files)
     let st = app.coding.files.get_cloned(key) ?? FilesState.new()
     st.loading = true
     let dirs: Vec<str> = []
@@ -486,9 +486,9 @@ fn App.refresh_files(mut app: App) {
     }
 }
 
-fn App.toggle_files_dir(mut app: App, path: str) {
+fn App.toggle_files_dir(mut app: App, key: WorkspaceKey, path: str) {
     if !app.local_coding { return }
-    let .Some(key) = app.active_tool_key() else { return }
+    app.focus_tool_pane(key, .Files)
     let st = app.coding.files.get_cloned(key) ?? FilesState.new()
     if !st.expanded.remove(path) {
         let _ = st.expanded.insert(path.clone())
@@ -496,32 +496,32 @@ fn App.toggle_files_dir(mut app: App, path: str) {
             app.effects.push(.LoadFiles { network: key.network.clone(), workspace: key.workspace.clone(), path: path.clone() })
         }
     }
-    app.coding.files.insert(key, st)
+    app.coding.files.insert(key.clone(), st)
 }
 
-fn App.open_local_file(mut app: App, path: str) {
+fn App.open_local_file(mut app: App, key: WorkspaceKey, path: str) {
     if !app.local_coding { return }
-    let .Some(key) = app.active_tool_key() else { return }
+    app.focus_tool_pane(key, .Files)
     let st = app.coding.files.get_cloned(key) ?? FilesState.new()
     st.selected = .Some(path.clone())
     app.coding.files.insert(key.clone(), st)
-    app.effects.push(.ReadFile { network: key.network, workspace: key.workspace, path: path.clone() })
+    app.effects.push(.ReadFile { network: key.network.clone(), workspace: key.workspace.clone(), path: path.clone() })
 }
 
-fn App.refresh_changes(mut app: App) {
+fn App.refresh_changes(mut app: App, key: WorkspaceKey) {
     if !app.local_coding { return }
-    let .Some(key) = app.active_tool_key() else { return }
+    app.focus_tool_pane(key, .Changes)
     let st = app.coding.changes.get_cloned(key) ?? ChangesState.new()
     st.loading = true
     app.coding.changes.insert(key.clone(), st)
-    app.effects.push(.LoadChanges { network: key.network, workspace: key.workspace })
+    app.effects.push(.LoadChanges { network: key.network.clone(), workspace: key.workspace.clone() })
 }
 
-fn App.select_changed_file(mut app: App, path: str) {
-    let .Some(key) = app.active_tool_key() else { return }
+fn App.select_changed_file(mut app: App, key: WorkspaceKey, path: str) {
+    app.focus_tool_pane(key, .Changes)
     let st = app.coding.changes.get_cloned(key) ?? ChangesState.new()
     st.selected = .Some(path.clone())
-    app.coding.changes.insert(key, st)
+    app.coding.changes.insert(key.clone(), st)
 }
 
 fn App.focus_terminal(mut app: App, key: WorkspaceKey) {
@@ -737,7 +737,7 @@ priv fn draw_files_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: Workspace
                 say_within(mut v, "sel", sel, std.num.max(80.0, pane_w - 180.0), TEXT_SM, REGULAR, p.foreground)
             }
             v.space()
-            icon_button(mut v, p, "refresh", .RotateCw, "Refresh files", p.muted_foreground, false, .FilesRefresh)
+            icon_button(mut v, p, "refresh", .RotateCw, "Refresh files", p.muted_foreground, false, .FilesRefresh(key.clone()))
         }
         rule(mut v, "r0", p.border)
         if st.error is .Some(why) {
@@ -746,7 +746,7 @@ priv fn draw_files_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: Workspace
         }
         if narrow {
             v.scroll("tree-scroll", ui.Box { max_h: 180.0, style: v.style(ui.Style { bg: .Some(p.sidebar) }) }) { mut v =>
-                draw_file_tree_rows(mut v, p, st, pane_w - 16.0)
+                draw_file_tree_rows(mut v, p, key, st, pane_w - 16.0)
             }
             rule(mut v, "r1", p.border)
             draw_files_content(mut v, p, st, std.num.max(200.0, pane_w - 24.0))
@@ -754,7 +754,7 @@ priv fn draw_files_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: Workspace
             let content_w = std.num.max(240.0, pane_w - TREE_W - 1.0)
             v.row("split", ui.Box { h: .Fill }) { mut v =>
                 v.scroll("tree-scroll", ui.Box { w: .Fixed(TREE_W), h: .Fill, style: v.style(ui.Style { bg: .Some(p.sidebar) }) }) { mut v =>
-                    draw_file_tree_rows(mut v, p, st, TREE_W)
+                    draw_file_tree_rows(mut v, p, key, st, TREE_W)
                 }
                 upright(mut v, "sep", 1.0, p.border)
                 draw_files_content(mut v, p, st, content_w)
@@ -768,7 +768,7 @@ priv enum TreeLine {
     DirError { depth: u64, path: str, why: str },
 }
 
-priv fn draw_file_tree_rows(mut v: ui.View<Msg>, p: Palette, st: FilesState, tree_w: f32) {
+priv fn draw_file_tree_rows(mut v: ui.View<Msg>, p: Palette, key: WorkspaceKey, st: FilesState, tree_w: f32) {
     v.col("tree", ui.Box { pad: ui.Insets.xy(8.0, 8.0), gap: 2.0 }) { mut v =>
         let flat: Vec<TreeLine> = []
         collect_file_rows(st, "", 0u64, mut flat)
@@ -780,7 +780,11 @@ priv fn draw_file_tree_rows(mut v: ui.View<Msg>, p: Palette, st: FilesState, tre
                 .Entry { depth, entry } => {
                     let on = st.selected == .Some(entry.path.clone())
                     let pad_left = 8.0 + std.num.min(depth, 5u64).to_f32() * 14.0
-                    let msg: Msg = if entry.is_dir { .FilesToggleDir(entry.path.clone()) } else { .FilesOpen(entry.path.clone()) }
+                    let msg: Msg = if entry.is_dir {
+                        .FilesToggleDir { key: key.clone(), path: entry.path.clone() }
+                    } else {
+                        .FilesOpen { key: key.clone(), path: entry.path.clone() }
+                    }
                     v.row_ix(i, ui.Box { h: .Fixed(28.0), gap: 6.0, align: .Center, style: row_style(mut v, p, on), pad: ui.Insets { left: pad_left, right: 8.0 } }) { mut v =>
                         v.on_click(msg)
                         v.describe_label(entry.name)
@@ -907,7 +911,7 @@ priv fn draw_changes_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: Workspa
                 say(mut v, "add", "+$total_add", TEXT_XS, MONO_MEDIUM, p.success)
                 say(mut v, "del", "-$total_del", TEXT_XS, MONO_MEDIUM, p.destructive)
             }
-            icon_button(mut v, p, "refresh", .RotateCw, "Refresh changes", p.muted_foreground, false, .ChangesRefresh)
+            icon_button(mut v, p, "refresh", .RotateCw, "Refresh changes", p.muted_foreground, false, .ChangesRefresh(key.clone()))
         }
         rule(mut v, "r0", p.border)
         if st.error is .Some(why) {
@@ -932,14 +936,14 @@ priv fn draw_changes_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: Workspa
         let narrow = phone || pane_w < 540.0
         if narrow {
             v.scroll("list", ui.Box { max_h: 160.0, style: v.style(ui.Style { bg: .Some(p.sidebar) }) }) { mut v =>
-                draw_changes_file_list(mut v, p, st, pane_w - 16.0)
+                draw_changes_file_list(mut v, p, key, st, pane_w - 16.0)
             }
             rule(mut v, "r1", p.border)
             if active is .Some(file) { draw_diff_pane(mut v, p, file) }
         } else {
             v.row("split", ui.Box { h: .Fill }) { mut v =>
                 v.scroll("list", ui.Box { w: .Fixed(TREE_W), h: .Fill, style: v.style(ui.Style { bg: .Some(p.sidebar) }) }) { mut v =>
-                    draw_changes_file_list(mut v, p, st, TREE_W)
+                    draw_changes_file_list(mut v, p, key, st, TREE_W)
                 }
                 upright(mut v, "sep", 1.0, p.border)
                 if active is .Some(file) { draw_diff_pane(mut v, p, file) }
@@ -948,14 +952,14 @@ priv fn draw_changes_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: Workspa
     }
 }
 
-priv fn draw_changes_file_list(mut v: ui.View<Msg>, p: Palette, st: ChangesState, list_w: f32) {
+priv fn draw_changes_file_list(mut v: ui.View<Msg>, p: Palette, key: WorkspaceKey, st: ChangesState, list_w: f32) {
     v.col("files", ui.Box { pad: ui.Insets.xy(8.0, 8.0), gap: 2.0 }) { mut v =>
         for i in 0..st.files.len() {
             let f = st.files[i]
             let on = st.selected == .Some(f.path.clone())
             let st_color = if f.status == "A" || f.status == "?" { p.success } else if f.status == "D" { p.destructive } else { p.muted_foreground }
             v.row_ix(i, ui.Box { h: .Fixed(30.0), gap: 6.0, align: .Center, style: row_style(mut v, p, on), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-                v.on_click(.ChangesSelect(f.path.clone()))
+                v.on_click(.ChangesSelect { key: key.clone(), path: f.path.clone() })
                 v.describe_label(f.path)
                 say(mut v, "st", f.status, TEXT_XS, MONO_MEDIUM, st_color)
                 say_within(mut v, "p", f.path, std.num.max(60.0, list_w - 108.0), TEXT_XS, if on { MEDIUM } else { REGULAR }, if on { p.foreground } else { p.muted_foreground })

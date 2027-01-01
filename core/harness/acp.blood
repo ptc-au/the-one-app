@@ -33,6 +33,8 @@ pub struct ToolCallDelta {
     pub status: Option<str>,
     pub summary: Option<str>,
     pub payload_json: Option<str>,
+    pub raw_input: Option<str> = .None,
+    pub content: Option<str> = .None,
 }
 
 @derive(Eq, Show)
@@ -42,6 +44,8 @@ pub struct ToolCallState {
     pub status: str,
     pub summary: str,
     pub payload_json: str,
+    pub raw_input: Option<str> = .None,
+    pub content: Option<str> = .None,
 }
 
 /// An answer the agent accepts to a permission request. `kind` is ACP's hint, such as `allow_once` or `reject_once`.
@@ -57,7 +61,7 @@ pub enum AcpFrame {
     Response { id: jsonrpc.Id, result_json: Option<str>, error: Option<jsonrpc.RpcError> },
     Event { event: HarnessEvent },
     ToolCallUpdate { delta: ToolCallDelta },
-    PermissionRequest { id: jsonrpc.Id, summary: str, options: Vec<PermissionOption> },
+    PermissionRequest { id: jsonrpc.Id, summary: str, options: Vec<PermissionOption>, tool_call_id: Option<str> = .None, has_detail: bool = false },
     InvalidRequest { id: jsonrpc.Id, message: str },
     UnknownRequest { id: jsonrpc.Id, method: str },
     IgnoredNotification { method: str },
@@ -196,8 +200,10 @@ priv struct AcpSessionUpdateParamsWire {
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 priv struct AcpPermissionToolCallWire {
+    tool_call_id: Option<std.json.Value> = .None,
     title: Option<std.json.Value> = .None,
     raw_input: Option<std.json.Value> = .None,
+    content: Option<std.json.Value> = .None,
 }
 
 @derive(std.Json)
@@ -451,6 +457,8 @@ pub fn merge_tool_call(
             status: delta.status ?? prev.status,
             summary: delta.summary ?? prev.summary,
             payload_json: delta.payload_json ?? prev.payload_json,
+            raw_input: if delta.raw_input.is_some() { delta.raw_input } else { prev.raw_input },
+            content: if delta.content.is_some() { delta.content } else { prev.content },
         },
         .None => {
             let summary = delta.summary ?? ""
@@ -464,6 +472,8 @@ pub fn merge_tool_call(
                 status: delta.status ?? "in_progress",
                 summary: move summary,
                 payload_json: delta.payload_json ?? "{}",
+                raw_input: delta.raw_input,
+                content: delta.content,
             }
         },
     }
@@ -515,15 +525,17 @@ priv fn decode_session_update(move update: AcpSessionUpdateWire) -> Option<AcpFr
         let summary = as_opt_str(update.title)
         let name = as_opt_str(update.kind)
         let status = as_opt_str(update.status)
+        let raw_input = non_null_json(update.raw_input)
+        let content = non_null_json(update.content)
         let payload_json: Option<str> = match non_null_json(update.raw_output) {
             .Some(s) => .Some(move s),
-            .None => match non_null_json(update.content) {
+            .None => match content.clone() {
                 .Some(s) => .Some(move s),
-                .None => non_null_json(update.raw_input),
+                .None => raw_input.clone(),
             },
         }
         return .Some(AcpFrame.ToolCallUpdate {
-            delta: ToolCallDelta { call_id, name, status, summary, payload_json },
+            delta: ToolCallDelta { call_id, name, status, summary, payload_json, raw_input, content },
         })
     }
     .None
@@ -552,6 +564,8 @@ priv fn decode_permission_request(
 ) -> AcpFrame {
     let summary = "Agent requested permission"
     let options: Vec<PermissionOption> = []
+    let tool_call_id: Option<str> = .None
+    let has_detail = false
     if params_raw is .Some(raw) {
         let wire = std.json.decode<AcpPermissionParamsWire>(raw) catch {
             bad => return AcpFrame.InvalidRequest {
@@ -561,10 +575,17 @@ priv fn decode_permission_request(
         }
         if wire.tool_call is .Some(tc_val) {
             if (try std.json.decode<AcpPermissionToolCallWire>(std.json.encode(tc_val))) is .Ok(tc) {
+                tool_call_id = as_opt_str(tc.tool_call_id)
                 let title = short_line(as_opt_str(tc.title) ?? "")
                 if title.len() > 0 { summary = title }
                 let detail = input_text(tc.raw_input ?? std.json.Value.Null)
-                if detail.len() > 0 && detail != summary { summary = "$summary\n$detail" }
+                if detail.is_empty() {
+                    detail = input_text(tc.content ?? std.json.Value.Null)
+                }
+                if detail.len() > 0 {
+                    has_detail = true
+                    if detail != summary { summary = "$summary\n$detail" }
+                }
             }
         }
         if wire.options is .Some(items) {
@@ -578,7 +599,48 @@ priv fn decode_permission_request(
             }
         }
     }
-    AcpFrame.PermissionRequest { id: id.clone(), summary, options }
+    AcpFrame.PermissionRequest { id: id.clone(), summary, options, tool_call_id, has_detail }
+}
+
+priv fn cached_tool_detail(state: ToolCallState) -> str {
+    if state.raw_input is .Some(raw) {
+        if (try std.json.Value.parse(raw)) is .Ok(val) {
+            let text = input_text(val)
+            if !text.is_empty() { return text }
+        }
+    }
+    if state.content is .Some(raw) {
+        if (try std.json.Value.parse(raw)) is .Ok(val) {
+            let text = input_text(val)
+            if !text.is_empty() { return text }
+        }
+    }
+    if !state.payload_json.is_empty() && state.payload_json != "{}" {
+        if (try std.json.Value.parse(state.payload_json)) is .Ok(val) {
+            return input_text(val)
+        }
+    }
+    ""
+}
+
+/// Fills in missing `rawInput` / `content` on a `session/request_permission` from the matching
+/// earlier `tool_call` update for `tool_call_id`, so agents can't hide commands across frames.
+pub fn resolve_permission_summary(
+    summary: str,
+    tool_call_id: Option<str>,
+    has_detail: bool,
+    tool_calls: Map<str, ToolCallState>,
+) -> str {
+    if has_detail { return summary.clone() }
+    let .Some(tcid) = tool_call_id else { return summary.clone() }
+    let .Some(prev) = tool_calls.get_view(tcid) else { return summary.clone() }
+    let out = if summary == "Agent requested permission" && !prev.summary.is_empty() {
+        short_line(prev.summary)
+    } else {
+        summary.clone()
+    }
+    let detail = cached_tool_detail(prev)
+    if detail.len() > 0 && detail != out { "$out\n$detail" } else { out }
 }
 
 /// Decodes one newline-delimited ACP v1 JSON-RPC frame from an agent's stdout.
@@ -769,14 +831,15 @@ priv fn wait_for_response(
                     trigger_cancel(mut child, mut pending, mut stderr_buf, acp_sid, mut cancel)?
                 }
             },
-            AcpFrame.PermissionRequest { id, summary, options } => {
+            AcpFrame.PermissionRequest { id, summary, options, tool_call_id, has_detail } => {
                 if options.len() == 0 {
                     write_reply(mut child, encode_permission_response(id, .None)?, mut pending, mut stderr_buf, cancel, should_cancel)?
                     continue
                 }
-                let keep_going = emit_event(HarnessEvent.NeedsYou { summary: summary.clone() }, mut events, on_event)
+                let full_summary = resolve_permission_summary(summary, tool_call_id, has_detail, tool_calls)
+                let keep_going = emit_event(HarnessEvent.NeedsYou { summary: full_summary.clone() }, mut events, on_event)
                 let choice: Option<str> = if keep_going && !cancel.sent {
-                    ask_person(mut child, summary, options.view_of(), on_permission)
+                    ask_person(mut child, full_summary, options.view_of(), on_permission)
                 } else {
                     .None
                 }

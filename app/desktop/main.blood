@@ -74,7 +74,7 @@ priv struct QuickCheckRow {
 }
 
 /// Returns true ONLY when a SQLite error message indicates genuine database file corruption,
-/// never for transient lock (`Busy`), timeout, migration, or I/O errors.
+/// never for transient lock (`Busy`), disk-full (`ENOSPC` / `Internal`), timeout, migration, or I/O errors.
 pub fn is_sqlite_corruption_error(msg: str) -> bool {
     let lower = msg.lower()
     lower.contains("malformed")
@@ -82,6 +82,41 @@ pub fn is_sqlite_corruption_error(msg: str) -> bool {
         || lower.contains("corrupt")
         || lower.contains("sqlite_corrupt")
         || lower.contains("sqlite_notadb")
+}
+
+priv fn run_quick_check(db_path: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    provide { sql.sqlite.Open(db_path, .{}) } {
+        let rows = sql"PRAGMA quick_check(1)".query_as<QuickCheckRow>()?
+        if rows.get_view(0) is .Some(r) && r.res.lower() != "ok" {
+            return .Some("sqlite quick_check malformed: ${r.res}")
+        }
+        .None
+    }
+}
+
+/// Runs `PRAGMA quick_check(1)` and returns `Some(report)` ONLY when SQLite explicitly reports
+/// corruption (not on lock, disk-full, or I/O errors).
+priv fn quick_check_corruption(db_path: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    run_quick_check(db_path) catch {
+        e => {
+            let msg = "$e"
+            if is_sqlite_corruption_error(msg) { .Some(msg) } else { .None }
+        },
+    }
+}
+
+/// Classifies a SQLite error on `db_path` as genuine corruption ONLY when the file header is invalid,
+/// the error text explicitly reports corruption, or `PRAGMA quick_check(1)` explicitly reports corruption.
+/// Never treats disk-full / I/O `sql.Error.Internal` on a valid SQLite file as corruption.
+pub fn classify_sql_error_as_corrupt(err: sql.Error, db_path: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if has_invalid_sqlite_header(db_path) {
+        return .Some("file is not a database")
+    }
+    let msg = "$err"
+    if is_sqlite_corruption_error(msg) {
+        return .Some(msg)
+    }
+    quick_check_corruption(db_path)
 }
 
 /// Checks if a non-empty file lacks the 16-byte SQLite 3 magic header (`"SQLite format 3\0"`).
@@ -99,7 +134,7 @@ priv fn has_invalid_sqlite_header(db_path: str) -> bool needs { std.sys.Fs } {
 }
 
 /// Checks if `db_path` opens and migrates cleanly; ONLY on genuine SQLite corruption renames it
-/// to `networks.db.corrupt.<ts>` so startup rebuilds a clean cache. Never touches the DB or WAL on lock/busy/IO errors.
+/// to `networks.db.corrupt.<ts>` so startup rebuilds a clean cache. Never touches the DB or WAL on lock/busy/disk-full/IO errors.
 pub fn ensure_healthy_cache_db(db_path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let present = std.sys.Fs.exists(db_path) catch {
         std.sys.IoError { .. } => false,
@@ -114,10 +149,10 @@ pub fn ensure_healthy_cache_db(db_path: str) needs { std.sys.Fs, std.sys.Clock, 
                 if is_sqlite_corruption_error(why) { found = .Some(why) }
             },
             core.client.CacheError.Sql(e) => {
-                if e is .Internal | .Decode { found = .Some("corrupt sqlite cache ($e)") }
+                found = classify_sql_error_as_corrupt(e, db_path)
             },
             sql.Error.Internal | sql.Error.Decode => {
-                found = .Some("corrupt sqlite cache")
+                found = classify_sql_error_as_corrupt(.Internal, db_path)
             },
             sql.Error.Busy | sql.Error.Connection | sql.Error.Timeout | sql.Error.MigrationMismatch { .. } | sql.Error.UniqueViolation
             | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound
@@ -136,6 +171,7 @@ pub fn ensure_healthy_cache_db(db_path: str) needs { std.sys.Fs, std.sys.Clock, 
         }
         remove_if_exists("$db_path-wal")
         remove_if_exists("$db_path-shm")
+        remove_if_exists("$db_path-journal")
         std.sys.Stdio.eprintln("one: moved corrupt cache $db_path ($why) to $backup and rebuilt a clean cache")
     }
 }

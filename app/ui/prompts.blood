@@ -1,10 +1,5 @@
 namespace app.ui
 
-priv fn prompt_card(mut v: ui.View<Msg>, p: Palette, key: str, gap: f32, pad_pt: f32, body: |mut ui.View<Msg>| -> ()) {
-    let style = v.style(ui.Style { bg: .Some(p.popover), border: .Some(p.border), border_w: 1.0, radius: RADIUS_LG })
-    v.col(key, ui.Box { gap, style, pad: ui.Insets.all(pad_pt) }) { mut v => body(mut v) }
-}
-
 /// Whether the answers give or refuse leave to do something.
 priv fn is_approval(options: [str]) -> bool { options.find_index({ option => allows(option) }).is_some() }
 
@@ -15,33 +10,36 @@ priv fn allows(option: str) -> bool {
 
 priv fn allows_always(option: str) -> bool { allows(option) && std.text.lower(option).contains("always") }
 
-priv fn draw_question(mut v: ui.View<Msg>, p: Palette, q: ActiveQuestion, room: f32) {
+priv fn draw_question(mut v: ui.View<Msg>, p: Palette, q: ActiveQuestion, room: f32, visible_h: f32, max_h: f32) {
     let approval = is_approval(q.options)
     // On short viewports (landscape phones or phones with an open keyboard), keep the question card compact
-    // so the composer input below it remains visible.
-    let compact = v.vp().h > 0.0 && v.vp().h <= 380.0
+    // and capped to `max_h` inside a scroll container so the composer input below it always stays visible.
+    let compact = visible_h > 0.0 && visible_h <= 380.0
     let gap: f32 = if compact { 6.0 } else { 12.0 }
-    let pad_pt: f32 = if compact { 10.0 } else { 16.0 }
+    let pad_pt: f32 = if compact { 8.0 } else { 16.0 }
     let detail_max_h: f32 = if compact { 56.0 } else { 160.0 }
     let opts_max_h: f32 = if compact { 68.0 } else { 180.0 }
     let approval_max_h: f32 = if compact { 68.0 } else { 150.0 }
-    prompt_card(mut v, p, "question", gap, pad_pt) { mut v =>
-        v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            draw_icon(mut v, "icon", if approval { .Terminal } else { .MessageSquare }, 16.0, p.muted_foreground)
-            say(mut v, "what", if approval { "Permission" } else { "Question" }, TEXT_SM, REGULAR, p.muted_foreground)
-            v.space()
-            say(mut v, "waiting", if approval { "Waiting for approval" } else { "Waiting for an answer" }, TEXT_SM, REGULAR, p.muted_foreground)
-        }
-        // An agent puts what it asks on the first line, and the command under it.
-        let end = q.prompt.find("\n") ?? q.prompt.len()
-        v.text_box("prompt", q.prompt[0..end], .Fill, .Hug, ink(mut v, if compact { TEXT_SM } else { TEXT_BASE }, SEMIBOLD, p.foreground))
-        let rest = q.prompt[end..q.prompt.len()].trim().clone()
-        if !rest.is_empty() {
-            v.scroll("detail-scroll", ui.Box { max_h: detail_max_h, style: v.style(ui.Style { bg: .Some(p.accent), radius: 6.0 }), pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
-                v.text_box("text", rest, .Fill, .Hug, ink(mut v, TEXT_SM, MONO_REGULAR, p.foreground))
+    let style = v.style(ui.Style { bg: .Some(p.popover), border: .Some(p.border), border_w: 1.0, radius: RADIUS_LG })
+    v.scroll("question-scroll", ui.Box { max_h, style }) { mut v =>
+        v.col("question", ui.Box { gap, pad: ui.Insets.all(pad_pt) }) { mut v =>
+            v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                draw_icon(mut v, "icon", if approval { .Terminal } else { .MessageSquare }, 16.0, p.muted_foreground)
+                say(mut v, "what", if approval { "Permission" } else { "Question" }, TEXT_SM, REGULAR, p.muted_foreground)
+                v.space()
+                say(mut v, "waiting", if approval { "Waiting for approval" } else { "Waiting for an answer" }, TEXT_SM, REGULAR, p.muted_foreground)
             }
+            // An agent puts what it asks on the first line, and the command under it.
+            let end = q.prompt.find("\n") ?? q.prompt.len()
+            v.text_box("prompt", q.prompt[0..end], .Fill, .Hug, ink(mut v, if compact { TEXT_SM } else { TEXT_BASE }, SEMIBOLD, p.foreground))
+            let rest = q.prompt[end..q.prompt.len()].trim().clone()
+            if !rest.is_empty() {
+                v.scroll("detail-scroll", ui.Box { max_h: detail_max_h, style: v.style(ui.Style { bg: .Some(p.accent), radius: 6.0 }), pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
+                    v.text_box("text", rest, .Fill, .Hug, ink(mut v, TEXT_SM, MONO_REGULAR, p.foreground))
+                }
+            }
+            if approval { approval_buttons(mut v, p, q.options, room, approval_max_h) } else { answer_rows(mut v, p, q.options, opts_max_h) }
         }
-        if approval { approval_buttons(mut v, p, q.options, room, approval_max_h) } else { answer_rows(mut v, p, q.options, opts_max_h) }
     }
 }
 

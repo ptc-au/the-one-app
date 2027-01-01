@@ -156,7 +156,7 @@ test "Coding tabs emit desktop-only effects when local_coding is enabled and enc
         FileEntry { path: "src", name: "src", is_dir: true },
         FileEntry { path: "README.md", name: "README.md", is_dir: false },
     ]))
-    s.app.update(.FilesOpen("README.md"))
+    s.app.update(.FilesOpen { key: WorkspaceKey { network: acme_id(), workspace: ws("mobile") }, path: "README.md" })
     let reff = s.app.take_effects()
     let asked_read = false
     for e in reff { if e is .ReadFile { path: "README.md", .. } { asked_read = true } }
@@ -712,9 +712,9 @@ test "Coding state is scoped by (NetworkId, WorkspaceId), refreshes expanded dir
     // Refresh in Files reloads expanded subfolders too
     s.app.update(.Open(.Tool { network: acme_id(), workspace: global.clone(), thread: .None, tool: .Files }))
     let _ = s.app.take_effects()
-    s.app.update(.FilesToggleDir("a"))
+    s.app.update(.FilesToggleDir { key: ka.clone(), path: "a" })
     let _ = s.app.take_effects()
-    s.app.update(.FilesRefresh)
+    s.app.update(.FilesRefresh(ka.clone()))
     let ref_eff = s.app.take_effects()
     let paths: Vec<str> = []
     for e in ref_eff {
@@ -793,4 +793,111 @@ test "Phone Back in Settings returns to index first, shortcuts open coding tabs,
     let _ = s.serve()?
     assert s.app.state.view != thing_page("roadmap")
     for tab in s.app.nav.tabs { assert tab != thing_page("roadmap") }
+}
+
+test "P1-2: clicking a file or diff in an unfocused split Files/Changes pane focuses and acts on THAT pane" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.local_coding = true
+    let k_prod = WorkspaceKey { network: acme_id(), workspace: ws("product") }
+    let k_mob = WorkspaceKey { network: acme_id(), workspace: ws("mobile") }
+    s.app.update(.Open(.Tool { network: acme_id(), workspace: ws("product"), thread: .None, tool: .Files }))
+    s.app.update(.OpenSplit(.Tool { network: acme_id(), workspace: ws("mobile"), thread: .None, tool: .Files }))
+    s.app.update(.FocusSplit(false))
+    s.app.files_loaded(acme_id(), ws("product"), "", "prod-repo", .Ok([
+        FileEntry { path: "prod.txt", name: "prod.txt", is_dir: false },
+    ]))
+    s.app.files_loaded(acme_id(), ws("mobile"), "", "mob-repo", .Ok([
+        FileEntry { path: "mob.txt", name: "mob.txt", is_dir: false },
+    ]))
+    let _ = s.app.take_effects()
+    s.redraw()
+    assert !s.app.split_focused
+
+    // Click "mob.txt" in the unfocused side split pane!
+    s.click("mob.txt")
+    assert s.app.split_focused
+    assert s.app.coding.files.get_cloned(k_mob) is .Some(fm) && fm.selected == .Some("mob.txt")
+    assert s.app.coding.files.get_cloned(k_prod) is .Some(fp) && fp.selected == .None
+    let effs = s.app.take_effects()
+    let read_mob = false
+    for e in effs {
+        if e is .ReadFile { workspace, path, .. } {
+            assert workspace == ws("mobile") && path == "mob.txt"
+            read_mob = true
+        }
+    }
+    assert read_mob
+
+    // Click a file in an unfocused split Changes pane!
+    s.app.update(.Open(.Tool { network: acme_id(), workspace: ws("product"), thread: .None, tool: .Changes }))
+    s.app.update(.OpenSplit(.Tool { network: acme_id(), workspace: ws("mobile"), thread: .None, tool: .Changes }))
+    s.app.update(.FocusSplit(false))
+    s.app.changes_loaded(acme_id(), ws("product"), "main", false, .Ok([
+        ChangedFile { path: "prod1.blood", status: "M", added: 1u64, removed: 0u64, hunks: [] },
+        ChangedFile { path: "prod2.blood", status: "M", added: 1u64, removed: 0u64, hunks: [] },
+    ]))
+    s.app.changes_loaded(acme_id(), ws("mobile"), "main", false, .Ok([
+        ChangedFile { path: "mob1.blood", status: "M", added: 2u64, removed: 0u64, hunks: [] },
+        ChangedFile { path: "mob2.blood", status: "M", added: 3u64, removed: 0u64, hunks: [] },
+    ]))
+    s.redraw()
+    assert !s.app.split_focused
+    assert s.click("mob2.blood")
+    assert s.app.split_focused
+    assert s.app.coding.changes.get_cloned(k_mob) is .Some(cm) && cm.selected == .Some("mob2.blood")
+    assert s.app.coding.changes.get_cloned(k_prod) is .Some(cp) && cp.selected == .Some("prod1.blood")
+}
+
+test "P2-6: narrow resize clears hidden split terminal focus and macOS keeps Cmd shortcuts active in Terminal" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.local_coding = true
+    s.app.is_macos = false
+    s.app.update(.Show(thread_page("s1")))
+    s.app.update(.OpenSplit(.Tool { network: acme_id(), workspace: ws("mobile"), thread: .None, tool: .Terminal }))
+    assert s.app.terminal_focused && s.app.split_focused
+
+    // Resizing below 840px hides the split terminal and must clear terminal_focused so Cmd/Ctrl+K works.
+    s.app.update(.Resized { w: 720.0, h: 700.0 })
+    assert !s.app.terminal_focused && !s.app.split_focused
+    s.redraw()
+    s.point(.Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true } }, .Left)
+    assert s.app.search.is_some()
+    s.app.update(.CloseFloating)
+
+    // On macOS, Cmd+K, Cmd+N, Cmd+W, Cmd+, still work even when Terminal is focused!
+    let mac = screen(.Dark, .Desktop)?
+    defer mac.scene.close()
+    mac.app.local_coding = true
+    mac.app.is_macos = true
+    mac.app.update(.Open(.Tool { network: acme_id(), workspace: ws("mobile"), thread: .None, tool: .Terminal }))
+    assert mac.app.terminal_focused
+    mac.redraw()
+    mac.point(.Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true } }, .Left)
+    assert mac.app.search.is_some()
+    mac.app.update(.CloseFloating)
+    mac.redraw()
+    mac.point(.Key { key: .Char { ch: ',' }, mods: ui.Mods { cmd: true } }, .Left)
+    assert mac.app.state.view == .Settings
+}
+
+test "P2-7: phone tab strip applies left and right bar insets for landscape cutouts" {
+    let p = screen(.Dark, .Phone)?
+    defer p.scene.close()
+    p.app.lock_phone = true
+    p.app.bars = ui.Insets { top: 0.0, left: 48.0, right: 48.0, bottom: 0.0 }
+    p.app.update(.Show(thread_page("s1")))
+    p.point(.Resize { width: 844.0, height: 390.0 }, .Left)
+    p.app.update(.Resized { w: 844.0, h: 390.0 })
+    p.redraw()
+    let .Some(tab_node) = p.find("Plan the spring release tab") else {
+        assert false
+        return
+    }
+    let .Some(rect) = p.scene.rect_of(tab_node.id) else {
+        assert false
+        return
+    }
+    assert rect.x >= 48.0
 }

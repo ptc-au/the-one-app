@@ -161,11 +161,17 @@ fn App.page_above(app: App) -> core.client.ActiveView {
 
 priv const TABS_H: f32 = 40.0
 
+priv fn tabs_height(app: App, vp_h: f32) -> f32 {
+    if app.state.viewport == .Phone && app.visible_h(vp_h) <= 240.0 { 30.0 } else { TABS_H }
+}
+
 /// The tabs on top of the page. Those that don't fit beside the front one are left out.
 priv fn draw_tabs(mut v: ui.View<Msg>, app: App, p: Palette, width: f32) {
     let phone = app.state.viewport == .Phone
+    let pad_l: f32 = if phone { app.bars.left } else { 0.0 }
+    let pad_r: f32 = if phone { app.bars.right } else { 0.0 }
     let tabs = app.nav.tabs
-    let room = width - 40.0
+    let room = std.num.max(80.0, width - pad_l - pad_r - 40.0)
     let fit = tabs_that_fit(room, phone)
     let first = if app.nav.front >= fit { app.nav.front + 1 - fit } else { 0u64 }
     let last = std.num.min(tabs.len(), first + fit)
@@ -173,7 +179,8 @@ priv fn draw_tabs(mut v: ui.View<Msg>, app: App, p: Palette, width: f32) {
     let front_most = front_tab_most(room, phone, last - first)
     let front_w = if front < tabs.len() { tab_width(mut v, app, tabs[front], tabs.len() > 1, front_most) } else { 0.0 }
     let most = (room - front_w) / (std.num.max(last - first, 2u64) - 1).to_f32()
-    v.row("tabs", ui.Box { h: .Fixed(TABS_H), style: v.style(ui.Style { bg: .Some(p.sidebar) }) }) { mut v =>
+    let h = tabs_height(app, v.vp().h)
+    v.row("tabs", ui.Box { h: .Fixed(h), style: v.style(ui.Style { bg: .Some(p.sidebar) }), pad: ui.Insets { left: pad_l, right: pad_r } }) { mut v =>
         for i in first..last {
             let on = tabs[i] == app.state.view
             let closes = tabs.len() > 1 && (on || !phone)

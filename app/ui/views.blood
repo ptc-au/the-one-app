@@ -9,10 +9,13 @@ fn App.has_active_split(app: App) -> bool {
 pub fn draw(app: App, mut v: ui.View<Msg>) {
     let p = palette(app.state.theme)
     let ground = v.style(ui.Style { bg: .Some(p.background), color: .Some(p.foreground), font: font_for(body_size(app.state.viewport), REGULAR) })
-    let term_active = app.terminal_focused && (app.state.view is .Tool { tool: .Terminal, .. } || app.split is .Some(.Tool { tool: .Terminal, .. }))
+    let term_visible = app.state.view is .Tool { tool: .Terminal, .. }
+        || (app.has_active_split() && app.split is .Some(.Tool { tool: .Terminal, .. }))
+    // On macOS, Cmd shortcuts are kept active even when the terminal is focused (Mac terminal uses real Ctrl).
+    let suppress_cmd_shortcuts = !app.is_macos && app.terminal_focused && term_visible
     let can_close_tab = app.nav.tabs.len() > 1 && app.special_page == .None && !(app.state.view is .Settings | .Home | .JoinNetwork)
     v.stack("root", ui.Box { h: .Fill, style: ground }) { mut v =>
-        if !term_active {
+        if !suppress_cmd_shortcuts {
             v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .Search)
             v.key(.Char { ch: 'n' }, ui.Mods { cmd: true }, .NewThread)
             v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Show(.Settings))
@@ -257,6 +260,11 @@ priv fn draw_drawer(mut v: ui.View<Msg>, app: App, p: Palette) {
     }
 }
 
+priv fn phone_bar_height(app: App, vp_h: f32) -> f32 {
+    let base: f32 = if app.visible_h(vp_h) <= 240.0 { 36.0 } else { 52.0 }
+    base + app.bars.top
+}
+
 priv fn phone_bar(mut v: ui.View<Msg>, app: App, p: Palette) {
     let style = v.style(ui.Style { bg: .Some(p.sidebar) })
     let pad = ui.Insets {
@@ -264,7 +272,7 @@ priv fn phone_bar(mut v: ui.View<Msg>, app: App, p: Palette) {
         top: app.bars.top,
         right: std.num.max(12.0, app.bars.right),
     }
-    v.row("bar", ui.Box { h: .Fixed(52.0 + app.bars.top), gap: 8.0, align: .Center, style, pad }) { mut v =>
+    v.row("bar", ui.Box { h: .Fixed(phone_bar_height(app, v.vp().h)), gap: 8.0, align: .Center, style, pad }) { mut v =>
         icon_button(mut v, p, "menu", .Menu, "Menu", p.foreground, false, .Drawer)
         let steps = path(app)
         let room = std.num.max(80.0, v.vp().w - pad.left - pad.right - 28.0 - 28.0 - 32.0 - 48.0)

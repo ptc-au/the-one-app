@@ -453,3 +453,44 @@ test "Slice 10C: coalesce_coding_events keeps only latest TermSnap per terminal"
     assert out.len() == 1
     assert out[0] is .TermSnap { snap, .. } && snap.title == "latest"
 }
+
+test "P1-5: disk-full sql.Error.Internal on a valid SQLite DB never renames networks.db, and real corruption cleans -journal too" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/one-enospc-test-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let db = "$dir/networks.db"
+        provide { sql.sqlite.Open(db, .{}) } {
+            core.client.migrate_cache()?
+        }
+        assert !is_sqlite_corruption_error("database or disk is full")
+        assert !is_sqlite_corruption_error("ENOSPC")
+        assert !is_sqlite_corruption_error("disk I/O error")
+        // sql.Error.Internal on a valid SQLite DB must NOT classify as corruption or rename networks.db.
+        assert classify_sql_error_as_corrupt(.Internal, db).is_none()
+        ensure_healthy_cache_db(db)
+        assert std.sys.Fs.exists(db)?
+        for e in std.sys.Fs.list(dir)? {
+            assert !e.name.starts_with("networks.db.corrupt.")
+        }
+
+        // Genuine corruption (invalid header) renames networks.db AND removes -wal, -shm, and -journal.
+        let bad_dir = "$dir/bad"
+        std.sys.Fs.make_dir_all(bad_dir)?
+        let bad_db = "$bad_dir/networks.db"
+        std.sys.Fs.write(bad_db, std.bytes.of_str("corrupted-garbage-not-sqlite"))?
+        std.sys.Fs.write("$bad_db-wal", std.bytes.of_str("wal"))?
+        std.sys.Fs.write("$bad_db-shm", std.bytes.of_str("shm"))?
+        std.sys.Fs.write("$bad_db-journal", std.bytes.of_str("journal"))?
+        ensure_healthy_cache_db(bad_db)
+        assert !std.sys.Fs.exists(bad_db)?
+        assert !std.sys.Fs.exists("$bad_db-wal")?
+        assert !std.sys.Fs.exists("$bad_db-shm")?
+        assert !std.sys.Fs.exists("$bad_db-journal")?
+        let saw_backup = false
+        for e in std.sys.Fs.list(bad_dir)? {
+            if e.name.starts_with("networks.db.corrupt.") { saw_backup = true }
+        }
+        assert saw_backup
+    }
+}

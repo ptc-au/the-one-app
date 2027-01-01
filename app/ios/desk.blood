@@ -44,6 +44,45 @@ priv fn close_desk(move desk: Desk) needs { std.os.Libc } {
     std.sync.Sink.release(move cached)
 }
 
+@derive(sql.Row)
+priv struct QuickCheckRow {
+    res: str,
+}
+
+/// Returns true ONLY when a SQLite error message indicates genuine database file corruption,
+/// never for transient lock (`Busy`), disk-full (`ENOSPC` / `Internal`), timeout, migration, or I/O errors.
+pub fn is_sqlite_corruption_error(msg: str) -> bool {
+    let lower = msg.lower()
+    lower.contains("malformed")
+        || lower.contains("not a database")
+        || lower.contains("corrupt")
+        || lower.contains("sqlite_corrupt")
+        || lower.contains("sqlite_notadb")
+}
+
+priv fn run_quick_check(db_path: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    provide { sql.sqlite.Open(db_path, .{}) } {
+        let rows = sql"PRAGMA quick_check(1)".query_as<QuickCheckRow>()?
+        rows.get_view(0) is .Some(r) && r.res.lower() != "ok"
+    }
+}
+
+/// Runs `PRAGMA quick_check(1)` and returns true ONLY when SQLite explicitly reports corruption.
+priv fn quick_check_reports_corruption(db_path: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    run_quick_check(db_path) catch {
+        e => is_sqlite_corruption_error("$e"),
+    }
+}
+
+/// Classifies a SQLite error on `db_path` as genuine corruption ONLY when the file header is invalid,
+/// the error text explicitly reports corruption, or `PRAGMA quick_check(1)` explicitly reports corruption.
+/// Never treats disk-full / I/O `sql.Error.Internal` on a valid SQLite file as corruption.
+pub fn is_sql_error_corrupt(err: sql.Error, db_path: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if has_invalid_sqlite_header(db_path) { return true }
+    if is_sqlite_corruption_error("$err") { return true }
+    quick_check_reports_corruption(db_path)
+}
+
 /// Checks if a non-empty file lacks the 16-byte SQLite 3 magic header (`"SQLite format 3\0"`).
 priv fn has_invalid_sqlite_header(db_path: str) -> bool needs { std.sys.Fs } {
     let bytes = std.sys.Fs.read(db_path) catch {
@@ -76,11 +115,11 @@ priv fn run_desk(move desk: Desk)
                     std.sys.IoError { path, kind } => { broken = .Some("$path: ${kind.message()}") },
                     core.client.CacheError.Sql(e) => {
                         broken = .Some("$e")
-                        if e is .Internal | .Decode { is_corrupt = true }
+                        is_corrupt = is_sql_error_corrupt(e, db_path)
                     },
                     sql.Error.Internal | sql.Error.Decode => {
-                        broken = .Some("corrupt sqlite cache")
-                        is_corrupt = true
+                        broken = .Some("the cache can't be opened")
+                        is_corrupt = is_sql_error_corrupt(.Internal, db_path)
                     },
                     sql.Error.Busy | sql.Error.Connection | sql.Error.Timeout | sql.Error.MigrationMismatch { .. } | sql.Error.UniqueViolation
                     | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound
@@ -101,6 +140,7 @@ priv fn run_desk(move desk: Desk)
                     }
                     remove_sidecar("$db_path-wal")
                     remove_sidecar("$db_path-shm")
+                    remove_sidecar("$db_path-journal")
                     broken = .None
                     keep_on_disk(desk) catch {
                         std.sys.IoError { path, kind } => { broken = .Some("$path: ${kind.message()}") },

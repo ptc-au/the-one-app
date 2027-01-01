@@ -9,6 +9,8 @@ priv struct Composer {
     /// Whether the text could be sent now.
     ready: bool,
     stops: bool,
+    compact: bool = false,
+    hide_with: bool = false,
 }
 
 priv fn active_model_label(harness: str, model: Option<str>) -> str {
@@ -30,7 +32,13 @@ priv fn draw_composer(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
     let phone = app.state.viewport == .Phone
     let style = v.style(ui.Style { bg: .Some(p.card), border: .Some(p.input), border_w: 1.0, radius: 6.0 })
     let prompt_key = composer_prompt_key(app)
-    v.col("composer", ui.Box { gap: 8.0, style, pad: ui.Insets { left: 10.0, top: 12.0, right: 10.0, bottom: 8.0 } }) { mut v =>
+    let pad = if c.compact {
+        ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 4.0 }
+    } else {
+        ui.Insets { left: 10.0, top: 12.0, right: 10.0, bottom: 8.0 }
+    }
+    let gap: f32 = if c.compact { 4.0 } else { 8.0 }
+    v.col("composer", ui.Box { gap, style, pad }) { mut v =>
         if app.terminal_focused { v.on_click(.ClearTerminalFocus) }
         let on_offer = app.mentions().len() > 0
         if uses_multiline_composer(app) && app.draft_docs.get_view(app.draft_key()) is .Some(entry) {
@@ -53,7 +61,8 @@ priv fn draw_composer(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
                 }
             }
         } else {
-            typed(mut v, p, prompt_key, c.hint, app.draft(), FieldLook { h: if phone { 32.0 } else { 24.0 }, size: TEXT_BASE, pad: 6.0, boxed: false }) { move text => .Draft(text) }
+            let field_h: f32 = if c.compact { 28.0 } else if phone { 32.0 } else { 24.0 }
+            typed(mut v, p, prompt_key, c.hint, app.draft(), FieldLook { h: field_h, size: TEXT_BASE, pad: 6.0, boxed: false }) { move text => .Draft(text) }
             if on_offer {
                 v.on_key(.Down, ui.Mods {}, .MoveMention { down: true })
                 v.on_key(.Up, ui.Mods {}, .MoveMention { down: false })
@@ -61,7 +70,7 @@ priv fn draw_composer(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
             }
             v.key(.Enter, ui.Mods {}, .Enter)
         }
-        v.row("bar", ui.Box { h: .Fixed(32.0), gap: 6.0, align: .Center }) { mut v =>
+        v.row("bar", ui.Box { h: .Fixed(if c.compact { 26.0 } else { 32.0 }), gap: 6.0, align: .Center }) { mut v =>
             icon_button(mut v, p, "mention", .Plus, "Mention a Thing", p.foreground, false, .StartMention)
             v.space()
             if c.stops && c.ready {
@@ -74,10 +83,12 @@ priv fn draw_composer(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
             }
         }
     }
-    v.row("with", ui.Box { h: .Fixed(36.0), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
-        chip(mut v, app, p, "harness", c.model_label, .Harness) { mut v => draw_mark(mut v, app, c.harness, ICON_SIZE) }
-        v.space()
-        chip(mut v, app, p, "device", c.device, .Device) { mut v => draw_icon(mut v, "icon", .Laptop, 14.0, p.muted_foreground) }
+    if !c.hide_with {
+        v.row("with", ui.Box { h: .Fixed(if c.compact { 30.0 } else { 36.0 }), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+            chip(mut v, app, p, "harness", c.model_label, .Harness) { mut v => draw_mark(mut v, app, c.harness, ICON_SIZE) }
+            v.space()
+            chip(mut v, app, p, "device", c.device, .Device) { mut v => draw_icon(mut v, "icon", .Laptop, 14.0, p.muted_foreground) }
+        }
     }
 }
 

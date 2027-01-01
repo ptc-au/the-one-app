@@ -137,6 +137,10 @@ pub fn Coordinator.observe(
                 }
             },
             .ThreadArchived { .. } | .WorkspaceArchived { .. } => c.cancel_strays(snapshot, mut out),
+            .WorkspaceMoved { .. } => {
+                c.cancel_strays(snapshot, mut out)
+                c.cancel_locked_out(snapshot, mut out)
+            },
             .DeviceUnshared { device_id, .. } => {
                 if device_id == c.device_id { c.cancel_locked_out(snapshot, mut out) }
             },
@@ -339,6 +343,7 @@ priv fn Coordinator.start(
     mut out: Vec<Action>,
 ) {
     let .Some(s) = snapshot.threads.get_view(thread) else { return }
+    if !c.may_use(snapshot, thread, prompt.actor_id) { return }
     let harness_key = s.harness ?? DEFAULT_HARNESS
     let resume_driver_id: Option<str> = match c.driver_threads.get_cloned(thread.as_str()) {
         .Some((prev_harness, prev_id)) => if prev_harness == harness_key { .Some(move prev_id) } else { .None },

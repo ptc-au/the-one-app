@@ -295,3 +295,50 @@ test "Wave 3: iPad keyboard shrinking height below 600 never locks iPad to Phone
         assert !ipad.model.lock_phone && ipad.model.state.viewport == .Desktop
     }
 }
+
+test "P1-3: iOS phone thread composer stays strictly inside 0..visible_h on 320x303 and 750x180 for s1 and s6" {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc } {
+        let cases: [(f32, f32, str); 4] = [
+            (320.0, 303.0, "s1"),
+            (320.0, 303.0, "s6"),
+            (750.0, 180.0, "s1"),
+            (750.0, 180.0, "s6"),
+        ]
+        for (w, h, tid) in cases {
+            let (phone, desk) = open()?
+            defer { phone.close(); close_desk(move desk) }
+            sample(mut phone)?
+            phone.model.bars = ui.Insets.zero()
+            phone.model.update(.Show(.Thread { network: core.client.NetworkId.new(app.ui.ACME_URL), id: core.domain.ThreadId.new(tid) }))
+            let _ = phone.send(ui.engine.EV_RESIZE, w, h)
+            let prompt_id = ui.Id.root().child("root").child("window").child("page").child("thread").child("bottom").child("column").child("composer").child("prompt-${phone.model.state.view}")
+            let .Some(rect) = phone.surface.window.rect_of(prompt_id) else {
+                assert false
+                return
+            }
+            assert rect.h > 0.0
+            assert rect.y >= 0.0
+            assert rect.y + rect.h <= h + 0.5
+        }
+    }
+}
+
+test "P1-5: iOS cache classifier never treats sql.Error.Internal on a valid SQLite DB as corruption" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/one-ios-enospc-test-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let db = "$dir/networks.db"
+        provide { sql.sqlite.Open(db, .{}) } {
+            core.client.migrate_cache()?
+        }
+        assert !is_sqlite_corruption_error("ENOSPC: database or disk is full")
+        assert !is_sql_error_corrupt(.Internal, db)
+        assert std.sys.Fs.exists(db)?
+
+        // Corrupt non-SQLite header IS classified as corruption.
+        let bad = "$dir/bad.db"
+        std.sys.Fs.write(bad, std.bytes.of_str("not-a-valid-sqlite-header"))?
+        assert is_sql_error_corrupt(.Internal, bad)
+    }
+}

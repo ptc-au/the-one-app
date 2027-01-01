@@ -658,3 +658,57 @@ test "why a turn failed isn't that Codex reads its input" {
     assert with_last_line("Codex failed", "$notice\n") == "Codex failed"
     assert with_last_line("Codex failed", "no rollout found\n$notice\n\n") == "Codex failed: no rollout found"
 }
+
+test "P2-8: moving a child workspace out of a shared device subtree cancels non-owner turns and drops their queued prompts" {
+    let w = World.shared()?
+    let child = core.domain.WorkspaceId.new("child")
+    let outside = core.domain.WorkspaceId.new("outside")
+    let child_thread = core.domain.ThreadId.new("chat-child")
+    let _ = w.run(.CreateWorkspace { id: child.clone(), parent_id: den(), name: "Child", private: false })?
+    let _ = w.run(.CreateWorkspace { id: outside.clone(), parent_id: core.domain.WorkspaceId.global(), name: "Outside", private: false })?
+    let _ = w.run(.CreateThread {
+        id: child_thread.clone(),
+        workspace_id: child.clone(),
+        actor_id: ben(),
+        device_id: .Some(core.domain.DeviceId.new(LAPTOP)),
+        title: "Child thread",
+    })?
+    // Ben starts a turn in `child` (which inherits Ada's laptop shared in `den`), and queues a second prompt + Ada queues one.
+    let acts = w.serve(w.run(.AppendMessage {
+        id: turn_id("cm-1"), thread_id: child_thread.clone(), author_id: .Some(ben()), role: "user", content: "Ben job", parts: [],
+    })?)?
+    assert starts(acts, "cm-1", "Ben job")
+    let _ = w.run(.AppendMessage {
+        id: turn_id("cm-2"), thread_id: child_thread.clone(), author_id: .Some(ben()), role: "user", content: "Ben queued", parts: [],
+    })?
+    let _ = w.run(.AppendMessage {
+        id: turn_id("cm-3"), thread_id: child_thread.clone(), author_id: .Some(ada()), role: "user", content: "Ada queued", parts: [],
+    })?
+
+    // Move `child` under `outside` (no longer under `den`): Ben's active turn is immediately cancelled and Ben's queued prompt is dropped!
+    let moved_acts = w.run(.MoveWorkspace { id: child.clone(), new_parent_id: outside.clone() })?
+    assert moved_acts == [Action.Cancel { turn_id: turn_id("cm-1") }]
+
+    // When cm-1 finishes cancelling, only Ada's queued prompt starts (Ben's cm-2 was dropped).
+    let after = w.serve(w.c.report(w.snapshot, child_thread, ended(.Cancelled)))?
+    assert starts(after, "cm-3", "Ada queued")
+    let _ = w.serve(w.c.report(w.snapshot, child_thread, ended(.Completed)))?
+    assert w.c.is_idle()
+
+    // Even if an unauthorized MessageAppended event from Ben is observed when idle, Coordinator.start refuses to run it.
+    let late_seq = w.seq + 1
+    let late = w.c.observe(w.snapshot, late_seq, [core.domain.SequencedEvent {
+        seq: late_seq,
+        event: .MessageAppended {
+            id: turn_id("cm-4"),
+            thread_id: child_thread,
+            author_id: .Some(ben()),
+            role: "user",
+            content: "Sneaky",
+            parts: [],
+            seq: 99u64,
+            created_at_ms: 0i64,
+        },
+    }])
+    assert late.len() == 0 && w.c.is_idle()
+}

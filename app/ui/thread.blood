@@ -243,6 +243,22 @@ priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
     let online = dev is .Online(_)
     let question = active_question(thread, messages, app.is_answering(net.id, thread.id))
 
+    let visible_h = app.visible_h(v.vp().h)
+    let chrome_h: f32 = if phone {
+        phone_bar_height(app, v.vp().h) + 1.0 + (if app.special_page == .None { tabs_height(app, v.vp().h) } else { 0.0 })
+    } else {
+        title_height(app) + 1.0 + TABS_H
+    }
+    let bottom_pad: f32 = if phone { app.bars.bottom } else { 4.0 }
+    let avail_for_bottom = std.num.max(48.0, visible_h - chrome_h - bottom_pad)
+    let compact_composer = phone && avail_for_bottom < 220.0
+    let ultra_tight = phone && avail_for_bottom < 150.0
+    let composer_reserve: f32 = if ultra_tight { 72.0 } else if compact_composer { 112.0 } else { 180.0 }
+    let max_q_from_vis = std.num.clamp((visible_h - composer_reserve) * 0.55, 64.0, 260.0)
+    let question_budget = avail_for_bottom - composer_reserve
+    let question_in_bottom = question_budget >= 40.0
+    let question_max_h = std.num.min(max_q_from_vis, std.num.max(40.0, question_budget))
+
     v.col("thread", ui.Box { h: .Fill }) { mut v =>
         v.scroll("messages", ui.Box { h: .Fill }) { mut v =>
             v.col("outer", ui.Box { align: .Center, pad: ui.Insets { left: pad_l, top: 24.0, right: pad_r, bottom: 24.0 } }) { mut v =>
@@ -253,28 +269,42 @@ priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
                         v.col_rev("item$i", rev, ui.Box {}) { mut v => draw_stream_item(mut v, p, TEXT_BASE, room, open, app.tz_offset_min, stream[i]) }
                     }
                     if thread.status is .Failed { reason } { draw_failed(mut v, p, reason, online) }
+                    if !question_in_bottom && !(dev is .Offline(_)) && question is .Some(q) {
+                        draw_question(mut v, p, q, room, visible_h, max_q_from_vis)
+                    }
                 }
             }
         }
-        v.col("bottom", ui.Box { align: .Center, pad: ui.Insets { left: pad_l, top: 6.0, right: pad_r, bottom: if phone { app.bars.bottom } else { 4.0 } } }) { mut v =>
-            v.col("column", ui.Box { max_w: COLUMN_W, gap: 6.0 }) { mut v =>
+        v.col("bottom", ui.Box { align: .Center, pad: ui.Insets { left: pad_l, top: if compact_composer { 2.0 } else { 6.0 }, right: pad_r, bottom: bottom_pad } }) { mut v =>
+            v.col("column", ui.Box { max_w: COLUMN_W, gap: if compact_composer { 4.0 } else { 6.0 } }) { mut v =>
                 if net.last_error.is_some() {
                     v.row("trouble", ui.Box { pad: ui.Insets.xy(16.0, 0.0) }) { mut v => problem(mut v, p, net.last_error) }
                 }
                 draw_mentions(mut v, app, p)
                 if dev is .Offline(name) {
                     draw_offline(mut v, p, name.clone() ?? "", thread.status is .Failed { .. }, phone)
-                } else if question is .Some(q) {
-                    draw_question(mut v, p, q, room)
+                } else if question_in_bottom && question is .Some(q) {
+                    draw_question(mut v, p, q, room, visible_h, question_max_h)
                 }
-                draw_presence_and_share(mut v, app, p, net, thread.workspace_id)
-                thread_composer(mut v, app, p, thread, dev, question)
+                if !(phone && (ultra_tight || (compact_composer && question.is_some()))) {
+                    draw_presence_and_share(mut v, app, p, net, thread.workspace_id)
+                }
+                thread_composer(mut v, app, p, thread, dev, question, compact_composer, ultra_tight)
             }
         }
     }
 }
 
-priv fn thread_composer(mut v: ui.View<Msg>, app: App, p: Palette, thread: core.domain.Thread, dev: ThreadDevice, question: Option<ActiveQuestion>) {
+priv fn thread_composer(
+    mut v: ui.View<Msg>,
+    app: App,
+    p: Palette,
+    thread: core.domain.Thread,
+    dev: ThreadDevice,
+    question: Option<ActiveQuestion>,
+    compact: bool,
+    hide_with: bool,
+) {
     let harness = thread.harness.clone() ?? app.harness.clone()
     let typed = !app.draft().trim().is_empty()
     let (device, online): (str, bool) = match dev {
@@ -293,6 +323,8 @@ priv fn thread_composer(mut v: ui.View<Msg>, app: App, p: Palette, thread: core.
         device,
         ready: online && typed,
         stops: thread.status == .Working || (thread.status is .NeedsYou { .. } && !typed),
+        compact,
+        hide_with,
     })
 }
 

@@ -454,8 +454,9 @@ priv fn apply_android_edges(mut host: AndroidHost, text: [u8]) -> bool {
             host.state.app.bars = next_bars
             changed = true
         }
-        if host.state.bottom_inset != combined.bottom {
+        if host.state.bottom_inset != combined.bottom || host.state.app.ime_inset != combined.bottom {
             host.state.bottom_inset = combined.bottom
+            host.state.app.ime_inset = combined.bottom
             changed = true
         }
         if changed { host.surface.inner.window.invalidate() }
@@ -515,8 +516,9 @@ priv fn step_event(
         // `a` is the animated keyboard height above navigation in 1/16 dp.
         let ime_dp = if a > 0i32 { a.to_f32() / 16.0 } else { 0.0 }
         let bottom = ime_dp + host.state.nav_bottom
-        if host.state.bottom_inset != bottom {
+        if host.state.bottom_inset != bottom || host.state.app.ime_inset != bottom {
             host.state.bottom_inset = bottom
+            host.state.app.ime_inset = bottom
             host.surface.inner.window.invalidate()
         }
     } else if kind == ui.android.EV_EDIT {
