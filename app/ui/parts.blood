@@ -107,33 +107,30 @@ priv fn opener(mut v: ui.View<Msg>, key: str, box: ui.Box, label: str, picker: P
     }
 }
 
-/// A control that opens a picker explicitly scoped to `(network, thread)`.
-priv fn thread_opener(
+/// A control that opens a picker explicitly scoped to a `PickerTarget` (existing thread or workspace new-thread).
+priv fn scoped_opener(
     mut v: ui.View<Msg>,
     key: str,
     box: ui.Box,
     label: str,
     picker: Picker,
-    network: core.client.NetworkId,
-    thread: core.domain.ThreadId,
+    target: PickerTarget,
     body: |mut ui.View<Msg>| -> (),
 ) {
     v.row(key, box) { mut v =>
-        v.on_click(.OpenThreadPicker {
+        v.on_click(.OpenScopedPicker {
             picker,
-            network: network.clone(),
-            thread: thread.clone(),
+            target: target.clone(),
             at: Spot { x: v.vp().w / 2.0 - 132.0, y: v.vp().h / 3.0 },
         })
         v.describe_label(label)
         body(mut v)
     }
-    let net_c = network.clone()
-    let tid_c = thread.clone()
+    let target_c = target.clone()
     v.on_input_masked(ui.InputMask.of(.Down).with(.Key)) { move e =>
         match e.kind {
             .Down { button: .Left, .. } | .Key { key: .Enter | .Space, .. } =>
-                .Send(.OpenThreadPicker { picker, network: net_c.clone(), thread: tid_c.clone(), at: below(e) }),
+                .Send(.OpenScopedPicker { picker, target: target_c.clone(), at: below(e) }),
             _ => .Pass,
         }
     }

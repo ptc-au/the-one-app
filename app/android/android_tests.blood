@@ -688,4 +688,56 @@ test "Slice 12B: Android IME routes custom thread schedule input cleanly across 
     apply_editor_text(mut tablet, "Every 15m", t_sched_id, base)
     assert active_model_text(tablet, t_sched_id, base) == "Every 15m"
     assert tablet.draft() == ""
+    // P1 #6: Android Back closes ONLY the schedule dialog and stays on s3.
+    assert tablet.back()
+    assert tablet.thread_schedule_form.is_none()
+    assert tablet.state.view == (.Thread { network: acme.clone(), id: s3.clone() })
+
+    // P0 #1: Android tablet split composer IME & submit on side subagent thread posts ONLY to side thread!
+    let side_view = core.client.ActiveView.Thread { network: acme.clone(), id: core.domain.ThreadId.new("s-orch") }
+    let side_prompt = base.child("root").child("window").child("body").child("page").child("panes").child("side").child("side-body").child("thread").child("bottom").child("column").child("composer").child("prompt-scroll").child("prompt-$side_view")
+    let _ = tablet.take_effects()
+    apply_editor_text(mut tablet, "Android side reply", side_prompt, base)
+    assert active_model_text(tablet, side_prompt, base) == "Android side reply"
+    assert tablet.draft() == ""
+    assert tablet.submit_field(side_prompt, base)
+    let side_effs = tablet.take_effects()
+    let posted_side = false
+    for e in side_effs {
+        if e is .Run { cmd: .AppendMessage { thread_id, content, .. }, .. }
+            && thread_id == core.domain.ThreadId.new("s-orch")
+            && content == "Android side reply"
+        {
+            posted_side = true
+        }
+    }
+    assert posted_side
+}
+
+test "Slice 12B P1 #7: schedule custom cron input stays visible above keyboard on 320x568, 360x640, and 844x390 landscape phones" {
+    let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+    let s3 = core.domain.ThreadId.new("s3")
+    let cases: [(f32, f32, f32); 3] = [
+        (320.0, 568.0, 260.0),
+        (360.0, 640.0, 300.0),
+        (844.0, 390.0, 220.0),
+    ]
+    for (w, h, kb) in cases {
+        let model = app.ui.sample_app(.Dark, .Phone)?
+        model.lock_phone = true
+        model.bars = ui.Insets.zero()
+        model.win_w = w
+        model.win_h = h
+        model.ime_inset = kb
+        model.update(.Show(.Thread { network: acme.clone(), id: s3.clone() }))
+        model.update(.OpenThreadSchedule { network: acme.clone(), thread: s3.clone() })
+        let scene = ui.Scene.open<app.ui.Msg>(1024, w, h)
+        defer scene.close()
+        scene.invalidate()
+        let _ = scene.step_with(model, mut ui.FakeShell {}, ui.OutlineText {}, app.ui.draw)
+        let fid = model.thread_schedule_field_id()
+        let .Some(rect) = scene.rect_of(fid) else { assert false; return }
+        let visible_bottom = h - kb
+        assert rect.h > 0.0 && rect.y >= 0.0 && rect.y + rect.h <= visible_bottom + 0.5
+    }
 }

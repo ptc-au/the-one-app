@@ -101,6 +101,11 @@ priv fn shots() -> Vec<Shot> {
             .ToggleFoldThread { network: on(app.ui.ACME_URL), thread: core.domain.ThreadId.new("s-orch") },
             thread("s-orch"),
         ] },
+        Shot { name: "desktop-dark-split-orchestration", theme: .Dark, phone: false, msgs: [
+            .ToggleFoldThread { network: on(app.ui.ACME_URL), thread: core.domain.ThreadId.new("s-orch") },
+            thread("s-orch"),
+            .OpenSplit(.Thread { network: on(app.ui.ACME_URL), id: core.domain.ThreadId.new("s-sub-1") }),
+        ] },
         Shot { name: "desktop-light-orchestration", theme: .Light, phone: false, msgs: [
             .ToggleFoldThread { network: on(app.ui.ACME_URL), thread: core.domain.ThreadId.new("s-orch") },
             thread("s-orch"),
@@ -143,6 +148,7 @@ priv fn shots() -> Vec<Shot> {
         Shot { name: "iphone-dark-agent", theme: .Dark, phone: true, msgs: [.Show(.Thing { network: on(app.ui.ACME_URL), id: core.domain.ThingId.new("campus-agent") })] },
         Shot { name: "iphone-dark-orchestration", theme: .Dark, phone: true, msgs: [thread("s-orch")] },
         Shot { name: "iphone-dark-scheduled-thread", theme: .Dark, phone: true, msgs: [thread("s-sched")] },
+        Shot { name: "iphone-dark-child-scheduled", theme: .Dark, phone: true, msgs: [thread("s-sub-1")] },
         Shot { name: "iphone-dark-join", theme: .Dark, phone: true, msgs: [.Show(.JoinNetwork)] },
     ]
 }
@@ -276,6 +282,13 @@ priv fn seed_sample_10c(mut model: app.ui.App) {
             added: true,
         })
     }
+    // Give s-sub-1 a schedule in render-only fixtures to visually verify wrapped header with parent + role + wt + schedule pill.
+    push_sample_ev(mut model.state.networks[idx], .ThreadScheduleSet {
+        thread_id: core.domain.ThreadId.new("s-sub-1"),
+        cron: .Some("Every 1h"),
+        paused: false,
+        at_ms: 7_950_000i64,
+    })
 }
 
 

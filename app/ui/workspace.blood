@@ -10,17 +10,21 @@ priv fn draw_workspace(mut v: ui.View<Msg>, app: App, p: Palette, net: core.clie
                 start_head(mut v, app, p, net, id)
                 draw_presence_and_share(mut v, app, p, net, id)
                 let device = app.run_device(net, id)
+                let ws_page = core.client.ActiveView.Workspace { network: net.id.clone(), id: id.clone() }
+                let ws_draft = app.drafts.get_cloned(draft_of(ws_page)) ?? ""
                 draw_composer(mut v, app, p, Composer {
+                    page: ws_page.clone(),
                     hint: "Message ${harness_name(app.harness)}...",
                     harness: app.harness.clone(),
                     model_label: active_model_label(app.harness, app.model),
                     effort_label: effort_display_label(app.effort),
                     device: match device { .Some(one) => device_display_name(net, one), .None => "No usable device online" },
-                    ready: device.is_some() && !app.draft().trim().is_empty(),
+                    ready: device.is_some() && !ws_draft.trim().is_empty(),
                     stops: false,
+                    picker_target: .NewInWorkspace { network: net.id.clone(), workspace: id.clone() },
                 })
                 // Under the composer, so that it doesn't move while someone types in it.
-                draw_mentions(mut v, app, p)
+                draw_mentions_for(mut v, app, p, ws_page)
                 if net.last_error.is_some() {
                     v.row("trouble", ui.Box { pad: ui.Insets { left: 16.0, top: 8.0 } }) { mut v => problem(mut v, p, net.last_error) }
                 }

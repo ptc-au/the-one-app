@@ -474,7 +474,7 @@ pub fn App.type_field(mut app: App, text: str, focused: ui.Id = ui.Id.none(), ba
     if page is .Channel { .. } | .ChannelThread { .. } {
         app.update(.ChannelDraft { page, text: text.clone() })
     } else {
-        app.update(.Draft(text.clone()))
+        app.update(.ThreadDraft { page, text: text.clone() })
     }
 }
 
@@ -497,7 +497,7 @@ pub fn App.submit_field(mut app: App, focused: ui.Id = ui.Id.none(), base: ui.Id
             if active is .Channel { .. } | .ChannelThread { .. } {
                 .ChannelEnter(active)
             } else if active is .Workspace { .. } | .Thread { .. } {
-                .Enter
+                .ThreadEnter(active)
             } else {
                 return false
             }

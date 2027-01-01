@@ -2,6 +2,7 @@ namespace app.ui
 
 /// Where a message is written: the text, and under it what runs it and where.
 priv struct Composer {
+    page: core.client.ActiveView,
     hint: str,
     harness: str,
     model_label: str,
@@ -12,8 +13,11 @@ priv struct Composer {
     stops: bool,
     compact: bool = false,
     hide_with: bool = false,
-    /// Explicit `(network, thread_id)` when rendered inside an existing AI Thread so pickers never target the wrong thread.
-    thread_target: Option<(core.client.NetworkId, core.domain.ThreadId)> = .None,
+    picker_target: PickerTarget,
+}
+
+pub fn harness_supports_effort(harness: str) -> bool {
+    harness == "claude-code" || harness == "codex"
 }
 
 priv fn active_model_label(harness: str, model: Option<str>) -> str {
@@ -36,8 +40,8 @@ pub fn effort_display_label(effort: Option<str>) -> str {
     }
 }
 
-fn uses_multiline_composer(app: App) -> bool {
-    app.state.viewport == .Desktop || app.local_coding || app.draft().contains("\n")
+fn uses_multiline_composer_for(app: App, draft_text: str) -> bool {
+    app.state.viewport == .Desktop || app.local_coding || draft_text.contains("\n")
 }
 
 priv fn device_display_name(net: core.client.JoinedNetwork, device: core.domain.Device) -> str {
@@ -47,7 +51,10 @@ priv fn device_display_name(net: core.client.JoinedNetwork, device: core.domain.
 priv fn draw_composer(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
     let phone = app.state.viewport == .Phone
     let style = v.style(ui.Style { bg: .Some(p.card), border: .Some(p.input), border_w: 1.0, radius: 6.0 })
-    let prompt_key = composer_prompt_key(app)
+    let draft_key = draft_of(c.page)
+    let prompt_key = "prompt-$draft_key"
+    let draft_text = app.drafts.get_cloned(draft_key) ?? ""
+    let page = c.page.clone()
     let pad = if c.compact {
         ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 4.0 }
     } else {
@@ -56,10 +63,10 @@ priv fn draw_composer(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
     let gap: f32 = if c.compact { 4.0 } else { 8.0 }
     v.col("composer", ui.Box { gap, style, pad }) { mut v =>
         if app.terminal_focused { v.on_click(.ClearTerminalFocus) }
-        let on_offer = app.mentions().len() > 0
-        if uses_multiline_composer(app) && app.draft_docs.get_view(app.draft_key()) is .Some(entry) {
+        let on_offer = app.mentions_for(page).len() > 0
+        if uses_multiline_composer_for(app, draft_text) && app.draft_docs.get_view(draft_key) is .Some(entry) {
             let font = font_for(TEXT_BASE, REGULAR)
-            let text_color = if app.draft().is_empty() { p.muted_foreground } else { p.foreground }
+            let text_color = if draft_text.is_empty() { p.muted_foreground } else { p.foreground }
             let ed_style = v.style(ui.Style {
                 font,
                 color: .Some(text_color),
@@ -67,48 +74,54 @@ priv fn draw_composer(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
                 bg: .Some(ui.Color.clear()),
                 pad: ui.Insets.xy(6.0, 2.0),
             })
+            let page_ed = page.clone()
             v.scroll("prompt-scroll", ui.Box { min_h: 28.0, max_h: 140.0 }) { mut v =>
-                v.editor(prompt_key, c.hint, entry.doc, entry.pane, ui.EditorSpec { w: .Fill, h: .Hug, font: .Some(font), style: ed_style }) { move change => .DraftEdit(change) }
-                v.on_key(.Enter, ui.Mods {}, .Enter)
+                v.editor(prompt_key, c.hint, entry.doc, entry.pane, ui.EditorSpec { w: .Fill, h: .Hug, font: .Some(font), style: ed_style }) { move change => .ThreadDraftEdit { page: page_ed.clone(), change } }
+                v.on_key(.Enter, ui.Mods {}, .ThreadEnter(page.clone()))
                 if on_offer {
-                    v.on_key(.Down, ui.Mods {}, .MoveMention { down: true })
-                    v.on_key(.Up, ui.Mods {}, .MoveMention { down: false })
+                    v.on_key(.Down, ui.Mods {}, .ThreadMoveMention { page: page.clone(), down: true })
+                    v.on_key(.Up, ui.Mods {}, .ThreadMoveMention { page: page.clone(), down: false })
                     v.on_key(.Escape, ui.Mods {}, .CloseFloating)
                 }
             }
         } else {
             let field_h: f32 = if c.compact { 28.0 } else if phone { 32.0 } else { 24.0 }
-            typed(mut v, p, prompt_key, c.hint, app.draft(), FieldLook { h: field_h, size: TEXT_BASE, pad: 6.0, boxed: false }) { move text => .Draft(text) }
+            let page_f = page.clone()
+            typed(mut v, p, prompt_key, c.hint, draft_text, FieldLook { h: field_h, size: TEXT_BASE, pad: 6.0, boxed: false }) { move text => .ThreadDraft { page: page_f.clone(), text } }
             if on_offer {
-                v.on_key(.Down, ui.Mods {}, .MoveMention { down: true })
-                v.on_key(.Up, ui.Mods {}, .MoveMention { down: false })
+                v.on_key(.Down, ui.Mods {}, .ThreadMoveMention { page: page.clone(), down: true })
+                v.on_key(.Up, ui.Mods {}, .ThreadMoveMention { page: page.clone(), down: false })
                 v.on_key(.Escape, ui.Mods {}, .CloseFloating)
             }
-            v.key(.Enter, ui.Mods {}, .Enter)
+            v.key(.Enter, ui.Mods {}, .ThreadEnter(page.clone()))
+        }
+        let stop_msg: Msg = match page {
+            .Thread { network, id } => .StopThreadFor { network: network.clone(), thread: id.clone() },
+            _ => .StopThread,
         }
         v.row("bar", ui.Box { h: .Fixed(if c.compact { 26.0 } else { 32.0 }), gap: 6.0, align: .Center }) { mut v =>
-            icon_button(mut v, p, "mention", .Plus, "Mention a Thing", p.foreground, false, .StartMention)
+            icon_button(mut v, p, "mention", .Plus, "Mention a Thing", p.foreground, false, .ThreadStartMention(page.clone()))
             v.space()
             if c.stops && c.ready {
-                stop_button(mut v, p)
-                send_button(mut v, p, true)
+                stop_button(mut v, p, stop_msg)
+                send_button(mut v, p, true, .ThreadSend(page.clone()))
             } else if c.stops {
-                stop_button(mut v, p)
+                stop_button(mut v, p, stop_msg)
             } else {
-                send_button(mut v, p, c.ready)
+                send_button(mut v, p, c.ready, .ThreadSend(page.clone()))
             }
         }
     }
     if !c.hide_with {
         v.row("with", ui.Box { h: .Fixed(if c.compact { 30.0 } else { 36.0 }), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
-            model_effort_chip(mut v, app, p, c.harness, c.model_label, c.effort_label, c.thread_target)
+            model_effort_chip(mut v, app, p, c.harness, c.model_label, c.effort_label, c.picker_target)
             v.space()
-            chip(mut v, app, p, "device", c.device, .Device, c.thread_target) { mut v => draw_icon(mut v, "icon", .Laptop, 14.0, p.muted_foreground) }
+            chip(mut v, app, p, "device", c.device, .Device, c.picker_target) { mut v => draw_icon(mut v, "icon", .Laptop, 14.0, p.muted_foreground) }
         }
     }
 }
 
-/// T3 Code style footer chip: provider mark + short model name + grey effort label, no chevrons.
+/// T3 Code style footer chip: provider mark + short model name + grey effort label (when supported), no chevrons.
 priv fn model_effort_chip(
     mut v: ui.View<Msg>,
     app: App,
@@ -116,26 +129,18 @@ priv fn model_effort_chip(
     harness: str,
     model_label: str,
     effort_label: str,
-    target: Option<(core.client.NetworkId, core.domain.ThreadId)>,
+    target: PickerTarget,
 ) {
-    let style = row_style(mut v, p, app.picker == .Some(.Harness))
+    let style = row_style(mut v, p, app.picker == .Some(.Harness) && app.picker_target == .Some(target.clone()))
     let box = ui.Box { w: .Hug, h: .Fixed(28.0), gap: 6.0, align: .Center, style, pad: ui.Insets.xy(8.0, 0.0) }
-    let model_room = std.num.max(64.0, v.vp().w * 0.4 - 92.0)
-    match target {
-        .Some((net_id, tid)) => {
-            thread_opener(mut v, "harness", box, model_label, .Harness, net_id, tid) { mut v =>
-                draw_mark(mut v, app, harness, ICON_SIZE)
-                say_within(mut v, "name", model_label, model_room, TEXT_SM, REGULAR, p.foreground)
-                say(mut v, "effort", effort_label, TEXT_SM, REGULAR, p.muted_foreground)
-            }
-        },
-        .None => {
-            opener(mut v, "harness", box, model_label, .Harness) { mut v =>
-                draw_mark(mut v, app, harness, ICON_SIZE)
-                say_within(mut v, "name", model_label, model_room, TEXT_SM, REGULAR, p.foreground)
-                say(mut v, "effort", effort_label, TEXT_SM, REGULAR, p.muted_foreground)
-            }
-        },
+    let show_effort = harness_supports_effort(harness)
+    let model_room = std.num.max(64.0, v.vp().w * 0.4 - (if show_effort { 92.0 } else { 44.0 }))
+    scoped_opener(mut v, "harness", box, model_label, .Harness, target) { mut v =>
+        draw_mark(mut v, app, harness, ICON_SIZE)
+        say_within(mut v, "name", model_label, model_room, TEXT_SM, REGULAR, p.foreground)
+        if show_effort {
+            say(mut v, "effort", effort_label, TEXT_SM, REGULAR, p.muted_foreground)
+        }
     }
 }
 
@@ -147,43 +152,33 @@ priv fn chip(
     key: str,
     label: str,
     picker: Picker,
-    target: Option<(core.client.NetworkId, core.domain.ThreadId)>,
+    target: PickerTarget,
     mark: |mut ui.View<Msg>| -> (),
 ) {
-    let style = row_style(mut v, p, app.picker == .Some(picker))
+    let style = row_style(mut v, p, app.picker == .Some(picker) && app.picker_target == .Some(target.clone()))
     let box = ui.Box { w: .Hug, h: .Fixed(28.0), gap: 6.0, align: .Center, style, pad: ui.Insets.xy(8.0, 0.0) }
     let room = std.num.max(72.0, v.vp().w * 0.36 - 48.0)
-    match target {
-        .Some((net_id, tid)) => {
-            thread_opener(mut v, key, box, label, picker, net_id, tid) { mut v =>
-                mark(mut v)
-                say_within(mut v, "name", label, room, TEXT_SM, REGULAR, p.muted_foreground)
-            }
-        },
-        .None => {
-            opener(mut v, key, box, label, picker) { mut v =>
-                mark(mut v)
-                say_within(mut v, "name", label, room, TEXT_SM, REGULAR, p.muted_foreground)
-            }
-        },
+    scoped_opener(mut v, key, box, label, picker, target) { mut v =>
+        mark(mut v)
+        say_within(mut v, "name", label, room, TEXT_SM, REGULAR, p.muted_foreground)
     }
 }
 
-priv fn send_button(mut v: ui.View<Msg>, p: Palette, ready: bool) {
+priv fn send_button(mut v: ui.View<Msg>, p: Palette, ready: bool, move msg: Msg) {
     let style = ui.Style { radius: 6.0 }
     if ready { style.bg = .Some(p.primary) }
     v.row("send", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: v.style(style) }) { mut v =>
-        v.on_click(.Send)
+        v.on_click(msg)
         v.describe_label("Send")
         draw_icon(mut v, "icon", .ArrowUp, 16.0, if ready { p.primary_foreground } else { p.muted_foreground })
     }
 }
 
-priv fn stop_button(mut v: ui.View<Msg>, p: Palette) {
+priv fn stop_button(mut v: ui.View<Msg>, p: Palette, move msg: Msg) {
     let style = v.style(ui.Style { bg: .Some(p.primary), radius: 6.0 })
     let square = v.style(ui.Style { bg: .Some(p.primary_foreground), radius: 2.0 })
     v.row("stop", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style }) { mut v =>
-        v.on_click(.StopThread)
+        v.on_click(msg)
         v.describe_label("Stop")
         v.rect("square", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: square })
     }

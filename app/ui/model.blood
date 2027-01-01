@@ -171,17 +171,29 @@ pub enum Msg {
     StartMention,
     MoveMention { down: bool },
     PickMention(str),
+    ThreadDraft { page: core.client.ActiveView, text: str },
+    ThreadDraftEdit { page: core.client.ActiveView, change: ui.EditorChange },
+    ThreadSend(core.client.ActiveView),
+    ThreadEnter(core.client.ActiveView),
+    ThreadStartMention(core.client.ActiveView),
+    ThreadMoveMention { page: core.client.ActiveView, down: bool },
+    ThreadPickMention { page: core.client.ActiveView, name: str },
     AnswerOption(str),
     StopThread,
+    StopThreadFor { network: core.client.NetworkId, thread: core.domain.ThreadId },
     RetryThread,
     ToggleSteps(str),
     OpenThing(core.domain.ThingId),
     OpenPicker { picker: Picker, at: Spot },
+    OpenScopedPicker { picker: Picker, target: PickerTarget, at: Spot },
     OpenThreadPicker { picker: Picker, network: core.client.NetworkId, thread: core.domain.ThreadId, at: Spot },
     PickHarness(str),
     PickHarnessModel { harness: str, model: str },
     PickEffort(str),
     PickDevice(core.domain.DeviceId),
+    PickNewHarnessModel { harness: str, model: str },
+    PickNewEffort(str),
+    PickNewDevice(core.domain.DeviceId),
     PickThreadHarnessModel { network: core.client.NetworkId, thread: core.domain.ThreadId, harness: str, model: str },
     PickThreadEffort { network: core.client.NetworkId, thread: core.domain.ThreadId, effort: str },
     PickThreadDevice { network: core.client.NetworkId, thread: core.domain.ThreadId, device: core.domain.DeviceId },
@@ -299,12 +311,21 @@ priv struct PendingThreadConfig {
     device_id: Option<core.domain.DeviceId>,
 }
 
+/// Explicit scope of a composer picker so a workspace new-thread composer NEVER mutates an open thread in another pane.
+@derive(Eq, Show)
+pub enum PickerTarget {
+    Existing { network: core.client.NetworkId, thread: core.domain.ThreadId },
+    NewInWorkspace { network: core.client.NetworkId, workspace: core.domain.WorkspaceId },
+}
+
 /// Scoped schedule dialog state for a specific `(network, thread_id)`.
 pub struct ThreadScheduleForm {
     pub network: core.client.NetworkId,
     pub thread_id: core.domain.ThreadId,
     pub cron_text: str,
     pub error: Option<str> = .None,
+    pub busy: bool = false,
+    pub pending_req_id: Option<str> = .None,
 }
 
 /// In-flight answer to a channel Question so double-clicks don't send duplicates.
@@ -354,7 +375,7 @@ pub struct App {
     /// The device to run the next thread on, if the person chose one.
     pub device: Option<core.domain.DeviceId>,
     pub picker: Option<Picker>,
-    pub picker_thread_target: Option<(core.client.NetworkId, core.domain.ThreadId)> = .None,
+    pub picker_target: Option<PickerTarget> = .None,
     pub agent_picker_target: Option<(core.client.NetworkId, core.domain.ThingId)> = .None,
     pub context_menu: Option<ContextTarget>,
     pub channel_members_open: bool = false,
@@ -681,6 +702,14 @@ pub fn App.disconnected(mut app: App, network: core.client.NetworkId, why: Optio
     app.configuring.retain { one => one.network != network }
     app.clear_thing_pending_for_network(network)
     app.clear_thread_config_pending_for_network(network)
+    if app.thread_schedule_form.clone() is .Some(sf) && sf.network == network && sf.busy {
+        app.thread_schedule_form = .Some(ThreadScheduleForm {
+            busy: false,
+            pending_req_id: .None,
+            error: .Some("Connection lost — try again"),
+            ..sf
+        })
+    }
     app.form_lost(network)
     app.thing_save_lost(network, why)
     let k = app.sent.len()
@@ -854,6 +883,16 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
             app.configuring.retain { one => one.network != network || !one.req_ids.contains(req_id) }
             app.settle_thing_pending(network, req_id)
             app.settle_thread_config_pending(network, req_id)
+            if app.thread_schedule_form.clone() is .Some(sf) && sf.network == network && sf.pending_req_id == .Some(req_id.clone()) {
+                let err_msg = match msg { .CommandErr { message, .. } => message.clone(), _ => "Couldn't update schedule" }
+                app.thread_schedule_form = .Some(ThreadScheduleForm {
+                    busy: false,
+                    pending_req_id: .None,
+                    error: .Some(err_msg),
+                    ..sf
+                })
+                app.state.networks[i].last_error = error_before.clone()
+            }
             if app.form_refused(network, req_id, msg) { app.state.networks[i].last_error = error_before.clone() }
             if app.thing_save_refused(network, req_id, msg) { app.state.networks[i].last_error = error_before.clone() }
             app.refused(network, req_id, error_before)
@@ -864,6 +903,9 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
             app.answering_channel.retain { one => one.network != network || one.req_id != req_id }
             app.settle_thing_pending(network, req_id)
             app.settle_thread_config_pending(network, req_id)
+            if app.thread_schedule_form.clone() is .Some(sf) && sf.network == network && sf.pending_req_id == .Some(req_id.clone()) {
+                app.thread_schedule_form = .None
+            }
             app.thing_save_ok(network, req_id)
             let messages = app.state.networks[i].messages_in(events)
             if messages.len() > 0 { app.effects.push(.SaveMessages { network: network.clone(), messages }) }
@@ -961,6 +1003,11 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                 }
                 if item.event is .ThreadConfigured { thread_id, .. } {
                     app.configuring.retain { one => one.network != network || one.thread != thread_id }
+                }
+                if item.event is .ThreadScheduleSet { thread_id, .. } {
+                    if app.thread_schedule_form is .Some(sf) && sf.busy && sf.network == network && sf.thread_id == thread_id {
+                        app.thread_schedule_form = .None
+                    }
                 }
                 if item.event is .ThingUpdated { id, .. } { app.thing_save_updated(network, id) }
                 if item.event is .ThingArchived { id } {
@@ -1313,20 +1360,60 @@ pub fn App.update(mut app: App, move msg: Msg) {
         },
         .Enter => {
             app.clear_terminal_focus()
-            if app.mentions().get_cloned(app.mention.at) is .Some(thing) { app.pick_mention(thing.name) } else { app.send() }
+            let page = app.state.view.clone()
+            if app.mentions_for(page).get_cloned(app.mention.at) is .Some(thing) { app.pick_mention_for(page, thing.name) } else { app.send_for(page) }
         },
         .StartMention => {
             app.clear_terminal_focus()
-            app.start_mention()
+            app.start_mention_for(app.state.view.clone())
         },
         .MoveMention { down } => { app.mention.at = moved(app.mention.at, app.mentions().len(), down) },
-        .PickMention(name) => app.pick_mention(name),
+        .PickMention(name) => app.pick_mention_for(app.state.view.clone(), name),
         .Send => {
             app.clear_terminal_focus()
-            app.send()
+            app.send_for(app.state.view.clone())
+        },
+        .ThreadDraft { page, text } => {
+            app.clear_terminal_focus()
+            app.sync_composer_focus(page)
+            app.mention = MentionList { at: 0, hidden: false }
+            app.set_draft(draft_of(page), text)
+        },
+        .ThreadDraftEdit { page, change } => {
+            app.clear_terminal_focus()
+            app.sync_composer_focus(page)
+            app.apply_draft_change_for(draft_of(page), change)
+        },
+        .ThreadEnter(page) => {
+            app.clear_terminal_focus()
+            app.sync_composer_focus(page)
+            if app.mentions_for(page).get_cloned(app.mention.at) is .Some(thing) {
+                app.pick_mention_for(page, thing.name)
+            } else {
+                app.send_for(page)
+            }
+        },
+        .ThreadStartMention(page) => {
+            app.clear_terminal_focus()
+            app.sync_composer_focus(page)
+            app.start_mention_for(page)
+        },
+        .ThreadMoveMention { page, down } => {
+            app.sync_composer_focus(page)
+            app.mention.at = moved(app.mention.at, app.mentions_for(page).len(), down)
+        },
+        .ThreadPickMention { page, name } => {
+            app.sync_composer_focus(page)
+            app.pick_mention_for(page, name)
+        },
+        .ThreadSend(page) => {
+            app.clear_terminal_focus()
+            app.sync_composer_focus(page)
+            app.send_for(page)
         },
         .AnswerOption(answer) => app.send_answer(answer),
         .StopThread => app.stop_thread(),
+        .StopThreadFor { network, thread } => app.stop_thread_for(network, thread),
         .RetryThread => app.retry_thread(),
         .ToggleSteps(key) => app.toggle_steps(key),
         .OpenThing(thing_id) => app.open_thing(thing_id),
@@ -1335,49 +1422,72 @@ pub fn App.update(mut app: App, move msg: Msg) {
             app.spot = at
             app.picker = .Some(picker)
         },
+        .OpenScopedPicker { picker, target, at } => {
+            app.close_floating()
+            app.spot = at
+            app.picker = .Some(picker)
+            app.picker_target = .Some(target)
+        },
         .OpenThreadPicker { picker, network, thread, at } => {
             app.close_floating()
             app.spot = at
             app.picker = .Some(picker)
-            app.picker_thread_target = .Some((network, thread))
+            app.picker_target = .Some(.Existing { network, thread })
         },
         .PickHarness(id) => {
-            let target = app.picker_thread_target.clone()
+            let target = app.picker_target.clone()
             app.picker = .None
-            app.picker_thread_target = .None
+            app.picker_target = .None
             let def = core.harness.default_model(id).map({ move m => m.id }) ?? ""
             match target {
-                .Some((net_id, tid)) => app.pick_harness_model_for(net_id, tid, id, def),
+                .Some(.Existing { network, thread }) => app.pick_harness_model_for(network, thread, id, def),
+                .Some(.NewInWorkspace { .. }) => app.pick_new_harness_model(id, def),
                 .None => app.pick_harness_model(id, def),
             }
         },
         .PickHarnessModel { harness, model } => {
-            let target = app.picker_thread_target.clone()
+            let target = app.picker_target.clone()
             app.picker = .None
-            app.picker_thread_target = .None
+            app.picker_target = .None
             match target {
-                .Some((net_id, tid)) => app.pick_harness_model_for(net_id, tid, harness, model),
+                .Some(.Existing { network, thread }) => app.pick_harness_model_for(network, thread, harness, model),
+                .Some(.NewInWorkspace { .. }) => app.pick_new_harness_model(harness, model),
                 .None => app.pick_harness_model(harness, model),
             }
         },
         .PickEffort(effort) => {
-            match app.picker_thread_target.clone() {
-                .Some((net_id, tid)) => app.pick_effort_for(net_id, tid, effort),
+            match app.picker_target.clone() {
+                .Some(.Existing { network, thread }) => app.pick_effort_for(network, thread, effort),
+                .Some(.NewInWorkspace { .. }) => app.pick_new_effort(effort),
                 .None => app.pick_effort(effort),
             }
         },
         .PickDevice(id) => {
-            let target = app.picker_thread_target.clone()
+            let target = app.picker_target.clone()
             app.picker = .None
-            app.picker_thread_target = .None
+            app.picker_target = .None
             match target {
-                .Some((net_id, tid)) => app.pick_device_for(net_id, tid, id),
+                .Some(.Existing { network, thread }) => app.pick_device_for(network, thread, id),
+                .Some(.NewInWorkspace { .. }) => { app.device = .Some(id) },
                 .None => app.pick_device(id),
             }
         },
+        .PickNewHarnessModel { harness, model } => {
+            app.picker = .None
+            app.picker_target = .None
+            app.pick_new_harness_model(harness, model)
+        },
+        .PickNewEffort(effort) => {
+            app.pick_new_effort(effort)
+        },
+        .PickNewDevice(id) => {
+            app.picker = .None
+            app.picker_target = .None
+            app.device = .Some(id)
+        },
         .PickThreadHarnessModel { network, thread, harness, model } => {
             app.picker = .None
-            app.picker_thread_target = .None
+            app.picker_target = .None
             app.pick_harness_model_for(network, thread, harness, model)
         },
         .PickThreadEffort { network, thread, effort } => {
@@ -1385,7 +1495,7 @@ pub fn App.update(mut app: App, move msg: Msg) {
         },
         .PickThreadDevice { network, thread, device } => {
             app.picker = .None
-            app.picker_thread_target = .None
+            app.picker_target = .None
             app.pick_device_for(network, thread, device)
         },
 
@@ -1473,6 +1583,7 @@ pub fn App.can_go_back(app: App) -> bool {
 /// Whether something floats over the page.
 priv fn App.is_covered(app: App) -> bool {
     app.state.share_open || app.channel_members_open || app.channel_react_picker.is_some() || app.picker.is_some() || app.context_menu.is_some() || app.state.admin_menu.is_some() || app.search.is_some() || app.form.is_some()
+        || app.thread_schedule_form.is_some()
         || (app.state.viewport == .Phone && app.drawer) || app.mentions().len() > 0
 }
 
@@ -1529,7 +1640,7 @@ priv fn App.resize(mut app: App, w: f32, h: f32) {
 
 fn App.close_floating(mut app: App) {
     app.picker = .None
-    app.picker_thread_target = .None
+    app.picker_target = .None
     app.agent_picker_target = .None
     app.thread_schedule_form = .None
     app.context_menu = .None
@@ -1650,6 +1761,18 @@ fn App.open_split(mut app: App, page: core.client.ActiveView) {
     if page is .Tool { network, workspace, tool, .. } {
         app.ensure_tool_loaded(network, workspace, tool)
     }
+    if page.clone() is .Thread { network, id } {
+        let key = draft_of(page)
+        app.ensure_draft_doc(key, app.drafts.get_cloned(key) ?? "")
+        app.scroll_side_bottom = .Force
+        if app.state.network(network) is .Some(net) && net.needs_messages(id) {
+            app.effects.push(.FetchMessages { network, thread: id })
+        }
+    }
+    if page.clone() is .Workspace { .. } {
+        let key = draft_of(page)
+        app.ensure_draft_doc(key, app.drafts.get_cloned(key) ?? "")
+    }
     if page.clone() is .ChannelThread { network, channel_id, .. } {
         let key = draft_of(page)
         app.ensure_draft_doc(key, app.drafts.get_cloned(key) ?? "")
@@ -1724,53 +1847,69 @@ fn App.fresh_id(mut app: App, kind: str) -> str {
     "$kind-${app.id_seed}-${app.id_count}"
 }
 
-priv fn App.send(mut app: App) {
-    let text = app.draft().trim().clone()
+priv fn App.sync_composer_focus(mut app: App, page: core.client.ActiveView) {
+    if app.has_active_split() && app.split == .Some(page.clone()) && app.state.view != page {
+        app.split_focused = true
+    } else if app.state.view == page {
+        app.split_focused = false
+    }
+}
+
+priv fn App.send_for(mut app: App, page: core.client.ActiveView) {
+    let key = draft_of(page)
+    let text = (app.drafts.get_cloned(key) ?? "").trim().clone()
     if text.is_empty() { return }
-    if app.open_thread() is .Some((net, thread)) {
-        if !thread_has_online_device(net, thread) { return }
-        let needs_answer = thread.status is .NeedsYou { .. }
-        if needs_answer && app.is_answering(net.id, thread.id) { return }
-        let network = net.id.clone()
-        let author = net.person_id.clone()
-        let things = mentioned(net, thread.workspace_id, text)
-        let message = core.domain.MessageId.new(app.fresh_id("m"))
-        let req_ids = app.submit(network, thread.id, message, text, [said(message, thread.id, author, text, things)], true)
-        if needs_answer && req_ids.len() > 0 {
-            app.answering.push(Waiting { network, thread: thread.id.clone(), req_ids })
-        }
-        app.scroll_bottom = .Force
-    } else if app.open_workspace() is .Some((net, workspace)) {
-        let .Some(device) = app.run_device(net, workspace) else { return }
-        let things = mentioned(net, workspace, text)
-        let network = net.id.clone()
-        let actor = net.person_id.clone()
-        let message = core.domain.MessageId.new(app.fresh_id("m"))
-        let thread = core.domain.ThreadId.new(app.fresh_id("t"))
-        let chosen_model: Option<str> = match app.model.clone() {
-            .Some(m) if !m.is_empty() => .Some(m),
-            _ => core.harness.default_model(app.harness).map({ move m => m.id }),
-        }
-        let _ = app.submit(network, thread, message, text, [
-            .CreateThread {
-                id: thread.clone(),
-                workspace_id: workspace,
-                actor_id: actor.clone(),
-                device_id: .Some(device.id.clone()),
-                title: title_of(text),
-                effort: app.effort.clone(),
-            },
-            .ConfigureThread {
-                thread_id: thread.clone(),
-                actor_id: .Some(actor.clone()),
-                device_id: .None,
-                harness: .Some(app.harness.clone()),
-                model: chosen_model,
-                effort: app.effort.clone(),
-            },
-            said(message, thread, actor, text, things),
-        ], true)
-        if app.sent_message(network, message).is_some() { app.awaited = .Some(.Thread { network, id: thread }) }
+    let in_side = app.has_active_split() && app.split == .Some(page.clone()) && app.state.view != page
+    match page {
+        .Thread { network, id } => {
+            let .Some(net) = app.state.network(network) else { return }
+            let .Some(thread) = net.snapshot().threads.get_cloned(id) else { return }
+            if thread.archived || !thread_has_online_device(net, thread) { return }
+            let needs_answer = thread.status is .NeedsYou { .. }
+            if needs_answer && app.is_answering(network, thread.id) { return }
+            let author = net.person_id.clone()
+            let things = mentioned(net, thread.workspace_id, text)
+            let message = core.domain.MessageId.new(app.fresh_id("m"))
+            let req_ids = app.submit_for(network, thread.id, message, key, text, [said(message, thread.id, author, text, things)], true)
+            if needs_answer && req_ids.len() > 0 {
+                app.answering.push(Waiting { network: network.clone(), thread: thread.id.clone(), req_ids })
+            }
+            if in_side { app.scroll_side_bottom = .Force } else { app.scroll_bottom = .Force }
+        },
+        .Workspace { network, id: workspace } => {
+            let .Some(net) = app.state.network(network) else { return }
+            let .Some(device) = app.run_device(net, workspace) else { return }
+            let things = mentioned(net, workspace, text)
+            let actor = net.person_id.clone()
+            let message = core.domain.MessageId.new(app.fresh_id("m"))
+            let thread = core.domain.ThreadId.new(app.fresh_id("t"))
+            let chosen_model: Option<str> = match app.model.clone() {
+                .Some(m) if !m.is_empty() => .Some(m),
+                _ => core.harness.default_model(app.harness).map({ move m => m.id }),
+            }
+            let chosen_effort: Option<str> = if harness_supports_effort(app.harness) { app.effort.clone() } else { .None }
+            let _ = app.submit_for(network, thread, message, key, text, [
+                .CreateThread {
+                    id: thread.clone(),
+                    workspace_id: workspace.clone(),
+                    actor_id: actor.clone(),
+                    device_id: .Some(device.id.clone()),
+                    title: title_of(text),
+                    effort: chosen_effort.clone(),
+                },
+                .ConfigureThread {
+                    thread_id: thread.clone(),
+                    actor_id: .Some(actor.clone()),
+                    device_id: .None,
+                    harness: .Some(app.harness.clone()),
+                    model: chosen_model,
+                    effort: chosen_effort,
+                },
+                said(message, thread, actor, text, things),
+            ], true)
+            if !in_side && app.sent_message(network, message).is_some() { app.awaited = .Some(.Thread { network: network.clone(), id: thread }) }
+        },
+        _ => {},
     }
 }
 
@@ -1811,18 +1950,24 @@ pub fn App.is_subagents_card_collapsed(app: App, network: core.client.NetworkId,
     app.collapsed_subagent_cards.contains(thread_scope_key(network, thread_id))
 }
 
-/// The thread that the currently open picker targets, falling back to `open_thread()` when opened without an explicit target.
+/// The thread that the currently open picker targets, if it targets an existing thread.
+/// When `picker_target` is `.Some(.NewInWorkspace { .. })`, returns `.None` and NEVER falls back to `open_thread()`.
 pub fn App.picker_thread(app: App) -> Option<(view core.client.JoinedNetwork, core.domain.Thread)> {
-    if app.picker_thread_target is .Some((net_id, tid)) {
-        let .Some(net) = app.state.network(net_id) else { return .None }
-        let .Some(thread) = net.snapshot().threads.get_cloned(tid) else { return .None }
-        if thread.archived { return .None }
-        return .Some((net, thread))
+    match app.picker_target {
+        .Some(.Existing { network, thread: tid }) => {
+            let .Some(net) = app.state.network(network) else { return .None }
+            let .Some(thread) = net.snapshot().threads.get_cloned(tid) else { return .None }
+            if thread.archived { return .None }
+            .Some((net, thread))
+        },
+        .Some(.NewInWorkspace { .. }) => .None,
+        .None => app.open_thread(),
     }
-    app.open_thread()
 }
 
 /// Returns `(harness, model, effort, device_id)` with any in-flight optimistic `ConfigureThread` overlaid on `thread`.
+/// Uses pending `model` and `effort` verbatim so switching to a Default/model-less harness (like `acp`) or resetting
+/// effort never resurrects stale snapshot values.
 pub fn App.effective_thread_config(
     app: App,
     network: core.client.NetworkId,
@@ -1832,8 +1977,8 @@ pub fn App.effective_thread_config(
     if app.thread_config_pending.get_cloned(key) is .Some(p) {
         return (
             p.harness.clone() ?? (thread.harness.clone() ?? app.harness.clone()),
-            if p.model.is_some() { p.model.clone() } else { thread.model.clone() },
-            if p.effort.is_some() { p.effort.clone() } else { thread.effort.clone() },
+            p.model.clone(),
+            p.effort.clone(),
             if p.device_id.is_some() { p.device_id.clone() } else { thread.device_id.clone() },
         )
     }
@@ -1861,23 +2006,34 @@ priv fn App.clear_thread_config_pending_for_network(mut app: App, network: core.
     for k in drop_keys { let _ = app.thread_config_pending.remove(k) }
 }
 
+priv fn App.pick_new_harness_model(mut app: App, harness: str, model: str) {
+    let model_opt: Option<str> = if model.is_empty() { .None } else { .Some(model.clone()) }
+    app.harness = harness.clone()
+    app.model = model_opt
+    if !harness_supports_effort(harness) { app.effort = .None }
+}
+
+priv fn App.pick_new_effort(mut app: App, effort: str) {
+    let norm = std.text.lower(effort.trim())
+    app.effort = if norm == "low" || norm == "medium" || norm == "high" { .Some(norm) } else { .None }
+}
+
 /// Changes the agent and model of the open thread, or else of the next one.
 priv fn App.pick_harness_model(mut app: App, harness: str, model: str) {
-    let model_opt: Option<str> = if model.is_empty() { .None } else { .Some(model.clone()) }
     let .Some((net, thread)) = app.open_thread() else {
-        app.harness = harness.clone()
-        app.model = model_opt
+        app.pick_new_harness_model(harness, model)
         return
     }
     app.pick_harness_model_for(net.id.clone(), thread.id.clone(), harness, model)
 }
 
-/// Changes the agent and model of a specific `(network, thread_id)`, preserving its current/pending effort.
+/// Changes the agent and model of a specific `(network, thread_id)`, preserving its current/pending effort when supported.
 priv fn App.pick_harness_model_for(mut app: App, network: core.client.NetworkId, thread_id: core.domain.ThreadId, harness: str, model: str) {
     let model_opt: Option<str> = if model.is_empty() { .None } else { .Some(model.clone()) }
     let .Some(net) = app.state.network(network) else { return }
     let .Some(thread) = net.snapshot().threads.get_cloned(thread_id) else { return }
     let (cur_h, cur_m, cur_e, cur_dev) = app.effective_thread_config(network, thread)
+    let next_e: Option<str> = if harness_supports_effort(harness) { cur_e.clone() } else { .None }
     if !is_waiting(app.configuring, network, thread_id)
         && cur_h == harness
         && cur_m == model_opt
@@ -1890,14 +2046,14 @@ priv fn App.pick_harness_model_for(mut app: App, network: core.client.NetworkId,
         device_id: .None,
         harness: .Some(harness.clone()),
         model: model_opt.clone(),
-        effort: cur_e.clone(),
+        effort: next_e.clone(),
     }) is .Some(req_id) {
         let key = thread_scope_key(network, thread_id)
         app.thread_config_pending.insert(key, PendingThreadConfig {
             req_id: req_id.clone(),
             harness: .Some(harness.clone()),
             model: model_opt,
-            effort: cur_e,
+            effort: next_e,
             device_id: cur_dev,
         })
         app.configuring.push(Waiting { network: network.clone(), thread: thread_id.clone(), req_ids: [req_id] })
@@ -1906,25 +2062,27 @@ priv fn App.pick_harness_model_for(mut app: App, network: core.client.NetworkId,
 
 /// Changes the effort level of the open thread, or else of the next new AI Thread.
 priv fn App.pick_effort(mut app: App, effort: str) {
-    let norm = std.text.lower(effort.trim())
-    let effort_opt: Option<str> = if norm == "low" || norm == "medium" || norm == "high" { .Some(norm) } else { .None }
     let .Some((net, thread)) = app.open_thread() else {
-        app.effort = effort_opt
+        app.pick_new_effort(effort)
         return
     }
-    if effort_opt is .Some(e) {
-        app.pick_effort_for(net.id.clone(), thread.id.clone(), e)
-    }
+    app.pick_effort_for(net.id.clone(), thread.id.clone(), effort)
 }
 
-/// Changes the effort level of a specific `(network, thread_id)`, preserving its current/pending harness and model.
+/// Changes the effort level of a specific `(network, thread_id)` (empty/default resets to `.None`), preserving harness & model.
 priv fn App.pick_effort_for(mut app: App, network: core.client.NetworkId, thread_id: core.domain.ThreadId, effort: str) {
     let norm = std.text.lower(effort.trim())
-    if !(norm == "low" || norm == "medium" || norm == "high") { return }
+    let effort_opt: Option<str> = if norm == "low" || norm == "medium" || norm == "high" {
+        .Some(norm)
+    } else if norm.is_empty() || norm == "default" {
+        .None
+    } else {
+        return
+    }
     let .Some(net) = app.state.network(network) else { return }
     let .Some(thread) = net.snapshot().threads.get_cloned(thread_id) else { return }
     let (cur_h, cur_m, cur_e, cur_dev) = app.effective_thread_config(network, thread)
-    if !is_waiting(app.configuring, network, thread_id) && cur_e == .Some(norm.clone()) {
+    if !is_waiting(app.configuring, network, thread_id) && cur_e == effort_opt {
         return
     }
     if app.run(network, .ConfigureThread {
@@ -1933,14 +2091,14 @@ priv fn App.pick_effort_for(mut app: App, network: core.client.NetworkId, thread
         device_id: .None,
         harness: .Some(cur_h.clone()),
         model: cur_m.clone(),
-        effort: .Some(norm.clone()),
+        effort: effort_opt.clone(),
     }) is .Some(req_id) {
         let key = thread_scope_key(network, thread_id)
         app.thread_config_pending.insert(key, PendingThreadConfig {
             req_id: req_id.clone(),
             harness: .Some(cur_h),
             model: cur_m,
-            effort: .Some(norm),
+            effort: effort_opt,
             device_id: cur_dev,
         })
         app.configuring.push(Waiting { network: network.clone(), thread: thread_id.clone(), req_ids: [req_id] })
@@ -2001,6 +2159,7 @@ priv fn App.open_thread_schedule(mut app: App, network: core.client.NetworkId, t
 
 priv fn App.save_thread_schedule(mut app: App, raw: str) {
     let .Some(form) = app.thread_schedule_form.clone() else { return }
+    if form.busy { return }
     let trimmed = raw.trim().clone()
     if trimmed.is_empty() {
         app.thread_schedule_form = .Some(ThreadScheduleForm { error: .Some("Enter a schedule like \"Every 1h\" or \"0 9 * * 1-5\""), ..form })
@@ -2017,30 +2176,77 @@ priv fn App.save_thread_schedule(mut app: App, raw: str) {
         },
         .None => false,
     }
-    let _ = app.run(form.network, .SetThreadSchedule { thread_id: form.thread_id, cron: .Some(trimmed), paused })
-    app.thread_schedule_form = .None
+    match app.run(form.network, .SetThreadSchedule { thread_id: form.thread_id.clone(), cron: .Some(trimmed.clone()), paused }) {
+        .Some(req_id) => {
+            app.thread_schedule_form = .Some(ThreadScheduleForm {
+                cron_text: trimmed,
+                error: .None,
+                busy: true,
+                pending_req_id: .Some(req_id),
+                ..form
+            })
+        },
+        .None => {
+            app.thread_schedule_form = .Some(ThreadScheduleForm {
+                cron_text: trimmed,
+                error: .Some("Can't reach the server"),
+                busy: false,
+                pending_req_id: .None,
+                ..form
+            })
+        },
+    }
 }
 
 priv fn App.toggle_thread_schedule_pause(mut app: App, network: core.client.NetworkId, thread_id: core.domain.ThreadId) {
     let .Some(net) = app.state.network(network) else { return }
     let .Some(thread) = net.snapshot().threads.get_cloned(thread_id) else { return }
     let .Some(cron) = thread.schedule_cron else { return }
-    let _ = app.run(network, .SetThreadSchedule { thread_id: thread_id.clone(), cron: .Some(cron), paused: !thread.schedule_paused })
-    app.thread_schedule_form = .None
+    let in_form = app.thread_schedule_form.clone() is .Some(f) && f.network == network && f.thread_id == thread_id
+    if in_form && app.thread_schedule_form is .Some(f) && f.busy { return }
+    match app.run(network, .SetThreadSchedule { thread_id: thread_id.clone(), cron: .Some(cron), paused: !thread.schedule_paused }) {
+        .Some(req_id) => {
+            if app.thread_schedule_form.clone() is .Some(f) && f.network == network && f.thread_id == thread_id {
+                app.thread_schedule_form = .Some(ThreadScheduleForm { busy: true, pending_req_id: .Some(req_id), error: .None, ..f })
+            }
+        },
+        .None => {
+            if app.thread_schedule_form.clone() is .Some(f) && f.network == network && f.thread_id == thread_id {
+                app.thread_schedule_form = .Some(ThreadScheduleForm { busy: false, pending_req_id: .None, error: .Some("Can't reach the server"), ..f })
+            }
+        },
+    }
 }
 
 priv fn App.clear_thread_schedule(mut app: App, network: core.client.NetworkId, thread_id: core.domain.ThreadId) {
-    let _ = app.run(network, .SetThreadSchedule { thread_id: thread_id.clone(), cron: .None, paused: false })
-    app.thread_schedule_form = .None
+    let in_form = app.thread_schedule_form.clone() is .Some(f) && f.network == network && f.thread_id == thread_id
+    if in_form && app.thread_schedule_form is .Some(f) && f.busy { return }
+    match app.run(network, .SetThreadSchedule { thread_id: thread_id.clone(), cron: .None, paused: false }) {
+        .Some(req_id) => {
+            if app.thread_schedule_form.clone() is .Some(f) && f.network == network && f.thread_id == thread_id {
+                app.thread_schedule_form = .Some(ThreadScheduleForm { busy: true, pending_req_id: .Some(req_id), error: .None, ..f })
+            }
+        },
+        .None => {
+            if app.thread_schedule_form.clone() is .Some(f) && f.network == network && f.thread_id == thread_id {
+                app.thread_schedule_form = .Some(ThreadScheduleForm { busy: false, pending_req_id: .None, error: .Some("Can't reach the server"), ..f })
+            }
+        },
+    }
 }
 
 priv fn App.stop_thread(mut app: App) {
     let .Some((net, thread)) = app.open_thread() else { return }
+    app.stop_thread_for(net.id.clone(), thread.id.clone())
+}
+
+priv fn App.stop_thread_for(mut app: App, network: core.client.NetworkId, thread_id: core.domain.ThreadId) {
+    let .Some(net) = app.state.network(network) else { return }
+    let .Some(thread) = net.snapshot().threads.get_cloned(thread_id) else { return }
     if !(thread.status is .Working | .NeedsYou { .. }) { return }
-    if app.is_cancelling(net.id, thread.id) { return }
-    let network = net.id.clone()
+    if app.is_cancelling(network, thread.id) { return }
     if app.run(network, .CancelThread { thread_id: thread.id.clone() }) is .Some(req_id) {
-        app.cancelling.push(Waiting { network, thread: thread.id.clone(), req_ids: [req_id] })
+        app.cancelling.push(Waiting { network: network.clone(), thread: thread.id.clone(), req_ids: [req_id] })
     }
 }
 
@@ -2127,18 +2333,30 @@ priv fn App.submit(
     commands: [core.domain.Command],
     clear_draft: bool,
 ) -> Vec<str> {
+    app.submit_for(network, thread, message, app.draft_key(), text, commands, clear_draft)
+}
+
+priv fn App.submit_for(
+    mut app: App,
+    network: core.client.NetworkId,
+    thread: core.domain.ThreadId,
+    message: core.domain.MessageId,
+    draft: str,
+    text: str,
+    commands: [core.domain.Command],
+    clear_draft: bool,
+) -> Vec<str> {
     let req_ids: Vec<str> = []
     for cmd in commands {
         let .Some(req_id) = app.run(network, cmd.clone()) else { return [] }
         req_ids.push(req_id)
     }
-    let draft = app.draft_key()
     if clear_draft { app.set_draft(draft, "") }
     app.sent.push(Sent {
         network: network.clone(),
         thread: thread.clone(),
         message: message.clone(),
-        draft,
+        draft: draft.clone(),
         text: text.clone(),
         restore_draft: clear_draft,
         req_ids: req_ids.clone(),

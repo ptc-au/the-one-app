@@ -28,8 +28,9 @@ priv fn draw_rail(mut v: ui.View<Msg>, app: App, p: Palette, w: f32) {
                     v.col_at("net", i, ui.Box { pad: ui.Insets { top: 10.0 } }) { mut v =>
                         let net = app.state.networks[i]
                         network_row(mut v, app, p, net)
+                        let children_by_parent = index_child_threads(net.snapshot())
                         let rows = core.client.sidebar_rows(net, app.state.all_things)
-                        for n in 0..rows.len() { tree_row(mut v, app, p, net, n, rows[n], w - 16.0) }
+                        for n in 0..rows.len() { tree_row(mut v, app, p, net, n, rows[n], w - 16.0, children_by_parent) }
                     }
                 }
                 v.spacer("arch-gap", .Fill, .Fixed(10.0))
@@ -128,8 +129,39 @@ priv fn phone_more_button(mut v: ui.View<Msg>, p: Palette, label: str, move targ
     }
 }
 
+priv const MAX_SUBAGENT_DEPTH: u64 = 8u64
+
+/// Pre-indexes all non-archived child subagents by `parent_thread_id` in a single O(N) pass per network.
+priv fn index_child_threads(snap: core.domain.Snapshot) -> Map<core.domain.ThreadId, Vec<core.domain.Thread>> {
+    let by_parent: Map<core.domain.ThreadId, Vec<core.domain.Thread>> = Map.new()
+    for t in snap.threads.values_view() {
+        if t.archived { continue }
+        let .Some(pid) = t.parent_thread_id else { continue }
+        let list = by_parent.remove(pid) ?? []
+        list.push(t.clone())
+        by_parent.insert(pid.clone(), move list)
+    }
+    let keys: Vec<core.domain.ThreadId> = [k.clone() for k in by_parent.keys_view()]
+    for k in keys {
+        if by_parent.remove(k) is .Some(list) {
+            list.sort_by { a, b => a.id.cmp(b.id) }
+            by_parent.insert(k.clone(), move list)
+        }
+    }
+    by_parent
+}
+
 /// One row of a network, `w` wide.
-priv fn tree_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, ix: u64, row: core.client.TreeRow, w: f32) {
+priv fn tree_row(
+    mut v: ui.View<Msg>,
+    app: App,
+    p: Palette,
+    net: core.client.JoinedNetwork,
+    ix: u64,
+    row: core.client.TreeRow,
+    w: f32,
+    children_by_parent: Map<core.domain.ThreadId, Vec<core.domain.Thread>>,
+) {
     let phone = app.state.viewport == .Phone
     match row {
         .Workspace { id, name, private, depth, open, empty } => {
@@ -209,20 +241,8 @@ priv fn tree_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.Joi
             {
                 return
             }
-            let children = core.client.child_threads(net.snapshot(), thread.id)
-            if children.len() == 0 {
-                thread_row(mut v, app, p, net, ix, thread, depth, w, false, false)
-            } else {
-                let open = !app.is_thread_folded(net.id, thread.id)
-                v.col_at("tgrp", ix, ui.Box {}) { mut v =>
-                    thread_row(mut v, app, p, net, 0u64, thread, depth, w, true, open)
-                    if open {
-                        for c_ix in 0..children.len() {
-                            thread_row(mut v, app, p, net, c_ix + 1u64, children[c_ix], depth + 1u64, w, false, false)
-                        }
-                    }
-                }
-            }
+            let visited: Set<core.domain.ThreadId> = Set.new()
+            draw_thread_subtree(mut v, app, p, net, ix, thread, depth, w, children_by_parent, mut visited, 0u64)
         },
         .Inherited { workspace, count, depth, open } => {
             v.row_ix(ix, rail_box(mut v, app, p, depth, false)) { mut v =>
@@ -245,6 +265,36 @@ priv fn tint(p: Palette, on: bool) -> ui.Color { if on { p.sidebar_foreground } 
 /// The room that a word at the end of a row takes, with the gaps around the space before it.
 priv fn side_room(mut v: ui.View<Msg>, word: str) -> f32 {
     if word.is_empty() { 0.0 } else { std.f32.ceil(v.measure_text(word, font_for(TEXT_XS, MEDIUM))) + 24.0 }
+}
+
+priv fn draw_thread_subtree(
+    mut v: ui.View<Msg>,
+    app: App,
+    p: Palette,
+    net: core.client.JoinedNetwork,
+    ix: u64,
+    thread: core.domain.Thread,
+    depth: u64,
+    w: f32,
+    children_by_parent: Map<core.domain.ThreadId, Vec<core.domain.Thread>>,
+    mut visited: Set<core.domain.ThreadId>,
+    sub_depth: u64,
+) {
+    if sub_depth >= MAX_SUBAGENT_DEPTH || !visited.insert(thread.id.clone()) { return }
+    let children = children_by_parent.get_cloned(thread.id) ?? []
+    if children.len() == 0 {
+        thread_row(mut v, app, p, net, ix, thread, depth, w, false, false)
+        return
+    }
+    let open = !app.is_thread_folded(net.id, thread.id)
+    v.col_at("tgrp", ix, ui.Box {}) { mut v =>
+        thread_row(mut v, app, p, net, 0u64, thread, depth, w, true, open)
+        if open {
+            for c_ix in 0..children.len() {
+                draw_thread_subtree(mut v, app, p, net, c_ix + 1u64, children[c_ix], depth + 1u64, w, children_by_parent, mut visited, sub_depth + 1u64)
+            }
+        }
+    }
 }
 
 priv fn thread_row(
@@ -275,17 +325,23 @@ priv fn thread_row(
             core.client.format_relative_age(app.now_ms, thread.updated_at_ms)
         } else { "" }
         let trailing = if !word.is_empty() { word.clone() } else if !sched_lbl.is_empty() { sched_lbl.clone() } else { age.clone() }
-        let extra = if phone { 38.0 } else { 0.0 }
-        let fold_w = if has_children { 24.0 } else { 0.0 }
-        let room = std.num.max(32.0, w - indent(depth) - 44.0 - fold_w - extra - side_room(mut v, trailing))
-        say_within(mut v, "title", thread.title, room, rail_size(app), if on { MEDIUM } else { REGULAR }, tint(p, on))
-        v.space()
         let (face, color) = match thread.status {
             .NeedsYou { .. } => (MEDIUM, p.sidebar_foreground),
             .Failed { .. } => (REGULAR, p.destructive),
             _ => (REGULAR, p.muted_foreground),
         }
-        if !trailing.is_empty() { say(mut v, "status", trailing, TEXT_XS, face, color) }
+        let max_trail_w: f32 = if !sched_lbl.is_empty() { 64.0 } else { 72.0 }
+        let trail_room = if trailing.is_empty() {
+            0.0
+        } else {
+            std.num.min(max_trail_w, std.f32.ceil(v.measure_text(trailing, font_for(TEXT_XS, face)))) + 18.0
+        }
+        let extra = if phone { 38.0 } else { 0.0 }
+        let fold_w = if has_children { 24.0 } else { 0.0 }
+        let room = std.num.max(52.0, w - indent(depth) - 42.0 - fold_w - extra - trail_room)
+        say_within(mut v, "title", thread.title, room, rail_size(app), if on { MEDIUM } else { REGULAR }, tint(p, on))
+        v.space()
+        if !trailing.is_empty() { say_within(mut v, "status", trailing, max_trail_w, TEXT_XS, face, color) }
         if phone { phone_more_button(mut v, p, thread.title, target.clone()) }
         if has_children {
             v.row("fold", ui.Box { w: .Fixed(16.0), h: .Fill, align: .Center }) { mut v =>
