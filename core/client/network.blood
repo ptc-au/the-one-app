@@ -27,6 +27,8 @@ pub struct NetworkSession {
     pub last_error: Option<str>,
     // Logs that may have missed messages, until the server's copy replaces them.
     priv stale: Set<core.domain.SessionId>,
+    // What `last_error` says while messages couldn't be fetched.
+    priv fetch_error: Option<str>,
 }
 
 pub fn NetworkSession.new(
@@ -50,6 +52,7 @@ pub fn NetworkSession.new(
         connected: false,
         last_error: .None,
         stale: Set.new(),
+        fetch_error: .None,
     }
 }
 
@@ -120,10 +123,33 @@ pub fn NetworkSession.set_messages(mut net: NetworkSession, id: core.domain.Sess
     }
     net.messages.insert(id.clone(), fetched)
     let _ = net.stale.remove(id)
+    if net.fetch_error.is_some() && net.last_error == net.fetch_error { net.last_error = .None }
+    net.fetch_error = .None
+}
+
+/// A session's messages couldn't be fetched. They are asked for again after the server's next message.
+pub fn NetworkSession.fetch_failed(mut net: NetworkSession, why: str) {
+    net.fetch_error = .Some("Couldn't load the messages: $why")
+    net.last_error = net.fetch_error.clone()
 }
 
 pub fn NetworkSession.messages_of(net: NetworkSession, id: core.domain.SessionId) -> Vec<core.domain.Message> {
     net.messages.get_cloned(id) ?? []
+}
+
+/// The messages among `events` that are in this device's logs now.
+pub fn NetworkSession.messages_in(net: NetworkSession, events: [core.domain.SequencedEvent]) -> Vec<core.domain.Message> {
+    let out: Vec<core.domain.Message> = []
+    for item in events {
+        let .MessageAppended { id, session_id, seq, .. } = item.event else { continue }
+        let .Some(log) = net.messages.get_view(session_id) else { continue }
+        let i = log.len()
+        while i > 0 && log[i - 1].seq >= seq {
+            i -= 1
+            if log[i].id == id { out.push(log[i].clone()) }
+        }
+    }
+    out
 }
 
 priv fn NetworkSession.mark_logs_stale(mut net: NetworkSession) {

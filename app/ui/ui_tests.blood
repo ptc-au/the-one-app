@@ -19,7 +19,7 @@ priv fn Screen.redraw(mut s: Screen) {
     let _ = s.scene.step_with(s.app, mut ui.FakeShell {}, ui.OutlineText {}, draw)
 }
 
-priv struct Spoken { text: str, x: f32, y: f32, on: bool }
+priv struct Spoken { id: ui.Id, text: str, x: f32, y: f32, on: bool }
 
 /// Everything on screen that a screen reader can reach, in the order it is drawn.
 priv fn Screen.spoken(s: Screen) -> Vec<Spoken> {
@@ -36,7 +36,7 @@ priv fn Screen.spoken(s: Screen) -> Vec<Spoken> {
         corners.insert(node.id, (x, y))
         let from = node.label_at.to_u64()
         let text = std.text.from_utf8_lossy(bytes[from..from + node.label_len.to_u64()])
-        out.push(Spoken { text, x: x + node.w / 2.0, y: y + node.h / 2.0, on: (node.flags & ui.CHECKED) != 0u8 })
+        out.push(Spoken { id: ui.Id { bits: node.id }, text, x: x + node.w / 2.0, y: y + node.h / 2.0, on: (node.flags & ui.CHECKED) != 0u8 })
     }
     out
 }
@@ -45,7 +45,7 @@ priv fn Screen.spoken(s: Screen) -> Vec<Spoken> {
 priv fn Screen.find(s: Screen, text: str) -> Option<Spoken> {
     let found: Option<Spoken> = .None
     for one in s.spoken() {
-        if one.text == text { found = .Some(Spoken { text: one.text.clone(), x: one.x, y: one.y, on: one.on }) }
+        if one.text == text { found = .Some(Spoken { id: one.id, text: one.text.clone(), x: one.x, y: one.y, on: one.on }) }
     }
     found
 }
@@ -103,7 +103,7 @@ priv fn page(network: core.client.NetworkId, id: str) -> core.client.ActiveView 
 priv fn Screen.asked(mut s: Screen) -> Vec<(core.client.NetworkId, core.domain.Command)> {
     let out: Vec<(core.client.NetworkId, core.domain.Command)> = []
     for effect in s.app.take_effects() {
-        if effect is .Run { network, commands } { for command in commands { out.push((network.clone(), command.clone())) } }
+        if effect is .Run { network, cmd, .. } { out.push((network.clone(), cmd.clone())) }
     }
     out
 }
@@ -314,6 +314,134 @@ test "a server that can't be reached keeps the draft, and the other network work
     assert s.app.connected(acme_id()) is .Some(.Subscribe { .. })
     s.redraw()
     assert !s.says("Offline")
+}
+
+/// The ID of every request the app made, in order.
+priv fn Screen.requests(mut s: Screen) -> Vec<str> {
+    let out: Vec<str> = []
+    for effect in s.app.take_effects() {
+        if effect is .Run { req_id, .. } { out.push(req_id.clone()) }
+    }
+    out
+}
+
+/// The server turns a request down.
+priv fn Screen.refuse(mut s: Screen, req_id: str, why: str) {
+    let error = core.domain.DomainError.WorkspaceNotFound { id: ws("product") }
+    let _ = s.app.receive(acme_id(), .CommandErr { req_id: req_id.clone(), error, message: why.clone() })
+    s.redraw()
+}
+
+test "a refused session gives the draft back, and nothing opens by itself later" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    assert s.type_in("Start a session...", "Ship it")
+    assert s.click("Send")
+    assert s.app.draft() == "" && s.app.awaited.is_some()
+    let asked = s.requests()
+    assert asked.len() == 3 && asked[0] != asked[1] && asked[1] != asked[2] && asked[0] != asked[2]
+
+    // The commands after it fail because there is no session, which explains less than the first error.
+    s.refuse(asked[0], "You can't start sessions here")
+    assert s.app.draft() == "Ship it" && s.app.awaited.is_none()
+    s.refuse(asked[1], "No such session")
+    s.refuse(asked[2], "No such session")
+    assert s.says("You can't start sessions here") && !s.says("No such session")
+    assert s.app.draft() == "Ship it" && s.app.sent.len() == 0
+    assert s.app.state.networks[0].connected && s.app.state.view == page(acme_id(), "product")
+
+    // Trying again works.
+    assert s.click("Send")
+    assert s.serve()?.len() == 3
+    assert s.app.open_session().is_some() && s.app.sent.len() == 0 && s.app.awaited.is_none()
+}
+
+test "a refused message goes back in front of what was typed since" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Show(.Session { network: acme_id(), id: chat("s1") }))
+    s.redraw()
+    assert s.type_in("Write or @mention...", "The 21st")
+    assert s.click("Send")
+    let asked = s.requests()
+    assert asked.len() == 1
+    s.app.update(.Draft("at noon"))
+    s.refuse("someone-else", "Not about this")
+    assert s.app.draft() == "at noon"
+    s.refuse(asked[0], "No")
+    assert s.app.draft() == "The 21st at noon"
+}
+
+test "a lost connection gives unanswered text back, unless the server had it after all" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    assert s.type_in("Start a session...", "Ship it")
+    assert s.click("Send")
+    assert s.app.state.networks[0].connected
+    s.app.disconnected(acme_id(), .None)
+    assert s.app.draft() == "Ship it" && s.app.awaited.is_none()
+
+    // The answer was lost, not the message: it is in what the server sends after the reconnect.
+    assert s.app.connected(acme_id()).is_some()
+    assert s.serve()?.len() == 3
+    assert s.app.draft() == "" && s.app.sent.len() == 0
+    assert s.app.state.view == page(acme_id(), "product")
+}
+
+test "messages that couldn't be fetched leave the network connected, and the error goes once they come" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Show(.Session { network: acme_id(), id: chat("s1") }))
+    s.app.fetch_failed(acme_id(), "The server said 500")
+    s.redraw()
+    assert s.says("Couldn't load the messages: The server said 500") && !s.says("Offline")
+    assert s.app.state.networks[0].connected
+    let messages = s.app.state.networks[0].messages_of(chat("s1"))
+    s.app.fetched(acme_id(), chat("s1"), messages)
+    assert s.app.state.networks[0].last_error.is_none()
+}
+
+test "new messages are saved for every session, whatever is on screen" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let _ = s.app.take_effects()
+    let seq = s.app.state.networks[0].messages_of(chat("s1")).len() + 1
+    let event = core.domain.Event.MessageAppended {
+        id: core.domain.MessageId.new("new"), session_id: chat("s1"), author_id: .None, role: "assistant", content: "Done", parts: [], seq,
+    }
+    let at = s.app.state.networks[0].sync.last_seq + 1
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [core.domain.SequencedEvent { seq: at, event }] })
+    assert s.app.state.view == page(acme_id(), "product")
+    let saved: Vec<str> = []
+    for effect in s.app.take_effects() {
+        if effect is .SaveMessages { network, messages } && network == acme_id() { for message in messages { saved.push(message.content.clone()) } }
+    }
+    assert saved == ["Done"]
+}
+
+test "a picker opens right under its chip, by pointer and by keyboard" {
+    for by_key in [false, true] {
+        let s = screen(.Dark, .Desktop)?
+        defer s.scene.close()
+        for chip in ["Claude Code", "Ada's laptop"] {
+            let (x, y): (f32, f32) = match s.find(chip) { .Some(at) => (at.x, at.y), .None => (0.0, 0.0) }
+            if by_key {
+                let chips: Vec<ui.Id> = [one.id for one in s.spoken() if one.text == chip]
+                for _ in 0..50 {
+                    if chips.contains(s.scene.focused()) { break }
+                    s.point(.Key { key: .Tab }, .Left)
+                }
+                s.point(.Key { key: .Enter }, .Left)
+            } else {
+                assert s.click(chip)
+            }
+            assert s.app.picker.is_some()
+            // The chip is 28 high, and the picker starts 4 below it.
+            assert std.f32.abs(s.app.spot.y - (y + 18.0)) < 1.0 && s.app.spot.x <= x
+            s.app.update(.CloseFloating)
+            s.redraw()
+        }
+    }
 }
 
 test "an inherited Thing is turned off in one workspace, and on again" {

@@ -25,12 +25,8 @@ CREATE TABLE messages (
 );
 """
 
-@derive(Eq, Show)
-pub enum CacheError {
-    Sql(sql.Error),
-    /// A cached row can't be read back.
-    Corrupt { what: str },
-}
+@derive(Copy, Eq, Show)
+pub enum CacheError { Sql(sql.Error) }
 
 @derive(sql.Row)
 priv struct NetworkRow {
@@ -85,19 +81,30 @@ pub fn save_network(net: NetworkSession) needs { sql.Db } fails { CacheError } {
     """.exec() catch { e => fail CacheError.Sql(e) }
 }
 
-/// Replaces what the cache has of one session's messages.
-pub fn save_messages(net: NetworkSession, session: core.domain.SessionId) needs { sql.Db } fails { CacheError } {
+/// Adds messages to the cache, of any of the network's sessions.
+pub fn save_messages(network: NetworkId, messages: [core.domain.Message]) needs { sql.Db } fails { CacheError } {
+    let id = network.as_str().to_owned()
+    sql.tx_write { mut tx =>
+        for message in messages { put_message(mut tx, id, message)? }
+    } catch { e => fail CacheError.Sql(e) }
+}
+
+/// Replaces what the cache has of one session's messages, after the server's copy was fetched.
+pub fn save_log(net: NetworkSession, session: core.domain.SessionId) needs { sql.Db } fails { CacheError } {
     let id = net.id.as_str().to_owned()
     let session_id = session.as_str().to_owned()
     sql.tx_write { mut tx =>
         let _ = tx.exec(sql"DELETE FROM messages WHERE network_id = ${id} AND session_id = ${session_id}")?
-        for message in net.messages_of(session) {
-            let _ = tx.exec(sql"""
-                INSERT INTO messages (network_id, session_id, seq, message_json)
-                VALUES (${id}, ${session_id}, ${message.seq.to_i64()}, ${std.json.encode(message)})
-            """)?
-        }
+        for message in net.messages_of(session) { put_message(mut tx, id, message)? }
     } catch { e => fail CacheError.Sql(e) }
+}
+
+priv fn put_message(mut tx: sql.Tx, network: str, message: core.domain.Message) needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"""
+        INSERT INTO messages (network_id, session_id, seq, message_json)
+        VALUES (${network}, ${message.session_id.as_str().to_owned()}, ${message.seq.to_i64()}, ${std.json.encode(message)})
+        ON CONFLICT (network_id, session_id, seq) DO UPDATE SET message_json = excluded.message_json
+    """)?
 }
 
 pub fn forget_network(id: NetworkId) needs { sql.Db } fails { CacheError } {
@@ -108,7 +115,8 @@ pub fn forget_network(id: NetworkId) needs { sql.Db } fails { CacheError } {
     } catch { e => fail CacheError.Sql(e) }
 }
 
-/// Every joined network as it was last seen, offline and in the order they were joined.
+/// Every joined network as it was last seen, offline and in the order they were joined. One whose
+/// snapshot can't be read starts empty, and gets it again from its server.
 pub fn load_networks() -> Vec<NetworkSession> needs { sql.Db } fails { CacheError } {
     let rows = sql"""
         SELECT network_id, base_url, invite_token, name, icon, iroh_relay_url,
@@ -118,9 +126,6 @@ pub fn load_networks() -> Vec<NetworkSession> needs { sql.Db } fails { CacheErro
     """.query_as<NetworkRow>() catch { e => fail CacheError.Sql(e) }
     let out: Vec<NetworkSession> = []
     for row in rows {
-        let snapshot = std.json.decode<core.domain.Snapshot>(row.snapshot_json) catch {
-            std.json.Bad { .. } => fail CacheError.Corrupt { what: "snapshot of ${row.network_id}" },
-        }
         let info = core.store.NetworkInfo {
             name: row.name.clone(),
             icon: row.icon.clone(),
@@ -134,7 +139,14 @@ pub fn load_networks() -> Vec<NetworkSession> needs { sql.Db } fails { CacheErro
             core.domain.DeviceId.new(row.device_id),
         )
         net.show_private = row.show_private != 0i64
-        net.restore(core.wire.ClientSync.restore(row.head_seq.to_u64(), move snapshot), load_messages(row.network_id)?)
+        let messages = load_messages(row.network_id)?
+        match try std.json.decode<core.domain.Snapshot>(row.snapshot_json) {
+            .Ok(snapshot) => net.restore(core.wire.ClientSync.restore(row.head_seq.to_u64(), snapshot.clone()), messages),
+            .Err(std.json.Bad { .. }) => {
+                net.restore(core.wire.ClientSync.new(), messages)
+                net.last_error = .Some("What this device kept of ${net.info.name} is damaged. It loads again once the server answers")
+            },
+        }
         out.push(move net)
     }
     out
@@ -149,9 +161,8 @@ priv fn load_messages(network_id: str) -> Map<core.domain.SessionId, Vec<core.do
     """.query_as<MessageRow>() catch { e => fail CacheError.Sql(e) }
     let out: Map<core.domain.SessionId, Vec<core.domain.Message>> = Map.new()
     for row in rows {
-        let message = std.json.decode<core.domain.Message>(row.message_json) catch {
-            std.json.Bad { .. } => fail CacheError.Corrupt { what: "a message in ${row.session_id}" },
-        }
+        // Restored logs are fetched again, which also brings back a message that can't be read here.
+        let message = std.json.decode<core.domain.Message>(row.message_json) catch { std.json.Bad { .. } => continue }
         out.push_entry(core.domain.SessionId.new(row.session_id), move message)
     }
     out

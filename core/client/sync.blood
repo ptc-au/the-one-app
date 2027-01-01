@@ -32,10 +32,14 @@ pub fn join_network(
     device_id: core.domain.DeviceId,
 ) -> NetworkSession needs { http.Client } fails { LinkError } {
     let info = get_json<core.store.NetworkInfo>("$base_url/api/network")?
-    let reply = get_json<SnapshotReply>("$base_url/api/snapshot")?
     let net = NetworkSession.new(base_url, invite_token, move info, person_id, device_id)
-    let _ = net.receive(.Snapshot { seq: reply.seq, snapshot: reply.snapshot.clone() })
+    take_snapshot(mut net)?
     net
+}
+
+priv fn take_snapshot(mut net: NetworkSession) needs { http.Client } fails { LinkError } {
+    let reply = get_json<SnapshotReply>("${net.base_url}/api/snapshot")?
+    let _ = net.receive(.Snapshot { seq: reply.seq, snapshot: reply.snapshot.clone() })
 }
 
 /// Runs a command over HTTP and applies what it changed. The server's own "no" comes back as
@@ -51,10 +55,11 @@ pub fn send_command(mut net: NetworkSession, cmd: core.domain.Command) needs { h
     if action is .NeedResync { after_seq } { catch_up(mut net, after_seq)? }
 }
 
-/// Applies the events after `after_seq`, for a network that has no live connection.
+/// Applies the events after `after_seq`, for a network that has no live connection. When they don't
+/// lead on from what this device has, the whole snapshot is taken instead.
 pub fn catch_up(mut net: NetworkSession, after_seq: u64) needs { http.Client } fails { LinkError } {
     let events = get_json<Vec<core.domain.SequencedEvent>>("${net.base_url}/api/events?after=$after_seq")?
-    let _ = net.receive(.EventBatch { events })
+    if net.receive(.EventBatch { events }) is .NeedResync { .. } { take_snapshot(mut net)? }
 }
 
 pub fn fetch_messages(base_url: str, session: core.domain.SessionId) -> Vec<core.domain.Message> needs { http.Client } fails { LinkError } {
@@ -77,11 +82,16 @@ pub fn connect_ws(base_url: str) -> Link
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls }
     fails { LinkError }
 {
-    // `http` becomes `ws`, and `https` becomes `wss`.
-    let url = "ws${base_url["http".len()..base_url.len()]}/ws"
+    let url = ws_url(base_url)?
     let config = http.WsDialConfig { allow_insecure: true, allow_private_ips: true, connect_timeout_ms: CONNECT_MS }
     let conn = http.WsConn.connect(url, [], .None, config) catch { e => fail link_error(e) }
     Link { conn }
+}
+
+priv fn ws_url(base_url: str) -> str fails { LinkError } {
+    if (try base_url.strip_prefix("https://")) is .Ok(rest) { return "wss://$rest/ws" }
+    if (try base_url.strip_prefix("http://")) is .Ok(rest) { return "ws://$rest/ws" }
+    fail LinkError.Unreachable { why: "$base_url is not an http or https address" }
 }
 
 pub fn Link.send(mut link: Link, msg: core.wire.ClientMsg)

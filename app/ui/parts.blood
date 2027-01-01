@@ -11,14 +11,19 @@ priv fn say(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color
 
 /// One line of text that ends in an ellipsis when it is wider than `room`.
 priv fn say_within(mut v: ui.View<Msg>, key: str, text: str, room: f32, size: f32, face: u8, color: ui.Color) {
-    let font = ui.Font.sized(size, face)
+    let shown = cut(mut v, text, room, ui.Font.sized(size, face))
+    say(mut v, key, shown, size, face, color)
+}
+
+/// As much of `text` as fits in `room`.
+priv fn cut(mut v: ui.View<Msg>, text: str, room: f32, font: ui.Font) -> str {
     let shown = text.clone()
     let end = text.len()
     while end > 0 && v.measure_text(shown, font) > room {
         end = text.floor_char_boundary(end - 1)
         shown = "${text[0..end].trim()}…"
     }
-    say(mut v, key, shown, size, face, color)
+    shown
 }
 
 priv fn rule(mut v: ui.View<Msg>, key: str, color: ui.Color) {

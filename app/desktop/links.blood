@@ -14,6 +14,7 @@ priv enum Said {
     Down { network: core.client.NetworkId, why: Option<str> },
     Heard { network: core.client.NetworkId, msg: core.wire.ServerMsg },
     Fetched { network: core.client.NetworkId, session: core.domain.SessionId, messages: Vec<core.domain.Message> },
+    FetchFailed { network: core.client.NetworkId, why: str },
 }
 
 /// A network for a worker to keep connected, until `asks` closes.
@@ -82,7 +83,7 @@ priv fn link_loop(base_url: str, network: core.client.NetworkId, asks: std.sync.
         match try core.client.connect_ws(base_url) {
             .Ok(link) => {
                 retry_ms = FIRST_RETRY_MS
-                // Whatever was asked before now was for the last connection.
+                // Whatever was asked before now was for the last connection. The app took it back when that ended.
                 let old: Vec<Ask> = []
                 let _ = asks.drain(mut old)
                 tell(said, bell, .Up(network.clone()))
@@ -119,17 +120,21 @@ priv fn talk(base_url: str, network: core.client.NetworkId, mut link: core.clien
             match asks.try_recv() {
                 .Ok(.Send(msg)) => link.send(msg)?,
                 .Ok(.Fetch(session)) => {
-                    let messages = core.client.fetch_messages(base_url, session)?
-                    tell(said, bell, .Fetched { network: network.clone(), session: session.clone(), messages })
+                    let news: Said = match try core.client.fetch_messages(base_url, session) {
+                        .Ok(messages) => .Fetched { network: network.clone(), session: session.clone(), messages: messages.clone() },
+                        .Err(e) => .FetchFailed { network: network.clone(), why: e.describe() },
+                    }
+                    tell(said, bell, news)
                 },
                 .Err(.Empty) => break,
                 .Err(.Closed) => return,
             }
         }
+        let heard = link.poll(LISTEN_MS)?
         let now = std.sys.Clock.now()
-        if link.poll(LISTEN_MS)? is .Some(msg) {
+        if heard is .Some(msg) {
             heard_ns = now
-            tell(said, bell, .Heard { network: network.clone(), msg })
+            tell(said, bell, .Heard { network: network.clone(), msg: msg.clone() })
         }
         if now > heard_ns + SILENT_NS { fail core.client.LinkError.Closed }
         if now > pinged_ns + PING_NS {

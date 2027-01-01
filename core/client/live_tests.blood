@@ -129,7 +129,7 @@ priv fn use_two_servers(acme_url: str, personal_url: str, cache_path: str)
         migrate_cache()?
         for net in state.networks {
             save_network(net)?
-            save_messages(net, session)?
+            save_log(net, session)?
         }
     }
 

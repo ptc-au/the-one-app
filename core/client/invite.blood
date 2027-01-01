@@ -18,13 +18,13 @@ pub fn BadInvite.describe(bad: BadInvite) -> str {
 /// Reads `https://host/join?token=...`, a bare server address, or `one://join?token=...`. The last one
 /// names no server, so it joins `default_server`.
 pub fn parse_invite(text: str, default_server: Option<str>) -> Invite fails { BadInvite } {
-    let link = text.trim().clone()
+    let link = text.trim().split("#")[0].clone()
     if link.is_empty() { fail BadInvite.Empty }
     let parts = link.split("?")
-    let address = parts[0].clone()
+    let address = trim_slashes(parts[0])
     let query = if parts.len() > 1 { parts[1].clone() } else { "" }
     let token = query_value(query, "token") ?? ""
-    if address == "one://join" || address == "one://join/" {
+    if address == "one://join" {
         let .Some(server) = default_server else { fail BadInvite.NoServer }
         return Invite { base_url: normal_base(server)?, token }
     }
@@ -37,8 +37,8 @@ priv fn normal_base(address: str) -> str fails { BadInvite } {
     let scheme = if url.scheme == .Https { "https" } else { "http" }
     let host = std.text.lower(url.host)
     let port = if url.port == http.default_port(url.scheme) { "" } else { ":${url.port}" }
-    let path = trim_slash(url.target)
-    let path = trim_slash(path.strip_suffix("/join") ?? path)
+    let path = trim_slashes(url.target)
+    let path = trim_slashes(path.strip_suffix("/join") ?? path)
     "$scheme://$host$port$path"
 }
 
@@ -50,4 +50,8 @@ priv fn query_value(query: str, name: str) -> Option<str> {
     .None
 }
 
-priv fn trim_slash(path: str) -> str { (path.strip_suffix("/") ?? path).clone() }
+priv fn trim_slashes(path: str) -> str {
+    let end = path.len()
+    while end > 0 && path[0..end].ends_with("/") { end -= 1 }
+    path[0..end].clone()
+}

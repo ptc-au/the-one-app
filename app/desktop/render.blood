@@ -25,8 +25,8 @@ priv fn shots() -> Vec<Shot> {
         Shot { name: "desktop-dark-share-private", theme: .Dark, phone: false, msgs: [workspace("board"), .Share] },
         Shot { name: "desktop-dark-admin-menu", theme: .Dark, phone: false, msgs: [.AdminMenu { network: on(app.ui.ACME_URL), at: spot }] },
         Shot { name: "desktop-dark-private-shown", theme: .Dark, phone: false, msgs: [.TogglePrivate(on(app.ui.ACME_URL)), workspace("hiring")] },
-        Shot { name: "desktop-dark-harness", theme: .Dark, phone: false, msgs: [.Draft("Write the release notes"), .OpenPicker { picker: .Harness, at: app.ui.Spot { x: 436.0, y: 182.0 } }] },
-        Shot { name: "desktop-dark-device", theme: .Dark, phone: false, msgs: [.OpenPicker { picker: .Device, at: app.ui.Spot { x: 560.0, y: 182.0 } }] },
+        Shot { name: "desktop-dark-harness", theme: .Dark, phone: false, msgs: [.Draft("Write the release notes"), .OpenPicker { picker: .Harness, at: app.ui.Spot { x: 436.0, y: 208.0 } }] },
+        Shot { name: "desktop-dark-device", theme: .Dark, phone: false, msgs: [.OpenPicker { picker: .Device, at: app.ui.Spot { x: 560.0, y: 208.0 } }] },
         Shot { name: "desktop-dark-no-device", theme: .Dark, phone: false, msgs: [
             .Show(.Workspace { network: on(app.ui.GARDEN_URL), id: core.domain.WorkspaceId.new("product") }),
         ] },

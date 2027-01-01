@@ -134,6 +134,9 @@ test "sharing says what comes from above, and only admins cross into a private w
 
 test "invite links lead to one address per server" {
     assert parse_invite(" https://One.Example.com/join?token=abc ", .None)? == Invite { base_url: "https://one.example.com", token: "abc" }
+    assert parse_invite("https://one.example.com/join/?token=abc#top", .None)? == Invite { base_url: "https://one.example.com", token: "abc" }
+    assert parse_invite("https://one.example.com///", .None)?.base_url == "https://one.example.com"
+    assert parse_invite("https://example.com/one//#a?token=b", .None)? == Invite { base_url: "https://example.com/one", token: "" }
     assert parse_invite("https://one.example.com/", .None)? == Invite { base_url: "https://one.example.com", token: "" }
     assert parse_invite("http://localhost:8080/join?token=a", .None)?.base_url == "http://localhost:8080"
     assert parse_invite("https://example.com/one/join?token=a", .None)?.base_url == "https://example.com/one"
@@ -176,9 +179,36 @@ test "live messages extend a log once, and a missed one asks for the server's co
     assert !net.needs_messages(session)
 }
 
+test "a live connection only takes http and https addresses" {
+    assert ws_url("http://localhost:8080")? == "ws://localhost:8080/ws"
+    assert ws_url("https://example.com/one")? == "wss://example.com/one/ws"
+    for bad in ["", "ht", "ftp://example.com", "httpx://example.com"] {
+        assert (try ws_url(bad)) is .Err(.Unreachable { .. })
+    }
+}
+
+test "catching up takes the whole snapshot when events are missing" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let net = sample("https://a.example", "Acme", "ada")?
+        let _ = net.receive(.Snapshot { seq: net.sync.last_seq, snapshot: net.snapshot().to_owned() })
+        let seen = net.sync.last_seq
+        let later = sample("https://a.example", "Acme", "ada")?
+        commit(mut later, [.RenameWorkspace { id: ws("design"), name: "Studio" }])?
+
+        // The first event after `seen` is gone.
+        let events: Vec<core.domain.SequencedEvent> = [said(seen + 2, 1)]
+        http.ClientStubCtrl.on(.Get, .Target { target: "/api/events?after=$seen" }, 200, std.json.encode(events))
+        http.ClientStubCtrl.on_json(.Get, "/api/snapshot", 200, SnapshotReply { seq: seen + 2, snapshot: later.snapshot().to_owned() })
+        catch_up(mut net, seen)?
+        assert net.sync.last_seq == seen + 2 && net.sync.action() == .Ready
+        assert workspace_name(net, ws("design")) == "Studio"
+        assert http.ClientStubCtrl.request_count() == 2
+    }
+}
+
 priv fn keep(net: NetworkSession, session: core.domain.SessionId) needs { sql.Db } fails { CacheError } {
     save_network(net)?
-    save_messages(net, session)?
+    save_log(net, session)?
 }
 
 test "verify cache: the same IDs on two networks never mix, and order survives" {
@@ -208,5 +238,31 @@ test "verify cache: the same IDs on two networks never mix, and order survives" 
         forget_network(a.id)?
         let left = load_networks()?
         assert left.len() == 1 && left[0].id == b.id
+    }
+}
+
+test "verify cache: messages are added one by one, and damage stays in its own network" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate_cache()?
+        let a = sample("https://a.example", "Acme", "ada")?
+        let b = sample("https://b.example", "Personal", "ben")?
+        let session = core.domain.SessionId.new("s-1")
+        let _ = a.receive(.EventBatch { events: [said(a.sync.last_seq + 1, 1), said(a.sync.last_seq + 2, 2)] })
+        save_network(a)?
+        save_network(b)?
+        let log = a.messages_of(session)
+        save_messages(a.id, log[0..1])?
+        // The same message twice is kept once.
+        save_messages(a.id, log)?
+        assert [m.content.clone() for m in load_networks()?[0].messages_of(session)] == ["1", "2"]
+
+        let _ = sql"UPDATE messages SET message_json = '{' WHERE seq = 1".exec()?
+        let _ = sql"UPDATE networks SET snapshot_json = 'nonsense' WHERE network_id = 'https://a.example'".exec()?
+        let back = load_networks()?
+        assert [n.info.name.clone() for n in back] == ["Acme", "Personal"]
+        // Event 0 makes the server send everything again.
+        assert back[0].sync.last_seq == 0 && back[0].snapshot() == core.domain.Snapshot.empty() && back[0].last_error.is_some()
+        assert [m.content.clone() for m in back[0].messages_of(session)] == ["2"] && back[0].needs_messages(session)
+        assert back[1].snapshot() == b.snapshot() && back[1].last_error.is_none()
     }
 }

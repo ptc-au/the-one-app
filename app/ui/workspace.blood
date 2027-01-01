@@ -51,14 +51,15 @@ priv fn start_composer(mut v: ui.View<Msg>, app: App, p: Palette, net: core.clie
 priv fn chip(mut v: ui.View<Msg>, app: App, p: Palette, key: str, label: str, picker: Picker) {
     let style = v.style(ui.Style { radius: 6.0 })
     v.row(key, ui.Box { w: .Hug, h: .Fixed(28.0), gap: 6.0, align: .Center, style }) { mut v =>
-        v.on_click(.OpenPicker { picker, at: Spot { x: v.vp().w / 2.0 - 132.0, y: 180.0 } })
+        // A screen reader activates it without saying where it is, so the picker opens in the middle.
+        v.on_click(.OpenPicker { picker, at: Spot { x: v.vp().w / 2.0 - 132.0, y: v.vp().h / 3.0 } })
         v.describe_label(label)
         if picker == .Harness { draw_mark(mut v, app, app.harness, 14.0) } else { dot(mut v, "online", p.success) }
         say(mut v, "name", label, 12.0, MEDIUM, p.muted_foreground)
     }
-    v.on_input_masked(ui.InputMask.of(.Down)) { move e =>
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Key)) { move e =>
         match e.kind {
-            .Down { button: .Left, .. } => .Send(.OpenPicker { picker, at: below(e) }),
+            .Down { button: .Left, .. } | .Key { key: .Enter | .Space, .. } => .Send(.OpenPicker { picker, at: below(e) }),
             _ => .Pass,
         }
     }

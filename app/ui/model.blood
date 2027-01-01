@@ -51,8 +51,8 @@ pub enum Msg {
 @derive(Eq, Show)
 pub enum Effect {
     Join { base_url: str, token: str },
-    /// Commands for one network, in order.
-    Run { network: core.client.NetworkId, commands: Vec<core.domain.Command> },
+    /// The server's answer names `req_id`. Commands for one network run in order.
+    Run { network: core.client.NetworkId, req_id: str, cmd: core.domain.Command },
     FetchMessages { network: core.client.NetworkId, session: core.domain.SessionId },
     /// Tell the network where this person is.
     Presence { network: core.client.NetworkId, workspace: Option<core.domain.WorkspaceId>, session: Option<core.domain.SessionId> },
@@ -60,6 +60,23 @@ pub enum Effect {
     Plugin { slot: u64, event: core.plugins.PluginUiEvent },
     /// Something about the network that the cache keeps has changed.
     Save { network: core.client.NetworkId },
+    SaveMessages { network: core.client.NetworkId, messages: Vec<core.domain.Message> },
+    /// Keep the session's messages in place of the ones kept before.
+    SaveLog { network: core.client.NetworkId, session: core.domain.SessionId },
+}
+
+/// Text on its way to a session, kept until the server has it.
+priv struct Sent {
+    network: core.client.NetworkId,
+    session: core.domain.SessionId,
+    message: core.domain.MessageId,
+    /// The draft it came from.
+    draft: str,
+    text: str,
+    /// What was asked: the message last, and for a new session, the session first.
+    req_ids: Vec<str>,
+    /// The draft the text was put back in, after the server refused it or the connection was lost.
+    back_in: Option<str>,
 }
 
 pub struct JoinForm { pub text: str, pub error: Option<str>, pub busy: bool }
@@ -100,6 +117,7 @@ pub struct App {
     priv pressed_ns: u64,
     // A session that was asked for, to open once the server has it.
     priv awaited: Option<core.client.ActiveView>,
+    priv sent: Vec<Sent>,
     priv id_seed: str,
     priv id_count: u64,
 }
@@ -121,6 +139,7 @@ pub fn App.new(theme: core.client.ThemeMode, viewport: core.client.Viewport, id_
         spot: Spot { x: 0.0, y: 0.0 },
         pressed_ns: 0,
         awaited: .None,
+        sent: [],
         id_seed: id_seed.clone(),
         id_count: 0,
     }
@@ -155,7 +174,9 @@ pub fn App.run_device(app: App, net: core.client.NetworkSession, workspace: core
 
 pub fn App.draft(app: App) -> str { app.drafts.get_cloned(app.draft_key()) ?? "" }
 
-priv fn App.draft_key(app: App) -> str { "${app.state.view}" }
+priv fn App.draft_key(app: App) -> str { draft_of(app.state.view) }
+
+priv fn draft_of(page: core.client.ActiveView) -> str { "$page" }
 
 /// The Join screen's answer from the server.
 pub fn App.joined(mut app: App, move result: Result<core.client.NetworkSession, str>) {
@@ -181,20 +202,92 @@ pub fn App.connected(mut app: App, network: core.client.NetworkId) -> Option<cor
 
 /// The network's server stopped answering. What the app knows of it stays readable.
 pub fn App.disconnected(mut app: App, network: core.client.NetworkId, why: Option<str>) {
-    if app.state.index_of(network) is .Some(i) { app.state.networks[i].closed(why) }
+    let .Some(i) = app.state.index_of(network) else { return }
+    app.state.networks[i].closed(why)
+    for k in 0..app.sent.len() {
+        if app.sent[k].network != network || app.sent[k].back_in.is_some() { continue }
+        app.put_back(k)
+        if why.is_none() { app.state.networks[i].last_error = .Some("The connection was lost, so your message may not have been sent") }
+    }
+}
+
+/// Gives the text back to the person, in front of anything typed since.
+priv fn App.put_back(mut app: App, k: u64) {
+    let page = core.client.ActiveView.Session { network: app.sent[k].network.clone(), id: app.sent[k].session.clone() }
+    if app.awaited == .Some(page.clone()) { app.awaited = .None }
+    let key = if app.exists(page) { draft_of(page) } else { app.sent[k].draft.clone() }
+    let newer = app.drafts.get_cloned(key) ?? ""
+    app.drafts.insert(key.clone(), if newer.is_empty() { app.sent[k].text.clone() } else { "${app.sent[k].text} $newer" })
+    app.sent[k].back_in = .Some(key)
+}
+
+/// The server has the message. It may say so only after a lost connection, when the text is back already.
+priv fn App.settle(mut app: App, k: u64) {
+    if app.sent[k].back_in.clone() is .Some(key) && app.drafts.get_cloned(key) == .Some(app.sent[k].text.clone()) {
+        let _ = app.drafts.remove(key)
+    }
+    app.forget_sent(k)
+}
+
+priv fn App.forget_sent(mut app: App, k: u64) {
+    let message = app.sent[k].message.clone()
+    app.sent.retain { one => one.message != message }
+}
+
+priv fn App.sent_message(app: App, network: core.client.NetworkId, message: core.domain.MessageId) -> Option<u64> {
+    for k in 0..app.sent.len() {
+        if app.sent[k].network == network && app.sent[k].message == message { return .Some(k) }
+    }
+    .None
+}
+
+/// Puts the text back when the server refused the session or the message.
+priv fn App.refused(mut app: App, network: core.client.NetworkId, req_id: str, error_before: Option<str>) {
+    for k in 0..app.sent.len() {
+        if app.sent[k].network != network || !app.sent[k].req_ids.contains(req_id) { continue }
+        let last = app.sent[k].req_ids[app.sent[k].req_ids.len() - 1] == req_id
+        if app.sent[k].back_in.is_some() {
+            // The first error says why. The ones after it only say that there is no session.
+            if app.state.index_of(network) is .Some(i) { app.state.networks[i].last_error = error_before.clone() }
+        } else if last || app.sent[k].req_ids[0] == req_id {
+            app.put_back(k)
+        }
+        if last { app.forget_sent(k) }
+        return
+    }
 }
 
 /// Puts a session's messages in place, as its network's server has them.
 pub fn App.fetched(mut app: App, network: core.client.NetworkId, session: core.domain.SessionId, move messages: Vec<core.domain.Message>) {
     let .Some(i) = app.state.index_of(network) else { return }
+    for message in messages {
+        if app.sent_message(network, message.id) is .Some(k) { app.settle(k) }
+    }
     app.state.networks[i].set_messages(session, messages)
-    app.effects.push(.Save { network: network.clone() })
+    app.effects.push(.SaveLog { network: network.clone(), session: session.clone() })
+}
+
+/// The server answers, but not with the session's messages.
+pub fn App.fetch_failed(mut app: App, network: core.client.NetworkId, why: str) {
+    if app.state.index_of(network) is .Some(i) { app.state.networks[i].fetch_failed(why) }
 }
 
 /// Applies a message from a network's server.
 pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.ServerMsg) -> core.wire.SyncAction {
     let .Some(i) = app.state.index_of(network) else { return .Ready }
+    let error_before = app.state.networks[i].last_error.clone()
     let action = app.state.networks[i].receive(msg)
+    match msg {
+        .CommandErr { req_id, .. } => app.refused(network, req_id, error_before),
+        .EventBatch { events } | .CommandOk { events, .. } => {
+            let messages = app.state.networks[i].messages_in(events)
+            if messages.len() > 0 { app.effects.push(.SaveMessages { network: network.clone(), messages }) }
+            for item in events {
+                if item.event is .MessageAppended { id, .. } && app.sent_message(network, id) is .Some(k) { app.settle(k) }
+            }
+        },
+        .Snapshot { .. } | .PresenceUpdate { .. } | .Pong { .. } | .ProtocolError { .. } => {},
+    }
     if !(msg is .PresenceUpdate { .. }) && !(msg is .Pong { .. }) { app.effects.push(.Save { network: network.clone() }) }
     if app.awaited is .Some(page) && app.exists(page) {
         app.state.show(page.clone())
@@ -284,12 +377,12 @@ pub fn App.update(mut app: App, move msg: Msg) {
         },
         .EditRole(subject) => { app.share.editing = if app.share.editing == .Some(subject.clone()) { .None } else { .Some(subject) } },
         .SetPrivate(private) => {
-            if app.open_workspace() is .Some((net, id)) { let _ = app.run(net.id.clone(), [.SetWorkspacePrivate { id, private }]) }
+            if app.open_workspace() is .Some((net, id)) { let _ = app.run(net.id.clone(), .SetWorkspacePrivate { id, private }) }
         },
 
         .TurnOffHere(id) => app.turn_off_here(id),
         .TurnOnHere(id) => {
-            if app.open_workspace() is .Some((net, _)) { let _ = app.run(net.id.clone(), [.ArchiveThing { id }]) }
+            if app.open_workspace() is .Some((net, _)) { let _ = app.run(net.id.clone(), .ArchiveThing { id }) }
         },
         .Plugin { slot, event } => app.effects.push(.Plugin { slot, event }),
     }
@@ -349,16 +442,17 @@ priv fn App.start_join(mut app: App) {
     app.effects.push(.Join { base_url: invite.base_url.clone(), token: invite.token.clone() })
 }
 
-/// Asks the network's server for a change. Returns false while the server can't be reached.
-priv fn App.run(mut app: App, network: core.client.NetworkId, move commands: Vec<core.domain.Command>) -> bool {
-    let .Some(i) = app.state.index_of(network) else { return false }
+/// Asks the network's server for a change. Returns the request's ID, or nothing while the server can't be reached.
+priv fn App.run(mut app: App, network: core.client.NetworkId, move cmd: core.domain.Command) -> Option<str> {
+    let .Some(i) = app.state.index_of(network) else { return .None }
     if !app.state.networks[i].connected {
         app.state.networks[i].last_error = .Some("Can't reach the server")
-        return false
+        return .None
     }
     app.state.networks[i].last_error = .None
-    app.effects.push(.Run { network: network.clone(), commands })
-    true
+    let req_id = app.fresh_id("r")
+    app.effects.push(.Run { network: network.clone(), req_id: req_id.clone(), cmd })
+    .Some(req_id)
 }
 
 priv fn App.fresh_id(mut app: App, kind: str) -> str {
@@ -369,29 +463,44 @@ priv fn App.fresh_id(mut app: App, kind: str) -> str {
 priv fn App.send(mut app: App) {
     let text = app.draft().trim().clone()
     if text.is_empty() { return }
+    let message = core.domain.MessageId.new(app.fresh_id("m"))
     if app.open_session() is .Some((net, session)) {
         let network = net.id.clone()
         let author = net.person_id.clone()
-        let id = core.domain.MessageId.new(app.fresh_id("m"))
-        if !app.run(network, [said(id, session.id, author, text)]) { return }
+        app.submit(network, session.id, message, text, [said(message, session.id, author, text)])
     } else if app.open_workspace() is .Some((net, workspace)) {
         let .Some(device) = app.run_device(net, workspace) else { return }
         let network = net.id.clone()
         let actor = net.person_id.clone()
         let session = core.domain.SessionId.new(app.fresh_id("s"))
-        let message = core.domain.MessageId.new(app.fresh_id("m"))
-        let asked = app.run(network, [
+        app.submit(network, session, message, text, [
             .CreateSession { id: session.clone(), workspace_id: workspace, actor_id: actor.clone(), device_id: .Some(device.id.clone()), title: title_of(text) },
             .ConfigureSession { session_id: session.clone(), actor_id: .Some(actor.clone()), device_id: .None, harness: .Some(app.harness.clone()), model: .None },
             said(message, session, actor, text),
         ])
-        // The draft stays until it could be sent.
-        if !asked { return }
-        app.awaited = .Some(.Session { network, id: session })
-    } else {
-        return
+        if app.sent_message(network, message).is_some() { app.awaited = .Some(.Session { network, id: session }) }
     }
-    let _ = app.drafts.remove(app.draft_key())
+}
+
+/// Runs the commands that bring `text` to a session. The draft stays while the server can't be reached.
+priv fn App.submit(
+    mut app: App,
+    network: core.client.NetworkId,
+    session: core.domain.SessionId,
+    message: core.domain.MessageId,
+    text: str,
+    commands: [core.domain.Command],
+) {
+    let req_ids: Vec<str> = []
+    for cmd in commands {
+        let .Some(req_id) = app.run(network, cmd.clone()) else { return }
+        req_ids.push(req_id)
+    }
+    let draft = app.draft_key()
+    let _ = app.drafts.remove(draft)
+    app.sent.push(Sent {
+        network: network.clone(), session: session.clone(), message: message.clone(), draft, text: text.clone(), req_ids, back_in: .None,
+    })
 }
 
 priv fn said(id: core.domain.MessageId, session: core.domain.SessionId, author: core.domain.PersonId, text: str) -> core.domain.Command {
@@ -431,7 +540,7 @@ priv fn App.pick_role(mut app: App, role: core.domain.Role) {
 
 priv fn App.set_role(mut app: App, subject: core.domain.GrantSubject, role: core.domain.Role) {
     if app.open_workspace() is .Some((net, id)) {
-        let _ = app.run(net.id.clone(), [.SetRoleGrant { target: .Workspace(id), subject: subject.clone(), role }])
+        let _ = app.run(net.id.clone(), .SetRoleGrant { target: .Workspace(id), subject: subject.clone(), role })
     }
 }
 
@@ -441,7 +550,7 @@ priv fn App.turn_off_here(mut app: App, id: core.domain.ThingId) {
     let .Some(thing) = net.snapshot().things.get_cloned(id) else { return }
     let network = net.id.clone()
     let override_id = core.domain.ThingId.new(app.fresh_id("t"))
-    let _ = app.run(network, [.CreateThing {
+    let _ = app.run(network, .CreateThing {
         id: override_id,
         workspace_id: workspace,
         kind: thing.kind.clone(),
@@ -449,7 +558,7 @@ priv fn App.turn_off_here(mut app: App, id: core.domain.ThingId) {
         payload_json: thing.payload_json.clone(),
         override_of: .Some(id.clone()),
         disabled: true,
-    }])
+    })
 }
 
 priv fn render_slot(plugin: core.plugins.Plugin, slot: core.plugins.SlotId, state_json: str) -> Result<core.plugins.PluginUiNode, str> {

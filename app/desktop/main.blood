@@ -27,7 +27,6 @@ pub fn main() -> u8 {
         start(args) catch {
             BadStart { why } | BadRender { why } | app.ui.BadArt { why } => return complain(why),
             std.sys.IoError { path, kind } => return complain("$path: ${kind.message()}"),
-            core.client.CacheError.Corrupt { what } => return complain("the cache has something unreadable: $what"),
             core.client.CacheError.Sql(e) => return complain("the cache: $e"),
             sql.Error.Busy => return complain("the app is open already"),
             sql.Error.Connection | sql.Error.Timeout | sql.Error.MigrationMismatch { .. } | sql.Error.UniqueViolation

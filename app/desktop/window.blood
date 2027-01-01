@@ -97,10 +97,12 @@ priv fn id_seed() -> str needs { std.sys.Clock, std.sys.Random } fails { BadStar
 
 /// Goes to the server named on the command line: its page when it is joined, and else straight to joining.
 priv fn join_from_args(mut model: app.ui.App, url: str) {
-    model.default_server = .Some(url.clone())
-    for i in 0..model.state.networks.len() {
-        if model.state.networks[i].base_url == url {
-            model.update(.Show(.Workspace { network: model.state.networks[i].id.clone(), id: core.domain.WorkspaceId.global() }))
+    // A bad address goes on to the Join page, which says what is wrong with it.
+    if (try core.client.parse_invite(url, .None)) is .Ok(invite) {
+        model.default_server = .Some(invite.base_url.clone())
+        let network = core.client.NetworkId.new(invite.base_url)
+        if model.state.index_of(network).is_some() {
+            model.update(.Show(.Workspace { network, id: core.domain.WorkspaceId.global() }))
             return
         }
     }
@@ -156,6 +158,7 @@ priv fn take(mut model: app.ui.App, workers: [Worker], news: Said) {
             }
         },
         .Fetched { network, session, messages } => model.fetched(network, session, messages.clone()),
+        .FetchFailed { network, why } => model.fetch_failed(network, why),
     }
 }
 
@@ -173,16 +176,18 @@ priv fn carry_out(mut model: app.ui.App, workers: [Worker], joins: std.sync.Chan
                     model.joined(.Err("Start the app with --person and --device to join"))
                     continue
                 }
-                let _ = joins.send(JoinAsk {
+                let wish = JoinAsk {
                     base_url: base_url.clone(),
                     token: token.clone(),
                     person: core.domain.PersonId.new(person),
                     device: core.domain.DeviceId.new(device),
-                })
+                }
+                match joins.try_send(wish) {
+                    .Ok(_) => {},
+                    .Err(_) => model.joined(.Err("Still joining other networks. Try again in a moment")),
+                }
             },
-            .Run { network, commands } => {
-                for cmd in commands { ask(workers, network, .Send(.Command { req_id: "", cmd: cmd.clone() })) }
-            },
+            .Run { network, req_id, cmd } => ask(workers, network, .Send(.Command { req_id: req_id.clone(), cmd: cmd.clone() })),
             .FetchMessages { network, session } => ask(workers, network, .Fetch(session.clone())),
             .Presence { network, workspace, session } => {
                 if model.state.network(network) is .Some(net) && net.connected {
@@ -192,11 +197,14 @@ priv fn carry_out(mut model: app.ui.App, workers: [Worker], joins: std.sync.Chan
             // Plugin bundles aren't downloaded yet, so the window mounts none.
             .Plugin { .. } => {},
             .Save { network } => if !changed.contains(network) { changed.push(network.clone()) },
+            .SaveMessages { network, messages } => core.client.save_messages(network, messages)?,
+            .SaveLog { network, session } => {
+                if model.state.network(network) is .Some(net) { core.client.save_log(net, session)? }
+            },
         }
     }
     for id in changed {
         let .Some(net) = model.state.network(id) else { continue }
         core.client.save_network(net)?
-        if model.state.view is .Session { network, id: session } && network == id { core.client.save_messages(net, session)? }
     }
 }
