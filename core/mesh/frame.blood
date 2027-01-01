@@ -1,0 +1,156 @@
+namespace core.mesh
+
+/// Largest frame on the wire, not counting its length prefix.
+pub const MAX_FRAME_BYTES: u64 = 1_048_576
+
+priv const PREFIX_BYTES: u64 = 4
+priv const READ_BYTES: u64 = 16_384
+
+priv const KIND_HARNESS_RPC: u8 = 1
+priv const KIND_PTY_DATA: u8 = 2
+priv const KIND_FILE_CHUNK: u8 = 3
+priv const KIND_PING: u8 = 4
+priv const KIND_PONG: u8 = 5
+
+/// On the wire: a big-endian `u32` length, then a kind byte and the body it counts.
+@derive(Eq, Show)
+pub enum MeshFrame {
+    HarnessRpc { json: str },
+    PtyData { bytes: Vec<u8> },
+    FileChunk { offset: u64, bytes: Vec<u8> },
+    Ping { nonce: u64 },
+    /// Answers the `Ping` with the same nonce.
+    Pong { nonce: u64 },
+}
+
+/// Appends the frame to `out`. Fails, leaving `out` as it was, when the frame is over the limit.
+pub fn MeshFrame.encode_into(frame: MeshFrame, mut out: std.bytes.Bytes) fails { MeshError } {
+    let start = out.len()
+    out.push_u32_be(0)
+    match frame {
+        .HarnessRpc { json } => {
+            out.push_byte(KIND_HARNESS_RPC)
+            out.push_str(json)
+        },
+        .PtyData { bytes } => {
+            out.push_byte(KIND_PTY_DATA)
+            out.push_bytes(bytes)
+        },
+        .FileChunk { offset, bytes } => {
+            out.push_byte(KIND_FILE_CHUNK)
+            out.push_u64_be(offset)
+            out.push_bytes(bytes)
+        },
+        .Ping { nonce } => {
+            out.push_byte(KIND_PING)
+            out.push_u64_be(nonce)
+        },
+        .Pong { nonce } => {
+            out.push_byte(KIND_PONG)
+            out.push_u64_be(nonce)
+        },
+    }
+    let len = out.len() - start - PREFIX_BYTES
+    if len > MAX_FRAME_BYTES {
+        out.truncate(start)
+        fail too_large(len)
+    }
+    out.put_u32_be(start, len.to_u32())
+}
+
+/// Splits a byte stream into frames. Performs no I/O.
+pub struct FrameDecoder {
+    priv rx: std.bytes.Bytes,
+    // How much of rx has been decoded.
+    priv rx_at: u64,
+}
+
+pub fn FrameDecoder.new() -> FrameDecoder {
+    FrameDecoder { rx: std.bytes.Bytes.new(), rx_at: 0 }
+}
+
+pub fn FrameDecoder.receive(mut d: FrameDecoder, data: [u8]) {
+    d.rx.push_bytes(data)
+}
+
+/// Returns the next whole frame, or `.None` when more bytes are needed. After a failure the
+/// stream can't be resynchronized, and every later call fails the same way.
+pub fn FrameDecoder.next(mut d: FrameDecoder) -> Option<MeshFrame> fails { MeshError } {
+    let rest = d.rx.view_of()[d.rx_at..d.rx.len()]
+    if rest.len() >= PREFIX_BYTES {
+        let len = std.bytes.load_u32_be(rest, 0).to_u64()
+        if len > MAX_FRAME_BYTES { fail too_large(len) }
+        let end = PREFIX_BYTES + len
+        if rest.len() >= end {
+            let frame = decode(rest[PREFIX_BYTES..end])?
+            d.rx_at = d.rx_at + end
+            return .Some(move frame)
+        }
+    }
+    d.rx.consume(d.rx_at)
+    d.rx_at = 0
+    .None
+}
+
+/// True when part of a frame is waiting for the rest.
+pub fn FrameDecoder.has_partial(d: FrameDecoder) -> bool {
+    d.rx_at < d.rx.len()
+}
+
+priv fn decode(payload: [u8]) -> MeshFrame fails { MeshError } {
+    if payload.len() == 0 { fail malformed("empty frame") }
+    let body = payload[1..payload.len()]
+    match payload[0] {
+        KIND_HARNESS_RPC => .HarnessRpc { json: decode_text(body)? },
+        KIND_PTY_DATA => .PtyData { bytes: body.to_vec() },
+        KIND_FILE_CHUNK => {
+            if body.len() < 8 { fail malformed("file chunk without an offset") }
+            .FileChunk { offset: std.bytes.load_u64_be(body, 0), bytes: body[8..body.len()].to_vec() }
+        },
+        KIND_PING => .Ping { nonce: decode_nonce(body)? },
+        KIND_PONG => .Pong { nonce: decode_nonce(body)? },
+        kind => fail malformed("unknown frame kind $kind"),
+    }
+}
+
+priv fn decode_text(body: [u8]) -> str fails { MeshError } {
+    body.to_str() catch { std.Malformed { .. } => fail malformed("harness RPC isn't UTF-8") }
+}
+
+priv fn decode_nonce(body: [u8]) -> u64 fails { MeshError } {
+    if body.len() != 8 { fail malformed("nonce isn't 8 bytes") }
+    std.bytes.load_u64_be(body, 0)
+}
+
+priv fn malformed(message: str) -> MeshError {
+    .Protocol { message: message.clone() }
+}
+
+priv fn too_large(len: u64) -> MeshError {
+    .Protocol { message: "frame of $len bytes is over the limit of $MAX_FRAME_BYTES" }
+}
+
+pub fn send_frame(stream: BiStream, frame: MeshFrame) needs { Mesh } fails { MeshError } {
+    let out = std.bytes.Bytes.new()
+    frame.encode_into(mut out)?
+    Mesh.write(stream, out.view_of())?
+}
+
+/// Returns `.None` once the peer has finished. `timeout_ms` limits each wait for more bytes, and
+/// a frame that is partly here when it runs out stays in `decoder` for the next call.
+pub fn recv_frame(
+    stream: BiStream,
+    mut decoder: FrameDecoder,
+    timeout_ms: u64,
+) -> Option<MeshFrame> needs { Mesh } fails { MeshError } {
+    let chunk = std.bytes.Bytes.zeroed(READ_BYTES)
+    loop {
+        if decoder.next()? is .Some(frame) { return .Some(move frame) }
+        let n = Mesh.read(stream, mut chunk.slice_mut(0, READ_BYTES), timeout_ms)?
+        if n == 0 {
+            if decoder.has_partial() { fail malformed("stream ended inside a frame") }
+            return .None
+        }
+        decoder.receive(chunk.view_range(0, n))
+    }
+}

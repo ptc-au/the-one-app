@@ -1,0 +1,87 @@
+namespace core.mesh
+
+@derive(Eq, Show)
+pub enum MeshError {
+    /// The handle's endpoint, connection or stream was already closed on this side.
+    NotFound,
+    Timeout,
+    /// The peer, or another thread, closed the stream or connection.
+    Closed { message: str },
+    /// Malformed input: a bad address, key, relay URL or frame.
+    Protocol { message: str },
+    Native { message: str },
+}
+
+@derive(Eq, Show)
+pub enum Relay {
+    /// iroh's public relays, and its DNS for finding peers by endpoint ID.
+    Public,
+    /// No relay. Peers must be able to reach each other directly.
+    Direct,
+    /// One relay server, by URL.
+    Custom { url: str },
+}
+
+pub struct EndpointConfig {
+    /// Protocol name. Peers connect only when theirs matches.
+    pub alpn: str,
+    /// From `Mesh.secret_hex`, to keep the same endpoint ID. `.None` makes a new key.
+    pub secret_hex: Option<str> = .None,
+    pub relay: Relay = .Public,
+}
+
+/// This device on the mesh.
+@sealed
+pub linear struct Endpoint { priv raw: u64 }
+
+@sealed
+pub linear struct Connection { priv raw: u64 }
+
+/// An ordered byte stream in each direction.
+@sealed
+pub linear struct BiStream { priv raw: u64 }
+
+/// Waits take a timeout in milliseconds and fail with `Timeout`. Nothing is lost by retrying one.
+pub shareable service Mesh {
+    fn start(config: EndpointConfig) -> Endpoint fails { MeshError }
+
+    /// Closes the endpoint and everything opened from it, and tells connected peers. Takes up to
+    /// 3 seconds when a peer doesn't answer.
+    fn stop(move ep: Endpoint)
+
+    fn endpoint_id(ep: Endpoint) -> str fails { MeshError }
+
+    fn secret_hex(ep: Endpoint) -> str fails { MeshError }
+
+    /// Where peers can reach this endpoint now, to pass to their `connect`. It changes with the
+    /// network, and includes the relay only once the endpoint has reached it.
+    fn addr(ep: Endpoint) -> str fails { MeshError }
+
+    /// Call after the device wakes or changes network.
+    fn network_change(ep: Endpoint) fails { MeshError }
+
+    fn connect(ep: Endpoint, addr: str, alpn: str, timeout_ms: u64) -> Connection fails { MeshError }
+
+    fn accept(ep: Endpoint, timeout_ms: u64) -> Connection fails { MeshError }
+
+    /// Ends every stream at once. Data the peer hasn't read yet may be lost, so the side that
+    /// reads last should close.
+    fn close_connection(move conn: Connection)
+
+    /// The peer's `accept_bi` returns only once something has been written.
+    fn open_bi(conn: Connection) -> BiStream fails { MeshError }
+
+    fn accept_bi(conn: Connection, timeout_ms: u64) -> BiStream fails { MeshError }
+
+    /// Writes all of `data`, waiting while the peer is too far behind in reading.
+    fn write(stream: BiStream, data: [u8]) fails { MeshError }
+
+    /// Marks the end of what this side writes. Reading still works.
+    fn finish(stream: BiStream) fails { MeshError }
+
+    /// Returns how many bytes were read into `out`, or 0 once the peer has finished.
+    fn read(stream: BiStream, mut out: [u8], timeout_ms: u64) -> u64 fails { MeshError }
+
+    /// Without an earlier `finish`, the peer's reads fail with `Closed`.
+    fn close_stream(move stream: BiStream)
+}

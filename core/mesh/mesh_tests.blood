@@ -1,0 +1,259 @@
+namespace core.mesh
+
+priv const ALPN: str = "ptc-roam/test"
+priv const WAIT_MS: u64 = 10_000
+
+priv fn encoded(frames: [MeshFrame]) -> std.bytes.Bytes fails { MeshError } {
+    let out = std.bytes.Bytes.new()
+    for f in frames { f.encode_into(mut out)? }
+    out
+}
+
+priv fn every_kind() -> Vec<MeshFrame> {
+    [
+        .HarnessRpc { json: "{\"method\":\"prompt\",\"text\":\"kia ora ā\"}" },
+        .PtyData { bytes: [0u8, 27, 255] },
+        .PtyData { bytes: [] },
+        .FileChunk { offset: std.u64.MAX, bytes: [1u8, 2, 3] },
+        .Ping { nonce: 7 },
+        .Pong { nonce: 0 },
+    ]
+}
+
+priv fn next_error(wire: [u8]) -> Option<MeshError> {
+    let d = FrameDecoder.new()
+    d.receive(wire)
+    match try d.next() {
+        .Ok(_) => .None,
+        .Err(e) => .Some(e),
+    }
+}
+
+test "every frame kind survives the wire, however the bytes are split" {
+    let wire = encoded(every_kind())?
+    for step in 1..=wire.len() {
+        let d = FrameDecoder.new()
+        let got: Vec<MeshFrame> = []
+        let at = 0u64
+        while at < wire.len() {
+            let end = std.num.min(at + step, wire.len())
+            d.receive(wire.view_range(at, end))
+            while d.next()? is .Some(frame) { got.push(frame.clone()) }
+            at = end
+        }
+        assert got == every_kind()
+        assert !d.has_partial()
+    }
+}
+
+test "the wire layout is a big-endian length, a kind byte, then the body" {
+    let wire = encoded([MeshFrame.Ping { nonce: 258 }])?
+    assert wire.view_of() == [0u8, 0, 0, 9, 4, 0, 0, 0, 0, 0, 0, 1, 2]
+}
+
+test "frames up to the limit pass and larger ones are refused by both sides" {
+    let largest: MeshFrame = .PtyData { bytes: std.bytes.Bytes.zeroed(MAX_FRAME_BYTES - 1).into_vec() }
+    let wire = encoded([largest.clone()])?
+    let d = FrameDecoder.new()
+    d.receive(wire.view_of())
+    assert d.next()? == .Some(largest)
+
+    let out = encoded([MeshFrame.Ping { nonce: 1 }])?
+    let before = out.len()
+    let over: MeshFrame = .PtyData { bytes: std.bytes.Bytes.zeroed(MAX_FRAME_BYTES).into_vec() }
+    assert (try over.encode_into(mut out)) is .Err(.Protocol { .. })
+    assert out.len() == before
+
+    // Refused from the prefix alone, before any of the body arrives.
+    assert next_error([0u8, 16, 0, 1]) is .Some(.Protocol { .. })
+}
+
+test "malformed frames fail instead of decoding" {
+    let cases: Vec<Vec<u8>> = [
+        [0u8, 0, 0, 0],
+        [0u8, 0, 0, 1, 0],
+        [0u8, 0, 0, 1, 99],
+        [0u8, 0, 0, 2, 1, 255],
+        [0u8, 0, 0, 2, 3, 0],
+        [0u8, 0, 0, 2, 4, 0],
+        [0u8, 0, 0, 10, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    ]
+    for wire in cases { assert next_error(wire) is .Some(.Protocol { .. }) }
+}
+
+test "verify property: arbitrary bytes never trap the decoder" {
+    verify.property(seed: 41, trials: 500) { mut t =>
+        let d = FrameDecoder.new()
+        d.receive([0u8, 0, 0, t.pick(20).to_u8()])
+        d.receive([t.pick(7).to_u8()])
+        for _ in 0..t.pick(24) { d.receive([t.pick(256).to_u8()]) }
+        for _ in 0..8 {
+            match try d.next() {
+                .Ok(_) => {},
+                .Err(.Protocol { .. }) => break,
+                .Err(_) => return false,
+            }
+        }
+        true
+    }
+}
+
+priv fn start() -> Endpoint needs { Mesh } fails { MeshError } {
+    Mesh.start(EndpointConfig { alpn: ALPN, relay: .Direct })?
+}
+
+priv fn start_error(config: EndpointConfig) -> Option<MeshError> needs { Mesh } {
+    try {
+        Mesh.stop(Mesh.start(config)?)
+        .None
+    } catch { e => .Some(e) }
+}
+
+priv fn connect_error(ep: Endpoint, addr: str, alpn: str) -> Option<MeshError> needs { Mesh } {
+    try {
+        Mesh.close_connection(Mesh.connect(ep, addr, alpn, WAIT_MS)?)
+        .None
+    } catch { e => .Some(e) }
+}
+
+priv fn accept_error(ep: Endpoint) -> Option<MeshError> needs { Mesh } {
+    try {
+        Mesh.close_connection(Mesh.accept(ep, 0)?)
+        .None
+    } catch { e => .Some(e) }
+}
+
+priv fn open_bi_error(conn: Connection) -> Option<MeshError> needs { Mesh } {
+    try {
+        Mesh.close_stream(Mesh.open_bi(conn)?)
+        .None
+    } catch { e => .Some(e) }
+}
+
+priv fn accept_bi_error(conn: Connection) -> Option<MeshError> needs { Mesh } {
+    try {
+        Mesh.close_stream(Mesh.accept_bi(conn, 0)?)
+        .None
+    } catch { e => .Some(e) }
+}
+
+/// What a caller can rely on from any `Mesh`, run against both the real one and the fake.
+priv fn exercise_mesh() needs { Mesh, std.test.Asserts } fails { MeshError } {
+    let a = start()?
+    defer Mesh.stop(move a)
+    let b = start()?
+    defer Mesh.stop(move b)
+    assert Mesh.endpoint_id(a)? != Mesh.endpoint_id(b)?
+    assert connect_error(a, Mesh.addr(b)?, "other") is .Some(.Native { .. })
+    assert accept_error(b) is .Some(.Timeout)
+
+    let a_conn = Mesh.connect(a, Mesh.addr(b)?, ALPN, WAIT_MS)?
+    defer Mesh.close_connection(move a_conn)
+    let b_conn = Mesh.accept(b, WAIT_MS)?
+    defer Mesh.close_connection(move b_conn)
+    exchange_frames(a, a_conn, b_conn)?
+    close_unfinished(a_conn, b_conn)?
+}
+
+priv fn exchange_frames(
+    a: Endpoint,
+    a_conn: Connection,
+    b_conn: Connection,
+) needs { Mesh, std.test.Asserts } fails { MeshError } {
+    let a_stream = Mesh.open_bi(a_conn)?
+    defer Mesh.close_stream(move a_stream)
+    assert accept_bi_error(b_conn) is .Some(.Timeout)
+
+    for f in every_kind() { send_frame(a_stream, f)? }
+    let b_stream = Mesh.accept_bi(b_conn, WAIT_MS)?
+    defer Mesh.close_stream(move b_stream)
+    let b_decoder = FrameDecoder.new()
+    for f in every_kind() { assert recv_frame(b_stream, mut b_decoder, WAIT_MS)? == .Some(f.clone()) }
+    assert (try recv_frame(b_stream, mut b_decoder, 0)) is .Err(.Timeout)
+
+    Mesh.network_change(a)?
+    let big: MeshFrame = .FileChunk { offset: 0, bytes: std.bytes.Bytes.zeroed(200_000).into_vec() }
+    send_frame(b_stream, big)?
+    Mesh.finish(b_stream)?
+    assert (try send_frame(b_stream, big)) is .Err(.Closed { .. })
+    let a_decoder = FrameDecoder.new()
+    assert recv_frame(a_stream, mut a_decoder, WAIT_MS)? == .Some(big)
+    assert recv_frame(a_stream, mut a_decoder, WAIT_MS)? == .None
+
+    send_frame(a_stream, MeshFrame.Pong { nonce: 9 })?
+    assert recv_frame(b_stream, mut b_decoder, WAIT_MS)? == .Some(.Pong { nonce: 9 })
+    Mesh.write(a_stream, [0u8, 0])?
+    Mesh.finish(a_stream)?
+    assert (try recv_frame(b_stream, mut b_decoder, WAIT_MS)) is .Err(.Protocol { .. })
+}
+
+/// A sender that goes away early must not look like one that finished.
+priv fn close_unfinished(
+    a_conn: Connection,
+    b_conn: Connection,
+) needs { Mesh, std.test.Asserts } fails { MeshError } {
+    let a_stream = Mesh.open_bi(a_conn)?
+    errdefer Mesh.close_stream(move a_stream)
+    send_frame(a_stream, MeshFrame.Ping { nonce: 1 })?
+    let b_stream = Mesh.accept_bi(b_conn, WAIT_MS)?
+    defer Mesh.close_stream(move b_stream)
+    let decoder = FrameDecoder.new()
+    assert recv_frame(b_stream, mut decoder, WAIT_MS)? == .Some(.Ping { nonce: 1 })
+    Mesh.close_stream(move a_stream)
+    assert (try recv_frame(b_stream, mut decoder, WAIT_MS)) is .Err(.Closed { .. })
+}
+
+/// Stops an endpoint that has a live connection, and returns its ID and key.
+priv fn stop_while_connected(a: Endpoint) -> (str, str) needs { Mesh, std.test.Asserts } fails { MeshError } {
+    let b = start()?
+    errdefer Mesh.stop(move b)
+    let identity = (Mesh.endpoint_id(b)?, Mesh.secret_hex(b)?)
+    let a_conn = Mesh.connect(a, Mesh.addr(b)?, ALPN, WAIT_MS)?
+    defer Mesh.close_connection(move a_conn)
+    let b_conn = Mesh.accept(b, WAIT_MS)?
+    defer Mesh.close_connection(move b_conn)
+    let a_stream = Mesh.open_bi(a_conn)?
+    defer Mesh.close_stream(move a_stream)
+
+    Mesh.stop(move b)
+    assert open_bi_error(b_conn) is .Some(.NotFound)
+    let decoder = FrameDecoder.new()
+    assert (try recv_frame(a_stream, mut decoder, WAIT_MS)) is .Err(.Closed { .. })
+    identity
+}
+
+priv fn exercise_restart() needs { Mesh, std.test.Asserts } fails { MeshError } {
+    let a = start()?
+    defer Mesh.stop(move a)
+    let (id, secret) = stop_while_connected(a)?
+    let b = Mesh.start(EndpointConfig { alpn: ALPN, secret_hex: .Some(secret), relay: .Direct })?
+    defer Mesh.stop(move b)
+    assert Mesh.endpoint_id(b)? == id
+}
+
+test "memory mesh honours the contract" {
+    provide { Mesh.Memory } {
+        exercise_mesh()?
+        exercise_restart()?
+    }
+}
+
+test "two iroh endpoints exchange frames directly and release everything" {
+    provide { Iroh, Mesh.Live } {
+        exercise_mesh()?
+        exercise_restart()?
+        assert Iroh.live_handles() == 0
+    }
+}
+
+test "iroh reports bad keys, relays and addresses as protocol errors" {
+    provide { Iroh, Mesh.Live } {
+        let bad_key = EndpointConfig { alpn: ALPN, secret_hex: .Some("nope"), relay: .Direct }
+        assert start_error(bad_key) is .Some(.Protocol { .. })
+        let bad_relay = EndpointConfig { alpn: ALPN, relay: .Custom { url: "not a url" } }
+        assert start_error(bad_relay) is .Some(.Protocol { .. })
+        let ep = start()?
+        defer Mesh.stop(move ep)
+        assert connect_error(ep, "{}", ALPN) is .Some(.Protocol { .. })
+    }
+}

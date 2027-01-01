@@ -1,0 +1,150 @@
+namespace core.mesh
+
+// Codes from `native/src/error.rs`.
+priv const CODE_TIMEOUT: i32 = -2
+priv const CODE_CLOSED: i32 = -3
+priv const CODE_NOT_FOUND: i32 = -4
+priv const CODE_PROTOCOL: i32 = -5
+
+/// C ABI of `native/`. Provide it next to `Mesh.Live`.
+pub shareable extern service Iroh {
+    priv fn last_error_code() -> i32 = "ptc_iroh_last_error_code"
+    priv fn last_error(mut out: [u8]) -> i32 = "ptc_iroh_last_error"
+    priv fn start(secret_hex: [u8], relay_url: [u8], alpn: [u8]) -> u64 = "ptc_iroh_start"
+    priv fn stop(ep: u64) = "ptc_iroh_stop"
+    priv fn endpoint_id(ep: u64, mut out: [u8]) -> i32 = "ptc_iroh_endpoint_id"
+    priv fn secret_hex(ep: u64, mut out: [u8]) -> i32 = "ptc_iroh_secret_hex"
+    priv fn addr_json(ep: u64, mut out: [u8]) -> i32 = "ptc_iroh_addr_json"
+    priv fn network_change(ep: u64) -> i32 = "ptc_iroh_network_change"
+    priv fn connect(ep: u64, addr_json: [u8], alpn: [u8], timeout_ms: u64) -> u64 = "ptc_iroh_connect"
+    priv fn accept(ep: u64, timeout_ms: u64) -> u64 = "ptc_iroh_accept"
+    priv fn conn_close(conn: u64) = "ptc_iroh_conn_close"
+    priv fn open_bi(conn: u64) -> u64 = "ptc_iroh_open_bi"
+    priv fn accept_bi(conn: u64, timeout_ms: u64) -> u64 = "ptc_iroh_accept_bi"
+    priv fn stream_write(stream: u64, data: [u8]) -> i32 = "ptc_iroh_stream_write"
+    priv fn stream_finish(stream: u64) -> i32 = "ptc_iroh_stream_finish"
+    priv fn stream_read(stream: u64, mut out: [u8], timeout_ms: u64) -> i32 = "ptc_iroh_stream_read"
+    priv fn stream_close(stream: u64) = "ptc_iroh_stream_close"
+    priv fn live_handles() -> u64 = "ptc_iroh_live_handles"
+}
+
+@derive(Copy)
+priv enum TextField { EndpointId, SecretHex, Addr }
+
+priv fn read_text(ep: u64, field: TextField) -> str needs { Iroh } fails { MeshError } {
+    let out = std.bytes.Bytes.zeroed(512)
+    loop {
+        let cap = out.len()
+        let status = match field {
+            .EndpointId => Iroh.endpoint_id(ep, mut out.slice_mut(0, cap)),
+            .SecretHex => Iroh.secret_hex(ep, mut out.slice_mut(0, cap)),
+            .Addr => Iroh.addr_json(ep, mut out.slice_mut(0, cap)),
+        }
+        // The native side returns the full length, and fills the buffer only when it fits.
+        let len = check(status)?
+        if len <= cap {
+            out.truncate(len)
+            return move out.into_str_lossy()
+        }
+        out.resize(len, 0)
+    }
+}
+
+priv fn last_error() -> MeshError needs { Iroh } {
+    match Iroh.last_error_code() {
+        CODE_TIMEOUT => .Timeout,
+        CODE_NOT_FOUND => .NotFound,
+        CODE_CLOSED => .Closed { message: last_message() },
+        CODE_PROTOCOL => .Protocol { message: last_message() },
+        _ => .Native { message: last_message() },
+    }
+}
+
+priv fn last_message() -> str needs { Iroh } {
+    let out = std.bytes.Bytes.zeroed(1024)
+    let len = Iroh.last_error(mut out.slice_mut(0, out.len()))
+    if len < 0 || len.to_u64() > out.len() { return "unknown error" }
+    out.truncate(len.to_u64())
+    move out.into_str_lossy()
+}
+
+priv fn check(status: i32) -> u64 needs { Iroh } fails { MeshError } {
+    if status < 0 { fail last_error() }
+    status.to_u64()
+}
+
+priv fn check_handle(raw: u64) -> u64 needs { Iroh } fails { MeshError } {
+    if raw == 0 { fail last_error() }
+    raw
+}
+
+pub layer Mesh.Live: Mesh needs { Iroh } {
+    fn start(config: EndpointConfig) -> Endpoint fails { MeshError } {
+        let relay_url = match config.relay {
+            .Public => "",
+            .Direct => "none",
+            .Custom { url } => url.clone(),
+        }
+        let secret_hex = config.secret_hex.clone() ?? ""
+        Endpoint { raw: check_handle(Iroh.start(secret_hex, relay_url, config.alpn))? }
+    }
+
+    fn stop(move ep: Endpoint) {
+        let Endpoint { raw } = move ep
+        Iroh.stop(raw)
+    }
+
+    fn endpoint_id(ep: Endpoint) -> str fails { MeshError } {
+        read_text(ep.raw, .EndpointId)?
+    }
+
+    fn secret_hex(ep: Endpoint) -> str fails { MeshError } {
+        read_text(ep.raw, .SecretHex)?
+    }
+
+    fn addr(ep: Endpoint) -> str fails { MeshError } {
+        read_text(ep.raw, .Addr)?
+    }
+
+    fn network_change(ep: Endpoint) fails { MeshError } {
+        let _ = check(Iroh.network_change(ep.raw))?
+    }
+
+    fn connect(ep: Endpoint, addr: str, alpn: str, timeout_ms: u64) -> Connection fails { MeshError } {
+        Connection { raw: check_handle(Iroh.connect(ep.raw, addr, alpn, timeout_ms))? }
+    }
+
+    fn accept(ep: Endpoint, timeout_ms: u64) -> Connection fails { MeshError } {
+        Connection { raw: check_handle(Iroh.accept(ep.raw, timeout_ms))? }
+    }
+
+    fn close_connection(move conn: Connection) {
+        let Connection { raw } = move conn
+        Iroh.conn_close(raw)
+    }
+
+    fn open_bi(conn: Connection) -> BiStream fails { MeshError } {
+        BiStream { raw: check_handle(Iroh.open_bi(conn.raw))? }
+    }
+
+    fn accept_bi(conn: Connection, timeout_ms: u64) -> BiStream fails { MeshError } {
+        BiStream { raw: check_handle(Iroh.accept_bi(conn.raw, timeout_ms))? }
+    }
+
+    fn write(stream: BiStream, data: [u8]) fails { MeshError } {
+        let _ = check(Iroh.stream_write(stream.raw, data))?
+    }
+
+    fn finish(stream: BiStream) fails { MeshError } {
+        let _ = check(Iroh.stream_finish(stream.raw))?
+    }
+
+    fn read(stream: BiStream, mut out: [u8], timeout_ms: u64) -> u64 fails { MeshError } {
+        check(Iroh.stream_read(stream.raw, mut out, timeout_ms))?
+    }
+
+    fn close_stream(move stream: BiStream) {
+        let BiStream { raw } = move stream
+        Iroh.stream_close(raw)
+    }
+}

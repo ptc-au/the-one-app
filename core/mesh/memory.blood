@@ -1,0 +1,254 @@
+namespace core.mesh
+
+priv struct MemoryEndpoint {
+    id: str,
+    secret_hex: str,
+    alpn: str,
+    incoming: std.VecDeque<u64>,
+}
+
+priv struct MemoryConnection {
+    endpoint: u64,
+    peer: u64,
+    incoming: std.VecDeque<u64>,
+}
+
+@derive(Copy, Eq)
+priv enum SendState { Unannounced, Open, Finished }
+
+priv struct MemoryStream {
+    connection: u64,
+    peer: u64,
+    send: SendState,
+    // Bytes from the peer that haven't been read here.
+    rx: std.bytes.Bytes,
+    peer_finished: bool,
+}
+
+/// Every endpoint in one `Mesh.Memory`, and the links between them. Each connection and stream
+/// is a pair of entries, one per side, and a side that closes removes its own.
+priv struct MemoryNet {
+    last_key: u64,
+    endpoints: Map<u64, MemoryEndpoint>,
+    connections: Map<u64, MemoryConnection>,
+    streams: Map<u64, MemoryStream>,
+}
+
+priv fn MemoryNet.new() -> MemoryNet {
+    MemoryNet { last_key: 0, endpoints: Map.new(), connections: Map.new(), streams: Map.new() }
+}
+
+priv fn MemoryNet.next_key(mut net: MemoryNet) -> u64 {
+    net.last_key = net.last_key + 1
+    net.last_key
+}
+
+priv fn MemoryNet.endpoint(net: MemoryNet, ep: u64) -> view MemoryEndpoint fails { MeshError } {
+    net.endpoints.get_view(ep) ?? fail .NotFound
+}
+
+priv fn MemoryNet.stream(net: MemoryNet, stream: u64) -> view MemoryStream fails { MeshError } {
+    net.streams.get_view(stream) ?? fail .NotFound
+}
+
+/// Fails once either side has closed the connection.
+priv fn MemoryNet.check_connection(net: MemoryNet, conn: u64) -> u64 fails { MeshError } {
+    let .Some(connection) = net.connections.get_view(conn) else { fail .NotFound }
+    if !net.connections.contains(connection.peer) { fail .Closed { message: "connection closed by peer" } }
+    connection.peer
+}
+
+priv fn MemoryNet.start(mut net: MemoryNet, config: EndpointConfig) -> u64 {
+    let key = net.next_key()
+    let secret_hex = config.secret_hex.clone() ?? std.enc.hex_32(std.crypto.sha256("key $key"))
+    net.endpoints.insert(key, MemoryEndpoint {
+        id: std.enc.hex_32(std.crypto.sha256(secret_hex)),
+        secret_hex,
+        alpn: config.alpn.clone(),
+        incoming: std.VecDeque.new(),
+    })
+    key
+}
+
+priv fn MemoryNet.stop(mut net: MemoryNet, ep: u64) {
+    let _ = net.endpoints.remove(ep)
+    for conn in net.connections.keys() {
+        if net.connections.get_view(conn) is .Some(c) && c.endpoint == ep { net.close_connection(conn) }
+    }
+}
+
+priv fn MemoryNet.connect(mut net: MemoryNet, ep: u64, addr: str, alpn: str) -> u64 fails { MeshError } {
+    let _ = net.endpoint(ep)?
+    let target = 0u64
+    for key in net.endpoints.keys_view() {
+        if net.endpoints.get_view(key) is .Some(e) && e.id == addr { target = key }
+    }
+    if target == 0 { fail .Timeout }
+    if net.endpoint(target)?.alpn != alpn { fail .Native { message: "peer doesn't support protocol $alpn" } }
+
+    let near = net.next_key()
+    let far = net.next_key()
+    net.connections.insert(near, MemoryConnection { endpoint: ep, peer: far, incoming: std.VecDeque.new() })
+    net.connections.insert(far, MemoryConnection { endpoint: target, peer: near, incoming: std.VecDeque.new() })
+    let _ = net.endpoints.modify(target) { mut e => e.incoming.push_back(far) }
+    near
+}
+
+priv fn MemoryNet.accept(mut net: MemoryNet, ep: u64) -> u64 fails { MeshError } {
+    let _ = net.endpoint(ep)?
+    let next: Option<u64> = .None
+    let _ = net.endpoints.modify(ep) { mut e => next = e.incoming.pop_front() }
+    next ?? fail .Timeout
+}
+
+priv fn MemoryNet.close_connection(mut net: MemoryNet, conn: u64) {
+    let _ = net.connections.remove(conn)
+    net.streams.retain { (_: u64, s: MemoryStream) -> bool => s.connection != conn }
+}
+
+priv fn MemoryNet.open_bi(mut net: MemoryNet, conn: u64) -> u64 fails { MeshError } {
+    let far_conn = net.check_connection(conn)?
+    let near = net.next_key()
+    let far = net.next_key()
+    net.streams.insert(near, new_stream(conn, far, .Unannounced))
+    net.streams.insert(far, new_stream(far_conn, near, .Open))
+    near
+}
+
+priv fn new_stream(connection: u64, peer: u64, send: SendState) -> MemoryStream {
+    MemoryStream { connection, peer, send, rx: std.bytes.Bytes.new(), peer_finished: false }
+}
+
+priv fn MemoryNet.accept_bi(mut net: MemoryNet, conn: u64) -> u64 fails { MeshError } {
+    let _ = net.check_connection(conn)?
+    let next: Option<u64> = .None
+    let _ = net.connections.modify(conn) { mut c => next = c.incoming.pop_front() }
+    next ?? fail .Timeout
+}
+
+/// Returns the peer's end of a stream that can still be written.
+priv fn MemoryNet.check_sendable(net: MemoryNet, stream: u64) -> u64 fails { MeshError } {
+    let s = net.stream(stream)?
+    let _ = net.check_connection(s.connection)?
+    if s.send == .Finished { fail .Closed { message: "stream already finished" } }
+    s.peer
+}
+
+/// Makes the stream visible to the peer's `accept_bi`, as QUIC does on its first use.
+priv fn MemoryNet.announce(mut net: MemoryNet, stream: u64) {
+    let .Some(s) = net.streams.get_view(stream) else { return }
+    let .Some(connection) = net.connections.get_view(s.connection) else { return }
+    if s.send != .Unannounced { return }
+    let peer = s.peer
+    let _ = net.connections.modify(connection.peer) { mut c => c.incoming.push_back(peer) }
+    let _ = net.streams.modify(stream) { mut s => s.send = .Open }
+}
+
+priv fn MemoryNet.write(mut net: MemoryNet, stream: u64, data: [u8]) fails { MeshError } {
+    let peer = net.check_sendable(stream)?
+    net.announce(stream)
+    let delivered = net.streams.modify(peer) { mut s => s.rx.push_bytes(data) }
+    if !delivered { fail .Closed { message: "stream closed by peer" } }
+}
+
+priv fn MemoryNet.finish(mut net: MemoryNet, stream: u64) fails { MeshError } {
+    let peer = net.check_sendable(stream)?
+    net.announce(stream)
+    let _ = net.streams.modify(peer) { mut s => s.peer_finished = true }
+    let _ = net.streams.modify(stream) { mut s => s.send = .Finished }
+}
+
+/// Takes up to `max` bytes, or none once the peer has finished.
+priv fn MemoryNet.read(mut net: MemoryNet, stream: u64, max: u64) -> Vec<u8> fails { MeshError } {
+    if max == 0 { fail .Protocol { message: "read into an empty buffer" } }
+    let s = net.stream(stream)?
+    let _ = net.check_connection(s.connection)?
+    if !s.peer_finished && !net.streams.contains(s.peer) { fail .Closed { message: "stream closed by peer" } }
+    if s.rx.is_empty() {
+        if s.peer_finished { return [] }
+        fail .Timeout
+    }
+    let taken = s.rx.view_range(0, std.num.min(max, s.rx.len())).to_vec()
+    let _ = net.streams.modify(stream) { mut s => s.rx.consume(taken.len()) }
+    taken
+}
+
+priv fn MemoryNet.close_stream(mut net: MemoryNet, stream: u64) {
+    net.announce(stream)
+    let _ = net.streams.remove(stream)
+}
+
+/// In-process mesh for tests. Endpoints reach each other when they share one `provide`. Nothing
+/// waits: an operation that would have to fails with `Timeout` at once.
+pub layer Mesh.Memory: Mesh {
+    let net: std.sync.Mutex<MemoryNet> = std.sync.Mutex.new(MemoryNet.new())
+    defer drop_net(move net)
+
+    fn start(config: EndpointConfig) -> Endpoint fails { MeshError } {
+        Endpoint { raw: net.with { mut n => n.start(config) } }
+    }
+
+    fn stop(move ep: Endpoint) {
+        let Endpoint { raw } = move ep
+        net.with { mut n => n.stop(raw) }
+    }
+
+    fn endpoint_id(ep: Endpoint) -> str fails { MeshError } {
+        net.with { mut n => n.endpoint(ep.raw)?.id.clone() }
+    }
+
+    fn secret_hex(ep: Endpoint) -> str fails { MeshError } {
+        net.with { mut n => n.endpoint(ep.raw)?.secret_hex.clone() }
+    }
+
+    fn addr(ep: Endpoint) -> str fails { MeshError } {
+        net.with { mut n => n.endpoint(ep.raw)?.id.clone() }
+    }
+
+    fn network_change(ep: Endpoint) fails { MeshError } {
+        net.with { mut n => let _ = n.endpoint(ep.raw)? }
+    }
+
+    fn connect(ep: Endpoint, addr: str, alpn: str, _timeout_ms: u64) -> Connection fails { MeshError } {
+        Connection { raw: net.with { mut n => n.connect(ep.raw, addr, alpn)? } }
+    }
+
+    fn accept(ep: Endpoint, _timeout_ms: u64) -> Connection fails { MeshError } {
+        Connection { raw: net.with { mut n => n.accept(ep.raw)? } }
+    }
+
+    fn close_connection(move conn: Connection) {
+        let Connection { raw } = move conn
+        net.with { mut n => n.close_connection(raw) }
+    }
+
+    fn open_bi(conn: Connection) -> BiStream fails { MeshError } {
+        BiStream { raw: net.with { mut n => n.open_bi(conn.raw)? } }
+    }
+
+    fn accept_bi(conn: Connection, _timeout_ms: u64) -> BiStream fails { MeshError } {
+        BiStream { raw: net.with { mut n => n.accept_bi(conn.raw)? } }
+    }
+
+    fn write(stream: BiStream, data: [u8]) fails { MeshError } {
+        net.with { mut n => n.write(stream.raw, data)? }
+    }
+
+    fn finish(stream: BiStream) fails { MeshError } {
+        net.with { mut n => n.finish(stream.raw)? }
+    }
+
+    fn read(stream: BiStream, mut out: [u8], _timeout_ms: u64) -> u64 fails { MeshError } {
+        let data = net.with { mut n => n.read(stream.raw, out.len())? }
+        out.copy_bytes(data)
+    }
+
+    fn close_stream(move stream: BiStream) {
+        let BiStream { raw } = move stream
+        net.with { mut n => n.close_stream(raw) }
+    }
+}
+
+priv fn drop_net(move net: std.sync.Mutex<MemoryNet>) {
+    let _ = std.sync.Mutex.into_inner(move net)
+}
