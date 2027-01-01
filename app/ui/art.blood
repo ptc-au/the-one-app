@@ -30,6 +30,37 @@ pub fn Art.load(mut window: ui.Window) -> Art needs { ui.WindowHost } fails { Ba
     }
 }
 
+/// Uploads the app's art directly to an active native host handle (used on Android/iOS).
+pub fn Art.load_host(handle: u64) -> Art needs { ui.WindowHost } fails { BadArt } {
+    let marks = decode(MARKS_PNG)?
+    Art {
+        ring: upload_host(handle, decode(RING_PNG)?),
+        ring_small: upload_host(handle, decode(RING_SMALL_PNG)?),
+        dark: load_marks_host(handle, marks, .Dark),
+        light: load_marks_host(handle, marks, .Light),
+    }
+}
+
+priv fn load_marks_host(handle: u64, marks: image.Image, mode: core.client.ThemeMode) -> Marks needs { ui.WindowHost } {
+    let harnesses: Vec<ui.ImageId> = []
+    for i in 0..HARNESSES.len() {
+        let pixels = rasterize_mark_cell(marks, i, HARNESSES[i].id, mode)
+        harnesses.push(upload_raw_host(handle, pixels.view_of(), CELL, CELL))
+    }
+    let send_srgb: u32 = match mode { .Dark => 0x18181b, .Light => 0xfafafa }
+    let send_px = tinted_cell(marks, HARNESSES.len(), send_srgb)
+    Marks { harnesses, send: upload_raw_host(handle, send_px.view_of(), CELL, CELL) }
+}
+
+priv fn upload_host(handle: u64, picture: image.Image) -> ui.ImageId needs { ui.WindowHost } {
+    upload_raw_host(handle, picture.pixels.view_of(), picture.w.to_u64(), picture.h.to_u64())
+}
+
+priv fn upload_raw_host(handle: u64, rgba: [u8], w: u64, h: u64) -> ui.ImageId needs { ui.WindowHost } {
+    if handle == 0u64 { return ui.ImageId.none() }
+    ui.ImageId { raw: ui.WindowHost.image(handle, 0u64, rgba, w, h).to_u32() }
+}
+
 priv fn load_marks(mut window: ui.Window, marks: image.Image, mode: core.client.ThemeMode) -> Marks needs { ui.WindowHost } {
     let harnesses: Vec<ui.ImageId> = []
     for i in 0..HARNESSES.len() {

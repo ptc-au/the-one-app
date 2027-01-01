@@ -1,0 +1,319 @@
+namespace app.android
+
+priv const EV_WAKE: i32 = 1
+
+priv const FONTS: [(u8, str); 10] = [
+    (app.ui.REGULAR, "fonts/AlloUI-Regular.ttf"),
+    (app.ui.MEDIUM, "fonts/AlloUI-Medium.ttf"),
+    (app.ui.SEMIBOLD, "fonts/AlloUI-SemiBold.ttf"),
+    (app.ui.MONO_REGULAR, "fonts/OpenMono-Regular.ttf"),
+    (app.ui.MONO_MEDIUM, "fonts/OpenMono-Medium.ttf"),
+    (ui.FACE_REGULAR, "fonts/AlloUI-Regular.ttf"),
+    (ui.FACE_MEDIUM, "fonts/AlloUI-Medium.ttf"),
+    (ui.FACE_SEMIBOLD, "fonts/AlloUI-SemiBold.ttf"),
+    (ui.FACE_BOLD, "fonts/AlloUI-SemiBold.ttf"),
+    (ui.FACE_MONO, "fonts/OpenMono-Regular.ttf"),
+]
+
+/// State held on BloodView's render thread for one Android window.
+priv struct AndroidHost {
+    surface: ui.android.Surface<app.ui.Msg>,
+    model: app.ui.App,
+    fonts_loaded: bool = false,
+    art_loaded: bool = false,
+    connected_nets: Vec<core.client.NetworkId> = [],
+    data_dir: str = "",
+    person: str = "android-user",
+    device: str = "android-phone",
+    demo: bool = false,
+}
+
+priv fn make_host() -> AndroidHost needs { Bridge, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let hub_id = Bridge.hub()
+    let data_dir = ""
+    let server_url: Option<str> = .None
+    let person = "android-user"
+    let device = "android-phone"
+    let demo = false
+    if hub_id != 0u64 {
+        let _ = std.hot.try_with_box<NetHub, ()>(hub_id) { h =>
+            data_dir = h.data_dir.clone()
+            server_url = h.server_url.clone()
+            if !h.person.is_empty() { person = h.person.clone() }
+            if !h.device.is_empty() { device = h.device.clone() }
+            demo = h.demo
+        }
+    }
+    let model = if demo {
+        match try app.ui.sample_app(.Dark, .Phone) {
+            .Ok(sample) => {
+                sample.update(.Show(.Home))
+                sample
+            },
+            .Err(_) => app.ui.App.new(.Dark, .Phone, "android"),
+        }
+    } else {
+        app.ui.App.new(.Dark, .Phone, "android")
+    }
+    if server_url is .Some(url) && !url.is_empty() {
+        model.default_server = .Some(url.clone())
+        model.update(.Show(.JoinNetwork))
+        model.update(.JoinText(url))
+        model.update(.Join)
+    }
+    let surface = ui.android.Surface.new<app.ui.Msg>(4096u64, .Dark)
+    let host = AndroidHost {
+        surface: move surface,
+        model: move model,
+        data_dir,
+        person,
+        device,
+        demo,
+    }
+    carry_out_effects(mut host)
+    host
+}
+
+priv fn load_assets_once(mut host: AndroidHost, handle: u64) needs { ui.WindowHost } {
+    if handle == 0u64 { return }
+    if !host.fonts_loaded {
+        let loaded = false
+        for (face, path) in FONTS {
+            if ui.android.font(handle, face, path, 0u16, false) { loaded = true }
+        }
+        host.fonts_loaded = loaded
+        if loaded { host.surface.inner.window.invalidate() }
+    }
+    if !host.art_loaded {
+        if (try app.ui.Art.load_host(handle)) is .Ok(art) {
+            host.model.art = move art
+            host.art_loaded = true
+            host.surface.inner.window.invalidate()
+        }
+    }
+}
+
+priv fn draw_android(model: app.ui.App, mut v: ui.View<app.ui.Msg>) {
+    app.ui.draw(model, mut v)
+}
+
+priv fn on_android(mut model: app.ui.App, move msg: app.ui.Msg, move cmds: ui.Cmds<app.ui.Msg>) -> ui.Cmds<app.ui.Msg> {
+    model.update(move msg)
+    cmds
+}
+
+priv fn can_go_back(model: app.ui.App) -> bool {
+    if model.state.share_open || model.picker.is_some() { return true }
+    if model.state.networks.is_empty() { return false }
+    model.state.view != .Home
+}
+
+priv fn handle_back(mut host: AndroidHost) -> bool {
+    if host.model.state.share_open || host.model.picker.is_some() {
+        host.model.update(.CloseFloating)
+        host.surface.inner.window.invalidate()
+        return true
+    }
+    if host.model.state.networks.is_empty() { return false }
+    if host.model.open_session() is .Some((net, session)) {
+        host.model.update(.Show(.Workspace { network: net.id.clone(), id: session.workspace_id.clone() }))
+        host.surface.inner.window.invalidate()
+        return true
+    }
+    if host.model.state.view != .Home {
+        host.model.update(.Show(.Home))
+        host.surface.inner.window.invalidate()
+        return true
+    }
+    false
+}
+
+priv fn send_cmd(move cmd: NetCmd) needs { Bridge } {
+    let hub_id = Bridge.hub()
+    if hub_id == 0u64 { return }
+    let _ = std.hot.try_with_box<NetHub, ()>(hub_id) { h =>
+        let _ = h.cmds_sink.send(move cmd)
+    }
+}
+
+priv fn drain_worker(mut host: AndroidHost) -> bool needs { Bridge, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let hub_id = Bridge.hub()
+    if hub_id == 0u64 { return false }
+    let heard: Vec<Said> = []
+    let _ = std.hot.try_with_box<NetHub, ()>(hub_id) { h =>
+        let _ = h.said_rx.drain(mut heard)
+    }
+    if heard.is_empty() { return false }
+    Vec.drain_with(move heard) { move news =>
+        apply_news(mut host, move news)
+    }
+    ensure_network_workers(mut host)
+    carry_out_effects(mut host)
+    host.surface.inner.window.invalidate()
+    true
+}
+
+priv fn apply_news(mut host: AndroidHost, move news: Said) needs { Bridge } {
+    match move news {
+        .Restored(saved) => {
+            if !host.demo && host.model.state.networks.is_empty() {
+                host.model.state.restore(move saved)
+                if !host.model.state.networks.is_empty() {
+                    host.model.update(.Show(.Home))
+                }
+            }
+        },
+        .Joined(result) => host.model.joined(move result),
+        .Up(network) => {
+            if host.model.connected(network) is .Some(first) {
+                send_cmd(.Send { network: move network, msg: move first })
+            }
+        },
+        .Down { network, why } => host.model.disconnected(network, why),
+        .Heard { network, msg } => {
+            let was_ready = match host.model.state.network(network) {
+                .Some(net) => net.sync.action() == .Ready,
+                .None => false,
+            }
+            if host.model.receive(network, msg) is .NeedResync { .. }
+                && was_ready
+                && host.model.state.network(network) is .Some(net)
+            {
+                send_cmd(.Send { network: network.clone(), msg: net.subscribe_msg() })
+            }
+        },
+        .Fetched { network, session, messages } => host.model.fetched(network, session, move messages),
+        .FetchFailed { network, why } => host.model.fetch_failed(network, why),
+    }
+}
+
+priv fn ensure_network_workers(mut host: AndroidHost) needs { Bridge } {
+    if host.demo { return }
+    for i in 0..host.model.state.networks.len() {
+        let net = host.model.state.networks[i]
+        if host.connected_nets.contains(net.id) { continue }
+        host.connected_nets.push(net.id.clone())
+        send_cmd(.Connect { base_url: net.base_url.clone(), network: net.id.clone() })
+    }
+}
+
+priv fn carry_out_effects(mut host: AndroidHost) needs { Bridge, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let changed: Vec<core.client.NetworkId> = []
+    let save_msgs: Vec<(core.client.NetworkId, Vec<core.domain.Message>)> = []
+    let save_logs: Vec<(core.client.NetworkId, core.domain.SessionId)> = []
+    for effect in host.model.take_effects() {
+        match effect {
+            .Join { base_url, token } => {
+                send_cmd(.Join {
+                    base_url: base_url.clone(),
+                    token: token.clone(),
+                    person: core.domain.PersonId.new(host.person),
+                    device: core.domain.DeviceId.new(host.device),
+                })
+            },
+            .Run { network, req_id, cmd } => {
+                send_cmd(.Send { network: network.clone(), msg: .Command { req_id: req_id.clone(), cmd: cmd.clone() } })
+            },
+            .FetchMessages { network, session } => {
+                send_cmd(.Fetch { network: network.clone(), session: session.clone() })
+            },
+            .Presence { network, workspace, session } => {
+                if host.model.state.network(network) is .Some(net) && net.connected {
+                    send_cmd(.Send {
+                        network: network.clone(),
+                        msg: .Presence { workspace_id: workspace.clone(), session_id: session.clone() },
+                    })
+                }
+            },
+            .Plugin { .. } => {},
+            .Save { network } => {
+                if !changed.contains(network) { changed.push(network.clone()) }
+            },
+            .SaveMessages { network, messages } => {
+                save_msgs.push((network.clone(), messages.clone()))
+            },
+            .SaveLog { network, session } => {
+                save_logs.push((network.clone(), session.clone()))
+            },
+        }
+    }
+    if host.data_dir.is_empty() || (changed.is_empty() && save_msgs.is_empty() && save_logs.is_empty()) { return }
+    let db_path = "${host.data_dir}/networks.db"
+    try {
+        provide { sql.sqlite.Open(db_path, .{}) } {
+            save_cache_writes(host, changed, save_msgs, save_logs) catch {
+                e => std.sys.Stdio.eprintln("one-android: cache write failed: $e"),
+            }
+        }
+    } catch {
+        e => std.sys.Stdio.eprintln("one-android: cache open failed: $e"),
+    }
+}
+
+priv fn save_cache_writes(
+    host: AndroidHost,
+    changed: Vec<core.client.NetworkId>,
+    save_msgs: Vec<(core.client.NetworkId, Vec<core.domain.Message>)>,
+    save_logs: Vec<(core.client.NetworkId, core.domain.SessionId)>,
+) needs { sql.Db } fails { core.client.CacheError } {
+    core.client.migrate_cache()?
+    for id in changed {
+        if host.model.state.network(id) is .Some(net) { core.client.save_network(net)? }
+    }
+    for (network, messages) in save_msgs {
+        core.client.save_messages(network, messages)?
+    }
+    for (network, session) in save_logs {
+        if host.model.state.network(network) is .Some(net) { core.client.save_log(net, session)? }
+    }
+}
+
+priv fn step_event(
+    mut host: AndroidHost,
+    handle: u64,
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+    now_ns: u64,
+    reduce_motion: bool,
+    text: [u8],
+) -> u32 needs { ui.WindowHost, ui.AndroidViewHost, Bridge, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    load_assets_once(mut host, handle)
+    let _ = drain_worker(mut host)
+
+    host.surface.inner.window.prefer(if reduce_motion { .Reduced } else { .Full })
+
+    if kind == ui.android.EV_EXTERNAL {
+        if a == EV_WAKE {
+            let _ = drain_worker(mut host)
+        }
+    } else if kind == ui.android.EV_EDGES {
+        if ui.android.Edges.decode(text) is .Some(edges) {
+            if host.surface.set_insets(edges.combined()) {
+                host.surface.inner.window.invalidate()
+            }
+        }
+    } else if kind == ui.engine.EV_KEY && a == ui.engine.HOST_KEY_ESCAPE {
+        if !handle_back(mut host) {
+            let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+            ui.android.route_with(mut host.surface.inner.window, mut host.model, ev, draw_android, on_android)
+        }
+    } else if kind == ui.engine.EV_COMMIT && !text.is_empty() {
+        let committed = std.text.from_utf8_lossy(text)
+        host.surface.inner.window.input_with(mut host.model, ui.Input.Commit { text: committed }, draw_android, on_android)
+    } else {
+        let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+        ui.android.route_with(mut host.surface.inner.window, mut host.model, ev, draw_android, on_android)
+    }
+
+    ensure_network_workers(mut host)
+    carry_out_effects(mut host)
+
+    if kind == ui.engine.EV_TICK {
+        host.surface.frame_with(host.model, handle, draw_android)
+    }
+
+    let flags = host.surface.view_requests(handle, 0u32, false)
+    if can_go_back(host.model) { flags | ui.android.REQ_BACK } else { flags }
+}
