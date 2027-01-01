@@ -66,7 +66,8 @@ priv fn chip(mut v: ui.View<Msg>, app: App, p: Palette, key: str, label: str, pi
 }
 
 priv fn send_button(mut v: ui.View<Msg>, app: App, p: Palette, ready: bool) {
-    let style = v.style(ui.Style { bg: .Some(p.primary), radius: 14.0, opacity: if ready { 1.0 } else { 0.35 } })
+    let bg = if ready { p.primary } else { over(p.background, p.primary.with_alpha(0.35)) }
+    let style = v.style(ui.Style { bg: .Some(bg), radius: 14.0 })
     v.row("send", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style }) { mut v =>
         v.on_click(.Send)
         v.describe_label("Send")

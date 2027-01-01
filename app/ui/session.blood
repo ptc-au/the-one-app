@@ -27,9 +27,9 @@ priv struct ActiveQuestion {
     options: Vec<str>,
 }
 
-priv fn active_question(session: core.domain.Session, messages: [core.domain.Message]) -> Option<ActiveQuestion> {
+priv fn active_question(session: core.domain.Session, messages: [core.domain.Message], answering: bool) -> Option<ActiveQuestion> {
+    if answering { return .None }
     let .NeedsYou { summary } = session.status else { return .None }
-    if messages.len() > 0 && messages[messages.len() - 1].role == "user" { return .None }
     let i = messages.len()
     while i > 0 {
         i -= 1
@@ -47,6 +47,7 @@ priv fn active_question(session: core.domain.Session, messages: [core.domain.Mes
 }
 
 priv struct StepEntry {
+    call_id: str,
     label: str,
     failed: bool,
 }
@@ -93,11 +94,21 @@ priv fn build_stream(session: core.domain.Session, messages: [core.domain.Messag
         }
         for part in msg.parts {
             match part {
-                .ToolCall { name, status, summary, .. } => {
+                .ToolCall { call_id, name, status, summary, .. } => {
                     if pending_steps.len() == 0 { pending_live = working && in_last_turn }
                     let label = if summary.is_empty() { name.clone() } else { "$name: $summary" }
                     let failed = status == "failed" || status == "error"
-                    pending_steps.push(StepEntry { label, failed })
+                    let updated = false
+                    if !call_id.is_empty() {
+                        for k in 0..pending_steps.len() {
+                            if pending_steps[k].call_id == call_id {
+                                pending_steps[k] = StepEntry { call_id: call_id.clone(), label: label.clone(), failed }
+                                updated = true
+                                break
+                            }
+                        }
+                    }
+                    if !updated { pending_steps.push(StepEntry { call_id: call_id.clone(), label, failed }) }
                 },
                 .Text { text } => {
                     flush_steps(mut out, session.id, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
@@ -169,7 +180,7 @@ priv fn draw_session(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client
     let stream = build_stream(session, messages)
     let dev = session_device(net, session)
     let online = dev is .Online(_)
-    let question = active_question(session, messages)
+    let question = active_question(session, messages, app.is_answering(session.id))
 
     v.col("session", ui.Box { h: .Fill }) { mut v =>
         v.scroll("messages", ui.Box { h: .Fill }) { mut v =>

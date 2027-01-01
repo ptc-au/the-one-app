@@ -475,3 +475,40 @@ test "v3 database upgrades cleanly to v4 without re-running v3 event upgrade and
         }
     }
 }
+
+test "v4 database upgrades cleanly to v5, preserves pre-v5 MessageAppended events, and skips v3 event scan" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        let v4_migs: Vec<sql.Migration> = [
+            sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
+            sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
+            sql.Migration { version: 3i64, name: "device_session_parts_v3", up: MIGRATION_V3 },
+            sql.Migration { version: 4i64, name: "network_config_v4", up: MIGRATION_V4 },
+        ]
+        let _ = sql.migrate(v4_migs.view_of())?
+
+        let _ = sql"INSERT INTO people (id, name, email, active) VALUES ('p-v4', 'Alice', 'alice@example.com', 1)".exec()?
+        let _ = sql"INSERT INTO devices (id, owner_id, workspace_id, thing_id, name, platform, cap_run_harness, cap_terminal, cap_worktrees, iroh_endpoint_id, online) VALUES ('d-v4', 'p-v4', NULL, NULL, 'Mac', 'macos', 1, 1, 1, 'ep-v4', 1)".exec()?
+        let _ = sql"INSERT INTO sessions (id, workspace_id, device_id, title, archived, harness, model, status_json) VALUES ('s-v4', 'global', 'd-v4', 'V4 Chat', 0, 'claude-code', '', '\"Idle\"')".exec()?
+        let _ = sql"INSERT INTO messages (id, session_id, author_id, role, content, seq, parts_json) VALUES ('m-v4', 's-v4', 'p-v4', 'user', 'hello v4', 1, '[{\"Text\":{\"text\":\"hello v4\"}}]')".exec()?
+
+        // Pre-v5 MessageAppended event (no created_at_ms field) + v2 sentinel to confirm v3 scan is skipped.
+        let ev1 = """
+            {"MessageAppended":{"id":{"raw":"m-v4"},"session_id":{"raw":"s-v4"},"author_id":{"raw":"p-v4"},"role":"user","content":"hello v4","parts":[{"Text":{"text":"hello v4"}}],"seq":1}}
+            """
+        let _ = sql"INSERT INTO events (seq, payload_json) VALUES (1, ${ev1})".exec()?
+        let _ = sql"UPDATE store_meta SET next_event_seq = 2 WHERE id = 1".exec()?
+
+        migrate()?
+        migrate()?
+
+        let after_row = sql"SELECT payload_json FROM events WHERE seq = 1".scalar<str>()?
+        assert after_row == ev1
+
+        let decoded = events_since(0)?
+        assert decoded.len() == 1
+        assert decoded[0].event is core.domain.Event.MessageAppended { created_at_ms: 0i64, content: "hello v4", .. }
+
+        let msgs = session_messages(core.domain.SessionId.new("s-v4"))?
+        assert msgs.len() == 1 && msgs[0].created_at_ms == 0i64 && msgs[0].content == "hello v4"
+    }
+}

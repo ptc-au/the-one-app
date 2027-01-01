@@ -655,12 +655,90 @@ test "Failed session Try again checks online device, preserves ThingRef parts, p
 
     let commands = s.serve()?
     assert commands.len() == 2
-    assert commands[0] is .SetSessionStatus { session_id, status: .Working } && session_id == chat("s5")
-    assert commands[1] is .AppendMessage { session_id, parts, .. }
+    assert commands[0] is .AppendMessage { session_id, parts, .. }
         && session_id == chat("s5")
         && parts.len() == 2
         && parts[1] is .ThingRef { name: "Roadmap", .. }
+    assert commands[1] is .SetSessionStatus { session_id, status: .Working } && session_id == chat("s5")
     assert !s.says("Try again")
+}
+
+test "Share from a session toggles Private and adds people, double-click answer is guarded, user-last NeedsYou still shows, disconnect reports error, and duplicate call_id folds" {
+    // 1. Share popover from an open Session sends SetWorkspacePrivate and SetRoleGrant for that session's workspace.
+    let sh = screen(.Dark, .Desktop)?
+    defer sh.scene.close()
+    sh.app.update(.Show(.Session { network: acme_id(), id: chat("s1") }))
+    sh.redraw()
+    let _ = sh.app.take_effects()
+    sh.app.update(.Share)
+    sh.app.update(.SetPrivate(true))
+    sh.app.update(.ShareWith(.Person(who("dev"))))
+    let share_cmds = sh.asked()
+    assert share_cmds.len() == 2
+    assert share_cmds[0].1 is .SetWorkspacePrivate { id, private: true } && id == core.domain.WorkspaceId.new("product")
+    assert share_cmds[1].1 is .SetRoleGrant { target: .Workspace(id), subject: .Person(p), role: .Editor }
+        && id == core.domain.WorkspaceId.new("product") && p == who("dev")
+
+    // 2. Double-clicking answer options before server replies only sends one answer, and disconnect reports error without clobbering draft.
+    let dc = screen(.Dark, .Desktop)?
+    defer dc.scene.close()
+    dc.app.update(.Show(.Session { network: acme_id(), id: chat("s1") }))
+    dc.app.update(.Draft("Keep me"))
+    dc.redraw()
+    let _ = dc.app.take_effects()
+    assert dc.click("21 March")
+    dc.app.update(.AnswerOption("14 March"))
+    assert dc.asked().len() == 2
+    assert dc.app.draft() == "Keep me"
+    // Disconnect before server replies surfaces an error without overwriting typed draft.
+    dc.app.disconnected(acme_id(), .None)
+    assert dc.app.state.networks[0].last_error == .Some("The connection was lost, so your message may not have been sent")
+    assert dc.app.draft() == "Keep me"
+
+    // 3. NeedsYou when last message is the user's (agent asks permission before replying) still shows status summary.
+    let ny = screen(.Dark, .Desktop)?
+    defer ny.scene.close()
+    let seq = ny.app.state.networks[0].sync.last_seq + 1
+    let _ = ny.app.receive(acme_id(), .EventBatch { events: [
+        core.domain.SequencedEvent { seq, event: .MessageAppended {
+            id: core.domain.MessageId.new("s2-u2"),
+            session_id: chat("s2"),
+            author_id: .Some(who("ada")),
+            role: "user",
+            content: "Run deploy",
+            parts: [.Text { text: "Run deploy" }],
+            seq: 3,
+            created_at_ms: 2_010_000,
+        } },
+        core.domain.SequencedEvent { seq: seq + 1, event: .SessionStatusChanged {
+            session_id: chat("s2"),
+            status: .NeedsYou { summary: "Approve deploy to staging?" },
+        } },
+    ] })
+    ny.app.update(.Show(.Session { network: acme_id(), id: chat("s2") }))
+    ny.redraw()
+    assert ny.says("Approve deploy to staging?")
+
+    // 4. Duplicate ToolCall updates (in_progress then completed with same call_id) fold into one step.
+    let dup = screen(.Dark, .Desktop)?
+    defer dup.scene.close()
+    let dseq = dup.app.state.networks[0].sync.last_seq + 1
+    let _ = dup.app.receive(acme_id(), .EventBatch { events: [
+        core.domain.SequencedEvent { seq: dseq, event: .MessageAppended {
+            id: core.domain.MessageId.new("s2-tc-done"),
+            session_id: chat("s2"),
+            author_id: .None,
+            role: "assistant",
+            content: "",
+            parts: [.ToolCall { call_id: "w2", name: "Edit", status: "completed", summary: "Updated pricing table", payload_json: "{}" }],
+            seq: 4,
+            created_at_ms: 2_009_000,
+        } },
+    ] })
+    dup.app.update(.Show(.Session { network: acme_id(), id: chat("s2") }))
+    dup.redraw()
+    assert dup.says("Edit: Updated pricing table")
+    assert !dup.says("Edit: Updating tier comparison table")
 }
 
 test "No device online checks the session's own device without substituting another online device" {
