@@ -61,6 +61,7 @@ priv linear struct NetHub {
     data_dir: str,
     server_url: Option<str>,
     person: str,
+    person_explicit: bool,
     device: str,
     demo: bool,
     cmds_sink: std.sync.Sink<NetCmd>,
@@ -195,6 +196,12 @@ priv fn bootstrap_identity_with(
     mut net: core.client.NetworkSession,
     run: |mut core.client.NetworkSession, core.domain.Command| -> Result<(), core.client.LinkError>,
 ) -> Result<(), str> {
+    if net.snapshot().devices.get_view(net.device_id) is .Some(existing) {
+        if existing.owner_id != .Some(net.person_id.clone()) {
+            return .Err("This device is already enrolled under another person on this network")
+        }
+        return .Ok(())
+    }
     for cmd in bootstrap_commands(net) {
         match run(mut net, cmd) {
             .Ok(_) => {},
@@ -202,6 +209,9 @@ priv fn bootstrap_identity_with(
                 if !is_already_exists(e) { return .Err(e.describe()) }
             },
         }
+    }
+    if net.snapshot().devices.get_view(net.device_id) is .Some(enrolled) && enrolled.owner_id != .Some(net.person_id.clone()) {
+        return .Err("This device is already enrolled under another person on this network")
     }
     .Ok(())
 }

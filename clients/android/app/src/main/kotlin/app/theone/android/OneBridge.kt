@@ -13,6 +13,7 @@ internal object OneBridge {
         dataDir: ByteArray,
         serverUrl: ByteArray?,
         person: ByteArray?,
+        personExplicit: Boolean,
         device: ByteArray?,
         demo: Boolean,
     ): Long
@@ -27,12 +28,14 @@ internal object OneBridge {
         dataDir: String,
         serverUrl: String?,
         person: String,
+        personExplicit: Boolean,
         device: String,
         demo: Boolean,
     ): Long = nativeConfigure(
         dataDir.toByteArray(Charsets.UTF_8),
         serverUrl?.toByteArray(Charsets.UTF_8),
         person.toByteArray(Charsets.UTF_8),
+        personExplicit,
         device.toByteArray(Charsets.UTF_8),
         demo,
     )

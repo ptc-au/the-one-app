@@ -417,7 +417,8 @@ test "headless init bootstraps NetworkConfig, idempotent admin grant, JSON outpu
         assert first.icon == "gold-ring"
         assert first.iroh_relay_url == "https://relay.example.com"
         assert first.invite_token.len() == 64
-        assert first.invite_link == "https://studio.example.com/join?token=${first.invite_token}&as=p-admin"
+        assert first.invite_link == "https://studio.example.com/join?token=${first.invite_token}"
+        assert first.admin_invite_link == .Some("https://studio.example.com/join?token=${first.invite_token}&as=p-admin")
         assert first.admin_person_id == .Some("p-admin")
         assert first.admin_created
 
@@ -427,10 +428,11 @@ test "headless init bootstraps NetworkConfig, idempotent admin grant, JSON outpu
         let decoded = std.json.decode<InitResult>(json_out.trim())?
         assert decoded == first
 
-        // Human-readable output includes network name and invite link.
+        // Human-readable output includes network name, plain invite link, and admin invite link.
         let human_out = format_init_output(first, false)
         assert human_out.contains("Studio Net")
-        assert human_out.contains(first.invite_link)
+        assert human_out.contains("Invite link: ${first.invite_link}\n")
+        assert human_out.contains("Admin invite link: https://studio.example.com/join?token=${first.invite_token}&as=p-admin\n")
 
         // Normalized email rerun (" al@example.com " vs "AL@Example.com") matches the same Admin without duplicating.
         let norm_rerun = run_init_in_db(InitArgs {
@@ -450,7 +452,8 @@ test "headless init bootstraps NetworkConfig, idempotent admin grant, JSON outpu
         assert norm_rerun.iroh_relay_url == "https://relay.example.com"
         assert norm_rerun.admin_person_id == .Some("p-admin")
         assert !norm_rerun.admin_created
-        assert norm_rerun.invite_link == "one://join?token=${norm_rerun.invite_token}&as=p-admin"
+        assert norm_rerun.invite_link == "one://join?token=${norm_rerun.invite_token}"
+        assert norm_rerun.admin_invite_link == .Some("one://join?token=${norm_rerun.invite_token}&as=p-admin")
         let snap_after_norm = core.store.load_snapshot()?
         assert snap_after_norm.people.len() == 1
         assert snap_after_norm.people.get_cloned(core.domain.PersonId.new("p-admin")) is .Some(p) && p.email == "al@example.com"
@@ -487,6 +490,9 @@ test "headless init bootstraps NetworkConfig, idempotent admin grant, JSON outpu
         assert rotated.invite_token.len() == 64
         assert rotated.invite_token != first.invite_token
         assert rotated.invite_link == "one://join?token=${rotated.invite_token}"
+        assert rotated.admin_invite_link == .None
+        assert build_admin_invite_link("https://studio.example.com/join?token=tok", .Some("p admin+1&x=2"))
+            == .Some("https://studio.example.com/join?token=tok&as=p%20admin%2B1%26x%3D2")
         assert core.store.load_network_config()?.invite_token == rotated.invite_token
 
         // Admin has Role.Admin on Global.

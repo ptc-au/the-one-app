@@ -50,12 +50,13 @@ test "a server hears a clean name, and what the device can do" {
     assert named.name == "ada" && named.device_name == "ada-laptop"
 }
 
-test "invite as_person joins as that person unless --person was explicitly given" {
+test "invite as_person joins as that person unless --person was explicitly given, and plain rejoin keeps existing person" {
     let own = Identity { person: "person-ab12cd", device: "desktop-34ef56" }
     let admin = core.domain.PersonId.new("p-admin")
-    assert resolve_join_person(own, false, .Some(admin.clone())) == admin
-    assert resolve_join_person(own, false, .None) == core.domain.PersonId.new("person-ab12cd")
+    assert resolve_join_person(own, false, .Some(admin.clone()), .None) == admin
+    assert resolve_join_person(own, false, .None, .Some(admin.clone())) == admin
+    assert resolve_join_person(own, false, .None, .None) == core.domain.PersonId.new("person-ab12cd")
 
-    let cli = Identity { person: "ada", device: "desktop-34ef56" }
-    assert resolve_join_person(cli, true, .Some(admin)) == core.domain.PersonId.new("ada")
+    let cli = Identity { person: "person-custom", device: "desktop-34ef56" }
+    assert resolve_join_person(cli, true, .Some(admin.clone()), .Some(admin)) == core.domain.PersonId.new("person-custom")
 }

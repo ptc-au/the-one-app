@@ -52,7 +52,12 @@ pub struct Newcomer {
 /// Registers this install's person and device, which a server needs before the person can write anything.
 /// The device comes last, so a server that has it was told everything, and a role taken away later stays away.
 pub fn introduce(mut net: NetworkSession, who: Newcomer) needs { http.Client } fails { LinkError } {
-    if net.snapshot().devices.contains(net.device_id) { return }
+    if net.snapshot().devices.get_view(net.device_id) is .Some(existing) {
+        if existing.owner_id != .Some(net.person_id.clone()) {
+            fail LinkError.Refused { status: 409, why: "This device is already enrolled under another person on this network" }
+        }
+        return
+    }
     let (person, device) = (net.person_id.clone(), net.device_id.clone())
     let root = core.domain.WorkspaceId.global()
     if !net.snapshot().people.contains(person) {
@@ -63,7 +68,7 @@ pub fn introduce(mut net: NetworkSession, who: Newcomer) needs { http.Client } f
     }
     create_once(mut net, .EnrollDevice {
         id: device.clone(),
-        owner_id: .Some(person),
+        owner_id: .Some(person.clone()),
         workspace_id: .None,
         thing_id: .None,
         name: who.device_name.clone(),
@@ -71,6 +76,9 @@ pub fn introduce(mut net: NetworkSession, who: Newcomer) needs { http.Client } f
         capabilities: who.platform.default_capabilities(),
         iroh_endpoint_id: device.as_str().to_owned(),
     })?
+    if net.snapshot().devices.get_view(device) is .Some(enrolled) && enrolled.owner_id != .Some(person) {
+        fail LinkError.Refused { status: 409, why: "This device is already enrolled under another person on this network" }
+    }
 }
 
 /// Creates something that may have been created since the snapshot was taken.

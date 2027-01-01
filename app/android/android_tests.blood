@@ -217,4 +217,24 @@ test "bootstrap_commands for existing p-admin enrolls only the device and preser
     assert(net.snapshot().people.len() == 1u64)
     assert(net.snapshot().devices.get_view(device) is .Some(d) && d.owner_id == .Some(admin.clone()))
     assert(core.domain.effective_workspace_role(net.snapshot(), admin, core.domain.WorkspaceId.global()) == .Admin)
+
+    // Re-joining the same device under a different person fails cleanly instead of leaving broken state
+    let other_net = core.client.NetworkSession.new(
+        "http://127.0.0.1:8080",
+        "tok",
+        core.store.NetworkInfo { name: "Studio", icon: "ring", iroh_relay_url: "" },
+        core.domain.PersonId.new("person-other"),
+        device,
+    )
+    other_net.sync.snapshot = net.snapshot().to_owned()
+    let mismatch = bootstrap_identity_with(mut other_net) { mut _, _ => .Ok(()) }
+    assert(mismatch is .Err(_))
+}
+
+test "resolve_join_person honors explicit debug override, invite as_person, and plain rejoin of existing network" {
+    let admin = core.domain.PersonId.new("p-admin")
+    assert(resolve_join_person("person-abc", false, .Some(admin.clone()), .None) == admin)
+    assert(resolve_join_person("person-abc", false, .None, .Some(admin.clone())) == admin)
+    assert(resolve_join_person("person-abc", false, .None, .None) == core.domain.PersonId.new("person-abc"))
+    assert(resolve_join_person("person-override", true, .Some(admin.clone()), .Some(admin)) == core.domain.PersonId.new("person-override"))
 }

@@ -34,6 +34,7 @@ pub struct InitResult {
     pub iroh_relay_url: str,
     pub invite_token: str,
     pub invite_link: str,
+    pub admin_invite_link: Option<str> = .None,
     pub admin_person_id: Option<str>,
     pub admin_created: bool,
 }
@@ -107,14 +108,20 @@ priv fn validate_public_url(raw: str) -> str fails { BadInit } {
     "$scheme$rest"
 }
 
-priv fn build_invite_link(public_url: Option<str>, token: str, admin_person_id: Option<str>) -> str {
-    let base = match public_url {
+priv fn build_invite_link(public_url: Option<str>, token: str) -> str {
+    match public_url {
         .Some(url) => "$url/join?token=$token",
         .None => "one://join?token=$token",
     }
+}
+
+priv fn build_admin_invite_link(invite_link: str, admin_person_id: Option<str>) -> Option<str> {
     match admin_person_id {
-        .Some(pid) => "$base&as=$pid",
-        .None => base,
+        .Some(pid) => {
+            let encoded = std.enc.percent_encode(std.bytes.of_str(pid), .Component)
+            .Some("$invite_link&as=$encoded")
+        },
+        .None => .None,
     }
 }
 
@@ -217,17 +224,19 @@ pub fn run_init_in_db(args: InitArgs) -> InitResult
         fallback_admin_id: "p-admin-$fallback_suffix",
     })?
 
+    let invite_link = build_invite_link(public_url, stored.config.invite_token)
     let admin_person_id: Option<str> = match stored.admin_person_id {
         .Some(pid) => .Some(pid.as_str().to_owned()),
         .None => .None,
     }
-    let invite_link = build_invite_link(public_url, stored.config.invite_token, admin_person_id)
+    let admin_invite_link = build_admin_invite_link(invite_link, admin_person_id)
     InitResult {
         name: stored.config.name,
         icon: stored.config.icon,
         iroh_relay_url: stored.config.iroh_relay_url,
         invite_token: stored.config.invite_token,
         invite_link,
+        admin_invite_link,
         admin_person_id,
         admin_created: stored.admin_created,
     }
@@ -247,6 +256,9 @@ pub fn format_init_output(res: InitResult, json: bool) -> str {
         out.push_str("Admin: $pid ($status)\n")
     }
     out.push_str("Invite link: ${res.invite_link}\n")
+    if res.admin_invite_link is .Some(link) {
+        out.push_str("Admin invite link: $link\n")
+    }
     out.into_str_lossy()
 }
 

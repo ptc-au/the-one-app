@@ -27,6 +27,7 @@ extern uint64_t one_android_configure(
     const uint8_t *data_dir, uint64_t data_dir_len,
     const uint8_t *server_url, uint64_t server_url_len,
     const uint8_t *person, uint64_t person_len,
+    bool person_explicit,
     const uint8_t *device, uint64_t device_len,
     bool demo
 );
@@ -403,7 +404,8 @@ static void *worker_entry(void *arg) {
 static jlong jni_configure(
     JNIEnv *env, jclass cls,
     jbyteArray data_dir, jbyteArray server_url,
-    jbyteArray person, jbyteArray device,
+    jbyteArray person, jboolean person_explicit,
+    jbyteArray device,
     jboolean demo
 ) {
     (void)cls;
@@ -457,6 +459,7 @@ static jlong jni_configure(
         (const uint8_t *)d.ptr, (uint64_t)d.len,
         (const uint8_t *)s.ptr, (uint64_t)s.len,
         (const uint8_t *)p.ptr, (uint64_t)p.len,
+        person_explicit == JNI_TRUE,
         (const uint8_t *)dev.ptr, (uint64_t)dev.len,
         demo == JNI_TRUE
     );
@@ -546,7 +549,7 @@ int32_t one_android_register(uint64_t java_vm) {
         return JNI_ERR;
     }
     const JNINativeMethod methods[] = {
-        {"nativeConfigure", "([B[B[B[BZ)J", jni_configure},
+        {"nativeConfigure", "([B[B[BZ[BZ)J", jni_configure},
         {"nativeStartWorker", "(JLorg/bloodlang/ui/BloodView;)V", jni_start_worker},
         {"nativeStopWorker", "(J)V", jni_stop_worker},
     };

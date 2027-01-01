@@ -5,7 +5,7 @@ namespace app.ios
 /// join at once, or empty. Fills `out` with what to run `one_ios_work` with, and a socket that can be read whenever the
 /// window should take `EV_WAKE`. The socket is open for as long as the window is.
 @export("one_ios_open")
-pub fn one_ios_open(fonts: [u8], data: [u8], person: [u8], device: [u8], invite: [u8], mut out: [u64]) -> u64 {
+pub fn one_ios_open(fonts: [u8], data: [u8], person: [u8], person_explicit: bool, device: [u8], invite: [u8], mut out: [u64]) -> u64 {
     if out.len() != 2 { return 0 }
     provide { std.sys.Host, std.os.Libc } {
         // A server that hangs up must not end the app.
@@ -13,6 +13,7 @@ pub fn one_ios_open(fonts: [u8], data: [u8], person: [u8], device: [u8], invite:
         let start = Start {
             fonts: std.text.from_utf8_lossy(fonts),
             person: std.text.from_utf8_lossy(person),
+            person_explicit,
             device: std.text.from_utf8_lossy(device),
             invite: std.text.from_utf8_lossy(invite),
             // Without random numbers, IDs could repeat those of another run.

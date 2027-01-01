@@ -76,11 +76,13 @@ class MainActivity : Activity() {
         val persistedPerson = getOrCreateId(KEY_PERSON_ID, "person")
 
         val serverUrl = if (BuildConfig.DEBUG) launchIntent?.getStringExtra("server") else null
-        val person = if (BuildConfig.DEBUG) {
-            launchIntent?.getStringExtra("person")?.takeIf { it.isNotBlank() } ?: persistedPerson
+        val explicitPerson = if (BuildConfig.DEBUG) {
+            launchIntent?.getStringExtra("person")?.takeIf { it.isNotBlank() }
         } else {
-            persistedPerson
+            null
         }
+        val person = explicitPerson ?: persistedPerson
+        val personExplicit = explicitPerson != null
         val device = if (BuildConfig.DEBUG) {
             launchIntent?.getStringExtra("device")?.takeIf { it.isNotBlank() } ?: persistedDevice
         } else {
@@ -92,6 +94,7 @@ class MainActivity : Activity() {
             dataDir = filesDir.absolutePath,
             serverUrl = serverUrl,
             person = person,
+            personExplicit = personExplicit,
             device = device,
             demo = demo,
         )

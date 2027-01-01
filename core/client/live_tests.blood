@@ -286,6 +286,23 @@ test "joining with as_person p-admin enrolls the device under p-admin without du
                 assert net.snapshot().people.get_view(admin_id) is .Some(p) && p.name == "Alice Admin"
                 assert core.domain.effective_workspace_role(net.snapshot(), admin_id, core.domain.WorkspaceId.global()) == .Admin
                 assert net.snapshot().devices.get_view(device) is .Some(d) && d.owner_id == .Some(admin_id.clone())
+
+                // Re-joining as the same admin on the same device is idempotent and preserves Admin.
+                let rejoin = join_network(invite.base_url, invite.token, admin_id, device) catch {
+                    e => fail LiveFailed { why: e.describe() },
+                }
+                introduce(mut rejoin, who) catch { e => fail LiveFailed { why: e.describe() } }
+                assert rejoin.snapshot().people.len() == 1
+                assert core.domain.effective_workspace_role(rejoin.snapshot(), admin_id, core.domain.WorkspaceId.global()) == .Admin
+
+                // Re-joining the same enrolled device under a different person fails cleanly with 409.
+                let other = core.domain.PersonId.new("person-other")
+                let wrong = join_network(invite.base_url, invite.token, other, device) catch {
+                    e => fail LiveFailed { why: e.describe() },
+                }
+                let mismatch = try introduce(mut wrong, Newcomer { name: "Other", email: "other@desktop.invalid", device_name: "Mac", platform: .MacOS })
+                assert mismatch is .Err(.Refused { status: 409, .. })
+                assert wrong.snapshot().people.len() == 1
             }
             let studio_ended = studio.join()
             assert checked == .Ok(())

@@ -6,7 +6,7 @@ priv const W: f32 = 390.0
 priv const H: f32 = 760.0
 
 priv fn open(invite: str = "") -> (Phone, Desk) needs { std.os.Libc } fails { std.os.Errno } {
-    open_phone(Start { fonts: "", person: "person-1", device: "ios-1", invite: invite.clone(), id_seed: "t" }, "")?
+    open_phone(Start { fonts: "", person: "person-1", person_explicit: false, device: "ios-1", invite: invite.clone(), id_seed: "t" }, "")?
 }
 
 priv fn Phone.take(mut phone: Phone, kind: u32, mods: u32, a: i32, b: i32, text: str) -> u32 needs { ui.WindowHost, std.sys.Stdio, std.os.Libc } {
@@ -91,10 +91,13 @@ test "typing an invite link on the keyboard and pressing Return joins" {
     }
 }
 
-test "explicit debug person override takes precedence over invite as_person" {
-    assert resolve_join_person("person-abc", .Some(core.domain.PersonId.new("p-admin"))) == core.domain.PersonId.new("p-admin")
-    assert resolve_join_person("person-abc", .None) == core.domain.PersonId.new("person-abc")
-    assert resolve_join_person("ada", .Some(core.domain.PersonId.new("p-admin"))) == core.domain.PersonId.new("ada")
+test "explicit debug person override takes precedence over invite as_person, and plain rejoin keeps existing person" {
+    let admin = core.domain.PersonId.new("p-admin")
+    assert resolve_join_person("person-abc", false, .Some(admin.clone()), .None) == admin
+    assert resolve_join_person("person-abc", false, .None, .Some(admin.clone())) == admin
+    assert resolve_join_person("person-abc", false, .None, .None) == core.domain.PersonId.new("person-abc")
+    // Explicit flag wins even when the explicit ID starts with "person-".
+    assert resolve_join_person("person-override", true, .Some(admin.clone()), .Some(admin)) == core.domain.PersonId.new("person-override")
 }
 
 test "the edge swipe goes back only when it is finished" {

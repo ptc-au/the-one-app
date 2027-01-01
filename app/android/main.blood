@@ -26,6 +26,7 @@ pub fn one_android_configure(
     data_dir: [u8],
     server_url: [u8],
     person: [u8],
+    person_explicit: bool,
     device: [u8],
     demo: bool,
 ) -> u64 {
@@ -39,6 +40,7 @@ pub fn one_android_configure(
         data_dir: std.text.from_utf8_lossy(data_dir),
         server_url: if url_str.is_empty() { .None } else { .Some(url_str) },
         person: std.text.from_utf8_lossy(person),
+        person_explicit,
         device: std.text.from_utf8_lossy(device),
         demo,
         cmds_sink: move cmds_sink,
