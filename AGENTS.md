@@ -3,8 +3,8 @@
 Read `PROMPT.md` first. Always write **the One App** with a lowercase `"the"` (gold ring logo, network-agnostic multi-network app where PTC is just one network and anyone can run their own).
 
 ## Toolchain
-- **Blood `0.0.29`:** Always use `/home/drevan/.blood/toolchains/v0.0.29/blood` (do not touch `~/.blood/default`, which `the-one-app-v2-old` depends on).
-- Check real Blood `0.0.29` APIs before guessing: `/home/drevan/.blood/toolchains/v0.0.29/blood guide <topic>` and `blood map --sig 'pkg.*'`.
+- **Blood `0.0.30`:** Always use `/home/drevan/.blood/toolchains/v0.0.30/blood` (do not touch `~/.blood/default`, which `the-one-app-v2-old` depends on).
+- Check real Blood `0.0.30` APIs before guessing: `/home/drevan/.blood/toolchains/v0.0.30/blood guide <topic>` and `blood map --sig 'pkg.*'`.
 - Always run `blood check`, `blood lint`, and `blood test` (including `ONE_PG_URL=...` Postgres tests for `core.store`) on every package you touch before reporting done.
 
 ## Code Quality Bar (TigerBeetle / SQLite / Ghostty / Blood `std`)

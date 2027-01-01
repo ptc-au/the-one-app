@@ -5,7 +5,7 @@ enum BuildKind { Program, AppProgram, SharedRuntime, OwnRuntime, Wasm }
 
 /// Builds `entry` with this workspace's compiler, which `BLOOD` can replace.
 fn build(dir: str, entry: str, kind: BuildKind) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let blood = std.sys.Env.var("BLOOD") ?? "${std.sys.Env.var("HOME") ?? ""}/.blood/toolchains/v0.0.29/blood"
+    let blood = std.sys.Env.var("BLOOD") ?? "${std.sys.Env.var("HOME") ?? ""}/.blood/toolchains/v0.0.30/blood"
     let (suffix, flags): (str, Vec<str>) = match kind {
         .Program => ("", []),
         .AppProgram => ("-app", ["--export-rt"]),

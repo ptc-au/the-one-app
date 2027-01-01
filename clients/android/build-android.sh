@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the native Android library (Blood 0.0.29 + NDK + Vulkan) and debug APK for the One App.
+# Builds the native Android library (Blood 0.0.30 + NDK + Vulkan) and debug APK for the One App.
 # Usage: build-android.sh [--install [SERIAL]]
 set -euo pipefail
 
@@ -29,7 +29,7 @@ done
 
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/28.2.13676358}"
-BLOOD="${BLOOD:-$HOME/.blood/toolchains/v0.0.29/blood}"
+BLOOD="${BLOOD:-$HOME/.blood/toolchains/v0.0.30/blood}"
 if [ ! -x "$BLOOD" ]; then
     BLOOD="$(command -v blood)"
 fi
