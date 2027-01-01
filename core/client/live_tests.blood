@@ -15,7 +15,7 @@ priv fn release(move late: Started) {
 }
 
 /// Runs a real server with a database of its own until its handle stops it.
-priv fn run_server(name: str, started: std.sync.Channel<Started>)
+priv fn run_server_with_admin(name: str, admin_name: Option<str>, admin_email: Option<str>, started: std.sync.Channel<Started>)
     needs { std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals }
     fails { LiveFailed }
 {
@@ -29,8 +29,8 @@ priv fn run_server(name: str, started: std.sync.Channel<Started>)
                 new_invite_token: "token-$name",
                 rotate_invite: false,
                 updated_at_ms: 1i64,
-                admin_name: .None,
-                admin_email: .None,
+                admin_name: admin_name.clone(),
+                admin_email: admin_email.clone(),
                 fallback_admin_id: "admin",
             })?
             let signals = std.sys.Signals.open([.Term])?
@@ -45,6 +45,13 @@ priv fn run_server(name: str, started: std.sync.Channel<Started>)
     } catch {
         _ => fail LiveFailed { why: "$name stopped with an error" },
     }
+}
+
+priv fn run_server(name: str, started: std.sync.Channel<Started>)
+    needs { std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals }
+    fails { LiveFailed }
+{
+    run_server_with_admin(name, .None, .None, started)?
 }
 
 /// Reads until `done`, or fails when the server goes quiet.
@@ -247,6 +254,42 @@ test "two live servers with the same IDs stay apart, live, offline, and after a 
             assert used == .Ok(())
             acme_ended?
             personal_ended?
+        }
+    }
+}
+
+test "joining with as_person p-admin enrolls the device under p-admin without duplicating people or downgrading role" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        let started = std.sync.Channel.new<Started>(1)
+        defer std.sync.Channel.close_drain(move started) { move late => release(move late) }
+        scope {
+            let studio = fork { run_server_with_admin("Studio", .Some("Alice Admin"), .Some("alice@example.com"), started)? }
+            let checked: Result<(), LiveFailed> = try {
+                let server = next_server(started)?
+                defer release(move server)
+                let link = "http://127.0.0.1:${server.port}/join?token=token-Studio&as=p-admin"
+                let invite = parse_invite(link, .None) catch { _ => fail LiveFailed { why: "parse_invite failed" } }
+                let .Some(admin_id) = invite.as_person else { fail LiveFailed { why: "expected as_person" } }
+                assert admin_id == core.domain.PersonId.new("p-admin")
+
+                let device = core.domain.DeviceId.new("desktop-ab12cd")
+                let net = join_network(invite.base_url, invite.token, admin_id, device) catch {
+                    e => fail LiveFailed { why: e.describe() },
+                }
+                let who = Newcomer { name: "New member (ab12)", email: "p-admin@desktop.invalid", device_name: "Mac", platform: .MacOS }
+                introduce(mut net, who) catch { e => fail LiveFailed { why: e.describe() } }
+
+                assert net.snapshot().people.len() == 1
+                assert net.snapshot().people.get_view(admin_id) is .Some(p) && p.name == "Alice Admin"
+                assert core.domain.effective_workspace_role(net.snapshot(), admin_id, core.domain.WorkspaceId.global()) == .Admin
+                assert net.snapshot().devices.get_view(device) is .Some(d) && d.owner_id == .Some(admin_id.clone())
+            }
+            let studio_ended = studio.join()
+            assert checked == .Ok(())
+            studio_ended?
         }
     }
 }

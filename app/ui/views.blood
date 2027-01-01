@@ -70,7 +70,9 @@ priv fn workspace_path(net: core.client.NetworkSession, id: core.domain.Workspac
 }
 
 priv fn title_bar(mut v: ui.View<Msg>, app: App, p: Palette) {
-    v.row("title", ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+    let bar_h = std.num.max(44.0, app.bars.top)
+    let pad = ui.Insets { left: std.num.max(16.0, app.bars.left + 8.0), right: std.num.max(16.0, app.bars.right) }
+    v.row("title", ui.Box { h: .Fixed(bar_h), gap: 8.0, align: .Center, pad }) { mut v =>
         v.image("ring", ui.Size.new(20.0, 20.0), app.art.ring_small)
         v.describe_image("the One App")
         let steps = path(app)

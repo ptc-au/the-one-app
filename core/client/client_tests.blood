@@ -140,7 +140,22 @@ test "invite links lead to one address per server" {
     assert parse_invite("https://one.example.com/", .None)? == Invite { base_url: "https://one.example.com", token: "" }
     assert parse_invite("http://localhost:8080/join?token=a", .None)?.base_url == "http://localhost:8080"
     assert parse_invite("https://example.com/one/join?token=a", .None)?.base_url == "https://example.com/one"
-    assert parse_invite("one://join?token=abc", .Some("https://one.example.com"))? == Invite { base_url: "https://one.example.com", token: "abc" }
+    assert parse_invite("one://join?token=abc", .Some("https://one.example.com"))? == Invite { base_url: "https://one.example.com", token: "abc", as_person: .None }
+    assert parse_invite("https://one.example.com/join?token=abc&as=p-admin", .None)? == Invite {
+        base_url: "https://one.example.com",
+        token: "abc",
+        as_person: .Some(person("p-admin")),
+    }
+    assert parse_invite("one://join?token=abc&as=%20p-admin%20", .Some("https://one.example.com"))? == Invite {
+        base_url: "https://one.example.com",
+        token: "abc",
+        as_person: .Some(person("p-admin")),
+    }
+    assert parse_invite("https://one.example.com/join?token=abc&as=%20%20", .None)? == Invite {
+        base_url: "https://one.example.com",
+        token: "abc",
+        as_person: .None,
+    }
     assert (try parse_invite("one://join?token=abc", .None)) is .Err(.NoServer)
     assert (try parse_invite("hello", .None)) is .Err(.NotALink)
     assert (try parse_invite("  ", .None)) is .Err(.Empty)

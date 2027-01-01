@@ -73,7 +73,7 @@ test "typing an invite link on the keyboard and pressing Return joins" {
 
         let asked = jobs_of(desk)
         assert asked.len() == 1 && asked[0] is .Join(ask)
-            && ask.base_url == "http://127.0.0.1:8092" && ask.token == "abc" && ask.device.as_str() == "ios-1"
+            && ask.base_url == "http://127.0.0.1:8092" && ask.token == "abc" && ask.person.as_str() == "person-1" && ask.device.as_str() == "ios-1"
             && ask.newcomer is .Some(who) && who.platform == .IOS
         assert phone.find("Joining...").is_some()
 
@@ -81,7 +81,20 @@ test "typing an invite link on the keyboard and pressing Return joins" {
         let _ = desk.said.send(.Joined(.Err("Can't reach the server")))
         let _ = phone.take(ui.ios.EV_WAKE, 0, 0, 0, "")
         assert phone.find("Can't reach the server").is_some() && phone.find("Joining...").is_none()
+
+        // An invite with &as=p-admin joins as p-admin instead of the generated person-1.
+        let _ = phone.take(ui.engine.EV_COMMIT, 0, 0, 0, "http://127.0.0.1:8092/join?token=abc&as=p-admin")
+        let _ = phone.take(ui.engine.EV_KEY, 0, ENTER, 0, "")
+        let admin_asked = jobs_of(desk)
+        assert admin_asked.len() == 1 && admin_asked[0] is .Join(ask)
+            && ask.person.as_str() == "p-admin" && ask.device.as_str() == "ios-1"
     }
+}
+
+test "explicit debug person override takes precedence over invite as_person" {
+    assert resolve_join_person("person-abc", .Some(core.domain.PersonId.new("p-admin"))) == core.domain.PersonId.new("p-admin")
+    assert resolve_join_person("person-abc", .None) == core.domain.PersonId.new("person-abc")
+    assert resolve_join_person("ada", .Some(core.domain.PersonId.new("p-admin"))) == core.domain.PersonId.new("ada")
 }
 
 test "the edge swipe goes back only when it is finished" {

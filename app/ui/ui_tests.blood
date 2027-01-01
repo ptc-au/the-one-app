@@ -879,12 +879,17 @@ test "joining takes a link, says what is wrong with it, and opens the network" {
         s.redraw()
         assert s.app.join.error.is_none()
         assert s.click("Join")
-        assert s.app.take_effects() == [Effect.Join { base_url: ACME_URL, token: "abc" }]
+        assert s.app.take_effects() == [Effect.Join { base_url: ACME_URL, token: "abc", as_person: .None }]
         assert s.says("Joining...")
 
         s.app.joined(.Err("Can't reach the server"))
         s.redraw()
         assert s.says("Can't reach the server") && s.says("Join")
+
+        s.app.update(.JoinText("${ACME_URL}/join?token=abc&as=p-admin"))
+        s.redraw()
+        assert s.click("Join")
+        assert s.app.take_effects() == [Effect.Join { base_url: ACME_URL, token: "abc", as_person: .Some(core.domain.PersonId.new("p-admin")) }]
 
         s.app.joined(.Ok(acme()?))
         s.redraw()
@@ -934,6 +939,21 @@ test "a phone's pages keep clear of the system's bars by what the shell says" {
     s.redraw()
     let clear = s.find("the One App").map({ move title => title.y })
     assert (under ?? 0.0) - (clear ?? 0.0) == 52.0
+}
+
+test "a desktop title bar clears titlebar insets and stays 16/44 when zero" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    assert s.app.bars == ui.Insets.zero()
+    // `Spoken` coordinates are node centers; the 20x20 ring starts at x=16, y=12 inside the 44px bar.
+    let zero_ring = s.find("the One App")
+    assert zero_ring is .Some(r) && r.x == 26.0 && r.y == 22.0
+
+    s.app.bars = ui.Insets { top: 52.0, left: 78.0, right: 0.0, bottom: 0.0 }
+    s.redraw()
+    // With bars.left=78 and bars.top=52, the 20x20 ring starts at x=86, y=16 inside the 52px bar.
+    let inset_ring = s.find("the One App")
+    assert inset_ring is .Some(r) && r.x == 96.0 && r.y == 26.0
 }
 
 test "typing in a long session draws none of its replies again" {

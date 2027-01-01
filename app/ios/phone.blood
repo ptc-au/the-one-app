@@ -164,24 +164,34 @@ priv fn whole_field(text: str, time_ns: u64) -> ui.FieldChange {
 
 priv fn Phone.ask(phone: Phone, move job: Job) { let _ = phone.jobs.send(move job) }
 
+priv fn resolve_join_person(default_person: str, as_person: Option<core.domain.PersonId>) -> core.domain.PersonId {
+    if !default_person.starts_with("person-") && !default_person.is_empty() {
+        return core.domain.PersonId.new(default_person)
+    }
+    as_person.clone() ?? core.domain.PersonId.new(default_person)
+}
+
 /// Hands what the app asked for to the worker.
 priv fn Phone.carry_out(mut phone: Phone) {
     let changed: Vec<core.client.NetworkId> = []
     for effect in phone.model.take_effects() {
         match effect {
-            .Join { base_url, token } => phone.ask(.Join(app.links.JoinAsk {
-                base_url: base_url.clone(),
-                token: token.clone(),
-                person: core.domain.PersonId.new(phone.start.person),
-                device: core.domain.DeviceId.new(phone.start.device),
-                // The app doesn't ask for a name or an address. Mail to `.invalid` can't reach anyone.
-                newcomer: .Some(core.client.Newcomer {
-                    name: "New member",
-                    email: "${phone.start.person}@phone.invalid",
-                    device_name: "iPhone",
-                    platform: .IOS,
-                }),
-            })),
+            .Join { base_url, token, as_person } => {
+                let person = resolve_join_person(phone.start.person, as_person)
+                phone.ask(.Join(app.links.JoinAsk {
+                    base_url: base_url.clone(),
+                    token: token.clone(),
+                    person: person.clone(),
+                    device: core.domain.DeviceId.new(phone.start.device),
+                    // The app doesn't ask for a name or an address. Mail to `.invalid` can't reach anyone.
+                    newcomer: .Some(core.client.Newcomer {
+                        name: "New member",
+                        email: "${person.as_str()}@phone.invalid",
+                        device_name: "iPhone",
+                        platform: .IOS,
+                    }),
+                }))
+            },
             .Run { network, req_id, cmd } => phone.ask(.Ask {
                 network: network.clone(),
                 what: .Send(.Command { req_id: req_id.clone(), cmd: cmd.clone() }),

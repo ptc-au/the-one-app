@@ -176,3 +176,45 @@ test "bootstrap_identity checks person, global role, and device independently an
     }
     assert(ok is .Ok(()))
 }
+
+test "bootstrap_commands for existing p-admin enrolls only the device and preserves Role.Admin" {
+    let info = core.store.NetworkInfo { name: "Studio", icon: "ring", iroh_relay_url: "" }
+    let admin = core.domain.PersonId.new("p-admin")
+    let device = core.domain.DeviceId.new("android-cafe1234")
+    let net = core.client.NetworkSession.new("http://127.0.0.1:8080", "tok", move info, admin, device)
+
+    // Seed snapshot with p-admin as Role.Admin on Global
+    for cmd in [
+        core.domain.Command.CreatePerson { id: admin.clone(), name: "Alice", email: "alice@example.com" },
+        core.domain.Command.SetRoleGrant {
+            target: .Workspace(core.domain.WorkspaceId.global()),
+            subject: .Person(admin.clone()),
+            role: .Admin,
+        },
+    ] {
+        let dec = core.domain.decide(net.snapshot(), cmd)
+        if dec is .Ok(done) {
+            for ev in done.events {
+                let seq = net.sync.last_seq + 1u64
+                let _ = net.receive(.EventBatch { events: [core.domain.SequencedEvent { seq, event: ev.clone() }] })
+            }
+        }
+    }
+
+    let cmds = bootstrap_commands(net)
+    assert(cmds.len() == 1u64)
+    assert(cmds[0] is .EnrollDevice { id, owner_id, .. } && id == device && owner_id == .Some(admin.clone()))
+
+    // Applying the emitted command enrolls the device under p-admin with zero extra people and Role.Admin intact
+    let applied = core.domain.decide(net.snapshot(), cmds[0].clone())
+    assert(applied is .Ok(_))
+    if applied is .Ok(done) {
+        for ev in done.events {
+            let seq = net.sync.last_seq + 1u64
+            let _ = net.receive(.EventBatch { events: [core.domain.SequencedEvent { seq, event: ev.clone() }] })
+        }
+    }
+    assert(net.snapshot().people.len() == 1u64)
+    assert(net.snapshot().devices.get_view(device) is .Some(d) && d.owner_id == .Some(admin.clone()))
+    assert(core.domain.effective_workspace_role(net.snapshot(), admin, core.domain.WorkspaceId.global()) == .Admin)
+}

@@ -55,7 +55,7 @@ pub enum Msg {
 /// What the model wants from the outside. The shell does it, and answers through the model's methods.
 @derive(Eq, Show)
 pub enum Effect {
-    Join { base_url: str, token: str },
+    Join { base_url: str, token: str, as_person: Option<core.domain.PersonId> = .None },
     /// The server's answer names `req_id`. Commands for one network run in order.
     Run { network: core.client.NetworkId, req_id: str, cmd: core.domain.Command },
     FetchMessages { network: core.client.NetworkId, session: core.domain.SessionId },
@@ -142,7 +142,7 @@ pub struct App {
 pub fn App.new(theme: core.client.ThemeMode, viewport: core.client.Viewport, id_seed: str) -> App {
     App {
         state: core.client.MultiNetworkState.new(theme, viewport),
-        bars: ui.Insets { top: 52.0, bottom: 20.0 },
+        bars: if viewport == .Phone { ui.Insets { top: 52.0, bottom: 20.0 } } else { ui.Insets.zero() },
         art: Art.none(),
         join: JoinForm { text: "", error: .None, busy: false },
         share: ShareForm { text: "", role: .Editor, editing: .None },
@@ -514,7 +514,7 @@ priv fn App.start_join(mut app: App) {
     }
     app.join.busy = true
     app.join.error = .None
-    app.effects.push(.Join { base_url: invite.base_url.clone(), token: invite.token.clone() })
+    app.effects.push(.Join { base_url: invite.base_url.clone(), token: invite.token.clone(), as_person: invite.as_person.clone() })
 }
 
 /// Asks the network's server for a change. Returns the request's ID, or nothing while the server can't be reached.

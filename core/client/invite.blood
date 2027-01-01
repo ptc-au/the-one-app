@@ -2,7 +2,11 @@ namespace core.client
 
 /// Where an invite link leads.
 @derive(Eq, Show)
-pub struct Invite { pub base_url: str, pub token: str }
+pub struct Invite {
+    pub base_url: str,
+    pub token: str,
+    pub as_person: Option<core.domain.PersonId> = .None,
+}
 
 @derive(Copy, Eq, Show)
 pub enum BadInvite { Empty, NotALink, NoServer }
@@ -24,11 +28,18 @@ pub fn parse_invite(text: str, default_server: Option<str>) -> Invite fails { Ba
     let address = trim_slashes(parts[0])
     let query = if parts.len() > 1 { parts[1].clone() } else { "" }
     let token = query_value(query, "token") ?? ""
+    let as_person: Option<core.domain.PersonId> = match query_value(query, "as") {
+        .Some(raw) => {
+            let pid = raw.trim().clone()
+            if pid.is_empty() { .None } else { .Some(core.domain.PersonId.new(pid)) }
+        },
+        .None => .None,
+    }
     if address == "one://join" {
         let .Some(server) = default_server else { fail BadInvite.NoServer }
-        return Invite { base_url: normal_base(server)?, token }
+        return Invite { base_url: normal_base(server)?, token, as_person }
     }
-    Invite { base_url: normal_base(address)?, token }
+    Invite { base_url: normal_base(address)?, token, as_person }
 }
 
 /// One spelling per server, so the same one is never joined twice.

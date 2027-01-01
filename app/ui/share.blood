@@ -10,7 +10,7 @@ priv fn draw_share(mut v: ui.View<Msg>, app: App, p: Palette) {
     if !app.state.share_open { return }
     let .Some((net, id)) = app.open_workspace_or_session() else { return }
     if app.state.viewport == .Desktop {
-        let spot = Spot { x: v.vp().w - 352.0, y: 52.0 }
+        let spot = Spot { x: v.vp().w - 352.0, y: std.num.max(44.0, app.bars.top) + 8.0 }
         floating(mut v, p, spot, 336.0, ui.Insets { left: 16.0, top: 16.0, right: 16.0, bottom: 12.0 }, 10.0) { mut v =>
             share_body(mut v, app, p, net, id, ShareLook { field_h: 36.0, size: TEXT_SM, row_h: 32.0, gap: 8.0 })
         }

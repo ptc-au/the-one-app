@@ -107,10 +107,14 @@ priv fn validate_public_url(raw: str) -> str fails { BadInit } {
     "$scheme$rest"
 }
 
-priv fn build_invite_link(public_url: Option<str>, token: str) -> str {
-    match public_url {
-        .Some(base) => "$base/join?token=$token",
+priv fn build_invite_link(public_url: Option<str>, token: str, admin_person_id: Option<str>) -> str {
+    let base = match public_url {
+        .Some(url) => "$url/join?token=$token",
         .None => "one://join?token=$token",
+    }
+    match admin_person_id {
+        .Some(pid) => "$base&as=$pid",
+        .None => base,
     }
 }
 
@@ -213,11 +217,11 @@ pub fn run_init_in_db(args: InitArgs) -> InitResult
         fallback_admin_id: "p-admin-$fallback_suffix",
     })?
 
-    let invite_link = build_invite_link(public_url, stored.config.invite_token)
     let admin_person_id: Option<str> = match stored.admin_person_id {
         .Some(pid) => .Some(pid.as_str().to_owned()),
         .None => .None,
     }
+    let invite_link = build_invite_link(public_url, stored.config.invite_token, admin_person_id)
     InitResult {
         name: stored.config.name,
         icon: stored.config.icon,

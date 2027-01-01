@@ -417,7 +417,7 @@ test "headless init bootstraps NetworkConfig, idempotent admin grant, JSON outpu
         assert first.icon == "gold-ring"
         assert first.iroh_relay_url == "https://relay.example.com"
         assert first.invite_token.len() == 64
-        assert first.invite_link == "https://studio.example.com/join?token=${first.invite_token}"
+        assert first.invite_link == "https://studio.example.com/join?token=${first.invite_token}&as=p-admin"
         assert first.admin_person_id == .Some("p-admin")
         assert first.admin_created
 
@@ -450,6 +450,7 @@ test "headless init bootstraps NetworkConfig, idempotent admin grant, JSON outpu
         assert norm_rerun.iroh_relay_url == "https://relay.example.com"
         assert norm_rerun.admin_person_id == .Some("p-admin")
         assert !norm_rerun.admin_created
+        assert norm_rerun.invite_link == "one://join?token=${norm_rerun.invite_token}&as=p-admin"
         let snap_after_norm = core.store.load_snapshot()?
         assert snap_after_norm.people.len() == 1
         assert snap_after_norm.people.get_cloned(core.domain.PersonId.new("p-admin")) is .Some(p) && p.email == "al@example.com"
