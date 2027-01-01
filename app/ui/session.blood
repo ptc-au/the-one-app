@@ -2,6 +2,8 @@ namespace app.ui
 
 /// The height of a row that stands for a Thing or a checkpoint in a reply.
 priv const CARD_ROW_H: f32 = 36.0
+/// The widest that a session's messages get.
+priv const COLUMN_W: f32 = 720.0
 
 priv enum SessionDevice {
     Online(str),
@@ -49,12 +51,14 @@ priv fn active_question(session: core.domain.Session, messages: [core.domain.Mes
     .Some(ActiveQuestion { prompt: summary.clone(), options: [] })
 }
 
+@derive(Hash)
 priv struct StepEntry {
     call_id: str,
     label: str,
     failed: bool,
 }
 
+@derive(Hash)
 priv enum StreamItem {
     User { text: str },
     Steps { key: str, live: bool, duration_s: u64, steps: Vec<StepEntry> },
@@ -63,6 +67,10 @@ priv enum StreamItem {
     Checkpoint { label: str, added: u64, removed: u64 },
     Mention { label: str },
 }
+
+/// Everything that the look of an item depends on.
+@derive(Copy, Hash)
+priv struct ItemRev { item: u64, open: bool, dark: bool, size: f32, room: f32 }
 
 priv fn build_stream(session: core.domain.Session, messages: [core.domain.Message]) -> Vec<StreamItem> {
     let out: Vec<StreamItem> = []
@@ -178,7 +186,9 @@ pub fn format_duration(seconds: u64) -> str {
 priv fn draw_session(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, session: core.domain.Session) {
     let phone = app.state.viewport == .Phone
     let size = body_size(app.state.viewport)
-    let side = if phone { 20.0 } else { 32.0 }
+    let side: f32 = if phone { 20.0 } else { 32.0 }
+    let page_w = if phone { v.vp().w } else { v.vp().w - RAIL_W - 1.0 }
+    let room = std.num.min(page_w - side * 2.0, COLUMN_W)
     let messages = net.messages_of(session.id)
     let stream = build_stream(session, messages)
     let dev = session_device(net, session)
@@ -188,8 +198,14 @@ priv fn draw_session(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client
     v.col("session", ui.Box { h: .Fill }) { mut v =>
         v.scroll("messages", ui.Box { h: .Fill }) { mut v =>
             v.col("outer", ui.Box { align: .Center, pad: ui.Insets { left: side, top: 24.0, right: side, bottom: 20.0 } }) { mut v =>
-                v.col("column", ui.Box { max_w: 720.0, gap: 16.0 }) { mut v =>
-                    for i in 0..stream.len() { draw_stream_item(mut v, app, p, size, i, stream[i]) }
+                v.col("column", ui.Box { max_w: COLUMN_W, gap: 16.0 }) { mut v =>
+                    for i in 0..stream.len() {
+                        let open = stream[i] is .Steps { key, .. } && app.steps_expanded(key)
+                        // Until one of these changes, the item from the last frame is used again, so a long session costs
+                        // no more to type in than a short one.
+                        let rev = ItemRev { item: stream[i].hash(), open, dark: app.state.theme == .Dark, size, room }.hash()
+                        v.col_rev("item$i", rev, ui.Box {}) { mut v => draw_stream_item(mut v, p, size, room, open, stream[i]) }
+                    }
                     if session.status is .Failed { reason } {
                         draw_failed(mut v, p, size, reason, online)
                     }
@@ -197,7 +213,7 @@ priv fn draw_session(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client
             }
         }
         v.col("bottom", ui.Box { align: .Center, pad: ui.Insets { left: side, top: 0.0, right: side, bottom: if phone { 8.0 + app.bars.bottom } else { 20.0 } } }) { mut v =>
-            v.col("column", ui.Box { max_w: 720.0 }) { mut v =>
+            v.col("column", ui.Box { max_w: COLUMN_W }) { mut v =>
                 rule(mut v, "edge", over(p.background, p.border))
                 if net.last_error.is_some() {
                     v.row("trouble", ui.Box { pad: ui.Insets { top: 8.0 } }) { mut v => problem(mut v, p, net.last_error) }
@@ -208,10 +224,10 @@ priv fn draw_session(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client
     }
 }
 
-priv fn draw_stream_item(mut v: ui.View<Msg>, app: App, p: Palette, size: f32, ix: u64, item: StreamItem) {
+priv fn draw_stream_item(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, open: bool, item: StreamItem) {
     match item {
         .User { text } => {
-            v.row_ix(ix, ui.Box { gap: 14.0 }) { mut v =>
+            v.row("item", ui.Box { gap: 14.0 }) { mut v =>
                 upright(mut v, "bar", 2.0, over(p.background, p.border))
                 v.col("body", ui.Box { pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
                     v.text_box("content", text, .Fill, .Hug, ink(mut v, size, MEDIUM, p.foreground))
@@ -220,7 +236,7 @@ priv fn draw_stream_item(mut v: ui.View<Msg>, app: App, p: Palette, size: f32, i
         },
         .Steps { key, live, duration_s, steps } => {
             if live {
-                v.col_ix(ix, ui.Box { gap: 6.0 }) { mut v =>
+                v.col("item", ui.Box { gap: 6.0 }) { mut v =>
                     for s in 0..steps.len() {
                         let color = if steps[s].failed { p.destructive } else { p.muted_foreground }
                         v.item_styled(s, steps[s].label, ink(mut v, size, REGULAR, color))
@@ -228,10 +244,9 @@ priv fn draw_stream_item(mut v: ui.View<Msg>, app: App, p: Palette, size: f32, i
                 }
                 return
             }
-            let open = app.steps_expanded(key)
             let label = if duration_s > 0 { "Worked for ${format_duration(duration_s)}" } else { "Worked" }
             let arrow = if open { "⌄" } else { "›" }
-            v.col_ix(ix, ui.Box { gap: 8.0 }) { mut v =>
+            v.col("item", ui.Box { gap: 8.0 }) { mut v =>
                 let style = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.accent) })
                 v.row("toggle", ui.Box { w: .Hug, gap: 6.0, align: .Center, style, pad: ui.Insets.zero() }) { mut v =>
                     v.on_click(.ToggleSteps(key.clone()))
@@ -250,13 +265,11 @@ priv fn draw_stream_item(mut v: ui.View<Msg>, app: App, p: Palette, size: f32, i
             }
         },
         .Text { text } => {
-            v.col_ix(ix, ui.Box {}) { mut v =>
-                v.text_box("content", text, .Fill, .Hug, ink(mut v, size, REGULAR, p.foreground))
-            }
+            draw_markdown(mut v, p, size, room, text)
         },
         .ThingRef { thing_id, kind, name } => {
             let style = v.style(ui.Style { border: .Some(over(p.background, p.border)), border_w: 1.0, radius: RADIUS_LG })
-            v.row_ix(ix, ui.Box { h: .Fixed(CARD_ROW_H), gap: SPACE_2, align: .Center, style, pad: ui.Insets.xy(SPACE_3, 0.0) }) { mut v =>
+            v.row("item", ui.Box { h: .Fixed(CARD_ROW_H), gap: SPACE_2, align: .Center, style, pad: ui.Insets.xy(SPACE_3, 0.0) }) { mut v =>
                 say(mut v, "name", name, size, MEDIUM, p.foreground)
                 say(mut v, "kind", kind, size, REGULAR, p.muted_foreground)
                 v.space()
@@ -265,7 +278,7 @@ priv fn draw_stream_item(mut v: ui.View<Msg>, app: App, p: Palette, size: f32, i
         },
         .Checkpoint { label, added, removed } => {
             let style = v.style(ui.Style { border: .Some(over(p.background, p.border)), border_w: 1.0, radius: RADIUS_MD })
-            v.row_ix(ix, ui.Box { h: .Fixed(CARD_ROW_H), gap: 10.0, align: .Center, style, pad: ui.Insets.xy(SPACE_3, 0.0) }) { mut v =>
+            v.row("item", ui.Box { h: .Fixed(CARD_ROW_H), gap: 10.0, align: .Center, style, pad: ui.Insets.xy(SPACE_3, 0.0) }) { mut v =>
                 say(mut v, "label", label, TEXT_XS, MONO_REGULAR, p.muted_foreground)
                 v.space()
                 say(mut v, "added", "+$added", TEXT_XS, MONO_MEDIUM, p.success)
@@ -273,7 +286,7 @@ priv fn draw_stream_item(mut v: ui.View<Msg>, app: App, p: Palette, size: f32, i
             }
         },
         .Mention { label } => {
-            v.row_ix(ix, ui.Box {}) { mut v =>
+            v.row("item", ui.Box {}) { mut v =>
                 say(mut v, "mention", "@$label", size, MEDIUM, p.foreground)
             }
         },

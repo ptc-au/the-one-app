@@ -1,0 +1,309 @@
+namespace app.ui
+
+priv const INDENT: f32 = 22.0
+priv const QUOTE_W: f32 = 14.0
+priv const CODE_LINE_H: f32 = 18.0
+priv const CELL_GAP: f32 = 12.0
+/// Room on each side of inline code, inside its box.
+priv const CHIP_PAD: f32 = 4.0
+
+/// How the words of one block look before bold, italic and code change them.
+@derive(Copy)
+priv struct Look { size: f32, face: u8, color: ui.Color }
+
+/// An agent's reply, in a column `room` wide.
+priv fn draw_markdown(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, text: str) {
+    let blocks = read_markdown(text)
+    v.col("prose", ui.Box {}) { mut v =>
+        for i in 0..blocks.len() {
+            let block = blocks[i]
+            let gap = if i == 0 { 0.0 } else if block.depth > 0 && blocks[i - 1].depth == 0 { 12.0 } else { gap_above(block) }
+            // The bars of a quote run on between its blocks.
+            let joined = i > 0 && block.quotes > 0 && blocks[i - 1].quotes > 0
+            v.row_ix(i, ui.Box { pad: ui.Insets { top: if joined { 0.0 } else { gap } } }) { mut v =>
+                let used = draw_margin(mut v, p, size, room, block, if joined { gap } else { 0.0 })
+                v.col("body", ui.Box { pad: ui.Insets { top: if joined { gap } else { 0.0 } } }) { mut v =>
+                    draw_block(mut v, p, size, room - used, block)
+                }
+            }
+        }
+    }
+}
+
+/// Gives one line its whole height too, as `draw_words` does, so that a bullet lines up with its words.
+priv fn full_line(mut v: ui.View<Msg>, look: Look) -> ui.StyleId {
+    let font = font_for(look.size, look.face)
+    v.style(ui.Style { font: ui.Font { trim_line_height: false, ..font }, color: .Some(look.color) })
+}
+
+priv fn gap_above(block: Block) -> f32 {
+    match block.kind {
+        .Words { level, .. } => if level > 0 { 20.0 } else if block.tight { 4.0 } else { 12.0 },
+        .Row { head, .. } => if head { 12.0 } else { 0.0 },
+        .Code { .. } => 12.0,
+        .Rule => 20.0,
+    }
+}
+
+/// The quote bars and the bullet on the left. Returns their width.
+priv fn draw_margin(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, block: Block, top: f32) -> f32 {
+    // However deep a list goes, half the width stays for its words.
+    let quotes = std.num.min(block.quotes, (room / 4.0 / QUOTE_W).to_u64())
+    for q in 0..quotes {
+        v.row_at("quote", q, ui.Box { w: .Fixed(QUOTE_W), h: .Fill }) { mut v => upright(mut v, "bar", 2.0, over(p.background, p.border)) }
+    }
+    let used = quotes.to_f32() * QUOTE_W
+    if block.depth == 0 { return used }
+    let depth = std.num.min(block.depth, (room / 4.0 / INDENT).to_u64())
+    let w = std.num.max(INDENT, width_of(mut v, block.mark, size, REGULAR) + 8.0)
+    let outer = depth.saturating_sub(1).to_f32() * INDENT
+    v.col("margin", ui.Box { w: .Fixed(outer + w), pad: ui.Insets { left: outer, top } }) { mut v =>
+        if !block.mark.is_empty() { v.text("mark", block.mark, full_line(mut v, Look { size, face: REGULAR, color: p.muted_foreground })) }
+    }
+    used + outer + w
+}
+
+priv fn draw_block(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, block: Block) {
+    match block.kind {
+        .Words { level, spans } => {
+            let color = if block.quotes > 0 { p.muted_foreground } else { p.foreground }
+            let look = if level == 0 { Look { size, face: REGULAR, color } } else { Look { size: heading_size(size, level), face: SEMIBOLD, color } }
+            draw_words(mut v, p, look, room, spans)
+            if level > 0 { v.describe_heading() }
+        },
+        .Code { lang, text } => draw_code(mut v, p, room, lang, text),
+        .Row { cells, head } => draw_cells(mut v, p, size, room, cells, head),
+        .Rule => rule(mut v, "rule", over(p.background, p.border)),
+    }
+}
+
+priv fn heading_size(body: f32, level: u64) -> f32 {
+    let phone = body > TEXT_SM
+    match level {
+        1 => if phone { TEXT_2XL } else { TEXT_XL },
+        2 => if phone { TEXT_XL } else { TEXT_BASE },
+        _ => body,
+    }
+}
+
+priv fn draw_cells(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, cells: [Vec<Span>], head: bool) {
+    let w = room / std.num.max(cells.len(), 1).to_f32()
+    let look = Look { size, face: if head { SEMIBOLD } else { REGULAR }, color: p.foreground }
+    v.row("cells", ui.Box { pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+        for c in 0..cells.len() {
+            v.col_ix(c, ui.Box { w: .Fixed(w), pad: ui.Insets { right: CELL_GAP } }) { mut v => draw_words(mut v, p, look, w - CELL_GAP, cells[c]) }
+        }
+    }
+    rule(mut v, "under", over(p.background, p.border))
+}
+
+// --- Words ---
+
+/// Words of one style, next to each other on a line.
+priv struct Run { span: u64, text: str, gap: f32 }
+
+/// A piece of a word in one style: `**foo**bar` is one word in two bits.
+priv struct Bit { span: u64, text: str, w: f32 }
+
+priv struct Flow { room: f32, lines: Vec<Vec<Run>>, x: f32, gap: f32, word: Vec<Bit> }
+
+priv fn draw_words(mut v: ui.View<Msg>, p: Palette, look: Look, room: f32, spans: [Span]) {
+    let text = spans_text(spans)
+    if spans.len() == 1 && spans[0] == (Span { text: text.clone() }) {
+        v.text_box("content", text, .Fill, .Hug, full_line(mut v, look))
+        return
+    }
+    let line_h = line_height_for(look.size)
+    let lines = flow(mut v, look, room, spans)
+    v.col("content", ui.Box {}) { mut v =>
+        v.describe_label(text)
+        for l in 0..lines.len() {
+            v.row_ix(l, ui.Box { h: .Fixed(line_h), align: .Center }) { mut v =>
+                for r in 0..lines[l].len() { draw_run(mut v, p, look, r, lines[l][r], spans[lines[l][r].span]) }
+            }
+        }
+    }
+}
+
+priv fn draw_run(mut v: ui.View<Msg>, p: Palette, look: Look, at: u64, run: Run, span: Span) {
+    if run.gap > 0.0 { v.spacer("gap$at", .Fixed(run.gap), .Fixed(1.0)) }
+    let (size, face) = type_of(look, span)
+    let style = ink(mut v, size, face, if span.faded { p.muted_foreground } else { look.color })
+    if !span.code {
+        v.text("run$at", run.text, style)
+        v.decorative()
+        return
+    }
+    let chip = v.style(ui.Style { bg: .Some(p.muted), radius: 4.0 })
+    v.row_at("code", at, ui.Box { w: .Hug, align: .Center, style: chip, pad: ui.Insets.xy(CHIP_PAD, 1.0) }) { mut v =>
+        v.text("text", run.text, style)
+        v.decorative()
+    }
+}
+
+priv fn type_of(look: Look, span: Span) -> (f32, u8) {
+    if span.code { return (look.size - 1.0, MONO_REGULAR) }
+    if span.bold { return (look.size, SEMIBOLD) }
+    (look.size, if span.italic && look.face == REGULAR { ITALIC } else { look.face })
+}
+
+/// Breaks words into lines.
+priv fn flow(mut v: ui.View<Msg>, look: Look, room: f32, spans: [Span]) -> Vec<Vec<Run>> {
+    let f = Flow { room, lines: [[]], x: 0.0, gap: 0.0, word: [] }
+    for i in 0..spans.len() {
+        let (size, face) = type_of(look, spans[i])
+        let space = width_of(mut v, " ", size, face)
+        let lines = spans[i].text.split("\n")
+        for l in 0..lines.len() {
+            if l > 0 {
+                f.end_word(mut v, look, spans)
+                f.end_line()
+            }
+            let words = lines[l].split(" ")
+            for w in 0..words.len() {
+                if w > 0 {
+                    f.end_word(mut v, look, spans)
+                    if f.x > 0.0 { f.gap = space }
+                }
+                if !words[w].is_empty() { f.word.push(Bit { span: i, text: words[w].clone(), w: width_of(mut v, words[w], size, face) }) }
+            }
+        }
+    }
+    f.end_word(mut v, look, spans)
+    f.lines
+}
+
+priv fn Flow.end_line(mut f: Flow) {
+    f.lines.push([])
+    f.x = 0.0
+    f.gap = 0.0
+}
+
+priv fn Flow.end_word(mut f: Flow, mut v: ui.View<Msg>, look: Look, spans: [Span]) {
+    let word = std.mem.replace(mut f.word, [])
+    let total: f32 = 0.0
+    for bit in word { total += bit.w + if spans[bit.span].code { CHIP_PAD * 2.0 } else { 0.0 } }
+    if f.x > 0.0 && f.x + f.gap + total > f.room { f.end_line() }
+    for bit in word {
+        let code = spans[bit.span].code
+        if total <= f.room {
+            f.put(bit.span, bit.text, bit.w, code)
+            continue
+        }
+        // Wider than a whole line, such as a long address.
+        let (size, face) = type_of(look, spans[bit.span])
+        for c in bit.text.chars() {
+            let letter = ""
+            letter.push_char(c)
+            let w = width_of(mut v, letter, size, face)
+            if f.x > 0.0 && f.x + w > f.room { f.end_line() }
+            f.put(bit.span, letter, w, code)
+        }
+    }
+}
+
+priv fn Flow.put(mut f: Flow, span: u64, text: str, w: f32, code: bool) {
+    let line = f.lines.len() - 1
+    let n = f.lines[line].len()
+    if n > 0 && f.lines[line][n - 1].span == span {
+        if f.gap > 0.0 { f.lines[line][n - 1].text.push(" ") }
+        f.lines[line][n - 1].text.push(text)
+    } else {
+        f.lines[line].push(Run { span, text: text.clone(), gap: f.gap })
+        if code { f.x += CHIP_PAD * 2.0 }
+    }
+    f.x += f.gap + w
+    f.gap = 0.0
+}
+
+priv const WIDTHS_SIZE: f32 = 16.0
+
+/// How wide `text` is, give or take kerning. It adds up letters, because the view remembers the width of about a
+/// thousand texts, and a long session has more words than that.
+priv fn width_of(mut v: ui.View<Msg>, text: str, size: f32, face: u8) -> f32 {
+    // An italic letter is as wide as an upright one.
+    let font = ui.Font.sized(WIDTHS_SIZE, if face == ITALIC { REGULAR } else { face })
+    let sum: f32 = 0.0
+    for c in text.chars() {
+        if is_wide(c) {
+            sum += WIDTHS_SIZE
+            continue
+        }
+        let letter = ""
+        if face == MONO_REGULAR { letter.push("0") } else { letter.push_char(c) }
+        sum += v.measure_text(letter, font)
+    }
+    sum * size / WIDTHS_SIZE
+}
+
+/// Chinese, Japanese, Korean and emoji, which fill a square.
+priv fn is_wide(c: std.text.Char) -> bool { c >= 0x2e80 && c < 0xfe00 || c >= 0x1f000 }
+
+// --- Code ---
+
+/// Code in one color, at a column of its line.
+priv struct Token { col: u64, text: str, cols: u64, tone: syntax.Tone }
+
+priv fn draw_code(mut v: ui.View<Msg>, p: Palette, room: f32, lang: str, code: str) {
+    let card = v.style(ui.Style { bg: .Some(p.code), border: .Some(over(p.background, p.border)), border_w: 1.0, radius: RADIUS_MD })
+    let col_w = width_of(mut v, "0", TEXT_XS, MONO_REGULAR)
+    let cols = std.num.max(((room - SPACE_3 * 2.0) / col_w).to_u64(), 8)
+    let lines = code_lines(lang, code, cols)
+    v.col("code", ui.Box { style: card, pad: ui.Insets.xy(SPACE_3, 10.0) }) { mut v =>
+        v.describe_label(code)
+        if !lang.is_empty() {
+            say(mut v, "lang", lang, TEXT_2XS, REGULAR, p.muted_foreground)
+            v.spacer("gap", .Fill, .Fixed(6.0))
+        }
+        for l in 0..lines.len() {
+            v.row_ix(l, ui.Box { h: .Fixed(CODE_LINE_H), align: .Center }) { mut v =>
+                let at: u64 = 0
+                for t in 0..lines[l].len() {
+                    let token = lines[l][t]
+                    if token.col > at { v.spacer("gap$t", .Fixed((token.col - at).to_f32() * col_w), .Fixed(1.0)) }
+                    v.text_box("token$t", token.text, .Fixed(token.cols.to_f32() * col_w), .Fixed(CODE_LINE_H), ink(mut v, TEXT_XS, MONO_REGULAR, tone_color(p, token.tone)))
+                    v.decorative()
+                    at = token.col + token.cols
+                }
+            }
+        }
+    }
+}
+
+/// The lines of `code` as they fit in `cols` columns, colored by what each part is.
+priv fn code_lines(lang: str, code: str, cols: u64) -> Vec<Vec<Token>> {
+    let lexer = syntax.start(lang)
+    let found: Vec<syntax.Span> = []
+    let out: Vec<Vec<Token>> = []
+    for raw in code.replace("\r", "").replace("\t", "    ").split("\n") {
+        syntax.lex_line(mut lexer, raw, mut found)
+        let line: Vec<Token> = []
+        let col: u64 = 0
+        for span in found {
+            for c in raw[span.start..span.end].chars() {
+                let wide: u64 = if is_wide(c) { 2 } else { 1 }
+                if col + wide > cols {
+                    out.push(std.mem.replace(mut line, []))
+                    col = 0
+                }
+                if c != ' ' { put_letter(mut line, col, c, wide, span.tone) }
+                col += wide
+            }
+        }
+        out.push(line)
+    }
+    out
+}
+
+/// Joins a letter to the token before it, across spaces too, when both have the same color.
+priv fn put_letter(mut line: Vec<Token>, col: u64, c: std.text.Char, cols: u64, tone: syntax.Tone) {
+    let n = line.len()
+    if n == 0 || line[n - 1].tone != tone {
+        line.push(Token { col, text: "", cols: 0, tone })
+        n += 1
+    }
+    let end = line[n - 1].col + line[n - 1].cols
+    for _ in end..col { line[n - 1].text.push(" ") }
+    line[n - 1].text.push_char(c)
+    line[n - 1].cols = col + cols - line[n - 1].col
+}

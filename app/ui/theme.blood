@@ -6,6 +6,7 @@ pub const MEDIUM: u8 = ui.FACE_USER + 1
 pub const SEMIBOLD: u8 = ui.FACE_USER + 2
 pub const MONO_REGULAR: u8 = ui.FACE_USER + 3
 pub const MONO_MEDIUM: u8 = ui.FACE_USER + 4
+pub const ITALIC: u8 = ui.FACE_USER + 5
 
 /// T3 Code Tailwind type scale (11/16, 12/16, 14/20, 16/24, 20/28, 24/32).
 pub const TEXT_2XS: f32 = 11.0
@@ -83,6 +84,26 @@ pub struct Palette {
     pub provider_opencode_inner: ui.Color,
     pub provider_cursor: ui.Color,
     pub provider_pi: ui.Color,
+    /// The card behind code, and the colors of what is in it.
+    pub code: ui.Color,
+    pub code_keyword: ui.Color,
+    pub code_string: ui.Color,
+    pub code_number: ui.Color,
+    pub code_type: ui.Color,
+    pub code_function: ui.Color,
+}
+
+priv fn tone_color(p: Palette, tone: syntax.Tone) -> ui.Color {
+    match tone {
+        .Keyword => p.code_keyword,
+        .StringLit | .Addition => p.code_string,
+        .Number | .Constant => p.code_number,
+        .Type => p.code_type,
+        .Function | .Info => p.code_function,
+        .Comment | .Punctuation => p.muted_foreground,
+        .Deletion => p.destructive,
+        .Plain | .Space | .Property | .Parameter | .Variable | .Operator => p.foreground,
+    }
 }
 
 pub fn palette(mode: core.client.ThemeMode) -> Palette {
@@ -131,6 +152,12 @@ priv fn dark() -> Palette {
         provider_opencode_inner: rgb(0x4b4646),
         provider_cursor: rgb(0xedecec),
         provider_pi: rgb(0xf5f5f5),
+        code: rgb(0x18181b),
+        code_keyword: rgb(0xc084fc),
+        code_string: rgb(0x4ade80),
+        code_number: rgb(0xfbbf24),
+        code_type: rgb(0x2dd4bf),
+        code_function: rgb(0x60a5fa),
     }
 }
 
@@ -170,5 +197,11 @@ priv fn light() -> Palette {
         provider_opencode_inner: rgb(0xcfcecd),
         provider_cursor: rgb(0x26251e),
         provider_pi: rgb(0x0f0f0f),
+        code: rgb(0xfafafa),
+        code_keyword: rgb(0x7e22ce),
+        code_string: rgb(0x15803d),
+        code_number: rgb(0xb45309),
+        code_type: rgb(0x0f766e),
+        code_function: rgb(0x1d4ed8),
     }
 }

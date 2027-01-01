@@ -3,12 +3,13 @@ namespace app.android
 priv const EV_WAKE: i32 = 1
 priv const EDITOR_BYTE_BUDGET: u32 = 65_536u32
 
-priv const FONTS: [(u8, str); 10] = [
+priv const FONTS: [(u8, str); 11] = [
     (app.ui.REGULAR, "fonts/AlloUI-Regular.ttf"),
     (app.ui.MEDIUM, "fonts/AlloUI-Medium.ttf"),
     (app.ui.SEMIBOLD, "fonts/AlloUI-SemiBold.ttf"),
     (app.ui.MONO_REGULAR, "fonts/OpenMono-Regular.ttf"),
     (app.ui.MONO_MEDIUM, "fonts/OpenMono-Medium.ttf"),
+    (app.ui.ITALIC, "fonts/AlloUI-Italic.ttf"),
     (ui.FACE_REGULAR, "fonts/AlloUI-Regular.ttf"),
     (ui.FACE_MEDIUM, "fonts/AlloUI-Medium.ttf"),
     (ui.FACE_SEMIBOLD, "fonts/AlloUI-SemiBold.ttf"),

@@ -1,0 +1,25 @@
+namespace app.links
+
+/// How long to wait before the next try to reach a server. Waits double up to half a minute, and each is cut by up to
+/// half at random, so that the apps a server dropped don't all come back at the same moment.
+pub struct Backoff { priv driver: schedule.Driver }
+
+pub fn Backoff.new() -> Backoff { Backoff { driver: waits().start() } }
+
+priv fn waits() -> schedule.Schedule {
+    // Only a schedule of too many parts is refused.
+    schedule.exponential(schedule.SEC).capped(30 * schedule.SEC)?.jittered(.Equal)? catch { schedule.Error { .. } => schedule.spaced(30 * schedule.SEC) }
+}
+
+/// The server answered, so the next wait is short again.
+pub fn Backoff.reset(mut b: Backoff) { b.driver.reset() }
+
+/// When to try again, on `std.sys.Clock`.
+pub fn Backoff.next_at(mut b: Backoff) -> u64 needs { std.sys.Clock, std.sys.Random } {
+    let now = std.sys.Clock.now()
+    let noise = match try std.sys.Random.bytes(8) { .Ok(bytes) => std.bytes.load_u64_le(bytes, 0), .Err(_) => now }
+    match b.driver.step(now, noise, .None) {
+        .Continue { next_at_ns, .. } => next_at_ns,
+        .Done => now + 30 * schedule.SEC,
+    }
+}

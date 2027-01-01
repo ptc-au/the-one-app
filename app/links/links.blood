@@ -72,9 +72,6 @@ priv fn join(ask: JoinAsk) -> core.client.NetworkSession needs { http.Client } f
     net
 }
 
-priv const FIRST_RETRY_MS: u64 = 1_000
-priv const LAST_RETRY_MS: u64 = 30_000
-
 /// Takes one line and keeps it.
 pub fn work(lines: std.sync.Channel<Line>, said: std.sync.Sink<Said>)
     needs { http.Client, http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, Wake }
@@ -89,11 +86,11 @@ pub fn work(lines: std.sync.Channel<Line>, said: std.sync.Sink<Said>)
 priv fn link_loop(base_url: str, network: core.client.NetworkId, asks: std.sync.Channel<Ask>, said: std.sync.Sink<Said>)
     needs { http.Client, http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, Wake }
 {
-    let retry_ms = FIRST_RETRY_MS
+    let backoff = Backoff.new()
     while !asks.is_closed() {
         match try core.client.connect_ws(base_url) {
             .Ok(link) => {
-                retry_ms = FIRST_RETRY_MS
+                backoff.reset()
                 // Whatever was asked before now was for the last connection. The app took it back when that ended.
                 let old: Vec<Ask> = []
                 let _ = asks.drain(mut old)
@@ -109,13 +106,12 @@ priv fn link_loop(base_url: str, network: core.client.NetworkId, asks: std.sync.
             },
             .Err(_) => {},
         }
-        let until = std.sys.Clock.now() + retry_ms * 1_000_000
-        retry_ms = std.num.min(retry_ms * 2, LAST_RETRY_MS)
+        let until = backoff.next_at()
         while !asks.is_closed() {
             let now = std.sys.Clock.now()
             if now >= until { break }
             if asks.recv_timeout(until - now) is .Ok(.Reconnect) {
-                retry_ms = FIRST_RETRY_MS
+                backoff.reset()
                 break
             }
         }

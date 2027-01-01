@@ -229,10 +229,11 @@ priv fn for_cache(
     copy
 }
 
-priv const FONTS: [(u8, str, u8); 5] = [
+priv const FONTS: [(u8, str, u8); 6] = [
     (app.ui.REGULAR, "AlloUI-Regular.ttf", 0u8),
     (app.ui.MEDIUM, "AlloUI-Medium.ttf", 1u8),
     (app.ui.SEMIBOLD, "AlloUI-SemiBold.ttf", 2u8),
     (app.ui.MONO_REGULAR, "OpenMono-Regular.ttf", 0u8),
     (app.ui.MONO_MEDIUM, "OpenMono-Medium.ttf", 1u8),
+    (app.ui.ITALIC, "AlloUI-Italic.ttf", 0u8),
 ]

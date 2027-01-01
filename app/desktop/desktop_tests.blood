@@ -1,0 +1,51 @@
+namespace app.desktop
+
+priv fn args(person: Option<str>, device: Option<str>) -> Args {
+    Args { server: .None, person: person.clone(), device: device.clone(), data: .None, light: false, headless_render: .None }
+}
+
+test "an install makes its identity once and keeps it" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        std.sys.Fs.make_dir_all("/data")?
+        let first = identity(args(.None, .None), "/data")?
+        assert first.person.starts_with("person-") && first.person.len() == 39
+        assert first.device.starts_with("desktop-") && first.device.len() == 40
+        assert identity(args(.None, .None), "/data")? == first
+
+        std.sys.Fs.make_dir_all("/other")?
+        assert identity(args(.None, .None), "/other")?.person != first.person
+    }
+}
+
+test "the IDs on the command line win, one by one" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        std.sys.Fs.make_dir_all("/data")?
+        assert identity(args(.Some("ada"), .Some("ada-laptop")), "/data")? == Identity { person: "ada", device: "ada-laptop" }
+        assert !std.sys.Fs.exists("/data/identity.json")?
+        let own = identity(args(.None, .None), "/data")?
+        assert identity(args(.Some("ada"), .None), "/data")? == Identity { person: "ada", device: own.device.clone() }
+        assert identity(args(.None, .Some("ada-laptop")), "/data")? == Identity { person: own.person.clone(), device: "ada-laptop" }
+    }
+}
+
+test "a damaged identity is reported and left alone" {
+    for bad in ["", "{", "{\"person\":\"\",\"device\":\"\"}"] {
+        provide { std.sys.MemFs, std.sys.Random.Live } {
+            std.sys.Fs.make_dir_all("/data")?
+            std.sys.Fs.write("/data/identity.json", std.bytes.of_str(bad))?
+            let who: Option<Identity> = try identity(args(.None, .None), "/data")
+            assert who.is_none()
+            assert std.sys.Fs.read_text("/data/identity.json")? == bad
+        }
+    }
+}
+
+test "a server hears a clean name, and what the device can do" {
+    let own = Identity { person: "person-ab12cd", device: "desktop-34ef56" }
+    let mac = newcomer(own, .MacOS)
+    assert mac.name == "New member (ab12)" && mac.device_name == "Mac" && mac.email == "person-ab12cd@desktop.invalid"
+    assert mac.platform.default_capabilities() == core.domain.DeviceCapabilities.desktop()
+    assert newcomer(own, .Linux).device_name == "Desktop (34ef)"
+    let named = newcomer(Identity { person: "ada", device: "ada-laptop" }, .Linux)
+    assert named.name == "ada" && named.device_name == "ada-laptop"
+}

@@ -1,0 +1,59 @@
+namespace app.desktop
+
+/// Who this install is on the servers it joins. It is made once, and kept beside the cache.
+@derive(Eq, Show, std.Json)
+priv struct Identity { person: str, device: str }
+
+priv const PERSON_PREFIX: str = "person-"
+priv const DEVICE_PREFIX: str = "desktop-"
+
+/// The IDs from the command line, and this install's own for those left out.
+priv fn identity(args: Args, dir: str) -> Identity needs { std.sys.Fs, std.sys.Random } fails { BadStart, std.sys.IoError } {
+    let person = args.person.clone() ?? ""
+    let device = args.device.clone() ?? ""
+    if person.is_empty() || device.is_empty() {
+        let own = own_identity(dir)?
+        if person.is_empty() { person = own.person.clone() }
+        if device.is_empty() { device = own.device.clone() }
+    }
+    Identity { person, device }
+}
+
+priv fn own_identity(dir: str) -> Identity needs { std.sys.Fs, std.sys.Random } fails { BadStart, std.sys.IoError } {
+    let path = "$dir/identity.json"
+    if std.sys.Fs.exists(path)? {
+        // A new identity in place of a damaged one would cost the person their access, so they decide.
+        let text = std.text.from_utf8_lossy(std.sys.Fs.read(path)?.view_of())
+        if (try std.json.decode<Identity>(text)) is .Ok(one) && !one.person.is_empty() && !one.device.is_empty() { return one.clone() }
+        fail BadStart { why: "$path is damaged. Put it back from a backup, or delete it to start as someone new" }
+    }
+    let made = Identity { person: "$PERSON_PREFIX${random_hex(16)?}", device: "$DEVICE_PREFIX${random_hex(16)?}" }
+    std.sys.Fs.write_durable(path, std.bytes.of_str(std.json.encode(made)).view_of(), .Stable)?
+    made
+}
+
+/// What a server is told when it doesn't know them yet. Mail to `.invalid` can't reach anyone.
+priv fn newcomer(who: Identity, platform: core.domain.DevicePlatform) -> core.client.Newcomer {
+    core.client.Newcomer {
+        name: match tag_of(who.person, PERSON_PREFIX) { .Some(four) => "New member ($four)", .None => who.person.clone() },
+        email: "${who.person}@desktop.invalid",
+        device_name: match tag_of(who.device, DEVICE_PREFIX) { .Some(four) => if platform == .MacOS { "Mac" } else { "Desktop ($four)" }, .None => who.device.clone() },
+        platform,
+    }
+}
+
+/// The first four digits of an ID that this app made, or nothing for one that a person chose.
+priv fn tag_of(id: str, prefix: str) -> Option<str> {
+    if !id.starts_with(prefix) || id.len() < prefix.len() + 4 { return .None }
+    let end = id.floor_char_boundary(prefix.len() + 4)
+    .Some(id[prefix.len()..end].clone())
+}
+
+priv fn this_platform() -> core.domain.DevicePlatform {
+    match std.os.target() { .MacOs => .MacOS, .Windows => .Windows, .Linux | .Wasm => .Linux }
+}
+
+priv fn random_hex(bytes: u64) -> str needs { std.sys.Random } fails { BadStart } {
+    let noise = std.sys.Random.bytes(bytes) catch { _ => fail BadStart { why: "this computer gives no random numbers" } }
+    std.enc.hex_str(noise)
+}

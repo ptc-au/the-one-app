@@ -1,0 +1,274 @@
+namespace app.ui
+
+/// A request on its way to a server. `lost` once its connection ended: the server may still have it, but its refusal
+/// can no longer arrive.
+priv struct Asked { at: u64, req_id: str, cmd: core.domain.Command, lost: bool }
+
+/// The sample app used at random, with a made-up server for each of its two networks.
+priv struct Ride {
+    app: App,
+    asked: Vec<Asked>,
+    /// Every word a person typed, with its network.
+    typed: Vec<(u64, str)>,
+    /// What each server has accepted.
+    got: Vec<(u64, str)>,
+}
+
+priv fn ride() -> Ride fails { core.domain.DomainError } {
+    let app = sample_app(.Dark, .Desktop)?
+    let _ = app.take_effects()
+    Ride { app, asked: [], typed: [], got: [] }
+}
+
+priv fn net_id(at: u64) -> core.client.NetworkId { if at == 0 { acme_id() } else { garden_id() } }
+
+priv const CHATS: [str; 2] = ["s1", "s5"]
+
+/// The network on screen.
+priv fn Ride.here(r: Ride) -> u64 { if r.app.state.view.network() == .Some(garden_id()) { 1 } else { 0 } }
+
+priv fn Ride.collect(mut r: Ride) {
+    for effect in r.app.take_effects() {
+        if effect is .Run { network, req_id, cmd } {
+            r.asked.push(Asked { at: if network == garden_id() { 1 } else { 0 }, req_id: req_id.clone(), cmd: cmd.clone(), lost: false })
+        }
+    }
+}
+
+priv fn Ride.hear(mut r: Ride, at: u64, events: [core.domain.Event]) {
+    for event in events {
+        let seq = r.app.state.networks[at].sync.last_seq + 1
+        let _ = r.app.receive(net_id(at), .EventBatch { events: [core.domain.SequencedEvent { seq, event: event.clone() }] })
+    }
+}
+
+priv fn Ride.deny(mut r: Ride, one: Asked) {
+    let _ = r.app.receive(net_id(one.at), .CommandErr { req_id: one.req_id.clone(), error: .WorkspaceNotFound { id: ws("product") }, message: "No" })
+}
+
+/// The server of a network takes up its oldest request, and accepts it if it can.
+priv fn Ride.serve_next(mut r: Ride, at: u64) {
+    let .Some(i) = r.asked.find_index { one => one.at == at } else { return }
+    if !r.app.state.networks[at].connected { return }
+    let one = r.asked.remove(i) catch { std.NotFound {} => return }
+    let next_seq = match one.cmd { .AppendMessage { session_id, .. } => r.app.state.networks[at].messages_of(session_id).len() + 1, _ => 1 }
+    let place = core.domain.MessageContext { message_exists: false, next_seq }
+    match core.domain.decide_with_message_context(r.app.state.networks[at].snapshot(), one.cmd, .Some(place)) {
+        .Ok(done) => {
+            if one.cmd is .AppendMessage { content, .. } { r.got.push((at, content.clone())) }
+            r.hear(at, done.events)
+        },
+        .Err(_) => if !one.lost { r.deny(one) },
+    }
+}
+
+/// One random thing that a person, a server or the connection does. Returns the network it was about.
+priv fn Ride.step(mut r: Ride, mut t: std.Tape) -> u64 {
+    let at = t.pick(2)
+    match t.pick(12) {
+        0 | 1 | 2 => {
+            let here = r.here()
+            let word = "w${r.typed.len()}."
+            let draft = r.app.draft()
+            r.app.update(.Draft(if draft.is_empty() { word.clone() } else { "$draft $word" }))
+            r.typed.push((here, word))
+            return here
+        },
+        3 | 4 => {
+            let here = r.here()
+            r.app.update(.Send)
+            r.collect()
+            return here
+        },
+        5 => {
+            let here = r.here()
+            r.app.update(if t.bool() { .AnswerOption("21 March") } else { .RetrySession })
+            r.collect()
+            return here
+        },
+        6 => {
+            r.app.update(.Show(if t.bool() {
+                .Session { network: net_id(at), id: chat(CHATS[t.pick(2)]) }
+            } else {
+                .Workspace { network: net_id(at), id: ws("product") }
+            }))
+            r.collect()
+        },
+        7 => r.serve_next(at),
+        8 => {
+            let next = r.asked.find_index { one => one.at == at && !one.lost }
+            if next is .Some(i) && (try r.asked.remove(i)) is .Ok(one) { r.deny(one) }
+        },
+        9 => {
+            r.app.disconnected(net_id(at), if t.bool() { .Some("The server said 500") } else { .None })
+            // Some of what was asked got through, and some didn't.
+            for i in 0..r.asked.len() { if r.asked[i].at == at { r.asked[i].lost = true } }
+            if t.bool() { r.asked.retain { one => one.at != at } }
+        },
+        10 => {
+            let _ = r.app.connected(net_id(at))
+            if t.bool() {
+                let (seq, snapshot) = (r.app.state.networks[at].sync.last_seq, r.app.state.networks[at].snapshot().to_owned())
+                let _ = r.app.receive(net_id(at), .Snapshot { seq, snapshot })
+            }
+        },
+        _ => {
+            let status: core.domain.SessionStatus = match t.pick(4) {
+                0 => .Working,
+                1 => .Idle,
+                2 => .Failed { reason: "It broke" },
+                _ => .NeedsYou { summary: "Pick one" },
+            }
+            let _ = r.app.receive(net_id(at), .PresenceUpdate { entries: [core.wire.PresenceEntry {
+                client_id: t.pick(9), person_id: .Some(who("ada")), device_id: .None, workspace_id: .Some(ws("product")), session_id: .None,
+            }] })
+            r.hear(at, [.SessionStatusChanged { session_id: chat(CHATS[t.pick(2)]), status }])
+        },
+    }
+    at
+}
+
+priv fn says_word(text: str, word: str) -> bool { text.split(" ").contains(word) }
+
+/// A word is in a draft of its own network, on its way, or with the server.
+priv fn Ride.has(r: Ride, at: u64, word: str) -> bool {
+    for (key, text) in r.app.drafts.entries() {
+        if key.contains(net_id(at).as_str()) && says_word(text, word) { return true }
+    }
+    for one in r.app.sent {
+        if one.network == net_id(at) && one.back_in.is_none() && one.restore_draft && says_word(one.text, word) { return true }
+    }
+    for (place, text) in r.got {
+        if place == at && says_word(text, word) { return true }
+    }
+    false
+}
+
+priv fn Ride.keeps_every_word(r: Ride) -> bool {
+    for (at, word) in r.typed { if !r.has(at, word) { return false } }
+    true
+}
+
+/// All that the app knows about one network, as text.
+priv fn Ride.about(r: Ride, at: u64) -> str {
+    let net = r.app.state.networks[at]
+    let out = "${net.connected} ${net.last_error} ${net.show_private} ${net.sync.last_seq} ${net.snapshot()} ${net.sync.presence}"
+    for id in CHATS { out.push(" ${net.messages_of(chat(id))} ${r.app.is_answering(net.id, chat(id))} ${is_waiting(r.app.retrying, net.id, chat(id))}") }
+    let drafts: Vec<str> = []
+    for (key, text) in r.app.drafts.entries() { if key.contains(net.id.as_str()) { drafts.push("$key=$text") } }
+    drafts.sort()
+    for one in r.app.sent { if one.network == net.id { drafts.push("${one.req_ids} ${one.back_in} ${one.text}") } }
+    "$out $drafts"
+}
+
+test "no refusal, lost connection or reconnect loses a word that someone typed" {
+    let reached = verify.ReachTracker.new()
+    reached.expect(.Sometimes, "a message was given back")
+    reached.expect(.Sometimes, "a message was delivered")
+    verify.property(seed: 91, trials: 300) { mut t =>
+        let opened: Result<Ride, core.domain.DomainError> = try ride()
+        if opened is .Err(why) { dbg(why.clone()) }
+        let .Ok(r) = opened else { return false }
+        for _ in 0..t.uint_span(5, 50) {
+            let _ = r.step(mut t)
+            if !r.keeps_every_word() { return false }
+            for one in r.app.sent { let _ = reached.sometimes("a message was given back", one.back_in.is_some()) }
+            let _ = reached.sometimes("a message was delivered", r.got.len() > 0)
+        }
+        for at in 0..2u64 { r.app.disconnected(net_id(at), .None) }
+        r.keeps_every_word()
+    }
+    reached.assert_all()
+}
+
+test "a session stops waiting for its answer once its status changes, the answer is refused, or the connection ends" {
+    let reached = verify.ReachTracker.new()
+    for name in ["status", "refused", "lost"] { reached.expect(.Sometimes, name) }
+    verify.property(seed: 92, trials: 300) { mut t =>
+        let opened: Result<Ride, core.domain.DomainError> = try ride()
+        if opened is .Err(why) { dbg(why.clone()) }
+        let .Ok(r) = opened else { return false }
+        for _ in 0..t.pick(20) { let _ = r.step(mut t) }
+        let at = t.pick(2)
+        let id = chat(CHATS[t.pick(2)])
+        let _ = r.app.connected(net_id(at))
+        r.hear(at, [.DeviceOnlineChanged { id: core.domain.DeviceId.new("ada-laptop"), online: true }, .SessionStatusChanged { session_id: id.clone(), status: .NeedsYou { summary: "Pick one" } }])
+        r.app.update(.Show(.Session { network: net_id(at), id: id.clone() }))
+        r.collect()
+        let before = r.asked.len()
+        r.app.update(.AnswerOption("21 March"))
+        r.collect()
+        if !r.app.is_answering(net_id(at), id) || r.asked.len() != before + 1 { return false }
+        // Nothing on the other network ends the wait.
+        r.app.disconnected(net_id(1 - at), .None)
+        if !r.app.is_answering(net_id(at), id) { return false }
+        match t.pick(3) {
+            0 => {
+                reached.sometimes("status", true)
+                r.hear(at, [.SessionStatusChanged { session_id: id.clone(), status: .Working }])
+            },
+            1 => {
+                reached.sometimes("refused", true)
+                r.deny(r.asked[before])
+            },
+            _ => {
+                reached.sometimes("lost", true)
+                r.app.disconnected(net_id(at), .None)
+            },
+        }
+        !r.app.is_answering(net_id(at), id)
+    }
+    reached.assert_all()
+}
+
+test "what happens on one network never touches another" {
+    verify.property(seed: 93, trials: 300) { mut t =>
+        let opened: Result<Ride, core.domain.DomainError> = try ride()
+        if opened is .Err(why) { dbg(why.clone()) }
+        let .Ok(r) = opened else { return false }
+        for _ in 0..t.uint_span(5, 40) {
+            let before = [r.about(0), r.about(1)]
+            let at = r.step(mut t)
+            if r.about(1 - at) != before[1 - at] { return false }
+        }
+        true
+    }
+}
+
+/// Text made mostly of Markdown's own marks, cut anywhere, as a reply is while it streams.
+priv fn soup(mut t: std.Tape) -> str {
+    let out = ""
+    for _ in 0..t.pick(40) {
+        out.push(["# ", "- ", "1. ", "> ", "```", "```rust\n", "`", "**", "*", "_", "~~", "[", "](", ")", "|", "|-|-|", "\n", "\n\n", "    ", "\t", "<b>", "word", " ", "漢字", "é👩‍👩‍👧", "\\", "&amp;", "- [x] ", "fn main() {"][t.pick(29)])
+    }
+    out
+}
+
+test "any text at all can be drawn as a reply, at any width" {
+    let scene = ui.Scene.open<Msg>(1024, 390.0, 844.0)
+    defer scene.close()
+    verify.property(seed: 94, trials: 300) { mut t =>
+        let text = soup(mut t)
+        let room = t.uint_span(1, 720).to_f32()
+        scene.invalidate()
+        let _ = scene.step_with(text, mut ui.FakeShell {}, ui.OutlineText {}) { text, mut v => draw_markdown(mut v, palette(.Dark), TEXT_SM, room, text) }
+        true
+    }
+}
+
+test "code keeps every letter in its column, in lines no wider than the card" {
+    verify.property(seed: 95, trials: 300) { mut t =>
+        let code = soup(mut t)
+        let cols = t.uint_span(8, 60)
+        let seen = ""
+        for line in code_lines(["rust", "diff", "sh", "", "nope"][t.pick(5)], code, cols) {
+            let end: u64 = 0
+            for token in line {
+                if token.col < end || token.col + token.cols > cols { return false }
+                end = token.col + token.cols
+                seen.push(token.text)
+            }
+        }
+        seen.replace(" ", "") == code.replace(" ", "").replace("\t", "").replace("\n", "")
+    }
+}

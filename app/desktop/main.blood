@@ -4,8 +4,8 @@ namespace app.desktop
 @cli.Command(about: "The One App")
 priv struct Args {
     @cli.Command(value_name: "URL", help: "server to join when it isn't joined yet") priv server: Option<str>,
-    @cli.Command(value_name: "ID", help: "who you are on servers you join") priv person: Option<str>,
-    @cli.Command(value_name: "ID", help: "which device this is on servers you join") priv device: Option<str>,
+    @cli.Command(value_name: "ID", help: "who you are on servers you join, in place of this install's own ID") priv person: Option<str>,
+    @cli.Command(value_name: "ID", help: "which device this is on servers you join, in place of this install's own ID") priv device: Option<str>,
     @cli.Command(value_name: "DIR", help: "where the joined networks are kept") priv data: Option<str>,
     @cli.Command(help: "use the light theme") priv light: bool,
     @cli.Command(value_name: "DIR", help: "save a picture of every screen with sample data, and quit") priv headless_render: Option<str>,
@@ -17,6 +17,7 @@ priv struct BadStart { why: str }
 priv fn data_dir(args: Args) -> str needs { std.sys.Env } fails { BadStart } {
     if args.data is .Some(dir) { return dir.clone() }
     if std.sys.Env.var_non_empty("XDG_DATA_HOME") is .Some(dir) { return "$dir/the-one-app" }
+    if std.sys.Env.var_non_empty("LOCALAPPDATA") is .Some(dir) { return "$dir/the-one-app" }
     let .Some(home) = std.sys.Env.var_non_empty("HOME") else { fail BadStart { why: "--data is needed, because HOME isn't set" } }
     "$home/.local/share/the-one-app"
 }
@@ -53,7 +54,7 @@ priv fn start(args: Args)
     std.sys.Process.ignore_sigpipe()
     provide { sql.sqlite.Open("$dir/networks.db", .{}), http.DnsLookup, tls.Unaudited } {
         // A server on this computer or at home is often plain http.
-        provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run(args)? }
+        provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run(args, dir)? }
     }
 }
 

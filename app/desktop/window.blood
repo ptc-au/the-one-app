@@ -10,14 +10,15 @@ priv linear struct Worker {
     task: std.tasks.Task<(), std.tasks.NoError>,
 }
 
-priv fn run(args: Args)
+priv fn run(args: Args, dir: str)
     needs {
         ui.WindowHost, sql.Db, http.Client, http.HostLookup, tls.Tls, std.tasks.Tasks, std.os.Libc, std.sys.Fs,
         std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
     }
-    fails { BadStart, BadRender, app.ui.BadArt, core.client.CacheError }
+    fails { BadStart, BadRender, app.ui.BadArt, core.client.CacheError, std.sys.IoError }
 {
     core.client.migrate_cache()?
+    let who = identity(args, dir)?
     let model = app.ui.App.new(if args.light { .Light } else { .Dark }, .Desktop, id_seed()?)
     model.state.restore(core.client.load_networks()?)
     if args.server is .Some(url) { join_from_args(mut model, url) }
@@ -86,15 +87,14 @@ priv fn run(args: Args)
                     let task = fork { app.links.work(lines, mouth) }
                     workers.push_linear(Worker { network: net.id.clone(), asks, task })
                 }
-                carry_out(mut model, workers.view_linear(), joins, args)?
+                carry_out(mut model, workers.view_linear(), joins, who)?
             }
         }
     }
 }
 
 priv fn id_seed() -> str needs { std.sys.Clock, std.sys.Random } fails { BadStart } {
-    let noise = std.sys.Random.bytes(4) catch { _ => fail BadStart { why: "this computer gives no random numbers" } }
-    "${std.sys.Clock.wall().ns / 1_000_000}-${std.enc.hex_str(noise)}"
+    "${std.sys.Clock.wall().ns / 1_000_000}-${random_hex(4)?}"
 }
 
 /// Goes to the server named on the command line: its page when it is joined, and else straight to joining.
@@ -141,7 +141,7 @@ priv fn ask(workers: [Worker], network: core.client.NetworkId, move what: app.li
 }
 
 /// Does what the app asked for: the workers talk to the servers, and the cache is written here.
-priv fn carry_out(mut model: app.ui.App, workers: [Worker], joins: std.sync.Channel<app.links.JoinAsk>, args: Args)
+priv fn carry_out(mut model: app.ui.App, workers: [Worker], joins: std.sync.Channel<app.links.JoinAsk>, who: Identity)
     needs { sql.Db }
     fails { core.client.CacheError }
 {
@@ -149,17 +149,12 @@ priv fn carry_out(mut model: app.ui.App, workers: [Worker], joins: std.sync.Chan
     for effect in model.take_effects() {
         match effect {
             .Join { base_url, token } => {
-                let (person, device) = (args.person.clone() ?? "", args.device.clone() ?? "")
-                if person.is_empty() || device.is_empty() {
-                    model.joined(.Err("Start the app with --person and --device to join"))
-                    continue
-                }
                 let wish = app.links.JoinAsk {
                     base_url: base_url.clone(),
                     token: token.clone(),
-                    person: core.domain.PersonId.new(person),
-                    device: core.domain.DeviceId.new(device),
-                    newcomer: .None,
+                    person: core.domain.PersonId.new(who.person),
+                    device: core.domain.DeviceId.new(who.device),
+                    newcomer: .Some(newcomer(who, this_platform())),
                 }
                 match joins.try_send(wish) {
                     .Ok(_) => {},

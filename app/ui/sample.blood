@@ -11,6 +11,27 @@ pub fn sample_app(theme: core.client.ThemeMode, viewport: core.client.Viewport) 
     app
 }
 
+priv const LOGIN_FIX: str = """
+## Login crash fixed
+
+The app read `session.token` before the refresh had finished, *only* when it came back from the background. It now **waits for the refresh** first.
+
+- `resume` takes the token from the store, never from memory
+- A refresh that fails signs the person out, with a [clear message](https://acme.example/help)
+    1. Tested on a slow network
+    2. Tested with the network off
+
+```blood
+/// Hands out a token that is still good.
+pub fn Store.token(mut s: Store) -> str fails { SignedOut } {
+    if s.expires_ms <= now_ms() + 30_000 { s.refresh()? }
+    s.token.clone()
+}
+```
+
+> The old token stays valid for a minute, so nobody is signed out by the update.
+"""
+
 pub const ACME_URL: str = "https://acme.example"
 pub const GARDEN_URL: str = "https://garden.example"
 
@@ -145,7 +166,7 @@ priv fn acme() -> core.client.NetworkSession fails { core.domain.DomainError } {
     write(mut net, "s3", 1, "user", 3_000_000i64, .Text { text: "Fix the login crash when returning from background." })
     write(mut net, "s3", 2, "assistant", 3_008_000i64, .ToolCall { call_id: "f1", name: "Read", status: "done", summary: "session_store.blood", payload_json: "{}" })
     write(mut net, "s3", 3, "assistant", 3_024_000i64, .ToolCall { call_id: "f2", name: "Test", status: "done", summary: "Verified token refresh path", payload_json: "{}" })
-    write(mut net, "s3", 4, "assistant", 3_024_000i64, .Text { text: "Fixed the null token race on resume and added a regression test." })
+    write(mut net, "s3", 4, "assistant", 3_024_000i64, .Text { text: LOGIN_FIX })
     write(mut net, "s3", 5, "assistant", 3_024_000i64, .Checkpoint { checkpoint_id: "cp-2", label: "session_store.blood", added: 18u64, removed: 4u64 })
     write(mut net, "s5", 1, "user", 4_000_000i64, .Text { text: "Run the release checklist before tagging v2." })
     write(mut net, "s5", 2, "assistant", 4_006_000i64, .ToolCall { call_id: "e1", name: "Run", status: "failed", summary: "Check Cursor auth token", payload_json: "{}" })

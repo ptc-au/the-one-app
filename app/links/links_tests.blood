@@ -1,0 +1,24 @@
+namespace app.links
+
+test "waits double up to half a minute, cut by up to half, and start over once the server answers" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live } {
+        let b = Backoff.new()
+        for _ in 0..3 {
+            for most_s in [1u64, 2, 4, 8, 16, 30, 30, 30] {
+                let now = std.sys.Clock.now()
+                let wait = b.next_at() - now
+                assert wait >= most_s * schedule.SEC / 2 && wait <= most_s * schedule.SEC
+            }
+            b.reset()
+        }
+    }
+}
+
+test "two apps that lost the same server come back at different moments" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live } {
+        let (a, b) = (Backoff.new(), Backoff.new())
+        let apart = false
+        for _ in 0..8 { if a.next_at() != b.next_at() { apart = true } }
+        assert apart
+    }
+}

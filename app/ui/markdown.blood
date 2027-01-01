@@ -1,0 +1,162 @@
+namespace app.ui
+
+/// A stretch of a paragraph in one style.
+@derive(Eq, Show)
+priv struct Span {
+    text: str,
+    bold: bool = false,
+    italic: bool = false,
+    code: bool = false,
+    /// Struck out, or an address that the words before it stand for.
+    faded: bool = false,
+}
+
+@derive(Eq, Show)
+priv enum BlockKind {
+    /// A heading has a level from 1, and a paragraph has 0.
+    Words { level: u64, spans: Vec<Span> },
+    Code { lang: str, text: str },
+    Row { cells: Vec<Vec<Span>>, head: bool },
+    Rule,
+}
+
+/// One block of a reply, with the lists and quotes around it folded into `depth`, `mark` and `quotes`.
+@derive(Eq, Show)
+priv struct Block {
+    kind: BlockKind,
+    depth: u64,
+    /// The bullet or number, on the first block of a list item.
+    mark: str,
+    quotes: u64,
+    /// Stays close to the block before it.
+    tight: bool,
+}
+
+priv struct Reader { blocks: Vec<Block>, depth: u64, mark: str, quotes: u64 }
+
+/// Reads GitHub's Markdown. Anything that isn't Markdown comes out as the text it is.
+priv fn read_markdown(text: str) -> Vec<Block> {
+    let r = Reader { blocks: [], depth: 0, mark: "", quotes: 0 }
+    md.parse_events(text, .Gfm) { batch, mut inlines =>
+        for i in 0..batch.events.len() { r.take(batch, i, mut inlines) }
+    }
+    r.blocks
+}
+
+priv fn Reader.add(mut r: Reader, move kind: BlockKind, tight: bool) {
+    r.blocks.push(Block { kind, depth: r.depth, mark: std.mem.replace(mut r.mark, ""), quotes: r.quotes, tight })
+}
+
+/// An item that holds nothing of its own still shows its bullet.
+priv fn Reader.close_mark(mut r: Reader) {
+    if !r.mark.is_empty() { r.add(.Words { level: 0, spans: [] }, true) }
+}
+
+priv fn Reader.take(mut r: Reader, batch: md.Batch, i: u64, mut inlines: md.Inlines) {
+    match batch.events[i] {
+        .Quote { count } => { r.quotes += count },
+        .EndQuote { count } => { r.quotes = r.quotes.saturating_sub(count) },
+        .EndList { count, .. } => { r.depth = r.depth.saturating_sub(count) },
+        .EndItem => r.close_mark(),
+        .Item { kind, position, task } => {
+            r.close_mark()
+            if position is .First { .. } { r.depth += 1 }
+            r.mark = match task {
+                .Checked => "☑",
+                .Unchecked => "☐",
+                .None => match kind { .Ordered { start } => "$start.", .Bullet => "•" },
+            }
+        },
+        .Heading { level, text } => r.add(.Words { level, spans: read_spans(text.slice(batch.text), false, mut inlines) }, false),
+        .Para { text, .. } => r.add(
+            .Words { level: 0, spans: read_spans(text.slice(batch.text), false, mut inlines) },
+            md.is_tight_para(batch.events, i),
+        ),
+        .Rule => r.add(.Rule, false),
+        .Code { info, text } => {
+            let name = std.text.from_utf8_lossy(info.slice(batch.text)).trim().clone()
+            let code = std.text.from_utf8_lossy(text.slice(batch.text))
+            r.add(.Code { lang: name.split(" ")[0].clone(), text: code.strip_suffix("\n") ?? code }, false)
+        },
+        // An agent writes HTML to be read, not run.
+        .Raw { text } => r.add(.Words { level: 0, spans: [Span { text: std.text.from_utf8_lossy(text.slice(batch.text)).trim().clone() }] }, false),
+        .Table { text, layout } => r.table(text.slice(batch.text), batch.columns, layout, mut inlines),
+    }
+}
+
+priv fn Reader.table(mut r: Reader, src: [u8], columns: [md.TableColumn], layout: md.TableLayout, mut inlines: md.Inlines) {
+    let head: Vec<Vec<Span>> = []
+    for c in layout.start..layout.end { head.push(read_spans(columns[c].cell.slice(src), true, mut inlines)) }
+    let width = head.len()
+    r.add(.Row { cells: head, head: true }, false)
+    let found: Vec<md.Span> = []
+    let at = layout.body
+    while at < src.len() {
+        let end = at
+        while end < src.len() && src[end] != '\n' { end += 1 }
+        md.split_table_row(src[at..end], mut found)
+        let cells: Vec<Vec<Span>> = []
+        for c in 0..width { cells.push(if c < found.len() { read_spans(found[c].slice(src[at..end]), true, mut inlines) } else { [] }) }
+        r.add(.Row { cells, head: false }, true)
+        at = end + 1
+    }
+}
+
+priv struct Pen { spans: Vec<Span>, bold: u64, italic: u64, struck: u64, link: Option<str> }
+
+priv fn read_spans(text: [u8], cell: bool, mut inlines: md.Inlines) -> Vec<Span> {
+    let pen = Pen { spans: [], bold: 0, italic: 0, struck: 0, link: .None }
+    if cell {
+        inlines.parse_cell(text) { ev => pen.take(ev) }
+    } else {
+        inlines.parse(text) { ev => pen.take(ev) }
+    }
+    pen.spans
+}
+
+priv fn Pen.write(mut pen: Pen, text: str, code: bool) {
+    if text.is_empty() { return }
+    let next = Span { text: text.clone(), bold: pen.bold > 0, italic: pen.italic > 0, code, faded: pen.struck > 0 }
+    let n = pen.spans.len()
+    // The parser hands over a sentence in pieces.
+    if n > 0 && !code && pen.spans[n - 1] == (Span { text: pen.spans[n - 1].text.clone(), ..next }) {
+        pen.spans[n - 1].text = "${pen.spans[n - 1].text}$text"
+    } else {
+        pen.spans.push(next)
+    }
+}
+
+priv fn Pen.take(mut pen: Pen, ev: md.Inline) {
+    match ev {
+        .Text { text } | .Autolink { text, .. } => pen.write(std.text.from_utf8_lossy(text), false),
+        .Code { text } => pen.write(std.text.from_utf8_lossy(text), true),
+        .Html { text } => {
+            let tag = std.text.from_utf8_lossy(text)
+            pen.write(if tag.starts_with("<br") { "\n" } else { tag }, false)
+        },
+        .Open { tag } => match tag { .Strong => { pen.bold += 1 }, .Em => { pen.italic += 1 }, .Del => { pen.struck += 1 } },
+        .Close { tag } => match tag {
+            .Strong => { pen.bold = pen.bold.saturating_sub(1) },
+            .Em => { pen.italic = pen.italic.saturating_sub(1) },
+            .Del => { pen.struck = pen.struck.saturating_sub(1) },
+        },
+        .Link { dest, .. } | .Image { dest, .. } => { pen.link = .Some(std.text.from_utf8_lossy(dest)) },
+        .EndLink | .EndImage => pen.end_link(),
+        .Break { kind } => pen.write(if kind is .Hard { "\n" } else { " " }, false),
+    }
+}
+
+/// Links don't open from here yet, so the address is written out, unless the words already say it.
+priv fn Pen.end_link(mut pen: Pen) {
+    let .Some(dest) = pen.link.clone() else { return }
+    pen.link = .None
+    if dest.is_empty() || spans_text(pen.spans).ends_with(dest) { return }
+    pen.spans.push(Span { text: " ($dest)", faded: true })
+}
+
+/// The words without their styles.
+priv fn spans_text(spans: [Span]) -> str {
+    let out = ""
+    for span in spans { out.push(span.text) }
+    out
+}

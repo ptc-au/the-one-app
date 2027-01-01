@@ -206,8 +206,6 @@ priv fn bootstrap_identity_with(
     .Ok(())
 }
 
-priv const FIRST_RETRY_MS: u64 = 1_000
-priv const LAST_RETRY_MS: u64 = 30_000
 priv const WS_POLL_MS: u64 = 25
 priv const PING_NS: u64 = 20_000_000_000
 priv const SILENT_NS: u64 = 50_000_000_000
@@ -257,11 +255,11 @@ priv fn run_net_link(
 ) needs {
     http.HostLookup, tls.Tls, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, Bridge,
 } {
-    let retry_ms = FIRST_RETRY_MS
+    let backoff = app.links.Backoff.new()
     while !Bridge.is_stopped(owner) && !asks.is_closed() {
         match try core.client.connect_ws(base_url) {
             .Ok(link) => {
-                retry_ms = FIRST_RETRY_MS
+                backoff.reset()
                 let old: Vec<Ask> = []
                 let _ = asks.drain(mut old)
                 tell(owner, .Up(network.clone()))
@@ -277,11 +275,10 @@ priv fn run_net_link(
             },
             .Err(_) => {},
         }
-        let until = std.sys.Clock.now() + retry_ms * 1_000_000
+        let until = backoff.next_at()
         while !Bridge.is_stopped(owner) && !asks.is_closed() && std.sys.Clock.now() < until {
             Bridge.wait_cmd(owner, 50u32)
         }
-        retry_ms = std.num.min(retry_ms * 2, LAST_RETRY_MS)
     }
 }
 

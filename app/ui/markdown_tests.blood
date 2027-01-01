@@ -1,0 +1,35 @@
+namespace app.ui
+
+priv fn words(block: Block) -> str { match block.kind { .Words { spans, .. } => spans_text(spans), .Code { text, .. } => text.clone(), _ => "" } }
+
+test "a reply comes apart into headings, lists, quotes, code and tables" {
+    let blocks = read_markdown("# Plan\n\nRead **this** and `that`.\n\n- one\n- two\n    1. deep\n\n> said\n\n```rust title=x\nfn a() {}\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n| 3 |\n")
+    assert [words(b) for b in blocks] == ["Plan", "Read this and that.", "one", "two", "deep", "said", "fn a() {}", "", "", ""]
+    assert [b.mark.clone() for b in blocks] == ["", "", "•", "•", "1.", "", "", "", "", ""]
+    assert [b.depth for b in blocks] == [0, 0, 1, 1, 2, 0, 0, 0, 0, 0]
+    assert blocks[0].kind is .Words { level: 1, .. } && blocks[5].quotes == 1 && blocks[6].kind is .Code { lang: "rust", .. }
+    assert blocks[1].kind is .Words { spans, .. } && spans[1] == Span { text: "this", bold: true } && spans[3] == Span { text: "that", code: true }
+    assert blocks[7].kind is .Row { head: true, .. } && blocks[9].kind is .Row { cells, head: false } && cells.len() == 2 && cells[1].len() == 0
+}
+
+test "a reply that is cut off, or isn't Markdown, still says all it has" {
+    assert words(read_markdown("```sh\nls -la")[0]) == "ls -la"
+    assert words(read_markdown("so **half")[0]) == "so **half"
+    assert words(read_markdown("2 * 3 < 7 & a_b_c")[0]) == "2 * 3 < 7 & a_b_c"
+    assert words(read_markdown("see [docs](https://acme.example)")[0]) == "see docs (https://acme.example)"
+    assert words(read_markdown("see <https://acme.example>")[0]) == "see https://acme.example"
+    assert read_markdown("").len() == 0
+}
+
+test "a line of a styled paragraph never runs past its column" {
+    let scene = ui.Scene.open<Msg>(1024, 300.0, 400.0)
+    defer scene.close()
+    let text = "The **quick** brown `fox_jumps_over_everything_in_its_way` and *then* https://acme.example/a/very/long/address/that/never/ends stops"
+    for room in [60.0f32, 130.0, 290.0] {
+        scene.invalidate()
+        let _ = scene.step_with(text, mut ui.FakeShell {}, ui.OutlineText {}) { text, mut v =>
+            v.col("page", ui.Box { w: .Fixed(room) }) { mut v => draw_markdown(mut v, palette(.Dark), TEXT_SM, room, text) }
+        }
+        assert ui.lint_layout(scene, ui.LayoutLintConfig {}).len() == 0
+    }
+}

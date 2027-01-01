@@ -935,3 +935,27 @@ test "a phone's pages keep clear of the system's bars by what the shell says" {
     let clear = s.find("the One App").map({ move title => title.y })
     assert (under ?? 0.0) - (clear ?? 0.0) == 52.0
 }
+
+test "typing in a long session draws none of its replies again" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    for n in 6..206u64 {
+        write(mut s.app.state.networks[0], "s3", n, "assistant", 3_030_000i64, .Text { text: "$LOGIN_FIX\n\nReply $n" })
+    }
+    s.app.update(.Show(.Session { network: acme_id(), id: chat("s3") }))
+    let cold = std.perf.heap_allocs()
+    s.redraw()
+    cold = std.perf.heap_allocs() - cold
+    for _ in 0..3 { s.redraw() }
+    s.app.update(.Draft("Hello"))
+    let warm = std.perf.heap_allocs()
+    s.redraw()
+    warm = std.perf.heap_allocs() - warm
+    assert warm * 10 < cold
+
+    // A reply that grows is drawn again, and so is all of it in another theme.
+    assert s.says("Reply 205")
+    write(mut s.app.state.networks[0], "s3", 206, "assistant", 3_030_000i64, .Text { text: "Reply 206" })
+    s.redraw()
+    assert s.says("Reply 206")
+}
