@@ -285,6 +285,13 @@ priv fn extract_stop_reason(result_json: Option<str>) -> Option<str> {
     obj_str(val, "stopReason")
 }
 
+priv fn obj_non_null_json(val: std.json.Value, key: str) -> Option<str> {
+    match obj_get(val, key) {
+        .Some(std.json.Value.Null) | .None => .None,
+        .Some(v) => .Some(std.json.encode(v)),
+    }
+}
+
 priv fn decode_session_update(update: std.json.Value) -> Option<AcpFrame> {
     let .Some(kind) = obj_str(update, "sessionUpdate") else { return .None }
     if kind == "agent_message_chunk" {
@@ -300,14 +307,12 @@ priv fn decode_session_update(update: std.json.Value) -> Option<AcpFrame> {
         let summary = obj_str(update, "title")
         let name = obj_str(update, "kind")
         let status = obj_str(update, "status")
-        let payload_json: Option<str> = if obj_get(update, "rawOutput") is .Some(raw_out) {
-            .Some(std.json.encode(raw_out))
-        } else if obj_get(update, "content") is .Some(content_val) {
-            .Some(std.json.encode(content_val))
-        } else if obj_get(update, "rawInput") is .Some(raw_in) {
-            .Some(std.json.encode(raw_in))
-        } else {
-            .None
+        let payload_json: Option<str> = match obj_non_null_json(update, "rawOutput") {
+            .Some(s) => .Some(move s),
+            .None => match obj_non_null_json(update, "content") {
+                .Some(s) => .Some(move s),
+                .None => obj_non_null_json(update, "rawInput"),
+            },
         }
         return .Some(AcpFrame.ToolCallUpdate {
             delta: ToolCallDelta { call_id, name, status, summary, payload_json },
@@ -408,8 +413,12 @@ priv fn write_line(mut child: std.sys.IoChild, line: str) fails { HarnessError }
     }
 }
 
-priv fn drain_stderr(mut child: std.sys.IoChild, mut stderr_buf: std.bytes.Bytes) {
-    while true {
+priv fn drain_stderr_bounded(
+    mut child: std.sys.IoChild,
+    mut stderr_buf: std.bytes.Bytes,
+    max_reads: u64,
+) {
+    for _ in 0..max_reads {
         match try child.read_stderr_within(mut stderr_buf, 1_000_000u64) {
             .Ok(0) => break,
             .Ok(_) => {},
@@ -456,7 +465,7 @@ priv enum PollLine {
 priv struct CancelState {
     sent: bool,
     grace_expired: bool,
-    elapsed_ns: u64,
+    deadline_ns: u64,
     grace_ns: u64,
 }
 
@@ -470,7 +479,7 @@ priv fn trigger_cancel(
         write_line(mut child, encode_session_cancel(sid)?)?
     }
     cancel.sent = true
-    cancel.elapsed_ns = 0u64
+    cancel.deadline_ns = std.perf.now_ns() + cancel.grace_ns
 }
 
 priv fn read_next_line_poll(
@@ -482,23 +491,20 @@ priv fn read_next_line_poll(
     should_cancel: || -> bool,
 ) -> PollLine fails { HarnessError } {
     while true {
-        if pop_pending_line(mut pending)? is .Some(line) {
-            return PollLine.Line { text: move line }
-        }
         if !cancel.sent && should_cancel() {
             trigger_cancel(mut child, acp_sid, mut cancel)?
         }
-        if cancel.sent && cancel.elapsed_ns >= cancel.grace_ns {
+        if cancel.sent && std.perf.now_ns() >= cancel.deadline_ns {
             cancel.grace_expired = true
             return PollLine.CancelGraceExpired
+        }
+        if pop_pending_line(mut pending)? is .Some(line) {
+            return PollLine.Line { text: move line }
         }
         let n = child.read_stdout_within(mut pending, READ_POLL_NS) catch {
             e => {
                 if e.kind == std.sys.IoKind.TimedOut {
-                    drain_stderr(mut child, mut stderr_buf)
-                    if cancel.sent {
-                        cancel.elapsed_ns = cancel.elapsed_ns + READ_POLL_NS
-                    }
+                    drain_stderr_bounded(mut child, mut stderr_buf, 8u64)
                     continue
                 }
                 fail HarnessError.Process("read stdout: $e")
@@ -570,7 +576,11 @@ priv fn wait_for_response(
             },
             AcpFrame.PermissionRequest { id, summary, option_ids } => {
                 let keep_going = emit_event(HarnessEvent.NeedsYou { summary: summary.clone() }, mut events, on_event)
-                let choice: Option<str> = if keep_going { on_permission(summary, option_ids.view_of()) } else { .None }
+                let choice: Option<str> = if keep_going && !cancel.sent {
+                    on_permission(summary, option_ids.view_of())
+                } else {
+                    .None
+                }
                 write_line(mut child, encode_permission_response(id, choice)?)?
                 if !keep_going {
                     trigger_cancel(mut child, acp_sid, mut cancel)?
@@ -650,7 +660,7 @@ pub fn run_acp_prompt_stream(
     let cancel = CancelState {
         sent: false,
         grace_expired: false,
-        elapsed_ns: 0u64,
+        deadline_ns: 0u64,
         grace_ns: config.cancel_grace_ns,
     }
     let next_id = 1i64
@@ -718,7 +728,7 @@ pub fn run_acp_prompt_stream(
 
                         if model_ok {
                             let keep_going = emit_event(HarnessEvent.TurnStarted, mut events, on_event)
-                            if !keep_going || should_cancel() {
+                            if !keep_going || cancel.sent || should_cancel() {
                                 trigger_cancel(mut child, acp_sid_opt, mut cancel)?
                             } else {
                                 let prompt_id = jsonrpc.Id.int(next_id)
@@ -770,7 +780,7 @@ pub fn run_acp_prompt_stream(
 
     // If cancel grace expired, kill immediately; otherwise close stdin and wait bounded timeout.
     child.close_stdin()
-    drain_stderr(mut child, mut stderr_buf)
+    drain_stderr_bounded(mut child, mut stderr_buf, 64u64)
     let exit_code: Option<i32> = if cancel.grace_expired {
         child.abort()
         .None
@@ -778,7 +788,7 @@ pub fn run_acp_prompt_stream(
         let exit_opt = child.wait_within(config.shutdown_timeout_ns) catch {
             std.sys.IoError { .. } => .None,
         }
-        drain_stderr(mut child, mut stderr_buf)
+        drain_stderr_bounded(mut child, mut stderr_buf, 64u64)
         match exit_opt {
             .Some(ex) => {
                 let code = exit_to_code(ex)
@@ -806,9 +816,6 @@ pub fn run_acp_prompt_stream(
         )
     } else if stop_reason == .Some("cancelled") || cancel.sent {
         let _ = emit_event(HarnessEvent.TurnCancelled { reason: "cancelled" }, mut events, on_event)
-    } else if stop_reason == .Some("refusal") || stop_reason == .Some("max_tokens") {
-        let r = stop_reason ?? "stopped"
-        let _ = emit_event(HarnessEvent.TurnFailed { reason: "stopReason: $r" }, mut events, on_event)
     } else if stop_reason == .Some("end_turn") {
         // An already-finished end_turn reply stays TurnCompleted even if shutdown had to kill a slow child.
         if exit_code is .Some(code) && code != 0i32 {
@@ -820,6 +827,8 @@ pub fn run_acp_prompt_stream(
         } else {
             let _ = emit_event(HarnessEvent.TurnCompleted, mut events, on_event)
         }
+    } else if stop_reason is .Some(other_reason) {
+        let _ = emit_event(HarnessEvent.TurnFailed { reason: "stopReason: $other_reason" }, mut events, on_event)
     } else if exit_code is .Some(code) && code != 0i32 {
         let _ = emit_event(
             HarnessEvent.TurnFailed { reason: "ACP process exited with code $code" },

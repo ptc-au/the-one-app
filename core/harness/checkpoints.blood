@@ -212,6 +212,38 @@ pub fn capture_checkpoint(
     }
 }
 
+priv fn split_nul(raw: str) -> Vec<str> fails { HarnessError } {
+    let bytes = std.bytes.of_str(raw)
+    let out: Vec<str> = []
+    let start = 0u64
+    for i in 0..bytes.len() {
+        if bytes[i] == 0u8 {
+            if i > start {
+                let seg = std.bytes.to_str(bytes[start..i]) catch {
+                    _ => fail HarnessError.Git("non-UTF-8 path from git"),
+                }
+                if seg.len() > 0 {
+                    out.push(move seg)
+                }
+            }
+            start = i + 1u64
+        }
+    }
+    if bytes.len() > start {
+        let seg = std.bytes.to_str(bytes[start..bytes.len()]) catch {
+            _ => fail HarnessError.Git("non-UTF-8 path from git"),
+        }
+        if seg.len() > 0 {
+            out.push(move seg)
+        }
+    }
+    out
+}
+
+priv fn is_gitignore_path(p: str) -> bool {
+    p == ".gitignore" || p.ends_with("/.gitignore")
+}
+
 /// Restores the working tree to the exact state stored in `ref_name` without moving `HEAD`,
 /// without touching the user's real staged Git index, and without deleting files that were
 /// ignored under the checkpoint's `.gitignore` rules. Safe to invoke from any subdirectory.
@@ -230,24 +262,34 @@ pub fn restore_checkpoint(
 
     let idx_env: Vec<(str, str)> = [("GIT_INDEX_FILE", tmp_index.clone())]
 
-    // Restore checkpoint's `.gitignore` files first (into the temp index + working tree) so
-    // `git add -A` and `git clean -fd` evaluate ignore rules from the checkpoint and never
-    // delete ignored files (e.g. `.env`, `node_modules`) even if `.gitignore` was edited.
-    let tree_paths = git_run(toplevel, ["ls-tree", "-r", "--name-only", tree_ref.clone()])?
-    let gitignore_paths: Vec<str> = []
-    for line in tree_paths.split("\n") {
-        let p = line.trim()
-        if p == ".gitignore" || p.ends_with("/.gitignore") {
-            gitignore_paths.push(p.clone())
+    // Restore the checkpoint's exact `.gitignore` set first (NUL-delimited so non-ASCII paths
+    // are never C-quoted) and remove any `.gitignore` files added after the checkpoint so
+    // `git add -A` and `git clean -fd` evaluate strictly the checkpoint's ignore rules.
+    let tree_raw = git_run(toplevel, ["ls-tree", "-r", "-z", "--name-only", tree_ref.clone()])?
+    let cp_gitignores: Vec<str> = []
+    for p in split_nul(tree_raw)? {
+        if is_gitignore_path(p) {
+            cp_gitignores.push(p.clone())
         }
     }
-    if gitignore_paths.len() > 0 {
+    if cp_gitignores.len() > 0 {
         let checkout_args: Vec<str> = ["checkout", tree_ref.clone(), "--"]
-        for p in gitignore_paths {
+        for p in cp_gitignores {
             checkout_args.push(p.clone())
         }
         let _ = git_run_env(toplevel, checkout_args.view_of(), idx_env.view_of())?
         let _ = git_run_env(toplevel, ["read-tree", "--empty"], idx_env.view_of())?
+    }
+
+    let live_raw = git_run_env(
+        toplevel,
+        ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".gitignore", ":(glob)**/.gitignore"],
+        idx_env.view_of(),
+    )?
+    for p in split_nul(live_raw)? {
+        if is_gitignore_path(p) && !cp_gitignores.contains(p) {
+            remove_file_quiet("$toplevel/$p")
+        }
     }
 
     // Snapshot current unignored working tree into the temp index so `read-tree --reset -u`

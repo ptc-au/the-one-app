@@ -91,6 +91,17 @@ test "ACP v1 wire format, partial tool_call_update merge, non-model configId, an
     assert p2 is core.domain.MessagePart.ToolCall { call_id: "call_1", name: "read", status: "completed", summary: "Read main.blood", payload_json }
         && payload_json.contains("fn main()")
 
+    // Explicit null content/rawOutput in a subsequent update must not wipe saved output.
+    let f3 = decode_frame(
+        """
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_d310ee87","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed","content":null,"rawOutput":null}}}
+        """
+    )?
+    let AcpFrame.ToolCallUpdate { delta: d3 } = f3 else { assert false }
+    let p3 = merge_tool_call(mut tc_state, move d3)
+    assert p3 is core.domain.MessagePart.ToolCall { call_id: "call_1", name: "read", status: "completed", summary: "Read main.blood", payload_json }
+        && payload_json.contains("fn main()")
+
     // Unknown agent-to-client request decodes as UnknownRequest (replied -32601 in runner).
     let unk = decode_frame(
         """
@@ -171,6 +182,13 @@ while True:
             print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "cancelled"}}), flush=True)
         elif mode == "ignore_cancel":
             time.sleep(5)
+        elif mode == "talking_ignore_cancel":
+            for i in range(400):
+                print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "ses_mock_1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "tick"}}}}), flush=True)
+                time.sleep(0.015)
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}), flush=True)
+        elif mode == "max_turn_requests":
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "max_turn_requests"}}), flush=True)
         elif mode == "refusal":
             print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "refusal"}}), flush=True)
         elif mode == "permission_and_unknown":
@@ -245,7 +263,7 @@ while True:
             && reason.contains("does not advertise a model config option")
 
         // 3. Silent agent cancelled via should_cancel poll.
-        let polls = 0u64
+        let silent_cancel_at = std.perf.now_ns() + 150_000_000u64
         let silent_res = run_acp_prompt_stream(
             driver.clone(),
             AcpSessionConfig {
@@ -258,10 +276,7 @@ while True:
             "Silent wait",
             { _ev => true },
             { _s, _o => .None },
-            { =>
-                polls = polls + 1u64
-                polls >= 6u64
-            },
+            { => std.perf.now_ns() >= silent_cancel_at },
         )?
         assert silent_res.stop_reason == .Some("cancelled")
         assert silent_res.events[silent_res.events.len() - 1] is HarnessEvent.TurnCancelled { .. }
@@ -284,7 +299,7 @@ while True:
         assert start_cancel_res.events[start_cancel_res.events.len() - 1] is HarnessEvent.TurnCancelled { .. }
 
         // 5. Agent ignoring session/cancel is killed after grace period and reports TurnCancelled (never TurnCompleted).
-        let grace_polls = 0u64
+        let grace_cancel_at = std.perf.now_ns() + 150_000_000u64
         let grace_res = run_acp_prompt_stream(
             driver.clone(),
             AcpSessionConfig {
@@ -299,13 +314,53 @@ while True:
             "Ignore cancel",
             { _ev => true },
             { _s, _o => .None },
-            { =>
-                grace_polls = grace_polls + 1u64
-                grace_polls >= 6u64
-            },
+            { => std.perf.now_ns() >= grace_cancel_at },
         )?
         assert grace_res.events[grace_res.events.len() - 1] is HarnessEvent.TurnCancelled { reason }
             && reason.contains("grace period")
+
+        // 5b. A continuously talking agent (printing every 15ms) that ignores cancel is still killed on real monotonic deadline.
+        let talk_seen = 0u64
+        let talk_res = run_acp_prompt_stream(
+            driver.clone(),
+            AcpSessionConfig {
+                cwd: tmp.clone(),
+                mcp_url: .None,
+                session_id: .None,
+                model: .None,
+                extra_env: [("MOCK_MODE", "talking_ignore_cancel")],
+                cancel_grace_ns: 150_000_000u64,
+                shutdown_timeout_ns: 150_000_000u64,
+            },
+            "Talk past cancel",
+            { ev =>
+                if ev is HarnessEvent.TextDelta { .. } {
+                    talk_seen = talk_seen + 1u64
+                    return talk_seen < 2u64
+                }
+                true
+            },
+            { _s, _o => .None },
+            { => false },
+        )?
+        assert talk_res.events[talk_res.events.len() - 1] is HarnessEvent.TurnCancelled { reason }
+            && reason.contains("grace period")
+        assert talk_res.events.len() < 100
+
+        // 5c. Non-end_turn stopReason (max_turn_requests) maps to TurnFailed, not TurnCompleted.
+        let mtr_res = run_acp_prompt(
+            driver,
+            AcpSessionConfig {
+                cwd: tmp.clone(),
+                mcp_url: .None,
+                session_id: .None,
+                model: .None,
+                extra_env: [("MOCK_MODE", "max_turn_requests")],
+            },
+            "Hit limit",
+        )?
+        assert mtr_res.events[mtr_res.events.len() - 1] is HarnessEvent.TurnFailed { reason }
+            && reason.contains("max_turn_requests")
 
         // 6. stopReason: "refusal" maps to TurnFailed (not TurnCompleted).
         let ref_res = run_acp_prompt(
@@ -359,16 +414,17 @@ test "checkpoints preserve ignored files when .gitignore changes, avoid token co
         })?
         assert fresh_cp.added == 2u64 && fresh_cp.removed == 0u64
 
-        // 2. Real repo with .gitignore ignoring .env, multi-turn diffs, staged edits, subdir restore.
+        // 2. Real repo with .gitignore ignoring .env, nested non-ASCII café/.gitignore, multi-turn diffs, staged edits, subdir restore.
         let repo = "$tmp/repo"
         let wt = "$tmp/wt-1"
         let _ = run_shell("""
-            mkdir -p '$repo/sub' &&
+            mkdir -p '$repo/sub' '$repo/café' &&
             cd '$repo' &&
             git init -q &&
             git config user.name 'Test' &&
             git config user.email 'test@ptc.local' &&
             printf '.env\n' > .gitignore &&
+            printf '.env\n' > 'café/.gitignore' &&
             printf 'line1\nline2\n' > notes.txt &&
             printf 'sub\n' > sub/f.txt &&
             git add -A &&
@@ -384,8 +440,8 @@ test "checkpoints preserve ignored files when .gitignore changes, avoid token co
         assert wt_info.path == wt
         let head_before = run_shell("git -C '$wt' rev-parse HEAD")?.trim().clone()
 
-        // Create ignored .env file, modify tracked file, add untracked file.
-        let _ = run_shell("printf 'SECRET=42\n' > '$wt/.env' && printf 'line1\nline2-edited\nline3\n' > '$wt/notes.txt' && printf 'extra\n' > '$wt/new.txt'")?
+        // Create ignored .env files (root, sub, and non-ASCII café), modify tracked file, add untracked file.
+        let _ = run_shell("printf 'SECRET=42\n' > '$wt/.env' && printf 'SUB=7\n' > '$wt/sub/.env' && printf 'CAFE=9\n' > '$wt/café/.env' && printf 'line1\nline2-edited\nline3\n' > '$wt/notes.txt' && printf 'extra\n' > '$wt/new.txt'")?
         let cp1 = capture_checkpoint(wt, CheckpointSpec {
             session_id: "ws/1 with spaces",
             turn_id: "turn-1",
@@ -404,13 +460,17 @@ test "checkpoints preserve ignored files when .gitignore changes, avoid token co
         })?
         assert cp2.added == 1u64 && cp2.removed == 0u64
 
-        // Agent edits .gitignore to STOP ignoring .env, stages a file, and adds junkdir;
-        // restoring cp1 from a subdirectory must keep .env AND staged.txt intact!
-        let _ = run_shell("printf '' > '$wt/.gitignore' && printf 'staged-v\n' > '$wt/staged.txt' && git -C '$wt' add staged.txt && mkdir -p '$wt/junkdir' && printf 'x\n' > '$wt/junkdir/j.txt'")?
+        // Agent edits root and non-ASCII café/.gitignore, adds a new sub/.gitignore negating !.env,
+        // stages a file, and adds junkdir; restoring cp1 from a subdirectory must keep ALL ignored .env files AND staged.txt!
+        let _ = run_shell("printf '' > '$wt/.gitignore' && printf '' > '$wt/café/.gitignore' && printf '!.env\n' > '$wt/sub/.gitignore' && printf 'staged-v\n' > '$wt/staged.txt' && git -C '$wt' add staged.txt && mkdir -p '$wt/junkdir' && printf 'x\n' > '$wt/junkdir/j.txt'")?
         restore_checkpoint("$wt/sub", cp1.ref_name)?
 
         assert run_shell("cat '$wt/.env'")? == "SECRET=42\n"
+        assert run_shell("cat '$wt/sub/.env'")? == "SUB=7\n"
+        assert run_shell("cat '$wt/café/.env'")? == "CAFE=9\n"
+        assert run_shell("test -e '$wt/sub/.gitignore' && echo yes || echo no")?.trim().clone() == "no"
         assert run_shell("cat '$wt/.gitignore'")? == ".env\n"
+        assert run_shell("cat '$wt/café/.gitignore'")? == ".env\n"
         assert run_shell("cat '$wt/notes.txt'")? == "line1\nline2-edited\nline3\n"
         assert run_shell("cat '$wt/new.txt'")? == "extra\n"
         assert run_shell("test -e '$wt/junkdir/j.txt' && echo yes || echo no")?.trim().clone() == "no"
