@@ -89,86 +89,152 @@ priv fn copy_button(mut v: ui.View<Msg>, app: App, p: Palette, key: str, copy_ke
     }
 }
 
-/// Estimates the advance width of one character for single-gesture drag hit-testing before the editor is mounted.
-priv fn approx_char_advance(c: std.text.Char, size: f32, face: u8) -> f32 {
-    if face == MONO_REGULAR || face == MONO_MEDIUM {
-        return size * 0.6
-    }
-    if c == ' ' || c == 'i' || c == 'l' || c == 'I' || c == '.' || c == ',' || c == ':' || c == ';' || c == '!' || c == '|' || c == '\'' {
-        return size * 0.30
-    }
-    if c == 'f' || c == 'j' || c == 'r' || c == 't' || c == '(' || c == ')' || c == '[' || c == ']' {
-        return size * 0.38
-    }
-    if c == 'm' || c == 'w' || c == 'M' || c == 'W' || c == '@' || c == '%' {
-        return size * 0.78
-    }
-    if c >= 0x2e80 && c < 0xfe00 || c >= 0x1f000 {
-        return size
-    }
-    size * 0.54
+/// One wrapped visual line's measured UTF-8 byte stops `(byte_offset, x_pt)`.
+priv struct MeasuredLine {
+    stops: Vec<(u64, f32)>,
 }
 
-/// Maps pointer coordinates `(local_x, local_y)` inside a text box of width `box_w` to a valid UTF-8 byte offset in `text`.
-priv fn hit_text_offset(text: str, local_x: f32, local_y: f32, box_w: f32, size: f32, face: u8, line_h: f32) -> u64 {
-    if text.is_empty() || local_y < 0.0 { return 0u64 }
-    let max_w = if box_w > 16.0 { box_w } else { 10_000.0 }
-    let lh = if line_h > 1.0 { line_h } else { std.num.max(12.0, size * 1.4) }
-    // Break `text` into visual lines `(start_byte, end_byte)` respecting `\n` and soft-wrap at `max_w`.
-    let lines: Vec<(u64, u64)> = []
-    let line_start: u64 = 0u64
-    let cur_x: f32 = 0.0
-    let byte_ix: u64 = 0u64
-    for c in text.chars() {
-        let ch_len: u64 = if c < 0x80 { 1u64 } else if c < 0x800 { 2u64 } else if c < 0x10000 { 3u64 } else { 4u64 }
-        if c == '\n' {
-            lines.push((line_start, byte_ix))
-            byte_ix += ch_len
-            line_start = byte_ix
-            cur_x = 0.0
-            continue
-        }
-        let adv = approx_char_advance(c, size, face)
-        if cur_x > 0.0 && cur_x + adv > max_w {
-            lines.push((line_start, byte_ix))
-            line_start = byte_ix
-            cur_x = 0.0
-        }
-        cur_x += adv
-        byte_ix += ch_len
-    }
-    lines.push((line_start, text.len()))
+/// Real font-measured wrapped lines for a single active dragging text block.
+priv struct MeasuredLines {
+    lines: Vec<MeasuredLine>,
+    total_len: u64,
+    lh: f32,
+}
 
-    let row_f = std.f32.floor(local_y / lh)
-    if row_f < 0.0 { return 0u64 }
-    let row = row_f.to_u64()
-    if row >= lines.len() { return text.len() }
-    let (lo, hi) = lines[row]
-    if local_x <= 0.0 { return lo }
-    let x: f32 = 0.0
-    let pos: u64 = lo
+priv fn push_measured_line(mut v: ui.View<Msg>, text: str, font: ui.Font, lo: u64, hi: u64, mut out: Vec<MeasuredLine>) {
+    let stops: Vec<(u64, f32)> = [(lo, 0.0)]
+    let pos = lo
     for c in text[lo..hi].chars() {
         let ch_len: u64 = if c < 0x80 { 1u64 } else if c < 0x800 { 2u64 } else if c < 0x10000 { 3u64 } else { 4u64 }
-        let adv = approx_char_advance(c, size, face)
-        if x + adv * 0.5 >= local_x { return pos }
-        x += adv
         pos += ch_len
+        stops.push((pos, v.measure_text(text[lo..pos], font)))
     }
-    hi
+    out.push(MeasuredLine { stops })
+}
+
+/// Breaks `text` into wrapped visual lines using real `v.measure_text` and word-boundary wrapping
+/// matching Blood `ui`'s `WrapCursor` (`View.editor`).
+priv fn measure_wrapped_lines(mut v: ui.View<Msg>, text: str, font: ui.Font, box_w: f32, lh: f32) -> MeasuredLines {
+    let lim = if box_w > 0.0 && std.f32.is_finite(box_w) { box_w } else { 10_000.0 }
+    let space_w = v.measure_text(" ", font)
+    let out: Vec<MeasuredLine> = []
+    let n = text.len()
+    let pos: u64 = 0u64
+
+    while pos <= n {
+        // Find end of this logical line (before `\n` or `\r\n`).
+        let hard_end = pos
+        while hard_end < n && text[hard_end..hard_end + 1u64] != "\n" {
+            hard_end += 1u64
+        }
+        let vis_end = if hard_end > pos && text[hard_end - 1u64..hard_end] == "\r" {
+            hard_end - 1u64
+        } else {
+            hard_end
+        }
+        if pos == vis_end {
+            push_measured_line(mut v, text, font, pos, vis_end, mut out)
+        } else {
+            // Word-wrap `text[pos..vis_end]` at ASCII spaces, breaking over-wide words by char.
+            let line_lo = pos
+            let line_hi = pos
+            let cur_w: f32 = 0.0
+            let spaces: u64 = 0u64
+            let i = pos
+            while i < vis_end {
+                if text[i..i + 1u64] == " " {
+                    spaces += 1u64
+                    i += 1u64
+                    continue
+                }
+                let word_lo = i
+                while i < vis_end && text[i..i + 1u64] != " " {
+                    i += 1u64
+                }
+                let word_hi = i
+                let word_w = v.measure_text(text[word_lo..word_hi], font)
+                let gap_w = space_w * spaces.to_f32()
+                if cur_w > 0.0 && cur_w + gap_w + word_w > lim {
+                    push_measured_line(mut v, text, font, line_lo, line_hi, mut out)
+                    let rem_sp = if spaces > 0u64 { spaces - 1u64 } else { 0u64 }
+                    line_lo = word_lo - rem_sp
+                    line_hi = line_lo
+                    cur_w = 0.0
+                    spaces = rem_sp
+                }
+                if cur_w == 0.0 && spaces == 0u64 && word_w > lim {
+                    // Single word wider than `lim`: break on char boundaries using real `v.measure_text`.
+                    let seg_lo = word_lo
+                    let cpos = word_lo
+                    for c in text[word_lo..word_hi].chars() {
+                        let ch_len: u64 = if c < 0x80 { 1u64 } else if c < 0x800 { 2u64 } else if c < 0x10000 { 3u64 } else { 4u64 }
+                        let next_p = cpos + ch_len
+                        let w_seg = v.measure_text(text[seg_lo..next_p], font)
+                        if cpos > seg_lo && w_seg > lim {
+                            push_measured_line(mut v, text, font, seg_lo, cpos, mut out)
+                            seg_lo = cpos
+                        }
+                        cpos = next_p
+                    }
+                    line_lo = seg_lo
+                    line_hi = word_hi
+                    cur_w = v.measure_text(text[line_lo..line_hi], font)
+                } else {
+                    cur_w = cur_w + gap_w + word_w
+                    spaces = 0u64
+                    line_hi = word_hi
+                }
+            }
+            if spaces > 0u64 {
+                line_hi = vis_end
+            }
+            push_measured_line(mut v, text, font, line_lo, line_hi, mut out)
+        }
+        if hard_end >= n { break }
+        pos = hard_end + 1u64
+    }
+
+    let step = if lh > 1.0 { lh } else { std.num.max(12.0, font.size_pt * 1.4) }
+    MeasuredLines { lines: out, total_len: n, lh: step }
+}
+
+/// Maps local pointer `(local_x, local_y)` to the nearest UTF-8 byte offset, matching `editor_hit_in_frame` + `field_hit_stops`.
+priv fn MeasuredLines.hit(m: MeasuredLines, local_x: f32, local_y: f32) -> u64 {
+    if m.lines.is_empty() { return 0u64 }
+    let count = m.lines.len()
+    let doc_bot = count.to_f32() * m.lh
+    if local_y >= doc_bot { return m.total_len }
+    let row: u64 = if local_y < 0.0 {
+        0u64
+    } else {
+        let raw = std.f32.floor(local_y / m.lh)
+        if !(raw > 0.0) { 0u64 } else { std.num.min(raw.to_u64(), count - 1u64) }
+    }
+    let stops = m.lines[row].stops
+    if stops.is_empty() { return 0u64 }
+    let best_k: u64 = 0u64
+    let best_d = std.f32.abs(local_x - stops[0].1)
+    for k in 1..stops.len() {
+        let d = std.f32.abs(local_x - stops[k].1)
+        if d < best_d {
+            best_d = d
+            best_k = k
+        }
+    }
+    stops[best_k].0
 }
 
 /// Attaches single-gesture drag-select handling to a stable container `v.col` whose child `"ed"` swaps between
 /// static display and `v.editor` without breaking pointer capture (`input_grip`).
 priv fn attach_select_drag(
     mut v: ui.View<Msg>,
+    app: App,
     doc_key: str,
     text: str,
-    size: f32,
-    face: u8,
+    font: ui.Font,
     lh: f32,
     ed_id: ui.Id,
     active: bool,
-    dragging: bool,
 ) {
     let drag_mask = ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel)
     if !active {
@@ -176,23 +242,26 @@ priv fn attach_select_drag(
         let txt = text.clone()
         v.on_input_masked(drag_mask) { move e =>
             match e.kind {
-                .Down { button: .Left, .. } => {
-                    let anchor = hit_text_offset(txt, e.x, e.y, e.rect.w, size, face, lh)
-                    .Send(.SelectDragStart { key: dk.clone(), text: txt.clone(), anchor, node: ed_id })
-                },
+                .Down { button: .Left, .. } =>
+                    .Send(.SelectDragStart { key: dk.clone(), text: txt.clone(), x: e.x, y: e.y, w: e.rect.w, node: ed_id }),
                 _ => .Pass,
             }
         }
-    } else if dragging {
+    } else if app.select_dragging {
+        let layout = measure_wrapped_lines(mut v, text, font, app.select_drag_w, lh)
+        let anchor = layout.hit(app.select_drag_x, app.select_drag_y)
         let dk = doc_key.clone()
-        let txt = text.clone()
         v.on_input_masked(drag_mask) { move e =>
             match e.kind {
                 .Move => {
-                    let caret = hit_text_offset(txt, e.x, e.y, e.rect.w, size, face, lh)
-                    .Send(.SelectDragMove { key: dk.clone(), caret })
+                    let caret = layout.hit(e.x, e.y)
+                    .Send(.SelectDragRange { key: dk.clone(), anchor, caret })
                 },
-                .Up { .. } | .Cancel => .Send(.SelectDragEnd),
+                .Up { .. } => {
+                    let caret = layout.hit(e.x, e.y)
+                    .Send(.SelectDragEnd { key: dk.clone(), anchor, caret })
+                },
+                .Cancel => .Send(.SelectDragEnd { key: dk.clone(), anchor, caret: anchor }),
                 _ => .Pass,
             }
         }
@@ -241,7 +310,7 @@ priv fn selectable_text(
             }
         }
         let target_ed = v.last_id().child("ed")
-        attach_select_drag(mut v, doc_key, text, size, face, lh, target_ed, active, a.select_dragging)
+        attach_select_drag(mut v, a, doc_key, text, font, lh, target_ed, active)
         return
     }
     let style = v.style(ui.Style { font, color: .Some(color) })

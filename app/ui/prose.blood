@@ -151,8 +151,10 @@ priv fn draw_words(mut v: ui.View<Msg>, p: Palette, look: Look, room: f32, spans
         }
     }
     if can_select && app is .Some(a) {
+        let base_font = font_for(look.size, look.face)
+        let font = ui.Font { line_height: line_h, trim_line_height: false, ..base_font }
         let target_ed = v.last_id().child("ed")
-        attach_select_drag(mut v, block_key, text, look.size, look.face, line_h, target_ed, active, a.select_dragging)
+        attach_select_drag(mut v, a, block_key, text, font, line_h, target_ed, active)
     }
 }
 
@@ -332,8 +334,10 @@ priv fn draw_code(mut v: ui.View<Msg>, p: Palette, room: f32, lang: str, code: s
             }
         }
         if (can_activate || use_selectable) && app is .Some(a) {
+            let base_font = font_for(TEXT_XS, MONO_REGULAR)
+            let font = ui.Font { line_height: CODE_LINE_H, trim_line_height: false, ..base_font }
             let target_ed = v.last_id().child("ed")
-            attach_select_drag(mut v, block_key, code, TEXT_XS, MONO_REGULAR, CODE_LINE_H, target_ed, use_selectable, a.select_dragging)
+            attach_select_drag(mut v, a, block_key, code, font, CODE_LINE_H, target_ed, use_selectable)
         }
     }
 }

@@ -247,9 +247,9 @@ pub enum Msg {
     CopyText { key: str, text: str },
     ClearCopied { seq: u64 },
     ActivateSelect { key: str, text: str, force: bool = false },
-    SelectDragStart { key: str, text: str, anchor: u64, node: ui.Id },
-    SelectDragMove { key: str, caret: u64 },
-    SelectDragEnd,
+    SelectDragStart { key: str, text: str, x: f32, y: f32, w: f32, node: ui.Id },
+    SelectDragRange { key: str, anchor: u64, caret: u64 },
+    SelectDragEnd { key: str, anchor: u64, caret: u64 },
     SelectText { key: str, change: ui.EditorChange },
 
     Share,
@@ -497,7 +497,9 @@ pub struct App {
     priv active_select_key: Option<str> = .None,
     priv active_select_doc: Option<BodyDoc> = .None,
     priv select_dragging: bool = false,
-    priv select_drag_anchor: u64 = 0u64,
+    priv select_drag_x: f32 = 0.0,
+    priv select_drag_y: f32 = 0.0,
+    priv select_drag_w: f32 = 0.0,
     priv select_drag_node: ui.Id = ui.Id.none(),
     priv pending_select_focus: Option<ui.Id> = .None,
     pub now_ms: i64,
@@ -727,32 +729,39 @@ pub fn App.clear_active_select(mut app: App) {
     app.active_select_key = .None
     app.active_select_doc = .None
     app.select_dragging = false
-    app.select_drag_anchor = 0u64
+    app.select_drag_x = 0.0
+    app.select_drag_y = 0.0
+    app.select_drag_w = 0.0
     app.select_drag_node = ui.Id.none()
     app.pending_select_focus = .None
 }
 
-/// Starts a single-gesture drag selection on a message text block, mounting and focusing its read-only editor immediately.
-priv fn App.start_select_drag(mut app: App, key: str, text: str, anchor: u64, node: ui.Id) {
+/// Starts a single-gesture drag selection on a message text block, storing local press coordinates
+/// so the newly mounted editor resolves exact font-measured anchor/caret offsets on the next frame.
+priv fn App.start_select_drag(mut app: App, key: str, text: str, x: f32, y: f32, w: f32, node: ui.Id) {
     if !app.selectable_text_enabled() || key.is_empty() || text.is_empty() { return }
     app.activate_select_doc(key, text, true)
-    let clamped = text.floor_char_boundary(std.num.min(anchor, text.len()))
     app.select_dragging = true
-    app.select_drag_anchor = clamped
+    app.select_drag_x = x
+    app.select_drag_y = y
+    app.select_drag_w = w
     app.select_drag_node = node
-    app.select_active_range(clamped, clamped)
+    app.select_active_range(0u64, 0u64)
     if !node.is_none() { app.pending_select_focus = .Some(node) }
 }
 
-/// Extends an active single-gesture drag selection to `caret`.
-priv fn App.move_select_drag(mut app: App, key: str, caret: u64) {
+/// Extends an active single-gesture drag selection to `(anchor, caret)`.
+priv fn App.move_select_drag(mut app: App, key: str, anchor: u64, caret: u64) {
     if !app.select_dragging || app.active_select_key != .Some(key.clone()) { return }
-    app.select_active_range(app.select_drag_anchor, caret)
+    app.select_active_range(anchor, caret)
     if !app.select_drag_node.is_none() { app.pending_select_focus = .Some(app.select_drag_node) }
 }
 
 /// Ends an active single-gesture drag selection while keeping the editor focused and selected for Cmd+C.
-priv fn App.end_select_drag(mut app: App) {
+priv fn App.end_select_drag(mut app: App, key: str, anchor: u64, caret: u64) {
+    if app.select_dragging && app.active_select_key == .Some(key.clone()) {
+        app.select_active_range(anchor, caret)
+    }
     app.select_dragging = false
     if !app.select_drag_node.is_none() { app.pending_select_focus = .Some(app.select_drag_node) }
 }
@@ -1853,14 +1862,14 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .ActivateSelect { key, text, force } => {
             app.activate_select_doc(key, text, force)
         },
-        .SelectDragStart { key, text, anchor, node } => {
-            app.start_select_drag(key, text, anchor, node)
+        .SelectDragStart { key, text, x, y, w, node } => {
+            app.start_select_drag(key, text, x, y, w, node)
         },
-        .SelectDragMove { key, caret } => {
-            app.move_select_drag(key, caret)
+        .SelectDragRange { key, anchor, caret } => {
+            app.move_select_drag(key, anchor, caret)
         },
-        .SelectDragEnd => {
-            app.end_select_drag()
+        .SelectDragEnd { key, anchor, caret } => {
+            app.end_select_drag(key, anchor, caret)
         },
         .SelectText { key, change } => {
             app.apply_select_text(key, change)

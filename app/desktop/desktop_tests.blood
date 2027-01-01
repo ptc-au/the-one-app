@@ -573,3 +573,121 @@ test "Slice 11B: desktop channel fetch and read cursor persistence round-trip" {
         }
     }
 }
+
+priv fn step_desktop_frame(mut scene: ui.Scene<app.ui.Msg>, model: app.ui.App, mut window: ui.Window) needs { ui.WindowHost } {
+    scene.invalidate()
+    let _ = scene.step_host_with(model, mut window, app.ui.draw)
+}
+
+priv fn desktop_drag_and_copy(
+    mut scene: ui.Scene<app.ui.Msg>,
+    mut model: app.ui.App,
+    mut window: ui.Window,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+) -> str needs { ui.WindowHost } {
+    scene.clipboard = ""
+    scene.input_with(mut model, ui.Input.Down { x: x0, y: y0 }, app.ui.draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    step_desktop_frame(mut scene, model, mut window)
+    scene.input_with(mut model, ui.Input.Move { x: x1, y: y1 }, app.ui.draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    step_desktop_frame(mut scene, model, mut window)
+    scene.input_with(mut model, ui.Input.Up { x: x1, y: y1 }, app.ui.draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    step_desktop_frame(mut scene, model, mut window)
+    scene.input_with(mut model, ui.Input.Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } }, app.ui.draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    scene.clipboard.clone()
+}
+
+test "Desktop real TTF fonts: first drag matches second drag byte-for-byte on wrapped paragraph, heading, formatted text, and code block" {
+    provide { ui.WindowHost, std.sys.Host } {
+        let window = ui.Window.open(1280.0, 800.0, "the One App", .Dark, .Headless { scale: .Retina2x })
+        assert window.is_open()
+        defer window.close()
+        load_fonts(mut window)?
+
+        let model = app.ui.sample_app(.Dark, .Desktop)?
+        model.local_coding = true
+        let acme = on(app.ui.ACME_URL)
+        let t = core.domain.ThreadId.new("s-ttf-drag")
+        let long_para = "Alphabetically arranged implementation details wrap cleanly across multiple visual lines when the prose column reaches its maximum width so every dragged word boundary aligns identically on the first and second drag."
+        let md_msg = "## Release Heading With Multiple Words\n\n$long_para\n\nThird has **bold** and `code` inside.\n\n```blood\nlet alpha = 100\nlet beta = alpha + 200\n```"
+        let seq = model.state.networks[0].sync.last_seq
+        let _ = model.receive(acme.clone(), .EventBatch {
+            events: [
+                core.domain.SequencedEvent {
+                    seq: seq + 1,
+                    event: .ThreadCreated {
+                        id: t.clone(),
+                        workspace_id: core.domain.WorkspaceId.new("mobile"),
+                        device_id: .Some(core.domain.DeviceId.new("ada-laptop")),
+                        title: "TTF Exact Drag",
+                        at_ms: 8_700_000i64,
+                    },
+                },
+                core.domain.SequencedEvent {
+                    seq: seq + 2,
+                    event: .MessageAppended {
+                        id: core.domain.MessageId.new("ttf-a1"),
+                        thread_id: t.clone(),
+                        author_id: .None,
+                        role: "assistant",
+                        content: md_msg.clone(),
+                        parts: [.Text { text: md_msg.clone() }],
+                        seq: 1,
+                        created_at_ms: 8_700_000i64,
+                    },
+                },
+            ],
+        })
+        model.update(.Show(.Thread { network: acme, id: t }))
+
+        let scene = ui.Scene.open<app.ui.Msg>(4096, 1280.0, 800.0)
+        defer scene.close()
+        for _ in 0..3 { step_desktop_frame(mut scene, model, mut window) }
+
+        let prose = ui.Id.root()
+            .child("root").child("window").child("body").child("page")
+            .child("thread").child("messages").child("outer").child("column")
+            .child("item0").child("item").child("prose")
+        let heading_id = prose.index(0u64).child("body").child("content")
+        let para_id = prose.index(1u64).child("body").child("content")
+        let fmt_id = prose.index(2u64).child("body").child("content")
+        let code_id = prose.index(3u64).child("body").child("code").child("code-lines")
+
+        // 1. Heading (AlloUI-SemiBold)
+        let hr = scene.rect_of(heading_id) ?? { assert false; return }
+        let h1 = desktop_drag_and_copy(mut scene, mut model, mut window, hr.x + 28.0, hr.y + 8.0, hr.x + 175.0, hr.y + 8.0)
+        let h2 = desktop_drag_and_copy(mut scene, mut model, mut window, hr.x + 28.0, hr.y + 8.0, hr.x + 175.0, hr.y + 8.0)
+        assert !h1.is_empty() && h1 == h2
+
+        // 2. Multi-line wrapped paragraph (AlloUI-Regular): line 1 middle, line 1 far right, line 2, line 3
+        let pr = scene.rect_of(para_id) ?? { assert false; return }
+        let lh = app.ui.line_height_for(app.ui.TEXT_BASE)
+        let cases: [(f32, f32, f32, f32); 4] = [
+            (pr.x + 80.0, pr.y + 6.0, pr.x + 260.0, pr.y + 6.0),
+            (pr.x + 420.0, pr.y + 6.0, pr.x + pr.w - 10.0, pr.y + 6.0),
+            (pr.x + 20.0, pr.y + lh + 6.0, pr.x + 240.0, pr.y + lh + 6.0),
+            (pr.x + 10.0, pr.y + lh * 2.0 + 6.0, pr.x + 200.0, pr.y + lh * 2.0 + 6.0),
+        ]
+        for (x0, y0, x1, y1) in cases {
+            model.clear_active_select()
+            step_desktop_frame(mut scene, model, mut window)
+            let first = desktop_drag_and_copy(mut scene, mut model, mut window, x0, y0, x1, y1)
+            let second = desktop_drag_and_copy(mut scene, mut model, mut window, x0, y0, x1, y1)
+            assert !first.is_empty() && first == second
+        }
+
+        // 3. Formatted text (`Third has **bold** and `code` inside.`)
+        let fr = scene.rect_of(fmt_id) ?? { assert false; return }
+        let f1 = desktop_drag_and_copy(mut scene, mut model, mut window, fr.x + 24.0, fr.y + 6.0, fr.x + 160.0, fr.y + 6.0)
+        let f2 = desktop_drag_and_copy(mut scene, mut model, mut window, fr.x + 24.0, fr.y + 6.0, fr.x + 160.0, fr.y + 6.0)
+        assert !f1.is_empty() && f1 == f2
+
+        // 4. Fenced code block (OpenMono-Regular)
+        let cr = scene.rect_of(code_id) ?? { assert false; return }
+        let c1 = desktop_drag_and_copy(mut scene, mut model, mut window, cr.x + 18.0, cr.y + 6.0, cr.x + 120.0, cr.y + 24.0)
+        let c2 = desktop_drag_and_copy(mut scene, mut model, mut window, cr.x + 18.0, cr.y + 6.0, cr.x + 120.0, cr.y + 24.0)
+        assert !c1.is_empty() && c1 == c2
+    }
+}

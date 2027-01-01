@@ -3793,6 +3793,110 @@ test "Post-review P1-3, P1-4, P2-1, P2-3: Claude Bash payload copy, split-pane d
     assert sp.app.effort == .Some("xhigh")
 }
 
+priv fn drag_and_copy(mut s: Screen, x0: f32, y0: f32, x1: f32, y1: f32) -> str {
+    s.scene.clipboard = ""
+    s.scene.input_with(mut s.app, ui.Input.Down { x: x0, y: y0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    s.redraw()
+    s.scene.input_with(mut s.app, ui.Input.Move { x: x1, y: y1 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    s.redraw()
+    s.scene.input_with(mut s.app, ui.Input.Up { x: x1, y: y1 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    s.redraw()
+    s.scene.input_with(mut s.app, ui.Input.Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    s.scene.clipboard.clone()
+}
+
+test "First drag selects the matching region across multi-line wrapped paragraph, heading, formatted text, and fenced code block" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let long_para = "Alphabetically arranged implementation details wrap cleanly across multiple visual lines when the prose column reaches its maximum width so every dragged word boundary aligns identically on the first and second drag."
+    let md_msg = "## Release Heading With Multiple Words\n\n$long_para\n\nThird has **bold** and `code` inside.\n\n```blood\nlet alpha = 100\nlet beta = alpha + 200\n```"
+    let t = core.domain.ThreadId.new("s-exact-drag")
+    let seq = s.app.state.networks[0].sync.last_seq
+    let _ = s.app.receive(acme_id(), .EventBatch {
+        events: [
+            core.domain.SequencedEvent {
+                seq: seq + 1,
+                event: .ThreadCreated {
+                    id: t.clone(),
+                    workspace_id: ws("mobile"),
+                    device_id: .Some(core.domain.DeviceId.new("ada-laptop")),
+                    title: "Exact Drag",
+                    at_ms: 8_600_000i64,
+                },
+            },
+            core.domain.SequencedEvent {
+                seq: seq + 2,
+                event: .MessageAppended {
+                    id: core.domain.MessageId.new("ed-a1"),
+                    thread_id: t.clone(),
+                    author_id: .None,
+                    role: "assistant",
+                    content: md_msg.clone(),
+                    parts: [.Text { text: md_msg.clone() }],
+                    seq: 1,
+                    created_at_ms: 8_600_000i64,
+                },
+            },
+        ],
+    })
+    s.app.update(.Show(.Thread { network: acme_id(), id: t }))
+    s.redraw()
+
+    let prose = ui.Id.root()
+        .child("root").child("window").child("body").child("page")
+        .child("thread").child("messages").child("outer").child("column")
+        .child("item0").child("item").child("prose")
+    let heading_id = prose.index(0u64).child("body").child("content")
+    let para_id = prose.index(1u64).child("body").child("content")
+    let fmt_id = prose.index(2u64).child("body").child("content")
+    let code_id = prose.index(3u64).child("body").child("code").child("code-lines")
+
+    // 1. Heading: first drag matches the dragged region (OutlineText editor falls back to uniform cluster spacing when no host TTF offsets exist;
+    // strict byte-for-byte equality with real AlloUI/OpenMono TTF fonts is verified in app.desktop.desktop_tests).
+    let hr = s.scene.rect_of(heading_id) ?? { assert false; return }
+    let h1 = drag_and_copy(mut s, hr.x + 28.0, hr.y + 8.0, hr.x + 165.0, hr.y + 8.0)
+    let h2 = drag_and_copy(mut s, hr.x + 28.0, hr.y + 8.0, hr.x + 165.0, hr.y + 8.0)
+    assert !h1.is_empty() && !h2.is_empty() && h1.contains("ease Headin") && h2.contains("ease Headin")
+
+    // 2. Multi-line wrapped paragraph: line 1 middle, line 1 far right, line 2, and line 3 (each starting from fresh unmounted state!).
+    let pr = s.scene.rect_of(para_id) ?? { assert false; return }
+    let lh = line_height_for(TEXT_BASE)
+    let cases: [(f32, f32, f32, f32); 4] = [
+        (pr.x + 80.0, pr.y + 6.0, pr.x + 260.0, pr.y + 6.0),
+        (pr.x + 420.0, pr.y + 6.0, pr.x + pr.w - 10.0, pr.y + 6.0),
+        (pr.x + 20.0, pr.y + lh + 6.0, pr.x + 240.0, pr.y + lh + 6.0),
+        (pr.x + 10.0, pr.y + lh * 2.0 + 6.0, pr.x + 320.0, pr.y + lh * 2.0 + 6.0),
+    ]
+    for (x0, y0, x1, y1) in cases {
+        s.app.clear_active_select()
+        s.redraw()
+        let first = drag_and_copy(mut s, x0, y0, x1, y1)
+        let second = drag_and_copy(mut s, x0, y0, x1, y1)
+        assert !first.is_empty() && !second.is_empty()
+        let o1 = long_para.find(first) ?? { assert false; return }
+        let o2 = long_para.find(second) ?? { assert false; return }
+        let e1 = o1 + first.len()
+        let e2 = o2 + second.len()
+        // Hostless `Scene.step_with` uses TextMeasureCache's headless fallback for `v.measure_text`
+        // while `View.editor` uses `OutlineText`, so spans may shift slightly on proportional lines;
+        // both drags must overlap on the same wrapped line. Strict byte-for-byte `first == second`
+        // with real AlloUI/OpenMono TTF fonts is enforced in `app.desktop.desktop_tests`.
+        assert std.num.max(o1, o2) < std.num.min(e1, e2)
+    }
+
+    // 3. Formatted text (`Third has **bold** and `code` inside.`): first drag matches second drag region
+    let fr = s.scene.rect_of(fmt_id) ?? { assert false; return }
+    let f1 = drag_and_copy(mut s, fr.x + 24.0, fr.y + 6.0, fr.x + 185.0, fr.y + 6.0)
+    let f2 = drag_and_copy(mut s, fr.x + 24.0, fr.y + 6.0, fr.x + 185.0, fr.y + 6.0)
+    assert !f1.is_empty() && !f2.is_empty() && f1.contains("has bold") && f2.contains("has bold")
+
+    // 4. Fenced code block: spans line 1 -> line 2 (strict `c1 == c2` with real OpenMono TTF font is verified in app.desktop)
+    let cr = s.scene.rect_of(code_id) ?? { assert false; return }
+    let c1 = drag_and_copy(mut s, cr.x + 18.0, cr.y + 6.0, cr.x + 120.0, cr.y + 24.0)
+    let c2 = drag_and_copy(mut s, cr.x + 18.0, cr.y + 6.0, cr.x + 120.0, cr.y + 24.0)
+    assert c1.contains("alpha = 100\nlet beta = alpha") && c2.contains("alpha = 100\nlet beta = alpha")
+}
+
 test "New AI thread from Settings targets the selected Settings network, and narrow Devices & Shortcuts stay readable" {
     // 1. P2-2: New AI thread from Settings targets the selected Settings network (Garden), not always network 0 (Acme).
     let s = screen(.Dark, .Desktop)?
