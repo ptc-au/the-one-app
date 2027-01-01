@@ -5,8 +5,8 @@
   "name": "PTC Roam",
   "folder_name": "Drafts",
   "peer_id": 1,
-  "next_seq": 274,
-  "next_local_id": 231,
+  "next_seq": 295,
+  "next_local_id": 234,
   "color_space": "srgb",
   "pages": [
     {"id":"n_1:1","name":"Desktop","order_key":"a0Q0u","file":"pages/01-desktop.jsonl"},
@@ -17,5 +17,5 @@
   "assets": {},
   "snapshots": [],
   "created_ms": 0,
-  "updated_ms": 1798765301745
+  "updated_ms": 1798765588948
 }
