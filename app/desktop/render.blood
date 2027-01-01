@@ -93,6 +93,25 @@ priv fn shots() -> Vec<Shot> {
         Shot { name: "desktop-dark-share", theme: .Dark, phone: false, msgs: [.Share] },
         Shot { name: "desktop-light-share", theme: .Light, phone: false, msgs: [.Share] },
         Shot { name: "desktop-dark-harness", theme: .Dark, phone: false, msgs: [.Draft("Write the release notes"), menu(.Harness, 400.0, 488.0)] },
+        Shot { name: "desktop-dark-model-search", theme: .Dark, phone: false, msgs: [
+            thread("s3"),
+            .PickThreadHarnessModel { network: on(app.ui.ACME_URL), thread: core.domain.ThreadId.new("s3"), harness: "claude-code", model: "opus" },
+            .PickThreadModelOption { network: on(app.ui.ACME_URL), thread: core.domain.ThreadId.new("s3"), option_id: "effort", value: .Some("medium") },
+            .OpenScopedPicker {
+                picker: .Harness,
+                target: .Existing { network: on(app.ui.ACME_URL), thread: core.domain.ThreadId.new("s3") },
+                at: app.ui.Spot { x: 400.0, y: 740.0, h: 28.0 },
+            },
+        ] },
+        Shot { name: "desktop-light-model-search", theme: .Light, phone: false, msgs: [
+            thread("s3"),
+            .OpenScopedPicker {
+                picker: .Harness,
+                target: .Existing { network: on(app.ui.ACME_URL), thread: core.domain.ThreadId.new("s3") },
+                at: app.ui.Spot { x: 400.0, y: 740.0, h: 28.0 },
+            },
+            .ModelPickerSearch("deepseek"),
+        ] },
         Shot { name: "desktop-dark-device", theme: .Dark, phone: false, msgs: [menu(.Device, 1058.0, 488.0)] },
         Shot { name: "desktop-dark-no-device", theme: .Dark, phone: false, msgs: [.Show(.Workspace { network: on(app.ui.GARDEN_URL), id: core.domain.WorkspaceId.new("product") })] },
         Shot { name: "desktop-dark-mention", theme: .Dark, phone: false, msgs: [thread("s3"), .Draft("Add this to @")] },
@@ -150,6 +169,16 @@ priv fn shots() -> Vec<Shot> {
         Shot { name: "iphone-light-thread", theme: .Light, phone: true, msgs: [thread("s3")] },
         Shot { name: "iphone-dark-inbox", theme: .Dark, phone: true, msgs: [.ShowInbox] },
         Shot { name: "iphone-dark-harness", theme: .Dark, phone: true, msgs: [thread("s3"), menu(.Harness, 0.0, 0.0)] },
+        Shot { name: "iphone-dark-model-search", theme: .Dark, phone: true, msgs: [
+            thread("s3"),
+            .PickThreadHarnessModel { network: on(app.ui.ACME_URL), thread: core.domain.ThreadId.new("s3"), harness: "claude-code", model: "opus" },
+            .PickThreadModelOption { network: on(app.ui.ACME_URL), thread: core.domain.ThreadId.new("s3"), option_id: "effort", value: .Some("medium") },
+            .OpenScopedPicker {
+                picker: .Harness,
+                target: .Existing { network: on(app.ui.ACME_URL), thread: core.domain.ThreadId.new("s3") },
+                at: app.ui.Spot { x: 0.0, y: 0.0 },
+            },
+        ] },
         Shot { name: "iphone-dark-thread-question", theme: .Dark, phone: true, msgs: [thread("s1")] },
         Shot { name: "iphone-dark-thread-approval", theme: .Dark, phone: true, msgs: [thread("s6")] },
         Shot { name: "iphone-dark-thread-offline", theme: .Dark, phone: true, msgs: [garden_thread("s5")] },
@@ -310,6 +339,47 @@ priv fn seed_sample_10c(mut model: app.ui.App) {
         cron: .Some("Every 1h"),
         paused: false,
         at_ms: 7_950_000i64,
+    })
+    // Seed live probed ServerProvider snapshots on ada-laptop so model-search screenshots show real dynamic options & OpenCode catalog.
+    let oc_models: Vec<core.domain.ServerProviderModel> = [
+        core.domain.ServerProviderModel { slug: "opencode/big-pickle", name: "Big Pickle", short_name: .Some("Big Pickle"), sub_provider: .Some("opencode"), is_default: true },
+        core.domain.ServerProviderModel { slug: "opencode/deepseek-v4.1-flash-free", name: "DeepSeek V4.1 Flash", short_name: .Some("DeepSeek V4.1 Flash"), sub_provider: .Some("opencode") },
+        core.domain.ServerProviderModel { slug: "cloudflare-ai-gateway/deepseek-r1", name: "DeepSeek R1", short_name: .Some("DeepSeek R1"), sub_provider: .Some("cloudflare-ai-gateway") },
+        core.domain.ServerProviderModel { slug: "claude-agent/claude-sonnet-4-6", name: "Claude Sonnet 4.6", short_name: .Some("Claude Sonnet 4.6"), sub_provider: .Some("claude-agent") },
+    ]
+    for i in 0u64..16u64 {
+        oc_models.push(core.domain.ServerProviderModel {
+            slug: "openrouter/model-$i",
+            name: "Model $i",
+            short_name: .Some("Model $i"),
+            sub_provider: .Some("openrouter"),
+        })
+    }
+    let live_provs: Vec<core.domain.ServerProvider> = [
+        core.domain.builtin_provider_snapshot("claude-code") ?? core.domain.ServerProvider { id: "claude-code", driver_kind: "claudeAgent", display_name: "Claude Code", installed: true, state: .Ready },
+        core.domain.builtin_provider_snapshot("codex") ?? core.domain.ServerProvider { id: "codex", driver_kind: "codex", display_name: "Codex", installed: true, state: .Ready },
+        core.domain.ServerProvider {
+            id: "opencode",
+            driver_kind: "opencode",
+            display_name: "OpenCode",
+            installed: true,
+            state: .Ready,
+            models: oc_models,
+        },
+        core.domain.builtin_provider_snapshot("antigravity") ?? core.domain.ServerProvider { id: "antigravity", driver_kind: "antigravity", display_name: "Antigravity", installed: true, state: .Ready },
+        core.domain.ServerProvider {
+            id: "cursor",
+            driver_kind: "cursor",
+            display_name: "Cursor",
+            installed: false,
+            state: .Disabled,
+            message: .Some("cursor-agent not found"),
+            models: [],
+        },
+    ]
+    let _ = model.receive(acme, .DeviceProvidersUpdated {
+        device_id: core.domain.DeviceId.new("ada-laptop"),
+        providers: live_provs,
     })
 }
 

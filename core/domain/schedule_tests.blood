@@ -161,7 +161,7 @@ test "a delegated thread has a live parent in its own workspace, and keeps what 
     assert decide(snap, child("far", "chat", "other")) is .Err(.InvalidPayload { .. })
     decide_and_apply(mut snap, .ArchiveThread { id: chat_id() })?
     assert decide(snap, child("late", "chat", "room")) is .Err(.ThreadArchived { .. })
-    for effort in ["max", "", "medium\0"] {
+    for effort in ["turbo", "", "medium\0"] {
         assert decide(snap, .ConfigureThread {
             thread_id: kid.id.clone(), actor_id: .None, device_id: .None, harness: .None, model: .None, effort: .Some(effort.clone()),
         }) is .Err(.InvalidPayload { .. })

@@ -2728,3 +2728,108 @@ test "Slice 13B review P1/P2: stale secret req_id, live rename payload, multilin
     assert s.says("Ben Okoro") && s.says("Cleo Marsh")
     assert !s.says("ada@example.com") && !s.says("dev@example.com")
 }
+
+test "Slice T1: searchable model picker with 260 OpenCode models, Show all toggle, dynamic options, and Default clearing" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let dev = core.domain.DeviceId.new("ada-laptop")
+
+    // Feed a live DeviceProvidersUpdated snapshot with 260 OpenCode models + Claude + Antigravity + uninstalled Cursor.
+    let oc_models: Vec<core.domain.ServerProviderModel> = []
+    for i in 0u64..259u64 {
+        oc_models.push(core.domain.ServerProviderModel {
+            slug: "opencode/model-$i",
+            name: "Model $i",
+            short_name: .Some("Model $i"),
+            sub_provider: .Some("opencode"),
+        })
+    }
+    oc_models.push(core.domain.ServerProviderModel {
+        slug: "cloudflare-ai-gateway/deepseek-v4.1-flash",
+        name: "DeepSeek V4.1 Flash",
+        short_name: .Some("DeepSeek V4.1 Flash"),
+        sub_provider: .Some("cloudflare-ai-gateway"),
+    })
+    let live_provs: Vec<core.domain.ServerProvider> = [
+        core.harness.builtin_provider_snapshot("claude-code") ?? { assert false; return },
+        core.domain.ServerProvider {
+            id: "opencode",
+            driver_kind: "opencode",
+            display_name: "OpenCode",
+            installed: true,
+            state: .Ready,
+            models: oc_models,
+        },
+        core.harness.builtin_provider_snapshot("antigravity") ?? { assert false; return },
+        core.domain.ServerProvider {
+            id: "cursor",
+            driver_kind: "cursor",
+            display_name: "Cursor",
+            installed: false,
+            state: .Disabled,
+            message: .Some("cursor-agent not found"),
+            models: [],
+        },
+    ]
+    let _ = s.app.receive(acme_id(), .DeviceProvidersUpdated { device_id: dev.clone(), providers: live_provs })
+    assert core.client.models_for_device(s.app.state.networks[0], .Some(dev.clone()), "opencode").len() == 260
+
+    // Open thread s3 and open model picker: OpenCode starts collapsed to 8 + "Show all 260 models", Cursor shows "Not installed".
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
+    s.app.update(.OpenScopedPicker {
+        picker: .Harness,
+        target: .Existing { network: acme_id(), thread: chat("s3") },
+        at: Spot { x: 400.0, y: 700.0, h: 28.0 },
+    })
+    s.redraw()
+    assert s.says("Show all 260 models")
+    assert s.says("Not installed")
+    assert !s.says("DeepSeek V4.1 Flash")
+
+    // Toggle "Show all 260 models" expands OpenCode.
+    s.app.update(.ModelPickerToggleExpand("opencode"))
+    s.redraw()
+    assert s.says("Show fewer")
+
+    // Live search finds the 260th model immediately by sub_provider AND by name!
+    s.app.update(.ModelPickerSearch("cloudflare"))
+    s.redraw()
+    assert s.says("DeepSeek V4.1 Flash")
+    s.app.update(.ModelPickerSearch("deepseek"))
+    s.redraw()
+    assert s.says("DeepSeek V4.1 Flash")
+
+    // Clicking the discovered OpenCode model sends exact ConfigureThread and clears search.
+    let _ = s.app.take_effects()
+    assert s.click("DeepSeek V4.1 Flash")
+    assert s.app.model_picker_query == ""
+    let cmds = s.serve()?
+    assert cmds.len() == 1
+    assert cmds[0] is .ConfigureThread { thread_id, harness: .Some("opencode"), model: .Some("cloudflare-ai-gateway/deepseek-v4.1-flash"), .. }
+        && thread_id == chat("s3")
+    s.redraw()
+    assert s.says("DeepSeek V4.1 Flash")
+
+    // Switch to Antigravity -> dynamic "Thought level" option appears, setting High then resetting to Default clears it cleanly!
+    s.app.update(.PickThreadHarnessModel { network: acme_id(), thread: chat("s3"), harness: "antigravity", model: "gemini-4-neon-high" })
+    let _ = s.serve()?
+    s.app.update(.OpenScopedPicker {
+        picker: .Harness,
+        target: .Existing { network: acme_id(), thread: chat("s3") },
+        at: Spot { x: 400.0, y: 700.0, h: 28.0 },
+    })
+    s.redraw()
+    assert s.says("Thought level")
+    s.app.update(.PickThreadModelOption { network: acme_id(), thread: chat("s3"), option_id: "thought_level", value: .Some("high") })
+    let _ = s.serve()?
+    let t_hi = s.app.state.networks[0].snapshot().threads.get_cloned(chat("s3")) ?? { assert false; return }
+    assert t_hi.model_options.get_cloned("thought_level") == .Some("high") && t_hi.effort == .Some("high")
+    s.redraw()
+    assert s.says("Gemini 4 Neon") && s.says("High")
+
+    // Clearing back to Default removes `thought_level` and clears `effort` on the server!
+    s.app.update(.PickThreadModelOption { network: acme_id(), thread: chat("s3"), option_id: "thought_level", value: .None })
+    let _ = s.serve()?
+    let t_def = s.app.state.networks[0].snapshot().threads.get_cloned(chat("s3")) ?? { assert false; return }
+    assert t_def.model_options.is_empty() && t_def.effort.is_none()
+}

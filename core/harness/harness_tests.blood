@@ -1256,3 +1256,72 @@ for line in sys.stdin:
         assert seen_summary == "Check status\nrm -rf /important"
     }
 }
+
+test "Slice T1: Antigravity driver command, ServerProvider JSON, opencode 260+ models & pi --list-models parsers + caps + dedupe" {
+    // 1. Antigravity built-in driver uses `agy acp`.
+    let agy = lookup_driver("antigravity")?
+    assert agy.command == "agy" && agy.args == ["acp"]
+
+    // 2. Curated ServerProvider snapshots carry T3 Code per-model option descriptors & JSON round-trip.
+    let claude = builtin_provider_snapshot("claude-code") ?? { assert false; return }
+    assert claude.models.len() >= 4
+    let claude_json = std.json.encode(claude)
+    assert std.json.decode<core.domain.ServerProvider>(claude_json)? == claude
+    let opus = claude.models[0]
+    assert reasoning_option_of(opus) is .Some(.Select { id: "effort", options, is_reasoning: true, .. }) && options.len() == 5
+
+    let ag = builtin_provider_snapshot("antigravity") ?? { assert false; return }
+    assert reasoning_option_of(ag.models[0]) is .Some(.Select { id: "thought_level", options, is_reasoning: true, .. }) && options.len() == 3
+
+    // 3. `opencode models` parser: 265 lines + duplicates + blank/header lines + nested sub-providers + cap at 512.
+    let lines: Vec<str> = [
+        "Loading models...",
+        "",
+        "opencode/deepseek-v4.1-flash-free",
+        "opencode/deepseek-v4.1-flash-free",
+        "cloudflare-ai-gateway/anthropic/claude-sonnet-4-6",
+        "claude-agent/opus-4-6",
+        "invalid-no-slash",
+    ]
+    for i in 0u64..260u64 {
+        lines.push("provider-${i % 7}/model-$i")
+    }
+    let parsed_oc = parse_opencode_models(std.text.join(lines, "\n"))
+    assert parsed_oc.len() == 263
+    assert parsed_oc[0].slug == "opencode/deepseek-v4.1-flash-free"
+    assert parsed_oc[0].sub_provider == .Some("opencode")
+    assert parsed_oc[0].short_name == .Some("DeepSeek V4.1 Flash")
+    assert parsed_oc[1].slug == "cloudflare-ai-gateway/anthropic/claude-sonnet-4-6"
+    assert parsed_oc[1].sub_provider == .Some("cloudflare-ai-gateway")
+    assert parsed_oc[1].short_name == .Some("Claude Sonnet 4 6") || parsed_oc[1].short_name == .Some("Claude Sonnet 4-6") || parsed_oc[1].name.contains("Claude Sonnet")
+
+    // Cap at MAX_MODELS_PER_PROVIDER (512).
+    let huge: Vec<str> = ["p/m-$i" for i in 0u64..600u64]
+    assert parse_opencode_models(std.text.join(huge, "\n")).len() == MAX_MODELS_PER_PROVIDER
+
+    // 4. `pi --list-models` parser: skips header/separators, sets thinking -> effort descriptor, deduplicates.
+    let pi_out = """
+provider    model                  context  max-out  thinking  images
+----------  ---------------------  -------  -------  --------  ------
+anthropic   claude-opus-4-6        200K     32K      yes       yes
+anthropic   claude-opus-4-6        200K     32K      yes       yes
+openai      gpt-5-mini             400K     128K     no        yes
+google      gemini-3-pro           1M       64K      yes       yes
+"""
+    let parsed_pi = parse_pi_models(pi_out)
+    assert parsed_pi.len() == 3
+    assert parsed_pi[0].slug == "anthropic/claude-opus-4-6" && parsed_pi[0].sub_provider == .Some("anthropic")
+    assert reasoning_option_of(parsed_pi[0]) is .Some(.Select { id: "effort", is_reasoning: true, .. })
+    assert parsed_pi[1].slug == "openai/gpt-5-mini" && parsed_pi[1].options.is_empty()
+    assert parsed_pi[2].slug == "google/gemini-3-pro" && reasoning_option_of(parsed_pi[2]).is_some()
+
+    // 5. Validation caps & NUL rejection.
+    assert validate_provider_list(builtin_provider_snapshots().view_of()) is .Ok(_)
+    let bad_nul = core.domain.ServerProvider { id: "bad\0id", driver_kind: "x", display_name: "Bad", installed: true, state: .Ready }
+    assert validate_provider_list([bad_nul]) is .Err(_)
+    let too_many: Vec<core.domain.ServerProvider> = [
+        core.domain.ServerProvider { id: "p-$i", driver_kind: "x", display_name: "P $i", installed: true, state: .Ready }
+        for i in 0u64..17u64
+    ]
+    assert validate_provider_list(too_many.view_of()) is .Err(_)
+}

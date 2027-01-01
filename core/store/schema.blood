@@ -256,6 +256,10 @@ CREATE TABLE thing_comments (
 );
 """
 
+priv const MIGRATION_V11: str = """
+ALTER TABLE threads ADD COLUMN model_options_json TEXT NOT NULL DEFAULT '{}';
+"""
+
 priv const PG_MIGRATE_ADVISORY_LOCK_KEY: i64 = 739_104_211i64
 
 @derive(std.Json)
@@ -409,6 +413,7 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
         sql.Migration { version: 8i64, name: "channels_v8", up: MIGRATION_V8 },
         sql.Migration { version: 9i64, name: "schedules_and_delegation_v9", up: MIGRATION_V9 },
         sql.Migration { version: 10i64, name: "secrets_and_comments_v10", up: MIGRATION_V10 },
+        sql.Migration { version: 11i64, name: "thread_model_options_v11", up: MIGRATION_V11 },
     ]
     let applied = if sql.Db.dialect() == sql.Dialect.Postgres {
         sql.tx_write { mut tx =>

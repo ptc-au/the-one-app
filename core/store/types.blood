@@ -166,6 +166,7 @@ priv struct ThreadRow {
     archived: i64,
     updated_at_ms: i64,
     effort: Option<str>,
+    model_options_json: str,
     schedule_cron: Option<str>,
     schedule_paused: i64,
     last_schedule_run_ms: Option<i64>,

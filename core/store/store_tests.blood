@@ -662,3 +662,98 @@ test "a long thread comes in pages that stop at a count or a size, and a huge me
         assert thread_messages_page(thread, std.u64.MAX, 1, 1)?.messages.len() == 0
     }
 }
+
+/// Furnishes a v10 schema database with one existing thread before Migration v11 (`model_options_json`).
+priv fn furnish_v10() needs { sql.Db } fails { sql.Error } {
+    let new_epoch = if sql.Db.dialect() == sql.Dialect.Postgres { "gen_random_uuid()::text" } else { "lower(hex(randomblob(16)))" }
+    let up_to_v10: Vec<sql.Migration> = [
+        sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
+        sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
+        sql.Migration { version: 3i64, name: "device_thread_parts_v3", up: MIGRATION_V3 },
+        sql.Migration { version: 4i64, name: "network_config_v4", up: MIGRATION_V4 },
+        sql.Migration { version: 5i64, name: "message_created_at_v5", up: MIGRATION_V5 },
+        sql.Migration { version: 6i64, name: "thread_updated_at_v6", up: MIGRATION_V6 },
+        sql.Migration { version: 7i64, name: "db_epoch_v7", up: migration_v7(new_epoch) },
+        sql.Migration { version: 8i64, name: "channels_v8", up: MIGRATION_V8 },
+        sql.Migration { version: 9i64, name: "schedules_and_delegation_v9", up: MIGRATION_V9 },
+        sql.Migration { version: 10i64, name: "secrets_and_comments_v10", up: MIGRATION_V10 },
+    ]
+    let _ = sql.migrate(up_to_v10.view_of())?
+    let _ = sql"INSERT INTO people (id, name, email, active) VALUES ('ada', 'Ada', 'ada@example.com', 1)".exec()?
+    let _ = sql"""
+        INSERT INTO devices (id, owner_id, workspace_id, thing_id, name, platform, cap_run_harness, cap_terminal, cap_worktrees, iroh_endpoint_id, online)
+        VALUES ('mac', 'ada', NULL, NULL, 'Mac', 'macos', 1, 1, 1, 'ep-mac', 1)
+    """.exec()?
+    let _ = sql"""
+        INSERT INTO threads (id, workspace_id, device_id, harness, model, status_json, title, archived, updated_at_ms, effort)
+        VALUES ('t-old', 'global', 'mac', 'claude-code', 'opus', '', 'Legacy thread', 0, 1000, 'high')
+    """.exec()?
+    let _ = sql"UPDATE store_meta SET next_event_seq = 4 WHERE id = 1".exec()?
+    let ev1 = std.json.encode(core.domain.Event.PersonCreated { id: core.domain.PersonId.new("ada"), name: "Ada", email: "ada@example.com" })
+    let ev2 = std.json.encode(core.domain.Event.DeviceEnrolled {
+        id: core.domain.DeviceId.new("mac"), owner_id: .Some(core.domain.PersonId.new("ada")), workspace_id: .None, thing_id: .None,
+        name: "Mac", platform: .MacOS, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "ep-mac",
+    })
+    let ev3 = std.json.encode(core.domain.Event.ThreadCreated {
+        id: core.domain.ThreadId.new("t-old"), workspace_id: core.domain.WorkspaceId.global(), device_id: .Some(core.domain.DeviceId.new("mac")),
+        title: "Legacy thread", at_ms: 1000i64, harness: .Some("claude-code"), model: .Some("opus"), effort: .Some("high"),
+    })
+    let _ = sql"INSERT INTO events (seq, payload_json) VALUES (1, ${ev1})".exec()?
+    let _ = sql"INSERT INTO events (seq, payload_json) VALUES (2, ${ev2})".exec()?
+    let _ = sql"INSERT INTO events (seq, payload_json) VALUES (3, ${ev3})".exec()?
+    let _ = sql"UPDATE devices SET online = 1 WHERE id = 'mac'".exec()?
+    let ev4 = std.json.encode(core.domain.Event.DeviceOnlineChanged { id: core.domain.DeviceId.new("mac"), online: true })
+    let _ = sql"INSERT INTO events (seq, payload_json) VALUES (4, ${ev4})".exec()?
+    let _ = sql"UPDATE store_meta SET next_event_seq = 5 WHERE id = 1".exec()?
+}
+
+priv fn check_v11_upgrade() needs { sql.Db, std.Log } fails { sql.Error, StoreError, std.NotFound } {
+    migrate()?
+    migrate()?
+    let old_id = core.domain.ThreadId.new("t-old")
+    let before = load_snapshot()?
+    let t_old = before.threads.get_cloned(old_id) ?? fail std.NotFound {}
+    assert t_old.model_options.is_empty() && t_old.effort == .Some("high")
+    assert replayed()? == before
+
+    // Set `thought_level` on a new Antigravity thread and verify effort sync + replay parity.
+    let opts: Map<str, str> = Map.new()
+    opts.insert("thought_level", "high")
+    let new_id = core.domain.ThreadId.new("t-new")
+    let _ = apply_at(.CreateThread {
+        id: new_id.clone(),
+        workspace_id: core.domain.WorkspaceId.global(),
+        actor_id: core.domain.PersonId.new("ada"),
+        device_id: .Some(core.domain.DeviceId.new("mac")),
+        title: "Antigravity thread",
+        harness: .Some("antigravity"),
+        model: .Some("gemini-4-neon-high"),
+        model_options: opts,
+    }, 2000i64)?
+    let after_create = load_snapshot()?
+    let t_new = after_create.threads.get_cloned(new_id) ?? fail std.NotFound {}
+    assert t_new.model_options.get_cloned("thought_level") == .Some("high")
+    assert t_new.effort == .Some("high")
+    assert replayed()? == after_create
+
+    // Clearing options back to Default (`model_options: .Some(Map.new())`) clears BOTH `model_options` AND `effort`!
+    let _ = apply_at(.ConfigureThread {
+        thread_id: old_id.clone(),
+        actor_id: .None,
+        device_id: .None,
+        harness: .Some("claude-code"),
+        model: .Some("opus"),
+        model_options: .Some(Map.new()),
+    }, 3000i64)?
+    let after_clear = load_snapshot()?
+    let t_cleared = after_clear.threads.get_cloned(old_id) ?? fail std.NotFound {}
+    assert t_cleared.model_options.is_empty() && t_cleared.effort.is_none()
+    assert replayed()? == after_clear
+}
+
+test "v10 database upgrades to v11 on SQLite with model_options replay parity and default clearing" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish_v10()?
+        check_v11_upgrade()?
+    }
+}

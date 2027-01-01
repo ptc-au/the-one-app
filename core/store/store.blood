@@ -169,6 +169,7 @@ priv fn load_snapshot_in(tx: sql.Tx) -> core.domain.Snapshot needs { sql.Db } fa
     let sess_rows = tx.query_as<ThreadRow>(
         sql"""
             SELECT id, workspace_id, device_id, harness, model, status_json, title, archived, updated_at_ms, effort,
+                   model_options_json,
                    schedule_cron, schedule_paused, last_schedule_run_ms, parent_thread_id, role, branch, worktree_path, agent_thing_id,
                    CASE WHEN EXISTS (
                        SELECT 1 FROM messages WHERE messages.thread_id = threads.id AND messages.role = 'user'
@@ -188,6 +189,13 @@ priv fn load_snapshot_in(tx: sql.Tx) -> core.domain.Snapshot needs { sql.Db } fa
                 _ => fail StoreError.Codec("failed to decode thread status for ${r.id}"),
             }
         }
+        let model_options: Map<str, str> = if r.model_options_json.len() == 0 {
+            Map.new()
+        } else {
+            std.json.decode<Map<str, str>>(r.model_options_json) catch {
+                _ => fail StoreError.Codec("failed to decode thread model_options for ${r.id}"),
+            }
+        }
         let id = core.domain.ThreadId.new(r.id)
         snap.threads.insert(id.clone(), core.domain.Thread {
             id,
@@ -200,6 +208,7 @@ priv fn load_snapshot_in(tx: sql.Tx) -> core.domain.Snapshot needs { sql.Db } fa
             archived: i64_to_bool(r.archived),
             updated_at_ms: r.updated_at_ms,
             effort: r.effort.clone(),
+            model_options: move model_options,
             schedule_cron: r.schedule_cron.clone(),
             schedule_paused: i64_to_bool(r.schedule_paused),
             last_schedule_run_ms: r.last_schedule_run_ms,
@@ -454,7 +463,7 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
         },
 
         core.domain.Event.ThreadCreated {
-            id, workspace_id, device_id, title, at_ms, harness, model, effort, schedule_cron, parent_thread_id, role, branch,
+            id, workspace_id, device_id, title, at_ms, harness, model, effort, model_options, schedule_cron, parent_thread_id, role, branch,
             worktree_path, agent_thing_id,
         } => {
             let dev: Option<str> = match device_id {
@@ -464,23 +473,29 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
             let parent: Option<str> = match parent_thread_id { .Some(p) => .Some(p.as_str().to_owned()), .None => .None }
             let agent: Option<str> = match agent_thing_id { .Some(t) => .Some(t.as_str().to_owned()), .None => .None }
             let status_json = std.json.encode(core.domain.ThreadStatus.Idle)
+            let opts_json = std.json.encode(model_options)
             let n = tx.exec(sql"""
                 INSERT INTO threads (
                     id, workspace_id, device_id, harness, model, status_json, title, archived, updated_at_ms,
-                    effort, schedule_cron, parent_thread_id, role, branch, worktree_path, agent_thing_id
+                    effort, model_options_json, schedule_cron, parent_thread_id, role, branch, worktree_path, agent_thing_id
                 )
                 VALUES (
                     ${id.as_str().to_owned()}, ${workspace_id.as_str().to_owned()}, ${dev}, ${harness}, ${model}, ${status_json}, ${title}, 0, ${at_ms},
-                    ${effort}, ${schedule_cron}, ${parent}, ${role}, ${branch}, ${worktree_path}, ${agent}
+                    ${effort}, ${opts_json}, ${schedule_cron}, ${parent}, ${role}, ${branch}, ${worktree_path}, ${agent}
                 )
             """) catch { e => fail StoreError.Sql(e) }
             require_affected(n, 1i64, "insert thread")?
         },
 
-        core.domain.Event.ThreadConfigured { thread_id, device_id, harness, model, at_ms, effort, branch, worktree_path } => {
+        core.domain.Event.ThreadConfigured { thread_id, device_id, harness, model, at_ms, effort, model_options, branch, worktree_path } => {
             let dev: Option<str> = match device_id {
                 .Some(d) => .Some(d.as_str().to_owned()),
                 .None => .None,
+            }
+            let has_opts = if model_options.is_some() { 1i64 } else { 0i64 }
+            let opts_json = match model_options {
+                .Some(opts) => std.json.encode(opts),
+                .None => "{}",
             }
             let n = tx.exec(sql"""
                 UPDATE threads
@@ -489,7 +504,15 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
                     model = COALESCE(${model}, CASE
                         WHEN COALESCE(${harness}, harness, '') = COALESCE(harness, '') THEN model
                     END),
-                    effort = COALESCE(${effort}, effort),
+                    effort = CASE
+                        WHEN ${has_opts} = 1 THEN ${effort}
+                        ELSE COALESCE(${effort}, effort)
+                    END,
+                    model_options_json = CASE
+                        WHEN ${has_opts} = 1 THEN ${opts_json}
+                        WHEN COALESCE(${harness}, harness, '') = COALESCE(harness, '') THEN model_options_json
+                        ELSE '{}'
+                    END,
                     branch = COALESCE(${branch}, branch),
                     worktree_path = COALESCE(${worktree_path}, worktree_path)
                 WHERE id = ${thread_id.as_str().to_owned()}

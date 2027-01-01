@@ -15,6 +15,8 @@ pub struct ClientSync {
     pub last_seq: u64,
     pub snapshot: core.domain.Snapshot,
     pub presence: Vec<PresenceEntry>,
+    /// Live provider catalogs reported by online runner devices.
+    pub device_providers: Map<core.domain.DeviceId, Vec<core.domain.ServerProvider>>,
     /// The database that `last_seq` counts in. Empty until the first snapshot.
     pub epoch: str,
     // Highest sequence the server has mentioned. Ahead of last_seq while events are missing.
@@ -28,7 +30,15 @@ pub fn ClientSync.new() -> ClientSync {
 
 /// Resumes from a locally cached snapshot that reflects events up to `last_seq`.
 pub fn ClientSync.restore(last_seq: u64, move snapshot: core.domain.Snapshot, epoch: str) -> ClientSync {
-    ClientSync { last_seq, snapshot, presence: [], epoch: epoch.clone(), head_seq: last_seq, subscribed: false }
+    ClientSync {
+        last_seq,
+        snapshot,
+        presence: [],
+        device_providers: Map.new(),
+        epoch: epoch.clone(),
+        head_seq: last_seq,
+        subscribed: false,
+    }
 }
 
 pub fn ClientSync.action(s: ClientSync) -> SyncAction {
@@ -60,6 +70,13 @@ pub fn ClientSync.receive(mut s: ClientSync, msg: ServerMsg) -> SyncAction {
             s.head_seq = std.num.max(s.head_seq, seq)
         },
         ServerMsg.PresenceUpdate { entries } => { s.presence = entries.clone() },
+        ServerMsg.DeviceProvidersUpdated { device_id, providers } => {
+            if providers.is_empty() {
+                let _ = s.device_providers.remove(device_id)
+            } else {
+                s.device_providers.insert(device_id.clone(), providers.clone())
+            }
+        },
         ServerMsg.CommandErr { .. } | ServerMsg.Pong { .. } | ServerMsg.ProtocolError { .. } => {},
     }
     s.action()
@@ -70,6 +87,7 @@ pub fn ClientSync.disconnected(mut s: ClientSync) {
     s.subscribed = false
     s.head_seq = s.last_seq
     s.presence = []
+    s.device_providers = Map.new()
 }
 
 priv fn apply_sequenced(mut s: ClientSync, events: [core.domain.SequencedEvent]) {

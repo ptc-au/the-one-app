@@ -230,7 +230,7 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
         },
 
         Event.ThreadCreated {
-            id, workspace_id, device_id, title, at_ms, harness, model, effort, schedule_cron, parent_thread_id, role, branch,
+            id, workspace_id, device_id, title, at_ms, harness, model, effort, model_options, schedule_cron, parent_thread_id, role, branch,
             worktree_path, agent_thing_id,
         } => {
             let s = Thread {
@@ -244,6 +244,7 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
                 archived: false,
                 updated_at_ms: at_ms,
                 effort: effort.clone(),
+                model_options: model_options.clone(),
                 schedule_cron: schedule_cron.clone(),
                 parent_thread_id: parent_thread_id.clone(),
                 role: role.clone(),
@@ -254,20 +255,28 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
             snap.threads.insert(id.clone(), move s)
         },
 
-        Event.ThreadConfigured { thread_id, device_id, harness, model, at_ms, effort, branch, worktree_path } => {
+        Event.ThreadConfigured { thread_id, device_id, harness, model, at_ms, effort, model_options, branch, worktree_path } => {
             if snap.threads.get_cloned(thread_id) is .Some(s) {
                 let next_dev = if device_id.is_some() { device_id.clone() } else { s.device_id.clone() }
                 let next_harness = if harness.is_some() { harness.clone() } else { s.harness.clone() }
                 // One agent's model means nothing to another.
                 let same_harness = next_harness == s.harness
                 let next_model = if model.is_some() || !same_harness { model.clone() } else { s.model.clone() }
+                let (next_effort, next_opts): (Option<str>, Map<str, str>) = match model_options {
+                    .Some(opts) => (effort.clone(), opts.clone()),
+                    .None => (
+                        if effort.is_some() { effort.clone() } else { s.effort.clone() },
+                        if same_harness { s.model_options.clone() } else { Map.new() },
+                    ),
+                }
                 snap.threads.insert(
                     thread_id.clone(),
                     Thread {
                         device_id: move next_dev,
                         harness: move next_harness,
                         model: move next_model,
-                        effort: if effort.is_some() { effort.clone() } else { s.effort.clone() },
+                        effort: move next_effort,
+                        model_options: move next_opts,
                         branch: if branch.is_some() { branch.clone() } else { s.branch.clone() },
                         worktree_path: if worktree_path.is_some() { worktree_path.clone() } else { s.worktree_path.clone() },
                         ..s

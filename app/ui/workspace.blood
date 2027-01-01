@@ -10,14 +10,16 @@ priv fn draw_workspace(mut v: ui.View<Msg>, app: App, p: Palette, net: core.clie
                 start_head(mut v, app, p, net, id)
                 draw_presence_and_share(mut v, app, p, net, id)
                 let device = app.run_device(net, id)
+                let dev_id = device.clone().map({ move d => d.id })
+                let (model_lbl, opt_lbl) = active_model_display(.Some(net), dev_id, app.harness, app.model, app.model_options, app.effort)
                 let ws_page = core.client.ActiveView.Workspace { network: net.id.clone(), id: id.clone() }
                 let ws_draft = app.drafts.get_cloned(draft_of(ws_page)) ?? ""
                 draw_composer(mut v, app, p, Composer {
                     page: ws_page.clone(),
                     hint: "Message ${harness_name(app.harness)}...",
                     harness: app.harness.clone(),
-                    model_label: active_model_label(app.harness, app.model),
-                    effort_label: effort_display_label(app.effort),
+                    model_label: model_lbl,
+                    effort_label: opt_lbl,
                     device: match device { .Some(one) => device_display_name(net, one), .None => "No usable device online" },
                     ready: device.is_some() && !ws_draft.trim().is_empty(),
                     stops: false,

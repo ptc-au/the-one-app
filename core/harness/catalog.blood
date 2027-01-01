@@ -1,0 +1,42 @@
+namespace core.harness
+
+pub const MAX_PROVIDERS_PER_DEVICE: u64 = core.domain.MAX_PROVIDERS_PER_DEVICE
+pub const MAX_MODELS_PER_PROVIDER: u64 = core.domain.MAX_MODELS_PER_PROVIDER
+pub const MAX_OPTIONS_PER_MODEL: u64 = core.domain.MAX_OPTIONS_PER_MODEL
+pub const MAX_PROVIDER_STR_BYTES: u64 = core.domain.MAX_PROVIDER_STR_BYTES
+
+pub fn effort_option_descriptor(choices: [(str, str)]) -> core.domain.ProviderOptionDescriptor {
+    core.domain.effort_option_descriptor(choices)
+}
+
+pub fn thought_level_option_descriptor() -> core.domain.ProviderOptionDescriptor {
+    core.domain.thought_level_option_descriptor()
+}
+
+pub fn model_short_label(model: core.domain.ServerProviderModel) -> str {
+    core.domain.model_short_label(model)
+}
+
+pub fn reasoning_option_of(model: core.domain.ServerProviderModel) -> Option<core.domain.ProviderOptionDescriptor> {
+    core.domain.reasoning_option_of(model)
+}
+
+pub fn option_descriptor_id(desc: core.domain.ProviderOptionDescriptor) -> str {
+    core.domain.option_descriptor_id(desc)
+}
+
+pub fn option_choice_label(desc: core.domain.ProviderOptionDescriptor, value: str) -> Option<str> {
+    core.domain.option_choice_label(desc, value)
+}
+
+pub fn builtin_provider_snapshot(harness: str) -> Option<core.domain.ServerProvider> {
+    core.domain.builtin_provider_snapshot(harness)
+}
+
+pub fn builtin_provider_snapshots() -> Vec<core.domain.ServerProvider> {
+    core.domain.builtin_provider_snapshots()
+}
+
+pub fn validate_provider_list(providers: [core.domain.ServerProvider]) -> Result<(), str> {
+    core.domain.validate_provider_list(providers)
+}

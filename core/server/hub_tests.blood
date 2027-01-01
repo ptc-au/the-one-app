@@ -292,3 +292,75 @@ test "a device has one runner, and goes offline with its turns when that one is 
         assert box_state()? == (true, core.domain.ThreadStatus.Working)
     }
 }
+
+test "Slice T1: ReportProviders validates caps/device, broadcasts to subscribers, delivers to late joiners, and clears on disconnect" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        core.store.migrate()?
+        let hub = Hub.open()?
+        let mac = core.domain.DeviceId.new("mac-1")
+        let other = core.domain.DeviceId.new("other-1")
+
+        // 1. Unsubscribed peer cannot report providers.
+        let r = hub.attach(0)
+        tell(mut hub, r, .ReportProviders { device_id: mac.clone(), providers: core.domain.builtin_provider_snapshots() })
+        assert told(mut hub, r)?[0] is core.wire.ServerMsg.ProtocolError { .. }
+
+        // Subscribe runner `r` as `mac-1` and viewer `v1`.
+        tell(mut hub, r, .Subscribe { after_seq: 0, person_id: .None, device_id: .Some(mac.clone()), runner_id: .Some("run-1") })
+        let _ = told(mut hub, r)?
+        let v1 = hub.attach(0)
+        tell(mut hub, v1, subscribe_from(0))
+        let sync1 = core.wire.ClientSync.new()
+        for m in told(mut hub, v1)? { let _ = sync1.receive(m) }
+        // Drain presence update sent to `r` when `v1` joined.
+        let _ = told(mut hub, r)?
+
+        // 2. Mismatched device_id rejected.
+        tell(mut hub, r, .ReportProviders { device_id: other.clone(), providers: [] })
+        assert told(mut hub, r)?[0] is core.wire.ServerMsg.ProtocolError { .. }
+
+        // 3. NUL byte & >16 providers rejected.
+        let nul_prov = core.domain.ServerProvider { id: "bad\0", driver_kind: "x", display_name: "Bad", installed: true, state: .Ready }
+        tell(mut hub, r, .ReportProviders { device_id: mac.clone(), providers: [nul_prov] })
+        assert told(mut hub, r)?[0] is core.wire.ServerMsg.ProtocolError { .. }
+        let over_cap: Vec<core.domain.ServerProvider> = [
+            core.domain.ServerProvider { id: "p-$i", driver_kind: "x", display_name: "P $i", installed: true, state: .Ready }
+            for i in 0u64..17u64
+        ]
+        tell(mut hub, r, .ReportProviders { device_id: mac.clone(), providers: over_cap })
+        assert told(mut hub, r)?[0] is core.wire.ServerMsg.ProtocolError { .. }
+
+        // 4. Valid ReportProviders broadcasts to `v1` and is delivered to late joiner `v2`.
+        let provs: Vec<core.domain.ServerProvider> = [
+            core.domain.ServerProvider {
+                id: "opencode",
+                driver_kind: "opencode",
+                display_name: "OpenCode",
+                installed: true,
+                state: .Ready,
+                models: [core.domain.ServerProviderModel {
+                    slug: "opencode/deepseek-v4.1-flash-free",
+                    name: "DeepSeek V4.1 Flash",
+                    short_name: .Some("DeepSeek V4.1 Flash"),
+                    sub_provider: .Some("opencode"),
+                }],
+            },
+        ]
+        tell(mut hub, r, .ReportProviders { device_id: mac.clone(), providers: provs.clone() })
+        for m in told(mut hub, v1)? { let _ = sync1.receive(m) }
+        assert sync1.device_providers.get_cloned(mac) == .Some(provs.clone())
+
+        let v2 = hub.attach(0)
+        tell(mut hub, v2, subscribe_from(0))
+        let sync2 = core.wire.ClientSync.new()
+        for m in told(mut hub, v2)? { let _ = sync2.receive(m) }
+        assert sync2.device_providers.get_cloned(mac) == .Some(provs)
+
+        // 5. Detaching `r` clears `mac-1`'s providers and broadcasts the clear to `v1` & `v2`.
+        hub.detach(r)
+        for m in told(mut hub, v1)? { let _ = sync1.receive(m) }
+        for m in told(mut hub, v2)? { let _ = sync2.receive(m) }
+        assert sync1.device_providers.get_cloned(mac).is_none()
+        assert sync2.device_providers.get_cloned(mac).is_none()
+    }
+}

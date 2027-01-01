@@ -596,7 +596,9 @@ priv fn thread_composer(
     compact: bool,
     hide_with: bool,
 ) {
-    let (harness, model, effort, _) = app.effective_thread_config(net.id, thread)
+    let (harness, model, effort, eff_dev_id) = app.effective_thread_config(net.id, thread)
+    let eff_opts = app.effective_thread_model_options(net.id, thread)
+    let (model_lbl, opt_lbl) = active_model_display(.Some(net), eff_dev_id, harness, model, eff_opts, effort)
     let thread_page = core.client.ActiveView.Thread { network: net.id.clone(), id: thread.id.clone() }
     let draft_text = app.drafts.get_cloned(draft_of(thread_page)) ?? ""
     let typed = !draft_text.trim().is_empty()
@@ -613,8 +615,8 @@ priv fn thread_composer(
         page: thread_page,
         hint,
         harness: harness.clone(),
-        model_label: active_model_label(harness, model),
-        effort_label: effort_display_label(effort),
+        model_label: model_lbl,
+        effort_label: opt_lbl,
         device,
         ready: online && typed,
         stops: thread.status == .Working || (thread.status is .NeedsYou { .. } && !typed),

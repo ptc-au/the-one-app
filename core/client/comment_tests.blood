@@ -34,7 +34,7 @@ test "the cache keeps comments until the server has a new database, and one from
         assert back.snapshot().thing_comments.len() == 4 && back.snapshot() == net.snapshot()
 
         sql"DROP TABLE pinned_threads".exec()?
-        sql"DELETE FROM schema_migrations WHERE version = 7".exec()?
+        sql"DELETE FROM schema_migrations WHERE version >= 7".exec()?
         sql"UPDATE networks SET head_seq = 7".exec()?
         migrate_cache()?
         let old = load_networks()?[0].clone()

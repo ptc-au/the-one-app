@@ -907,3 +907,51 @@ test "Slice 13B sign-off P1-1: reveal scroll keeps SecretValue and Comment box (
         assert tr2.h > 0.0 && tr2.y >= vp2.y - 0.5 && tr2.y + tr2.h <= vp2.y + vp2.h + 0.5
     }
 }
+
+test "Slice T1: Android IME routes to model picker search, never falls back to composer, and stays above soft keyboard" {
+    provide { std.sys.Host } {
+        let model = app.ui.sample_app(.Dark, .Phone)?
+        model.lock_phone = true
+        model.bars = ui.Insets.zero()
+        let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+        let s3 = core.domain.ThreadId.new("s3")
+        model.update(.Show(.Thread { network: acme.clone(), id: s3.clone() }))
+        model.update(.Draft("keep this draft"))
+        model.update(.OpenScopedPicker {
+            picker: .Harness,
+            target: .Existing { network: acme.clone(), thread: s3.clone() },
+            at: app.ui.Spot { x: 0.0, y: 0.0 },
+        })
+        let host = AndroidHost {
+            owner: 0u64,
+            surface: ui.android.Surface.new<app.ui.Msg>(4096u64, .Dark),
+            state: AndroidModel { app: move model },
+        }
+        let (w, h, kb): (f32, f32, f32) = (390.0, 844.0, 280.0)
+        render_android_frame(mut host, w, h, kb)
+        let base = android_base_id(host.state)
+        let search_id = host.state.app.model_search_field_id(base)
+
+        // Search input is laid out cleanly above the soft keyboard.
+        let .Some(rect) = host.surface.inner.window.rect_of(search_id) else {
+            assert false
+            return
+        }
+        assert rect.h > 0.0 && rect.y >= 0.0 && rect.y + rect.h <= (h - kb) + 0.5
+
+        // Typing via Android IME updates `model_picker_query` and NEVER touches the thread draft.
+        apply_editor_text(mut host.state.app, "gemini", search_id, base)
+        assert active_model_text(host.state.app, search_id, base) == "gemini"
+        assert host.state.app.model_picker_query == "gemini"
+        assert host.state.app.drafts.get_cloned(host.state.app.draft_key()) == .Some("keep this draft")
+
+        // Pressing Done/Submit in picker search never sends the thread draft.
+        let _ = host.state.app.take_effects()
+        assert !apply_editor_submit(mut host.state.app, search_id, base)
+        assert host.state.app.take_effects().is_empty()
+
+        // Closing picker clears search query.
+        host.state.app.update(.CloseFloating)
+        assert host.state.app.model_picker_query == ""
+    }
+}

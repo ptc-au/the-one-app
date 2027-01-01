@@ -27,6 +27,56 @@ priv fn active_model_label(harness: str, model: Option<str>) -> str {
     harness_name(harness)
 }
 
+/// Resolves `(short_model_label, active_reasoning_option_label)` from the target device's live `ServerProvider` catalog.
+/// Returns `""` for the reasoning label when the option is at Default or the model has no reasoning option.
+pub fn active_model_display(
+    net: Option<view core.client.JoinedNetwork>,
+    device_id: Option<core.domain.DeviceId>,
+    harness: str,
+    model: Option<str>,
+    model_options: Map<str, str>,
+    effort: Option<str>,
+) -> (str, str) {
+    let model_opt: Option<core.domain.ServerProviderModel> = match (net, model.clone()) {
+        (.Some(n), .Some(slug)) if !slug.is_empty() => core.client.model_for_device(n, device_id, harness, slug),
+        (.None, .Some(slug)) if !slug.is_empty() => match core.harness.builtin_provider_snapshot(harness) {
+            .Some(prov) => {
+                let found: Option<core.domain.ServerProviderModel> = .None
+                for m in prov.models {
+                    if m.slug == slug { found = .Some(m.clone()); break }
+                }
+                found
+            },
+            .None => .None,
+        },
+        _ => .None,
+    }
+    let short_lbl = match model_opt.clone() {
+        .Some(m) => core.harness.model_short_label(m),
+        .None => active_model_label(harness, model),
+    }
+    let opt_lbl = match model_opt {
+        .Some(m) => match core.harness.reasoning_option_of(m) {
+            .Some(desc) => {
+                let id = core.harness.option_descriptor_id(desc)
+                let raw = model_options.get_cloned(id) ?? (if id == "effort" || id == "thought_level" { effort.clone() ?? "" } else { "" })
+                core.harness.option_choice_label(desc, raw) ?? ""
+            },
+            .None => "",
+        },
+        .None => {
+            if harness_supports_effort(harness) {
+                let raw = model_options.get_cloned("effort") ?? (effort.clone() ?? "")
+                let lbl = effort_display_label(.Some(raw))
+                if lbl == "Default" { "" } else { lbl }
+            } else {
+                ""
+            }
+        },
+    }
+    (short_lbl, opt_lbl)
+}
+
 pub fn effort_display_label(effort: Option<str>) -> str {
     match effort {
         .Some(raw) => {
@@ -34,6 +84,8 @@ pub fn effort_display_label(effort: Option<str>) -> str {
             if norm == "low" { "Low" }
             else if norm == "medium" { "Medium" }
             else if norm == "high" { "High" }
+            else if norm == "xhigh" { "XHigh" }
+            else if norm == "max" { "Max" }
             else { "Default" }
         },
         .None => "Default",
@@ -133,12 +185,12 @@ priv fn model_effort_chip(
 ) {
     let style = row_style(mut v, p, app.picker == .Some(.Harness) && app.picker_target == .Some(target.clone()))
     let box = ui.Box { w: .Hug, h: .Fixed(28.0), gap: 6.0, align: .Center, style, pad: ui.Insets.xy(8.0, 0.0) }
-    let show_effort = harness_supports_effort(harness)
-    let model_room = std.num.max(64.0, v.vp().w * 0.4 - (if show_effort { 92.0 } else { 44.0 }))
+    let show_opt = !effort_label.is_empty() && effort_label != "Default"
+    let model_room = std.num.max(64.0, v.vp().w * 0.44 - (if show_opt { 92.0 } else { 44.0 }))
     scoped_opener(mut v, "harness", box, model_label, .Harness, target) { mut v =>
         draw_mark(mut v, app, harness, ICON_SIZE)
         say_within(mut v, "name", model_label, model_room, TEXT_SM, REGULAR, p.foreground)
-        if show_effort {
+        if show_opt {
             say(mut v, "effort", effort_label, TEXT_SM, REGULAR, p.muted_foreground)
         }
     }

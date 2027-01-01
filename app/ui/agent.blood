@@ -131,16 +131,47 @@ priv fn App.update_agent_config(
 fn App.agent_pick_harness_model(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId, harness: str, model: str) {
     app.picker = .None
     app.agent_picker_target = .None
+    app.model_picker_query = ""
+    app.expanded_providers = Set.new()
     let model_opt: Option<str> = if model.is_empty() { .None } else { .Some(model.clone()) }
     let _ = app.update_agent_config(network, id) { mut cfg =>
+        if cfg.harness != harness {
+            cfg.model_options = Map.new()
+            cfg.effort = .None
+        }
         cfg.harness = harness.clone()
         cfg.model = model_opt.clone()
     }
 }
 
 fn App.agent_pick_effort(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId, effort: str) {
+    let norm = std.text.lower(effort.trim())
+    if norm.is_empty() || norm == "default" {
+        app.agent_pick_model_option(network, id, "effort", .None)
+    } else {
+        app.agent_pick_model_option(network, id, "effort", .Some(norm))
+    }
+}
+
+fn App.agent_pick_model_option(
+    mut app: App,
+    network: core.client.NetworkId,
+    id: core.domain.ThingId,
+    option_id: str,
+    value: Option<str>,
+) {
+    let key = option_id.trim().clone()
+    if key.is_empty() { return }
     let _ = app.update_agent_config(network, id) { mut cfg =>
-        cfg.effort = .Some(effort.clone())
+        match value {
+            .Some(raw) if !raw.trim().is_empty() && std.text.lower(raw.trim()) != "default" => {
+                cfg.model_options.insert(key.clone(), raw.trim().clone())
+            },
+            _ => {
+                let _ = cfg.model_options.remove(key)
+            },
+        }
+        cfg.effort = core.domain.synced_effort_from_options(cfg.model_options)
     }
 }
 
@@ -226,57 +257,41 @@ fn App.clear_thing_pending_for_network(mut app: App, network: core.client.Networ
     for k in keys { let _ = app.thing_pending.remove(k) }
 }
 
-/// Picker body for choosing an AI Agent's provider & model.
+/// Picker body for choosing an AI Agent's provider & model (live device catalog + search + dynamic options).
 priv fn agent_harness_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
     let .Some((net, thing)) = app.open_agent_thing() else { return }
     let Ok(cfg) = app.effective_agent_config(net.id, thing) else {
         menu_label(mut v, p, "Configuration is unreadable")
         return
     }
-    if app.state.viewport == .Phone {
-        agent_harness_rows_inner(mut v, app, p, net.id, thing.id, cfg)
-    } else {
-        v.scroll("agent-models-scroll", ui.Box { max_h: 360.0 }) { mut v =>
-            v.col("models", ui.Box {}) { mut v => agent_harness_rows_inner(mut v, app, p, net.id, thing.id, cfg) }
+    let providers = core.client.providers_for_device(net, cfg.device_id)
+    let selected_model = find_selected_model(providers.view_of(), cfg.harness, cfg.model)
+    let option_descs: Vec<core.domain.ProviderOptionDescriptor> = match selected_model {
+        .Some(m) => m.options.clone(),
+        .None => [],
+    }
+    let agent_opts = cfg.model_options.clone()
+    if core.domain.synced_effort_from_options(agent_opts).is_none() {
+        if cfg.effort is .Some(e) && !e.is_empty() { agent_opts.insert("effort", e.clone()) }
+    }
+    draw_model_picker_search(mut v, p, app.model_picker_query)
+    let show_options = app.model_picker_query.trim().is_empty() && option_descs.len() > 0
+    let net_id = net.id.clone()
+    let thing_id = thing.id.clone()
+    if show_options {
+        draw_dynamic_options(mut v, p, option_descs.view_of(), agent_opts) { opt_id, val =>
+            .AgentPickModelOption { network: net_id.clone(), id: thing_id.clone(), option_id: opt_id.clone(), value: val.clone() }
         }
     }
-}
-
-priv fn agent_harness_rows_inner(
-    mut v: ui.View<Msg>,
-    app: App,
-    p: Palette,
-    net_id: core.client.NetworkId,
-    thing_id: core.domain.ThingId,
-    cfg: core.domain.AgentConfig,
-) {
-    for h_ix in 0..PICKER_HARNESSES.len() {
-        let hid = PICKER_HARNESSES[h_ix]
-        let models = core.harness.models_for_harness(hid)
-        if h_ix > 0 {
-            v.spacer("ahsp$h_ix", .Fill, .Fixed(4.0))
-            rule(mut v, "ahsep$h_ix", p.border)
+    if app.state.viewport == .Phone {
+        draw_provider_model_list(mut v, app, p, providers.view_of(), cfg.harness, cfg.model, app.model_picker_query) { hid, slug =>
+            .AgentPickHarnessModel { network: net_id.clone(), id: thing_id.clone(), harness: hid.clone(), model: slug.clone() }
         }
-        v.row_at("ahhead", h_ix, ui.Box { h: .Fixed(26.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-            draw_mark(mut v, app, hid, ICON_SIZE)
-            say(mut v, "name", harness_name(hid), TEXT_XS, SEMIBOLD, p.muted_foreground)
-        }
-        if models.len() == 0 {
-            let on = hid == cfg.harness && (cfg.model.is_none() || cfg.model == .Some(""))
-            let ix = h_ix * 16
-            menu_row(mut v, app, p, ix, "Default", "", on, .AgentPickHarnessModel { network: net_id.clone(), id: thing_id.clone(), harness: hid.clone(), model: "" }) { mut v =>
-                v.row("chk", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v =>
-                    if on { draw_icon(mut v, "ic", .Check, 14.0, p.popover_foreground) }
-                }
-            }
-        }
-        for m_ix in 0..models.len() {
-            let spec = models[m_ix]
-            let on = hid == cfg.harness && cfg.model == .Some(spec.id.clone())
-            let ix = h_ix * 16 + m_ix
-            menu_row(mut v, app, p, ix, spec.label, "", on, .AgentPickHarnessModel { network: net_id.clone(), id: thing_id.clone(), harness: hid.clone(), model: spec.id.clone() }) { mut v =>
-                v.row("chk", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v =>
-                    if on { draw_icon(mut v, "ic", .Check, 14.0, p.popover_foreground) }
+    } else {
+        v.scroll("agent-models-scroll", ui.Box { max_h: 340.0 }) { mut v =>
+            v.col("models", ui.Box {}) { mut v =>
+                draw_provider_model_list(mut v, app, p, providers.view_of(), cfg.harness, cfg.model, app.model_picker_query) { hid, slug =>
+                    .AgentPickHarnessModel { network: net_id.clone(), id: thing_id.clone(), harness: hid.clone(), model: slug.clone() }
                 }
             }
         }

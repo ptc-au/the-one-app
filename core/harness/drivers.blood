@@ -34,8 +34,8 @@ pub fn builtin_drivers() -> Vec<DriverSpec> {
         DriverSpec {
             id: "antigravity",
             name: "Antigravity",
-            command: "antigravity-acp",
-            args: [],
+            command: "agy",
+            args: ["acp"],
             protocol: ProtocolKind.AcpStdio,
             capabilities: HarnessCapabilities {
                 fork: true,
@@ -124,22 +124,8 @@ pub struct ModelSpec {
 
 /// The models worth offering for an agent, its default first. Any other ID can be asked for too.
 pub fn models_for_harness(harness: str) -> Vec<ModelSpec> {
-    let known: Vec<(str, str)> = match harness {
-        // Aliases for the newest model of each kind.
-        "claude-code" => [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku"), ("fable", "Fable")],
-        "codex" => [
-            ("gpt-6.3-astra", "GPT-6.3-Astra"),
-            ("gpt-6.2-sol", "GPT-6.2-Sol"),
-            ("gpt-6.1-terra", "GPT-6.1 Terra"),
-            ("gpt-6-luna", "GPT-6-Luna"),
-        ],
-        "opencode" => [("opencode/big-pickle", "Big Pickle"), ("opencode/deepseek-v4.1-flash-free", "DeepSeek V4.1 Flash")],
-        "cursor" => [("default", "Auto"), ("composer-2.5[fast=false]", "Composer 2.5")],
-        "antigravity" => [("gemini-4-neon-high", "Gemini 4 Neon"), ("gemini-3.1-pro-high", "Gemini 3.1 Pro")],
-        "pi" => [("anthropic/claude-opus-5-6", "Claude Opus 5.6"), ("anthropic/claude-sonnet-5-6", "Claude Sonnet 5.6")],
-        _ => [],
-    }
-    [ModelSpec { id: m.0.clone(), label: m.1.clone(), harness: harness.clone() } for m in known]
+    let .Some(provider) = builtin_provider_snapshot(harness) else { return [] }
+    [ModelSpec { id: m.slug.clone(), label: model_short_label(m), harness: harness.clone() } for m in provider.models]
 }
 
 /// The model to suggest first. A thread without one runs on whatever the agent is set to.

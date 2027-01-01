@@ -22,6 +22,7 @@ pub struct AgentConfig {
     pub harness: str,
     pub model: Option<str> = .None,
     pub effort: Option<str> = .None,
+    pub model_options: Map<str, str> = Map.new(),
     /// The device it runs on. Without one, any that the workspace can use.
     pub device_id: Option<DeviceId> = .None,
     pub mention_trigger: bool = true,

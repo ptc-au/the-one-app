@@ -133,7 +133,7 @@ pub fn JoinedNetwork.receive(mut net: JoinedNetwork, msg: core.wire.ServerMsg) -
             follow_channels(mut net, events, before)
         },
         .CommandErr { message, .. } | .ProtocolError { message } => { net.last_error = .Some(message.clone()) },
-        .PresenceUpdate { .. } | .Pong { .. } => {},
+        .PresenceUpdate { .. } | .DeviceProvidersUpdated { .. } | .Pong { .. } => {},
     }
     action
 }

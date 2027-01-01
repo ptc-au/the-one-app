@@ -1,0 +1,248 @@
+namespace core.harness
+
+/// Builds a Finder-safe expanded PATH that includes common user & Homebrew CLI locations
+/// alongside the inherited `PATH` so GUI-launched runners find `opencode`, `pi`, `agy`, `claude`, `codex`, `cursor-agent`.
+pub fn expanded_search_path() -> str needs { std.sys.Env } {
+    let parts: Vec<str> = []
+    if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() {
+        parts.push("$home/.opencode/bin")
+        parts.push("$home/.local/bin")
+    }
+    parts.push("/opt/homebrew/bin")
+    parts.push("/usr/local/bin")
+    if std.sys.Env.var("PATH") is .Some(existing) && !existing.is_empty() {
+        for seg in existing.split(":") {
+            if !seg.is_empty() && !parts.contains(seg) {
+                parts.push(seg.clone())
+            }
+        }
+    }
+    std.text.join(parts, ":")
+}
+
+/// Resolves a binary name against the Finder-safe expanded PATH.
+pub fn find_cli_binary(binary: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if binary.is_empty() { return .None }
+    if binary.contains("/") {
+        return if is_executable_file(binary) { .Some(binary.clone()) } else { .None }
+    }
+    for dir in expanded_search_path().split(":") {
+        if dir.is_empty() { continue }
+        let candidate = "$dir/$binary"
+        if is_executable_file(candidate) { return .Some(move candidate) }
+    }
+    .None
+}
+
+priv fn is_executable_file(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(real) = try std.sys.Fs.resolve(path) else { return false }
+    let .Ok(meta) = try std.sys.Fs.stat(real) else { return false }
+    meta.kind == .File
+}
+
+priv fn clip_provider_str(s: str) -> str {
+    let clean = s.replace("\0", "").trim().clone()
+    if clean.len() <= MAX_PROVIDER_STR_BYTES { return clean }
+    let end = MAX_PROVIDER_STR_BYTES
+    while end > 0 && !clean.is_char_boundary(end) { end -= 1 }
+    clean[0..end].clone()
+}
+
+/// Produces a calm human-readable short label from a raw model tail (e.g. `deepseek-v4.1-flash-free` -> `DeepSeek V4.1 Flash`).
+priv fn humanize_model_tail(tail: str) -> str {
+    let base = tail.trim()
+    let trimmed = if base.ends_with("-free") && base.len() > 5 { base[0..(base.len() - 5)].clone() } else { base.clone() }
+    let tokens: Vec<str> = []
+    for raw in trimmed.split("-") {
+        let tok = raw.trim()
+        if tok.is_empty() { continue }
+        let low = std.text.lower(tok)
+        if low == "gpt" { tokens.push("GPT") }
+        else if low == "deepseek" { tokens.push("DeepSeek") }
+        else if low == "claude" { tokens.push("Claude") }
+        else if low == "gemini" { tokens.push("Gemini") }
+        else if low == "qwen" { tokens.push("Qwen") }
+        else if low == "llama" { tokens.push("Llama") }
+        else if low == "glm" { tokens.push("GLM") }
+        else if low == "ai" { tokens.push("AI") }
+        else if low.starts_with("v") && low.len() > 1 {
+            tokens.push("V${tok[1..tok.len()]}")
+        } else {
+            let bytes = std.bytes.of_str(tok)
+            if bytes.len() > 0 && bytes[0] >= 97u8 && bytes[0] <= 122u8 {
+                let cap = std.bytes.Bytes.new()
+                cap.push_byte(bytes[0] - 32u8)
+                for i in 1..bytes.len() { cap.push_byte(bytes[i]) }
+                tokens.push(cap.into_str_lossy())
+            } else {
+                tokens.push(tok.clone())
+            }
+        }
+    }
+    if tokens.is_empty() { return clip_provider_str(base) }
+    clip_provider_str(std.text.join(tokens, " "))
+}
+
+/// Parses `opencode models` stdout (one `provider/model` slug per line) into deduplicated, capped `ServerProviderModel`s.
+pub fn parse_opencode_models(output: str) -> Vec<core.domain.ServerProviderModel> {
+    let out: Vec<core.domain.ServerProviderModel> = []
+    let seen: Set<str> = Set.new()
+    for raw_line in output.lines() {
+        if out.len() >= MAX_MODELS_PER_PROVIDER { break }
+        let line = raw_line.replace("\0", "").trim().clone()
+        if line.is_empty() || line.contains(" ") || line.contains("\t") { continue }
+        let .Ok(slash) = try line.find("/") else { continue }
+        if slash == 0 || slash + 1 >= line.len() { continue }
+        let slug = clip_provider_str(line)
+        if slug.is_empty() || !seen.insert(slug.clone()) { continue }
+        let sub = clip_provider_str(slug[0..slash].clone())
+        let tail = slug[(slash + 1)..slug.len()].clone()
+        // If nested like `cloudflare-ai-gateway/anthropic/claude-sonnet`, use the last path segment for the short name.
+        let leaf = match try tail.rfind("/") {
+            .Ok(pos) if pos + 1 < tail.len() => tail[(pos + 1)..tail.len()].clone(),
+            _ => tail.clone(),
+        }
+        let short = humanize_model_tail(leaf)
+        let is_default = out.is_empty()
+        out.push(core.domain.ServerProviderModel {
+            slug,
+            name: short.clone(),
+            short_name: .Some(short),
+            sub_provider: if sub.is_empty() { .None } else { .Some(sub) },
+            is_default,
+            options: [],
+        })
+    }
+    out
+}
+
+priv fn split_ws_tokens(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(line) {
+        if b == 32u8 || b == 9u8 || b == 13u8 {
+            if cur.len() > 0 {
+                out.push(cur.into_str_lossy())
+                cur = std.bytes.Bytes.new()
+            }
+        } else if b != 0u8 {
+            cur.push_byte(b)
+        }
+    }
+    if cur.len() > 0 { out.push(cur.into_str_lossy()) }
+    out
+}
+
+/// Parses `pi --list-models` tabular stdout into deduplicated, capped `ServerProviderModel`s.
+/// Rows with `thinking == "yes"` automatically receive a reasoning `effort` option descriptor.
+pub fn parse_pi_models(output: str) -> Vec<core.domain.ServerProviderModel> {
+    let out: Vec<core.domain.ServerProviderModel> = []
+    let seen: Set<str> = Set.new()
+    for raw_line in output.lines() {
+        if out.len() >= MAX_MODELS_PER_PROVIDER { break }
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("---") || line.starts_with("===") { continue }
+        let cols = split_ws_tokens(line)
+        if cols.len() < 2 { continue }
+        let first = std.text.lower(cols[0])
+        if first == "provider" || first == "id" || first.starts_with("model") { continue }
+        let sub = clip_provider_str(cols[0])
+        let model_id = clip_provider_str(cols[1])
+        if sub.is_empty() || model_id.is_empty() { continue }
+        let slug = clip_provider_str("$sub/$model_id")
+        if !seen.insert(slug.clone()) { continue }
+        let thinking = cols.len() >= 5 && {
+            let v = std.text.lower(cols[4])
+            v == "yes" || v == "true"
+        }
+        let short = humanize_model_tail(model_id)
+        let opts: Vec<core.domain.ProviderOptionDescriptor> = if thinking {
+            [effort_option_descriptor([
+                ("low", "Low"),
+                ("medium", "Medium"),
+                ("high", "High"),
+                ("xhigh", "XHigh"),
+            ])]
+        } else {
+            []
+        }
+        let is_default = out.is_empty()
+        out.push(core.domain.ServerProviderModel {
+            slug,
+            name: short.clone(),
+            short_name: .Some(short),
+            sub_provider: .Some(sub),
+            is_default,
+            options: move opts,
+        })
+    }
+    out
+}
+
+priv fn run_probe_cmd(binary_path: str, args: [str]) -> Option<str> needs { std.sys.Env, std.sys.Process } {
+    let cmd = std.sys.command(binary_path)
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd.env = .Some(merged_env([("PATH", expanded_search_path())]))
+    let res: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    match res {
+        .Some(out) => .Some(out.stdout),
+        .None => .None,
+    }
+}
+
+/// Probes locally installed CLIs (`claude`, `codex`, `opencode`, `pi`, `agy`, `cursor-agent`)
+/// and live model catalogs (`opencode models`, `pi --list-models`), merging with curated fallbacks.
+pub fn probe_local_providers() -> Vec<core.domain.ServerProvider> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let probe_specs: [(str, str); 6] = [
+        ("claude-code", "claude"),
+        ("codex", "codex"),
+        ("opencode", "opencode"),
+        ("cursor", "cursor-agent"),
+        ("antigravity", "agy"),
+        ("pi", "pi"),
+    ]
+    let out: Vec<core.domain.ServerProvider> = []
+    for (id, bin) in probe_specs {
+        let .Some(base) = builtin_provider_snapshot(id) else { continue }
+        let found = find_cli_binary(bin)
+        match found {
+            .None => {
+                out.push(core.domain.ServerProvider {
+                    installed: false,
+                    state: .Disabled,
+                    message: .Some("$bin not found on this device"),
+                    ..base
+                })
+            },
+            .Some(bin_path) => {
+                let models = if id == "opencode" {
+                    match run_probe_cmd(bin_path, ["models"]) {
+                        .Some(raw) => {
+                            let parsed = parse_opencode_models(raw)
+                            if parsed.len() > 0 { parsed } else { base.models.clone() }
+                        },
+                        .None => base.models.clone(),
+                    }
+                } else if id == "pi" {
+                    match run_probe_cmd(bin_path, ["--list-models"]) {
+                        .Some(raw) => {
+                            let parsed = parse_pi_models(raw)
+                            if parsed.len() > 0 { parsed } else { base.models.clone() }
+                        },
+                        .None => base.models.clone(),
+                    }
+                } else {
+                    base.models.clone()
+                }
+                out.push(core.domain.ServerProvider {
+                    installed: true,
+                    state: .Ready,
+                    message: .None,
+                    models: move models,
+                    ..base
+                })
+            },
+        }
+    }
+    out
+}

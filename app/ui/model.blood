@@ -164,6 +164,7 @@ pub enum Msg {
     AgentHandle(str),
     AgentPickHarnessModel { network: core.client.NetworkId, id: core.domain.ThingId, harness: str, model: str },
     AgentPickEffort { network: core.client.NetworkId, id: core.domain.ThingId, effort: str },
+    AgentPickModelOption { network: core.client.NetworkId, id: core.domain.ThingId, option_id: str, value: Option<str> },
     AgentPickDevice { network: core.client.NetworkId, id: core.domain.ThingId, device: Option<core.domain.DeviceId> },
     AgentToggleMentionTrigger { network: core.client.NetworkId, id: core.domain.ThingId },
     AgentToggleSchedule { network: core.client.NetworkId, id: core.domain.ThingId, schedule_id: str },
@@ -224,6 +225,11 @@ pub enum Msg {
     PickThreadHarnessModel { network: core.client.NetworkId, thread: core.domain.ThreadId, harness: str, model: str },
     PickThreadEffort { network: core.client.NetworkId, thread: core.domain.ThreadId, effort: str },
     PickThreadDevice { network: core.client.NetworkId, thread: core.domain.ThreadId, device: core.domain.DeviceId },
+    ModelPickerSearch(str),
+    ModelPickerToggleExpand(str),
+    PickModelOption { option_id: str, value: Option<str> },
+    PickNewModelOption { option_id: str, value: Option<str> },
+    PickThreadModelOption { network: core.client.NetworkId, thread: core.domain.ThreadId, option_id: str, value: Option<str> },
 
     OpenThreadSchedule { network: core.client.NetworkId, thread: core.domain.ThreadId },
     ThreadScheduleText(str),
@@ -348,6 +354,7 @@ priv struct PendingThreadConfig {
     harness: Option<str>,
     model: Option<str>,
     effort: Option<str>,
+    model_options: Map<str, str> = Map.new(),
     device_id: Option<core.domain.DeviceId>,
 }
 
@@ -435,6 +442,12 @@ pub struct App {
     pub pinned_threads: Map<core.client.NetworkId, Vec<core.domain.ThreadId>> = Map.new(),
     priv thing_pending: Map<str, PendingThing> = Map.new(),
     priv thread_config_pending: Map<str, PendingThreadConfig> = Map.new(),
+    /// Per-model option selections for the next new AI Thread.
+    pub model_options: Map<str, str> = Map.new(),
+    /// Live search query inside the AI Provider & Model picker. Cleared on close.
+    pub model_picker_query: str = "",
+    /// Providers expanded via "Show all N models" in the currently open picker. Cleared on close.
+    pub expanded_providers: Set<str> = Set.new(),
     pub folded_threads: Set<str> = Set.new(),
     pub collapsed_subagent_cards: Set<str> = Set.new(),
     pub special_page: SpecialPage,
@@ -1094,7 +1107,7 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
             app.cancelling.retain { one => one.network != network }
             app.configuring.retain { one => one.network != network }
         },
-        .PresenceUpdate { .. } | .Pong { .. } | .ProtocolError { .. } => {},
+        .PresenceUpdate { .. } | .DeviceProvidersUpdated { .. } | .Pong { .. } | .ProtocolError { .. } => {},
     }
     if app.state.networks.len() == 0 {
         app.settings.confirm_leave = .None
@@ -1407,6 +1420,7 @@ pub fn App.update(mut app: App, move msg: Msg) {
             app.spot = at
             app.picker = .Some(picker)
             app.agent_picker_target = .Some((network, id))
+            if picker == .AgentHarness && app.state.viewport == .Desktop { app.focus = .Some(.ModelSearch) }
         },
         .AgentHandle(handle) => if app.thing_editor.clone() is .Some(ed) {
             app.thing_editor = .Some(ThingEditor { agent_handle: handle, error: .None, ..ed })
@@ -1414,6 +1428,7 @@ pub fn App.update(mut app: App, move msg: Msg) {
         },
         .AgentPickHarnessModel { network, id, harness, model } => app.agent_pick_harness_model(network, id, harness, model),
         .AgentPickEffort { network, id, effort } => app.agent_pick_effort(network, id, effort),
+        .AgentPickModelOption { network, id, option_id, value } => app.agent_pick_model_option(network, id, option_id, value),
         .AgentPickDevice { network, id, device } => app.agent_pick_device(network, id, device),
         .AgentToggleMentionTrigger { network, id } => app.agent_toggle_mention_trigger(network, id),
         .AgentToggleSchedule { network, id, schedule_id } => app.agent_toggle_schedule(network, id, schedule_id),
@@ -1528,18 +1543,21 @@ pub fn App.update(mut app: App, move msg: Msg) {
             app.close_floating()
             app.spot = at
             app.picker = .Some(picker)
+            if picker == .Harness && app.state.viewport == .Desktop { app.focus = .Some(.ModelSearch) }
         },
         .OpenScopedPicker { picker, target, at } => {
             app.close_floating()
             app.spot = at
             app.picker = .Some(picker)
             app.picker_target = .Some(target)
+            if picker == .Harness && app.state.viewport == .Desktop { app.focus = .Some(.ModelSearch) }
         },
         .OpenThreadPicker { picker, network, thread, at } => {
             app.close_floating()
             app.spot = at
             app.picker = .Some(picker)
             app.picker_target = .Some(.Existing { network, thread })
+            if picker == .Harness && app.state.viewport == .Desktop { app.focus = .Some(.ModelSearch) }
         },
         .PickHarness(id) => {
             let target = app.picker_target.clone()
@@ -1604,6 +1622,29 @@ pub fn App.update(mut app: App, move msg: Msg) {
             app.picker = .None
             app.picker_target = .None
             app.pick_device_for(network, thread, device)
+        },
+        .ModelPickerSearch(query) => {
+            app.model_picker_query = query
+        },
+        .ModelPickerToggleExpand(provider_id) => {
+            if app.expanded_providers.contains(provider_id) {
+                let _ = app.expanded_providers.remove(provider_id)
+            } else {
+                let _ = app.expanded_providers.insert(provider_id)
+            }
+        },
+        .PickModelOption { option_id, value } => {
+            match app.picker_target.clone() {
+                .Some(.Existing { network, thread }) => app.pick_model_option_for(network, thread, option_id, value),
+                .Some(.NewInWorkspace { .. }) => app.pick_new_model_option(option_id, value),
+                .None => app.pick_model_option(option_id, value),
+            }
+        },
+        .PickNewModelOption { option_id, value } => {
+            app.pick_new_model_option(option_id, value)
+        },
+        .PickThreadModelOption { network, thread, option_id, value } => {
+            app.pick_model_option_for(network, thread, option_id, value)
         },
 
         .OpenThreadSchedule { network, thread } => app.open_thread_schedule(network, thread),
@@ -1750,6 +1791,8 @@ fn App.close_floating(mut app: App) {
     app.picker = .None
     app.picker_target = .None
     app.agent_picker_target = .None
+    app.model_picker_query = ""
+    app.expanded_providers = Set.new()
     app.thread_schedule_form = .None
     app.secret_rotate_form = .None
     app.secret_value_doc = .None
@@ -2016,7 +2059,8 @@ priv fn App.send_for(mut app: App, page: core.client.ActiveView) {
                 .Some(m) if !m.is_empty() => .Some(m),
                 _ => core.harness.default_model(app.harness).map({ move m => m.id }),
             }
-            let chosen_effort: Option<str> = if harness_supports_effort(app.harness) { app.effort.clone() } else { .None }
+            let chosen_opts = app.model_options.clone()
+            let chosen_effort: Option<str> = core.domain.synced_effort_from_options(chosen_opts)
             let _ = app.submit_for(network, thread, message, key, text, [
                 .CreateThread {
                     id: thread.clone(),
@@ -2025,6 +2069,7 @@ priv fn App.send_for(mut app: App, page: core.client.ActiveView) {
                     device_id: .Some(device.id.clone()),
                     title: title_of(text),
                     effort: chosen_effort.clone(),
+                    model_options: chosen_opts.clone(),
                 },
                 .ConfigureThread {
                     thread_id: thread.clone(),
@@ -2033,6 +2078,7 @@ priv fn App.send_for(mut app: App, page: core.client.ActiveView) {
                     harness: .Some(app.harness.clone()),
                     model: chosen_model,
                     effort: chosen_effort,
+                    model_options: .Some(chosen_opts),
                 },
                 said(message, thread, actor, text, things),
             ], true)
@@ -2143,6 +2189,25 @@ pub fn App.effective_thread_config(
     (thread.harness.clone() ?? app.harness.clone(), thread.model.clone(), thread.effort.clone(), thread.device_id.clone())
 }
 
+/// Returns the effective `model_options` map for `thread`, overlaying any in-flight optimistic `ConfigureThread`.
+pub fn App.effective_thread_model_options(
+    app: App,
+    network: core.client.NetworkId,
+    thread: core.domain.Thread,
+) -> Map<str, str> {
+    let key = thread_scope_key(network, thread.id)
+    if app.thread_config_pending.get_cloned(key) is .Some(p) {
+        return p.model_options.clone()
+    }
+    let opts = thread.model_options.clone()
+    if core.domain.synced_effort_from_options(opts).is_none() {
+        if thread.effort is .Some(e) && !e.is_empty() {
+            opts.insert("effort", e.clone())
+        }
+    }
+    opts
+}
+
 priv fn App.settle_thread_config_pending(mut app: App, network: core.client.NetworkId, req_id: str) {
     let prefix = "${network.as_str()}:"
     let drop_keys: Vec<str> = []
@@ -2166,14 +2231,46 @@ priv fn App.clear_thread_config_pending_for_network(mut app: App, network: core.
 
 priv fn App.pick_new_harness_model(mut app: App, harness: str, model: str) {
     let model_opt: Option<str> = if model.is_empty() { .None } else { .Some(model.clone()) }
+    let same = app.harness == harness
     app.harness = harness.clone()
     app.model = model_opt
-    if !harness_supports_effort(harness) { app.effort = .None }
+    app.model_picker_query = ""
+    app.expanded_providers = Set.new()
+    if !same {
+        let keep_effort: Option<str> = if harness_supports_effort(harness) { app.effort.clone() } else { .None }
+        app.model_options = Map.new()
+        if keep_effort is .Some(e) { app.model_options.insert("effort", e.clone()) }
+        app.effort = keep_effort
+    }
+}
+
+priv fn App.pick_new_model_option(mut app: App, option_id: str, value: Option<str>) {
+    let key = option_id.trim().clone()
+    if key.is_empty() { return }
+    match value {
+        .Some(raw) if !raw.trim().is_empty() && std.text.lower(raw.trim()) != "default" => {
+            let clean = if key == "effort" || key == "thought_level" {
+                let .Some(norm) = core.domain.parse_effort(raw) else { return }
+                norm
+            } else {
+                raw.trim().clone()
+            }
+            app.model_options.insert(key, clean)
+        },
+        _ => {
+            let _ = app.model_options.remove(key)
+        },
+    }
+    app.effort = core.domain.synced_effort_from_options(app.model_options)
 }
 
 priv fn App.pick_new_effort(mut app: App, effort: str) {
     let norm = std.text.lower(effort.trim())
-    app.effort = if norm == "low" || norm == "medium" || norm == "high" { .Some(norm) } else { .None }
+    if norm.is_empty() || norm == "default" {
+        app.pick_new_model_option("effort", .None)
+    } else if core.domain.parse_effort(norm) is .Some(v) {
+        app.pick_new_model_option("effort", .Some(v))
+    }
 }
 
 /// Changes the agent and model of the open thread, or else of the next one.
@@ -2185,19 +2282,32 @@ priv fn App.pick_harness_model(mut app: App, harness: str, model: str) {
     app.pick_harness_model_for(net.id.clone(), thread.id.clone(), harness, model)
 }
 
-/// Changes the agent and model of a specific `(network, thread_id)`, preserving its current/pending effort when supported.
+/// Changes the agent and model of a specific `(network, thread_id)`, preserving its options when staying on the same harness.
 priv fn App.pick_harness_model_for(mut app: App, network: core.client.NetworkId, thread_id: core.domain.ThreadId, harness: str, model: str) {
+    app.model_picker_query = ""
+    app.expanded_providers = Set.new()
     let model_opt: Option<str> = if model.is_empty() { .None } else { .Some(model.clone()) }
     let .Some(net) = app.state.network(network) else { return }
     let .Some(thread) = net.snapshot().threads.get_cloned(thread_id) else { return }
     let (cur_h, cur_m, cur_e, cur_dev) = app.effective_thread_config(network, thread)
-    let next_e: Option<str> = if harness_supports_effort(harness) { cur_e.clone() } else { .None }
+    let cur_opts = app.effective_thread_model_options(network, thread)
+    let same_harness = cur_h == harness
+    let next_opts: Map<str, str> = if same_harness { cur_opts } else { Map.new() }
+    let next_e: Option<str> = if same_harness {
+        match core.domain.synced_effort_from_options(next_opts) {
+            .Some(e) => .Some(e),
+            .None => cur_e.clone(),
+        }
+    } else {
+        .None
+    }
     if !is_waiting(app.configuring, network, thread_id)
         && cur_h == harness
         && cur_m == model_opt
     {
         return
     }
+    let cmd_opts: Option<Map<str, str>> = if next_opts.is_empty() && cur_opts.is_empty() { .None } else { .Some(next_opts.clone()) }
     if app.run(network, .ConfigureThread {
         thread_id: thread_id.clone(),
         actor_id: .None,
@@ -2205,6 +2315,7 @@ priv fn App.pick_harness_model_for(mut app: App, network: core.client.NetworkId,
         harness: .Some(harness.clone()),
         model: model_opt.clone(),
         effort: next_e.clone(),
+        model_options: cmd_opts,
     }) is .Some(req_id) {
         let key = thread_scope_key(network, thread_id)
         app.thread_config_pending.insert(key, PendingThreadConfig {
@@ -2212,6 +2323,70 @@ priv fn App.pick_harness_model_for(mut app: App, network: core.client.NetworkId,
             harness: .Some(harness.clone()),
             model: model_opt,
             effort: next_e,
+            model_options: next_opts,
+            device_id: cur_dev,
+        })
+        app.configuring.push(Waiting { network: network.clone(), thread: thread_id.clone(), req_ids: [req_id] })
+    }
+}
+
+priv fn App.pick_model_option(mut app: App, option_id: str, value: Option<str>) {
+    let .Some((net, thread)) = app.open_thread() else {
+        app.pick_new_model_option(option_id, value)
+        return
+    }
+    app.pick_model_option_for(net.id.clone(), thread.id.clone(), option_id, value)
+}
+
+/// Sets or clears (when `value` is `.None` / empty / `"default"`) one option on `(network, thread_id)`.
+priv fn App.pick_model_option_for(
+    mut app: App,
+    network: core.client.NetworkId,
+    thread_id: core.domain.ThreadId,
+    option_id: str,
+    value: Option<str>,
+) {
+    let key_id = option_id.trim().clone()
+    if key_id.is_empty() { return }
+    let .Some(net) = app.state.network(network) else { return }
+    let .Some(thread) = net.snapshot().threads.get_cloned(thread_id) else { return }
+    let (cur_h, cur_m, _, cur_dev) = app.effective_thread_config(network, thread)
+    let cur_opts = app.effective_thread_model_options(network, thread)
+    let next_opts = cur_opts.clone()
+    match value {
+        .Some(raw) if !raw.trim().is_empty() && std.text.lower(raw.trim()) != "default" => {
+            let clean = if key_id == "effort" || key_id == "thought_level" {
+                let .Some(norm) = core.domain.parse_effort(raw) else { return }
+                norm
+            } else {
+                raw.trim().clone()
+            }
+            next_opts.insert(key_id, clean)
+        },
+        _ => {
+            let _ = next_opts.remove(key_id)
+        },
+    }
+    let next_effort = core.domain.synced_effort_from_options(next_opts)
+    if !is_waiting(app.configuring, network, thread_id) && cur_opts == next_opts {
+        return
+    }
+    if app.run(network, .ConfigureThread {
+        thread_id: thread_id.clone(),
+        actor_id: .None,
+        device_id: .None,
+        harness: .Some(cur_h.clone()),
+        model: cur_m.clone(),
+        effort: next_effort.clone(),
+        model_options: .Some(next_opts.clone()),
+    }) is .Some(req_id) {
+        let key = thread_scope_key(network, thread_id)
+        app.thread_config_pending.insert(key, PendingThreadConfig {
+            req_id: req_id.clone(),
+            harness: .Some(cur_h),
+            model: cur_m,
+            effort: next_effort,
+            model_options: next_opts,
             device_id: cur_dev,
         })
         app.configuring.push(Waiting { network: network.clone(), thread: thread_id.clone(), req_ids: [req_id] })
@@ -2230,36 +2405,10 @@ priv fn App.pick_effort(mut app: App, effort: str) {
 /// Changes the effort level of a specific `(network, thread_id)` (empty/default resets to `.None`), preserving harness & model.
 priv fn App.pick_effort_for(mut app: App, network: core.client.NetworkId, thread_id: core.domain.ThreadId, effort: str) {
     let norm = std.text.lower(effort.trim())
-    let effort_opt: Option<str> = if norm == "low" || norm == "medium" || norm == "high" {
-        .Some(norm)
-    } else if norm.is_empty() || norm == "default" {
-        .None
-    } else {
-        return
-    }
-    let .Some(net) = app.state.network(network) else { return }
-    let .Some(thread) = net.snapshot().threads.get_cloned(thread_id) else { return }
-    let (cur_h, cur_m, cur_e, cur_dev) = app.effective_thread_config(network, thread)
-    if !is_waiting(app.configuring, network, thread_id) && cur_e == effort_opt {
-        return
-    }
-    if app.run(network, .ConfigureThread {
-        thread_id: thread_id.clone(),
-        actor_id: .None,
-        device_id: .None,
-        harness: .Some(cur_h.clone()),
-        model: cur_m.clone(),
-        effort: effort_opt.clone(),
-    }) is .Some(req_id) {
-        let key = thread_scope_key(network, thread_id)
-        app.thread_config_pending.insert(key, PendingThreadConfig {
-            req_id: req_id.clone(),
-            harness: .Some(cur_h),
-            model: cur_m,
-            effort: effort_opt,
-            device_id: cur_dev,
-        })
-        app.configuring.push(Waiting { network: network.clone(), thread: thread_id.clone(), req_ids: [req_id] })
+    if norm.is_empty() || norm == "default" {
+        app.pick_model_option_for(network, thread_id, "effort", .None)
+    } else if core.domain.parse_effort(norm) is .Some(v) {
+        app.pick_model_option_for(network, thread_id, "effort", .Some(v))
     }
 }
 
@@ -2277,6 +2426,7 @@ priv fn App.pick_device_for(mut app: App, network: core.client.NetworkId, thread
     let .Some(thread) = net.snapshot().threads.get_cloned(thread_id) else { return }
     let person = net.person_id.clone()
     let (cur_h, cur_m, cur_e, cur_dev) = app.effective_thread_config(network, thread)
+    let cur_opts = app.effective_thread_model_options(network, thread)
     if !is_waiting(app.configuring, network, thread_id) && cur_dev == .Some(id.clone()) { return }
     if app.run(network, .ConfigureThread {
         thread_id: thread_id.clone(),
@@ -2291,6 +2441,7 @@ priv fn App.pick_device_for(mut app: App, network: core.client.NetworkId, thread
             harness: .Some(cur_h),
             model: cur_m,
             effort: cur_e,
+            model_options: cur_opts,
             device_id: .Some(id.clone()),
         })
         app.configuring.push(Waiting { network: network.clone(), thread: thread_id.clone(), req_ids: [req_id] })

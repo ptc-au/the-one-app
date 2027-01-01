@@ -44,6 +44,9 @@ priv struct Desk {
     coordinator: Coordinator,
     outbox: Outbox,
     stopping_since: Option<u64>,
+    // Latest locally probed provider catalog and whether it has been sent on the current connection.
+    latest_providers: Option<Vec<core.domain.ServerProvider>>,
+    providers_sent: bool,
 }
 
 fn Desk.new(device_id: core.domain.DeviceId, runner_id: str) -> Desk {
@@ -57,6 +60,8 @@ fn Desk.new(device_id: core.domain.DeviceId, runner_id: str) -> Desk {
         coordinator: Coordinator.new(device_id),
         outbox: Outbox.new(),
         stopping_since: .None,
+        latest_providers: .None,
+        providers_sent: false,
     }
 }
 
@@ -86,9 +91,16 @@ pub fn run_network(config: RunnerConfig, stopping: std.sync.Atomic<bool>)
     defer std.sync.Channel.release(move turns)
     let reports = std.sync.Channel.unbounded<(core.domain.ThreadId, Report)>()
     defer std.sync.Channel.release(move reports)
+    let probed = std.sync.Channel.unbounded<Vec<core.domain.ServerProvider>>()
+    defer std.sync.Channel.release(move probed)
     let signals = Signals.new()
     defer signals.release()
     scope {
+        let probe_task = fork {
+            let providers = core.harness.probe_local_providers()
+            let _ = probed.send(move providers)
+        }
+        defer probe_task.join_ok()
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         defer {
             turns.close()
@@ -97,7 +109,7 @@ pub fn run_network(config: RunnerConfig, stopping: std.sync.Atomic<bool>)
             Vec.drain_with(move workers) { move worker => worker.join_ok() }
         }
         for _ in 0..MAX_TURNS { workers.push_linear(fork { work(config, turns, signals, reports, stopping) }) }
-        keep_connected(config, turns, signals, reports, stopping)
+        keep_connected(config, turns, signals, reports, probed, stopping)
     }
 }
 
@@ -112,6 +124,7 @@ priv fn keep_connected(
     turns: std.sync.Channel<Turn>,
     signals: Signals,
     reports: std.sync.Channel<(core.domain.ThreadId, Report)>,
+    probed: std.sync.Channel<Vec<core.domain.ServerProvider>>,
     stopping: std.sync.Atomic<bool>,
 )
     needs {
@@ -133,7 +146,7 @@ priv fn keep_connected(
         match try connect(config, mut desk) {
             .Ok(link) => {
                 retry.reset()
-                let ended = try talk(config, mut desk, mut link, turns, signals, reports, stopping)
+                let ended = try talk(config, mut desk, mut link, turns, signals, reports, probed, stopping)
                 link.close()
                 if ended is .Err(e) {
                     log_link(config, "connection", e)
@@ -171,6 +184,7 @@ priv fn connect(config: RunnerConfig, mut desk: Desk) -> core.client.Link
     fails { core.client.LinkError }
 {
     desk.caught_up = false
+    desk.providers_sent = false
     let link = core.client.connect_ws(config.base_url, config.token)?
     link.send(desk.subscribe(desk.sync.last_seq)) catch {
         e => {
@@ -199,6 +213,7 @@ priv fn talk(
     turns: std.sync.Channel<Turn>,
     signals: Signals,
     reports: std.sync.Channel<(core.domain.ThreadId, Report)>,
+    probed: std.sync.Channel<Vec<core.domain.ServerProvider>>,
     stopping: std.sync.Atomic<bool>,
 )
     needs { tls.Tls, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
@@ -208,7 +223,17 @@ priv fn talk(
     let pinged_ns = heard_ns
     while true {
         desk.catch_up_with_workers(turns, signals, reports, stopping)
-        if desk.caught_up { desk.check_schedules(turns, signals) }
+        while probed.try_recv() is .Ok(provs) {
+            desk.latest_providers = .Some(move provs)
+            desk.providers_sent = false
+        }
+        if desk.caught_up {
+            desk.check_schedules(turns, signals)
+            if !desk.providers_sent && desk.latest_providers is .Some(provs) {
+                link.send(.ReportProviders { device_id: config.device_id.clone(), providers: provs.clone() })?
+                desk.providers_sent = true
+            }
+        }
         // A thread may have gone to another device in the meantime, so nothing is said before that is known.
         while desk.caught_up && desk.outbox.next() is .Some(msg) { link.send(msg)? }
         if desk.is_done() { return }
@@ -256,7 +281,7 @@ priv fn Desk.hear(mut d: Desk, msg: core.wire.ServerMsg, turns: std.sync.Channel
         },
         .CommandErr { error: .ScheduleAlreadyFired { .. }, .. } => {},
         .CommandErr { message, .. } | .ProtocolError { message } => std.Log.warn("core.runner.refused", [.Str("why", message)]),
-        .PresenceUpdate { .. } | .Pong { .. } => {},
+        .PresenceUpdate { .. } | .DeviceProvidersUpdated { .. } | .Pong { .. } => {},
     }
     if msg is .CommandOk { req_id, .. } | .CommandErr { req_id, .. } { d.outbox.answered(req_id) }
     action

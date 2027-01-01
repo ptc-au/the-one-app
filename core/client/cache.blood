@@ -77,6 +77,9 @@ CREATE TABLE pinned_threads (
 UPDATE networks SET head_seq = 0;
 """
 
+// Snapshots from before threads carried per-model options refetch a fresh copy.
+priv const MIGRATION_V8: str = "UPDATE networks SET head_seq = 0;"
+
 @derive(Copy, Eq, Show)
 pub enum CacheError { Sql(sql.Error) }
 
@@ -146,6 +149,7 @@ pub fn migrate_cache() needs { sql.Db } fails { CacheError } {
         sql.Migration { version: 5i64, name: "client_channels", up: MIGRATION_V5 },
         sql.Migration { version: 6i64, name: "refetch_thread_schedules", up: MIGRATION_V6 },
         sql.Migration { version: 7i64, name: "comments_and_pinned_threads", up: MIGRATION_V7 },
+        sql.Migration { version: 8i64, name: "refetch_thread_model_options", up: MIGRATION_V8 },
     ]
     match try sql.migrate(migrations.view_of()) {
         .Ok(_) => (),

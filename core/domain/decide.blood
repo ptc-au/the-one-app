@@ -72,17 +72,49 @@ priv fn require_admin_left(snap: Snapshot, events: [Event]) -> Result<(), Domain
     if has_global_admin(after) { .Ok(()) } else { .Err(DomainError.LastAdminRequired) }
 }
 
-/// How hard an agent should think, as all of them understand it.
+/// How hard an agent should think, as supported providers understand it.
 pub fn parse_effort(text: str) -> Option<str> {
     let low = std.text.lower(text.trim())
-    if low == "low" || low == "medium" || low == "high" { .Some(low) } else { .None }
+    if low == "low" || low == "medium" || low == "high" || low == "xhigh" || low == "max" { .Some(low) } else { .None }
 }
 
 priv fn checked_effort(effort: Option<str>) -> Result<Option<str>, DomainError> {
     let .Some(text) = effort else { return .Ok(.None) }
     let parsed = parse_effort(text)
-    if parsed.is_none() { return .Err(DomainError.InvalidPayload { reason: "effort must be low, medium or high" }) }
+    if parsed.is_none() { return .Err(DomainError.InvalidPayload { reason: "effort must be low, medium, high, xhigh, or max" }) }
     .Ok(parsed)
+}
+
+priv const MAX_MODEL_OPTIONS: u64 = 32
+priv const MAX_MODEL_OPTION_BYTES: u64 = 160
+
+priv fn checked_model_options(opts: Map<str, str>) -> Result<Map<str, str>, DomainError> {
+    if opts.len() > MAX_MODEL_OPTIONS {
+        return .Err(DomainError.InvalidPayload { reason: "too many model options (max $MAX_MODEL_OPTIONS)" })
+    }
+    let clean: Map<str, str> = Map.new()
+    for k in opts.keys_view() {
+        let .Some(v) = opts.get_cloned(k) else { continue }
+        let key = k.trim().clone()
+        let val = v.trim().clone()
+        require_short_text(key, "model_options key", MAX_MODEL_OPTION_BYTES)?
+        require_short_text(val, "model_options value", MAX_MODEL_OPTION_BYTES)?
+        if key == "effort" || key == "thought_level" {
+            let .Some(norm) = parse_effort(val) else {
+                return .Err(DomainError.InvalidPayload { reason: "$key must be low, medium, high, xhigh, or max" })
+            }
+            clean.insert(move key, move norm)
+        } else {
+            clean.insert(move key, move val)
+        }
+    }
+    .Ok(clean)
+}
+
+pub fn synced_effort_from_options(opts: Map<str, str>) -> Option<str> {
+    if opts.get_cloned("effort") is .Some(e) && !e.is_empty() { return .Some(e) }
+    if opts.get_cloned("thought_level") is .Some(e) && !e.is_empty() { return .Some(e) }
+    .None
 }
 
 priv fn require_schedule(cron: Option<str>) -> Result<(), DomainError> {
@@ -803,7 +835,7 @@ pub fn decide_with_message_context(
         },
 
         Command.CreateThread {
-            id, workspace_id, actor_id, device_id, title, harness, model, effort, schedule_cron, parent_thread_id, role, branch, worktree_path,
+            id, workspace_id, actor_id, device_id, title, harness, model, effort, model_options, schedule_cron, parent_thread_id, role, branch, worktree_path,
         } => {
             require_id(id.as_str(), "id")?
             require_name(title, "title")?
@@ -815,6 +847,18 @@ pub fn decide_with_message_context(
             }
             require_active_workspace(snap, workspace_id)?
             let level = checked_effort(effort)?
+            let opts = checked_model_options(model_options)?
+            let final_effort: Option<str> = match synced_effort_from_options(opts) {
+                .Some(e) => .Some(e),
+                .None => {
+                    if level is .Some(e) {
+                        opts.insert("effort", e.clone())
+                        .Some(e)
+                    } else {
+                        .None
+                    }
+                },
+            }
             require_schedule(schedule_cron)?
             require_names_if_given([
                 (harness.clone(), "harness"), (model.clone(), "model"), (role.clone(), "role"), (branch.clone(), "branch"),
@@ -843,7 +887,8 @@ pub fn decide_with_message_context(
                     at_ms: now_ms,
                     harness: harness.clone(),
                     model: model.clone(),
-                    effort: level,
+                    effort: final_effort,
+                    model_options: move opts,
                     schedule_cron: schedule_cron.clone(),
                     parent_thread_id: parent_thread_id.clone(),
                     role: role.clone(),
@@ -857,7 +902,7 @@ pub fn decide_with_message_context(
             .Ok(decision_new(move events, move effects))
         },
 
-        Command.ConfigureThread { thread_id, actor_id, device_id, harness, model, effort, branch, worktree_path } => {
+        Command.ConfigureThread { thread_id, actor_id, device_id, harness, model, effort, model_options, branch, worktree_path } => {
             let .Some(thread) = snap.threads.get_view(thread_id) else {
                 return .Err(DomainError.ThreadNotFound { id: thread_id.clone() })
             }
@@ -872,7 +917,25 @@ pub fn decide_with_message_context(
             if device_id is .Some(did) {
                 is_device_usable(snap, did, actor_id, ws_id)?
             }
-            let level = checked_effort(effort)?
+            let (final_effort, final_opts): (Option<str>, Option<Map<str, str>>) = match model_options {
+                .Some(raw_opts) => {
+                    let clean = checked_model_options(raw_opts)?
+                    let eff = synced_effort_from_options(clean)
+                    (eff, .Some(clean))
+                },
+                .None => {
+                    let level = checked_effort(effort)?
+                    match level {
+                        .Some(e) => {
+                            let same_harness = harness.is_none() || harness == thread.harness
+                            let next = if same_harness { thread.model_options.clone() } else { Map.new() }
+                            next.insert("effort", e.clone())
+                            (.Some(e), .Some(next))
+                        },
+                        .None => (.None, .None),
+                    }
+                },
+            }
             require_names_if_given([
                 (harness.clone(), "harness"), (model.clone(), "model"), (branch.clone(), "branch"), (worktree_path.clone(), "worktree_path"),
             ])?
@@ -883,7 +946,8 @@ pub fn decide_with_message_context(
                     harness: harness.clone(),
                     model: model.clone(),
                     at_ms: now_ms,
-                    effort: level,
+                    effort: final_effort,
+                    model_options: final_opts,
                     branch: branch.clone(),
                     worktree_path: worktree_path.clone(),
                 },

@@ -281,3 +281,39 @@ pub fn share_candidates(net: JoinedNetwork, id: core.domain.WorkspaceId, text: s
     out.sort_by { a, b => a.name.cmp(b.name) }
     out
 }
+
+/// Live `ServerProvider` snapshots for `device_id`, falling back to curated built-in providers
+/// when the device is offline or has not yet reported its catalog.
+pub fn providers_for_device(net: JoinedNetwork, device_id: Option<core.domain.DeviceId>) -> Vec<core.domain.ServerProvider> {
+    if device_id is .Some(did) {
+        if net.sync.device_providers.get_cloned(did) is .Some(provs) && provs.len() > 0 {
+            return provs
+        }
+    }
+    core.domain.builtin_provider_snapshots()
+}
+
+/// Models exposed by `harness` on `device_id` (or curated built-in models when offline/unprobed).
+pub fn models_for_device(
+    net: JoinedNetwork,
+    device_id: Option<core.domain.DeviceId>,
+    harness: str,
+) -> Vec<core.domain.ServerProviderModel> {
+    for p in providers_for_device(net, device_id) {
+        if p.id == harness { return p.models.clone() }
+    }
+    []
+}
+
+/// Looks up one `ServerProviderModel` by `(harness, slug)` for `device_id`.
+pub fn model_for_device(
+    net: JoinedNetwork,
+    device_id: Option<core.domain.DeviceId>,
+    harness: str,
+    slug: str,
+) -> Option<core.domain.ServerProviderModel> {
+    for m in models_for_device(net, device_id, harness) {
+        if m.slug == slug { return .Some(m.clone()) }
+    }
+    .None
+}

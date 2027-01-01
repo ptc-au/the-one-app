@@ -180,8 +180,10 @@ pub struct Thread {
     pub archived: bool,
     /// When something last happened in it. 0 when that isn't known.
     pub updated_at_ms: i64 = 0i64,
-    /// "low", "medium" or "high". Without one, the agent decides.
+    /// "low", "medium", "high", "xhigh", or "max". Without one, the agent decides.
     pub effort: Option<str> = .None,
+    /// Per-model option selections (e.g. `effort`, `thought_level`, `variant`).
+    pub model_options: Map<str, str> = Map.new(),
     /// When its first prompt is sent again, in any form that `parse_schedule` reads.
     pub schedule_cron: Option<str> = .None,
     pub schedule_paused: bool = false,

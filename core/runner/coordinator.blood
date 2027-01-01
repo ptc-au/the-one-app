@@ -395,7 +395,10 @@ priv fn Coordinator.start(
         text: "$briefing${prompt.text}",
         harness: s.harness.clone(),
         model: s.model.clone(),
-        effort: s.effort.clone(),
+        effort: match core.domain.synced_effort_from_options(s.model_options) {
+            .Some(e) => .Some(e),
+            .None => s.effort.clone(),
+        },
         agent_id: s.agent_thing_id.clone(),
         resume_driver_id,
     }))

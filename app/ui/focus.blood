@@ -2,7 +2,7 @@ namespace app.ui
 
 /// A field that the app puts the caret in by itself.
 @derive(Copy, Eq, Show)
-priv enum Focus { Search, Form, ThreadSchedule, Composer, Terminal }
+priv enum Focus { Search, Form, ThreadSchedule, ModelSearch, Composer, Terminal }
 
 /// Every editable field in the Thing editor, Vault rotate form, and Document comments composer,
 /// used to route mobile IME input to the exact focused field.
@@ -29,6 +29,11 @@ fn App.field_id(app: App, field: Focus, root: ui.Id) -> ui.Id {
         .Search => ["float", "popover", "dialog-scroll", "bar", "text"],
         .Form => ["float", "popover", "dialog-scroll", "name"],
         .ThreadSchedule => ["float", "popover", "dialog-scroll", "thread-sched-cron"],
+        .ModelSearch => if app.state.viewport == .Phone {
+            ["float", "popover", "sheet-scroll", "model-picker-search"]
+        } else {
+            ["float", "popover", "model-picker-search"]
+        },
         .Composer => {
             let in_side = app.has_active_split() && app.split_focused
                 && app.split is .Some(.ChannelThread { .. } | .Channel { .. } | .Thread { .. } | .Workspace { .. })
@@ -518,8 +523,23 @@ pub fn App.thread_schedule_field_id(app: App, base: ui.Id = ui.Id.root()) -> ui.
     walk_id(base, ["root", "float", "popover", "dialog-scroll"], ["thread-sched-cron"])
 }
 
+/// The scene `ui.Id` of the "Search models..." input inside the AI Provider & Model picker (desktop popover & phone sheet).
+pub fn App.model_search_field_id(app: App, base: ui.Id = ui.Id.root()) -> ui.Id {
+    if app.state.viewport == .Phone {
+        walk_id(base, ["root", "float", "popover", "sheet-scroll"], ["model-picker-search"])
+    } else {
+        walk_id(base, ["root", "float", "popover"], ["model-picker-search"])
+    }
+}
+
 /// The text of the field that a phone's keyboard types in.
 pub fn App.field_text(app: App, focused: ui.Id = ui.Id.none(), base: ui.Id = ui.Id.root()) -> str {
+    if app.picker is .Some(.Harness | .AgentHarness) {
+        if focused.is_none() || focused == app.model_search_field_id(base) {
+            return app.model_picker_query.clone()
+        }
+        return ""
+    }
     if app.thread_schedule_form is .Some(sched) {
         if focused.is_none() || focused == app.thread_schedule_field_id(base) {
             return sched.cron_text.clone()
@@ -594,6 +614,12 @@ pub fn App.field_text(app: App, focused: ui.Id = ui.Id.none(), base: ui.Id = ui.
 }
 
 pub fn App.type_field(mut app: App, text: str, focused: ui.Id = ui.Id.none(), base: ui.Id = ui.Id.root()) {
+    if app.picker is .Some(.Harness | .AgentHarness) {
+        if focused.is_none() || focused == app.model_search_field_id(base) {
+            app.update(.ModelPickerSearch(text.clone()))
+        }
+        return
+    }
     if app.thread_schedule_form.is_some() {
         if focused.is_none() || focused == app.thread_schedule_field_id(base) {
             app.update(.ThreadScheduleText(text.clone()))
@@ -681,6 +707,9 @@ pub fn App.type_field(mut app: App, text: str, focused: ui.Id = ui.Id.none(), ba
 
 /// What the keyboard's Done key does in that field. Says whether it does anything.
 pub fn App.submit_field(mut app: App, focused: ui.Id = ui.Id.none(), base: ui.Id = ui.Id.root()) -> bool {
+    if app.picker is .Some(.Harness | .AgentHarness) {
+        return false
+    }
     if app.thread_schedule_form.is_some() {
         if focused.is_none() || focused == app.thread_schedule_field_id(base) {
             app.update(.ThreadScheduleSave)

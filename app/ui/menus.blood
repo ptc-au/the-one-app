@@ -1,14 +1,15 @@
 namespace app.ui
 
-priv const PICKER_HARNESSES: [str; 7] = ["claude-code", "codex", "opencode", "cursor", "antigravity", "pi", "acp"]
+priv const PICKER_COLLAPSED_LIMIT: u64 = 8
+priv const PICKER_SEARCH_LIMIT: u64 = 60
 
 /// The open menu: at its control on a desktop, and from the bottom on a phone.
 priv fn draw_menu(mut v: ui.View<Msg>, app: App, p: Palette) {
     let .Some(picker) = app.picker else { return }
     let (title, w): (str, f32) = match picker {
-        .Harness => ("AI Provider & Model", 280.0),
+        .Harness => ("AI Provider & Model", 352.0),
         .Device => ("Device", 264.0),
-        .AgentHarness => ("AI Provider & Model", 280.0),
+        .AgentHarness => ("AI Provider & Model", 352.0),
         .AgentDevice => ("Device", 264.0),
         .Network => ("Networks", 224.0),
         .New => ("New", 224.0),
@@ -71,6 +72,285 @@ priv fn action_row(mut v: ui.View<Msg>, app: App, p: Palette, ix: u64, icon: Ico
     menu_row(mut v, app, p, ix, label, "", false, msg) { mut v => draw_icon(mut v, "icon", icon, 16.0, p.popover_foreground) }
 }
 
+/// Resolves the live `ServerProvider` snapshots for the target device of the open thread/workspace picker.
+priv fn picker_providers(app: App, target: Option<PickerTarget>) -> Vec<core.domain.ServerProvider> {
+    match target {
+        .Some(.Existing { network, thread: tid }) => {
+            let .Some(net) = app.state.network(network) else { return core.harness.builtin_provider_snapshots() }
+            let .Some(thread) = net.snapshot().threads.get_cloned(tid) else { return core.harness.builtin_provider_snapshots() }
+            let (_, _, _, dev) = app.effective_thread_config(net.id, thread)
+            core.client.providers_for_device(net, dev)
+        },
+        .Some(.NewInWorkspace { network, workspace }) => {
+            let .Some(net) = app.state.network(network) else { return core.harness.builtin_provider_snapshots() }
+            let dev = app.run_device(net, workspace).map({ move d => d.id })
+            core.client.providers_for_device(net, dev)
+        },
+        .None => match app.open_thread() {
+            .Some((net, thread)) => {
+                let (_, _, _, dev) = app.effective_thread_config(net.id, thread)
+                core.client.providers_for_device(net, dev)
+            },
+            .None => match app.open_workspace_or_thread() {
+                .Some((net, ws)) => {
+                    let dev = app.run_device(net, ws).map({ move d => d.id })
+                    core.client.providers_for_device(net, dev)
+                },
+                .None => core.harness.builtin_provider_snapshots(),
+            },
+        },
+    }
+}
+
+priv fn find_selected_model(
+    providers: [core.domain.ServerProvider],
+    harness: str,
+    model_slug: Option<str>,
+) -> Option<core.domain.ServerProviderModel> {
+    let wanted = model_slug ?? ""
+    for prov in providers {
+        if prov.id != harness { continue }
+        if !wanted.is_empty() {
+            for m in prov.models {
+                if m.slug == wanted { return .Some(m.clone()) }
+            }
+        }
+        if prov.models.len() > 0 { return .Some(prov.models[0].clone()) }
+    }
+    .None
+}
+
+priv fn model_matches_query(
+    provider: core.domain.ServerProvider,
+    model: core.domain.ServerProviderModel,
+    low_q: str,
+) -> bool {
+    if low_q.is_empty() { return true }
+    if std.text.lower(provider.display_name).contains(low_q) { return true }
+    if std.text.lower(provider.id).contains(low_q) { return true }
+    if std.text.lower(model.slug).contains(low_q) { return true }
+    if std.text.lower(model.name).contains(low_q) { return true }
+    if model.short_name is .Some(s) && std.text.lower(s).contains(low_q) { return true }
+    if model.sub_provider is .Some(sp) && std.text.lower(sp).contains(low_q) { return true }
+    false
+}
+
+priv fn draw_model_picker_search(mut v: ui.View<Msg>, p: Palette, query: str) {
+    typed(mut v, p, "model-picker-search", "Search models...", query, FieldLook { h: 34.0, size: TEXT_SM }) { move text =>
+        .ModelPickerSearch(text)
+    }
+    v.spacer("search-sp", .Fill, .Fixed(6.0))
+}
+
+priv fn draw_dynamic_options(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    descriptors: [core.domain.ProviderOptionDescriptor],
+    selected_options: Map<str, str>,
+    make_msg: |str, Option<str>| -> Msg,
+) {
+    if descriptors.len() == 0 { return }
+    v.col("model-options", ui.Box { gap: 6.0, pad: ui.Insets.xy(8.0, 2.0) }) { mut v =>
+        for d_ix in 0..descriptors.len() {
+            match descriptors[d_ix] {
+                .Select { id, label, options, .. } => {
+                    let cur = std.text.lower((selected_options.get_cloned(id) ?? "").trim())
+                    v.col_at("opt", d_ix, ui.Box { gap: 4.0 }) { mut v =>
+                        say(mut v, "lbl", label, TEXT_XS, MEDIUM, p.muted_foreground)
+                        v.row("pills", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                            let def_on = cur.is_empty()
+                            draw_option_pill(mut v, p, 0, "Default", "$label Default", def_on, make_msg(id.clone(), .None))
+                            for c_ix in 0..options.len() {
+                                let choice = options[c_ix]
+                                let on = cur == std.text.lower(choice.id.trim())
+                                draw_option_pill(
+                                    mut v,
+                                    p,
+                                    c_ix + 1,
+                                    choice.label,
+                                    "$label ${choice.label}",
+                                    on,
+                                    make_msg(id.clone(), .Some(choice.id.clone())),
+                                )
+                            }
+                        }
+                    }
+                },
+                .Boolean { id, label, .. } => {
+                    let cur = std.text.lower((selected_options.get_cloned(id) ?? "").trim())
+                    v.col_at("opt", d_ix, ui.Box { gap: 4.0 }) { mut v =>
+                        say(mut v, "lbl", label, TEXT_XS, MEDIUM, p.muted_foreground)
+                        v.row("pills", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                            draw_option_pill(mut v, p, 0, "Default", "$label Default", cur.is_empty(), make_msg(id.clone(), .None))
+                            draw_option_pill(mut v, p, 1, "On", "$label On", cur == "true", make_msg(id.clone(), .Some("true")))
+                            draw_option_pill(mut v, p, 2, "Off", "$label Off", cur == "false", make_msg(id.clone(), .Some("false")))
+                        }
+                    }
+                },
+            }
+        }
+    }
+    v.spacer("opt-sp", .Fill, .Fixed(4.0))
+    rule(mut v, "opt-sep", p.border)
+    v.spacer("opt-sp2", .Fill, .Fixed(4.0))
+}
+
+priv fn draw_option_pill(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    ix: u64,
+    label: str,
+    aria_label: str,
+    on: bool,
+    move msg: Msg,
+) {
+    let p_style = v.style(ui.Style {
+        bg: .Some(if on { p.primary } else { p.card }),
+        border: .Some(if on { p.primary } else { p.border }),
+        border_w: 1.0,
+        radius: 6.0,
+        hover_bg: .Some(if on { p.primary } else { p.accent }),
+    })
+    v.row_at("ef", ix, ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, style: p_style, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        v.on_click(msg)
+        v.describe_label(aria_label)
+        say(mut v, "txt", label, TEXT_XS, MEDIUM, if on { p.primary_foreground } else { p.muted_foreground })
+    }
+}
+
+priv fn provider_status_tag(provider: core.domain.ServerProvider) -> Option<str> {
+    if !provider.installed { return .Some("Not installed") }
+    match provider.state {
+        .Ready => .None,
+        .Warning => .Some("Warning"),
+        .Error => .Some("Error"),
+        .Disabled => .Some("Disabled"),
+    }
+}
+
+priv fn draw_provider_model_list(
+    mut v: ui.View<Msg>,
+    app: App,
+    p: Palette,
+    providers: [core.domain.ServerProvider],
+    chosen_harness: str,
+    chosen_model: Option<str>,
+    query: str,
+    make_pick_msg: |str, str| -> Msg,
+) {
+    let low_q = std.text.lower(query.trim())
+    let searching = !low_q.is_empty()
+    let shown_providers: u64 = 0
+    let shown_rows: u64 = 0
+    let hidden_matches: u64 = 0
+
+    for h_ix in 0..providers.len() {
+        let prov = providers[h_ix]
+        let matching: Vec<core.domain.ServerProviderModel> = if searching {
+            [m.clone() for m in prov.models if model_matches_query(prov, m, low_q)]
+        } else {
+            prov.models.clone()
+        }
+        let empty_provider_match = prov.models.is_empty()
+            && (!searching || std.text.lower(prov.display_name).contains(low_q) || std.text.lower(prov.id).contains(low_q))
+        if searching && matching.is_empty() && !empty_provider_match { continue }
+
+        if shown_providers > 0 {
+            v.spacer("hsp$h_ix", .Fill, .Fixed(4.0))
+            rule(mut v, "hsep$h_ix", p.border)
+        }
+        shown_providers += 1
+
+        let status_tag = provider_status_tag(prov)
+        v.row_at("hhead", h_ix, ui.Box { h: .Fixed(26.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            draw_mark(mut v, app, prov.id, ICON_SIZE)
+            say(mut v, "name", prov.display_name, TEXT_XS, SEMIBOLD, p.muted_foreground)
+            if status_tag is .Some(tag) {
+                v.space()
+                dot(mut v, "st-dot", if prov.state == .Error { p.destructive } else { p.muted_foreground })
+                say(mut v, "st", tag, TEXT_XS, REGULAR, p.muted_foreground)
+            }
+        }
+
+        if empty_provider_match {
+            let on = prov.id == chosen_harness && (chosen_model.is_none() || chosen_model == .Some(""))
+            let ix = h_ix * 1024
+            menu_row(mut v, app, p, ix, "Default", "", on, make_pick_msg(prov.id.clone(), "")) { mut v =>
+                v.row("chk", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v =>
+                    if on { draw_icon(mut v, "ic", .Check, 14.0, p.popover_foreground) }
+                }
+            }
+            continue
+        }
+
+        let expanded = searching || app.expanded_providers.contains(prov.id)
+        let cap: u64 = if !expanded && matching.len() > PICKER_COLLAPSED_LIMIT {
+            PICKER_COLLAPSED_LIMIT
+        } else {
+            matching.len()
+        }
+        let selected_shown = false
+        for m_ix in 0..cap {
+            if searching && shown_rows >= PICKER_SEARCH_LIMIT {
+                hidden_matches += 1
+                continue
+            }
+            let model = matching[m_ix]
+            let on = prov.id == chosen_harness && (chosen_model is .Some(cm) && cm == model.slug)
+            if on { selected_shown = true }
+            let side = match model.sub_provider {
+                .Some(sp) if !sp.is_empty() && sp != prov.id => sp.clone(),
+                _ => "",
+            }
+            let ix = h_ix * 1024 + m_ix
+            menu_row(mut v, app, p, ix, core.harness.model_short_label(model), side, on, make_pick_msg(prov.id, model.slug)) { mut v =>
+                v.row("chk", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v =>
+                    if on { draw_icon(mut v, "ic", .Check, 14.0, p.popover_foreground) }
+                }
+            }
+            shown_rows += 1
+        }
+        // Keep the currently selected model visible even when a large provider is collapsed.
+        if !expanded && !selected_shown && prov.id == chosen_harness && chosen_model is .Some(sel_slug) {
+            for m_ix in cap..matching.len() {
+                if matching[m_ix].slug == sel_slug {
+                    let model = matching[m_ix]
+                    let side = match model.sub_provider {
+                        .Some(sp) if !sp.is_empty() && sp != prov.id => sp.clone(),
+                        _ => "",
+                    }
+                    let ix = h_ix * 1024 + m_ix
+                    menu_row(mut v, app, p, ix, core.harness.model_short_label(model), side, true, make_pick_msg(prov.id, model.slug)) { mut v =>
+                        v.row("chk", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v =>
+                            draw_icon(mut v, "ic", .Check, 14.0, p.popover_foreground)
+                        }
+                    }
+                    break
+                }
+            }
+        }
+        if !searching && matching.len() > PICKER_COLLAPSED_LIMIT {
+            let toggle_label = if expanded {
+                "Show fewer"
+            } else {
+                "Show all ${matching.len()} models"
+            }
+            let toggle_ix = h_ix * 1024 + 900
+            menu_row(mut v, app, p, toggle_ix, toggle_label, "", false, .ModelPickerToggleExpand(prov.id.clone())) { mut v =>
+                v.row("exp", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v =>
+                    draw_icon(mut v, "ic", if expanded { .ChevronRight } else { .ChevronDown }, 14.0, p.muted_foreground)
+                }
+            }
+        }
+    }
+
+    if searching && shown_providers == 0 {
+        menu_label(mut v, p, "No models match \"${query.trim()}\"")
+    } else if hidden_matches > 0 {
+        menu_label(mut v, p, "+$hidden_matches more — refine search")
+    }
+}
+
 priv fn harness_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
     let target: Option<PickerTarget> = match app.picker_target.clone() {
         .Some(t) => .Some(t),
@@ -79,114 +359,65 @@ priv fn harness_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
             .None => .None,
         },
     }
-    let (chosen_harness, chosen_model, chosen_effort): (str, Option<str>, Option<str>) = match app.picker_thread() {
+    let (chosen_harness, chosen_model, chosen_opts): (str, Option<str>, Map<str, str>) = match app.picker_thread() {
         .Some((net, thread)) => {
-            let (h, m, e, _) = app.effective_thread_config(net.id, thread)
-            (h, m, e)
+            let (h, m, _, _) = app.effective_thread_config(net.id, thread)
+            let opts = app.effective_thread_model_options(net.id, thread)
+            (h, m, opts)
         },
-        .None => (app.harness.clone(), app.model.clone(), app.effort.clone()),
+        .None => {
+            let opts = app.model_options.clone()
+            if core.domain.synced_effort_from_options(opts).is_none() {
+                if app.effort is .Some(e) && !e.is_empty() { opts.insert("effort", e.clone()) }
+            }
+            (app.harness.clone(), app.model.clone(), opts)
+        },
     }
-    let show_effort = harness_supports_effort(chosen_harness)
-    if show_effort {
-        draw_effort_toggle_row(mut v, p, chosen_effort, target)
-        v.spacer("efsp", .Fill, .Fixed(4.0))
-        rule(mut v, "efsep", p.border)
-        v.spacer("efsp2", .Fill, .Fixed(4.0))
+    let providers = picker_providers(app, target)
+    let selected_model = find_selected_model(providers.view_of(), chosen_harness, chosen_model)
+    let option_descs: Vec<core.domain.ProviderOptionDescriptor> = match selected_model {
+        .Some(m) => m.options.clone(),
+        .None => [],
     }
+    draw_model_picker_search(mut v, p, app.model_picker_query)
+    let show_options = app.model_picker_query.trim().is_empty() && option_descs.len() > 0
+    if show_options {
+        let opt_target = target.clone()
+        draw_dynamic_options(mut v, p, option_descs.view_of(), chosen_opts) { opt_id, val =>
+            match opt_target {
+                .Some(.Existing { network, thread }) => .PickThreadModelOption {
+                    network: network.clone(),
+                    thread: thread.clone(),
+                    option_id: opt_id.clone(),
+                    value: val.clone(),
+                },
+                .Some(.NewInWorkspace { .. }) => .PickNewModelOption { option_id: opt_id.clone(), value: val.clone() },
+                .None => .PickModelOption { option_id: opt_id.clone(), value: val.clone() },
+            }
+        }
+    }
+    let pick_target = target.clone()
     if app.state.viewport == .Phone {
-        harness_rows_inner(mut v, app, p, chosen_harness, chosen_model, target)
+        draw_provider_model_list(mut v, app, p, providers.view_of(), chosen_harness, chosen_model, app.model_picker_query) { hid, slug =>
+            match pick_target {
+                .Some(.Existing { network, thread }) => .PickThreadHarnessModel { network: network.clone(), thread: thread.clone(), harness: hid.clone(), model: slug.clone() },
+                .Some(.NewInWorkspace { .. }) => .PickNewHarnessModel { harness: hid.clone(), model: slug.clone() },
+                .None => .PickHarnessModel { harness: hid.clone(), model: slug.clone() },
+            }
+        }
     } else {
         let over = app.spot.h > 0.0 && app.spot.y > v.vp().h * 0.6
-        let extra = if show_effort { 68.0 } else { 24.0 }
+        let extra = if show_options { 112.0 } else { 64.0 }
         let avail_h = if over { app.spot.y - app.spot.h - extra } else { v.vp().h - app.spot.y - extra }
-        let max_h = std.num.clamp(avail_h - 16.0, 140.0, 360.0)
+        let max_h = std.num.clamp(avail_h - 16.0, 140.0, 340.0)
         v.scroll("models-scroll", ui.Box { max_h }) { mut v =>
-            v.col("models", ui.Box {}) { mut v => harness_rows_inner(mut v, app, p, chosen_harness, chosen_model, target) }
-        }
-    }
-}
-
-priv fn draw_effort_toggle_row(
-    mut v: ui.View<Msg>,
-    p: Palette,
-    chosen_effort: Option<str>,
-    target: Option<PickerTarget>,
-) {
-    let cur = std.text.lower((chosen_effort ?? "").trim())
-    let levels: [(str, str); 4] = [("", "Default"), ("low", "Low"), ("medium", "Medium"), ("high", "High")]
-    v.col("effort-toggle", ui.Box { gap: 6.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
-        say(mut v, "lbl", "Effort", TEXT_XS, MEDIUM, p.muted_foreground)
-        v.row("pills", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
-            for i in 0..levels.len() {
-                let (key, label) = levels[i]
-                let on = if key.is_empty() { cur.is_empty() } else { cur == key }
-                let p_style = v.style(ui.Style {
-                    bg: .Some(if on { p.primary } else { p.card }),
-                    border: .Some(if on { p.primary } else { p.border }),
-                    border_w: 1.0,
-                    radius: 6.0,
-                    hover_bg: .Some(if on { p.primary } else { p.accent }),
-                })
-                let msg: Msg = match target {
-                    .Some(.Existing { network, thread }) => .PickThreadEffort { network: network.clone(), thread: thread.clone(), effort: key.clone() },
-                    .Some(.NewInWorkspace { .. }) => .PickNewEffort(key.clone()),
-                    .None => .PickEffort(key.clone()),
-                }
-                v.row_at("ef", i, ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, style: p_style, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
-                    v.on_click(msg)
-                    v.describe_label("Effort $label")
-                    say(mut v, "txt", label, TEXT_XS, MEDIUM, if on { p.primary_foreground } else { p.muted_foreground })
-                }
-            }
-        }
-    }
-}
-
-priv fn harness_rows_inner(
-    mut v: ui.View<Msg>,
-    app: App,
-    p: Palette,
-    chosen_harness: str,
-    chosen_model: Option<str>,
-    target: Option<PickerTarget>,
-) {
-    for h_ix in 0..PICKER_HARNESSES.len() {
-        let hid = PICKER_HARNESSES[h_ix]
-        let models = core.harness.models_for_harness(hid)
-        if h_ix > 0 {
-            v.spacer("hsp$h_ix", .Fill, .Fixed(4.0))
-            rule(mut v, "hsep$h_ix", p.border)
-        }
-        v.row_at("hhead", h_ix, ui.Box { h: .Fixed(26.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-            draw_mark(mut v, app, hid, ICON_SIZE)
-            say(mut v, "name", harness_name(hid), TEXT_XS, SEMIBOLD, p.muted_foreground)
-        }
-        if models.len() == 0 {
-            let on = hid == chosen_harness && (chosen_model.is_none() || chosen_model == .Some(""))
-            let ix = h_ix * 16
-            let msg: Msg = match target {
-                .Some(.Existing { network, thread }) => .PickThreadHarnessModel { network: network.clone(), thread: thread.clone(), harness: hid.clone(), model: "" },
-                .Some(.NewInWorkspace { .. }) => .PickNewHarnessModel { harness: hid.clone(), model: "" },
-                .None => .PickHarnessModel { harness: hid.clone(), model: "" },
-            }
-            menu_row(mut v, app, p, ix, "Default", "", on, msg) { mut v =>
-                v.row("chk", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v =>
-                    if on { draw_icon(mut v, "ic", .Check, 14.0, p.popover_foreground) }
-                }
-            }
-        }
-        for m_ix in 0..models.len() {
-            let spec = models[m_ix]
-            let on = hid == chosen_harness && chosen_model == .Some(spec.id.clone())
-            let ix = h_ix * 16 + m_ix
-            let msg: Msg = match target {
-                .Some(.Existing { network, thread }) => .PickThreadHarnessModel { network: network.clone(), thread: thread.clone(), harness: hid.clone(), model: spec.id.clone() },
-                .Some(.NewInWorkspace { .. }) => .PickNewHarnessModel { harness: hid.clone(), model: spec.id.clone() },
-                .None => .PickHarnessModel { harness: hid.clone(), model: spec.id.clone() },
-            }
-            menu_row(mut v, app, p, ix, spec.label, "", on, msg) { mut v =>
-                v.row("chk", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v =>
-                    if on { draw_icon(mut v, "ic", .Check, 14.0, p.popover_foreground) }
+            v.col("models", ui.Box {}) { mut v =>
+                draw_provider_model_list(mut v, app, p, providers.view_of(), chosen_harness, chosen_model, app.model_picker_query) { hid, slug =>
+                    match pick_target {
+                        .Some(.Existing { network, thread }) => .PickThreadHarnessModel { network: network.clone(), thread: thread.clone(), harness: hid.clone(), model: slug.clone() },
+                        .Some(.NewInWorkspace { .. }) => .PickNewHarnessModel { harness: hid.clone(), model: slug.clone() },
+                        .None => .PickHarnessModel { harness: hid.clone(), model: slug.clone() },
+                    }
                 }
             }
         }

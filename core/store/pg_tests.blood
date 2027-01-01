@@ -492,3 +492,30 @@ test "v7 database upgrades to v8 on Postgres, keeps its threads and takes channe
         }
     }
 }
+
+@tag("pg")
+test "v10 database upgrades to v11 on Postgres with model_options replay parity and default clearing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, crypto.Unaudited, tls.Disabled } {
+        let .Some(url) = std.sys.Env.var("ONE_PG_URL") else {
+            std.test.fail_msg("ONE_PG_URL must be set to run @tag(\"pg\") tests")
+            return
+        }
+        let admin_pool = sql.pg.Pool.open_url(url)?
+        defer sql.pg.Pool.close(move admin_pool)
+        provide { sql.pg.Pooled(admin_pool) } {
+            let _ = sql"DROP DATABASE IF EXISTS one_v10_to_v11_upgrade WITH (FORCE)".exec()?
+            let _ = sql"CREATE DATABASE one_v10_to_v11_upgrade".exec()?
+        }
+        {
+            let pool = sql.pg.Pool.open_url(replace_pg_db_name(url, "one_v10_to_v11_upgrade"))?
+            defer sql.pg.Pool.close(move pool)
+            provide { sql.pg.Pooled(pool) } {
+                furnish_v10()?
+                check_v11_upgrade()?
+            }
+        }
+        provide { sql.pg.Pooled(admin_pool) } {
+            let _ = sql"DROP DATABASE IF EXISTS one_v10_to_v11_upgrade WITH (FORCE)".exec()?
+        }
+    }
+}

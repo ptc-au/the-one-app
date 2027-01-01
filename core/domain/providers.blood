@@ -1,0 +1,402 @@
+namespace core.domain
+
+/// Maximum number of providers a single device may advertise.
+pub const MAX_PROVIDERS_PER_DEVICE: u64 = 16
+/// Maximum number of models a single provider may advertise.
+pub const MAX_MODELS_PER_PROVIDER: u64 = 512
+/// Maximum number of option descriptors a single model may advertise.
+pub const MAX_OPTIONS_PER_MODEL: u64 = 16
+/// Maximum choices inside a single select option descriptor.
+pub const MAX_CHOICES_PER_OPTION: u64 = 32
+/// Maximum UTF-8 byte length for any string field in a provider snapshot.
+pub const MAX_PROVIDER_STR_BYTES: u64 = 160
+
+/// Readiness of a provider on a device (1:1 with T3 Code `ServerProviderState`).
+@derive(Copy, Eq, Show, std.Json)
+pub enum ProviderState {
+    Ready,
+    Warning,
+    Error,
+    Disabled,
+}
+
+/// Authentication state of a provider on a device (1:1 with T3 Code `ServerProviderAuthStatus`).
+@derive(Copy, Eq, Show, std.Json)
+pub enum ProviderAuthStatus {
+    Authenticated,
+    Unauthenticated,
+    Unknown,
+}
+
+/// One selectable choice inside a `ProviderOptionDescriptor.Select` (1:1 with T3 Code `ProviderOptionChoice`).
+@derive(Eq, Show, std.Json)
+pub struct ProviderOptionChoice {
+    pub id: str,
+    pub label: str,
+    pub description: Option<str> = .None,
+    pub is_default: bool = false,
+}
+
+/// Per-model configurable option descriptor (1:1 with T3 Code `ProviderOptionDescriptor`).
+@derive(Eq, Show, std.Json)
+pub enum ProviderOptionDescriptor {
+    Select {
+        id: str,
+        label: str,
+        description: Option<str> = .None,
+        options: Vec<ProviderOptionChoice>,
+        current_value: Option<str> = .None,
+        is_reasoning: bool = false,
+    },
+    Boolean {
+        id: str,
+        label: str,
+        description: Option<str> = .None,
+        current_value: bool = false,
+    },
+}
+
+/// One selected value for a model option (`"true"`/`"false"` for boolean options).
+@derive(Eq, Show, std.Json)
+pub struct ProviderOptionSelection {
+    pub id: str,
+    pub value: str,
+}
+
+/// One model exposed by a provider on a device (1:1 with T3 Code `ServerProviderModel`).
+@derive(Eq, Show, std.Json)
+pub struct ServerProviderModel {
+    pub slug: str,
+    pub name: str,
+    pub short_name: Option<str> = .None,
+    pub sub_provider: Option<str> = .None,
+    pub is_default: bool = false,
+    pub options: Vec<ProviderOptionDescriptor> = [],
+}
+
+/// Live or curated provider snapshot for a device (1:1 with T3 Code `ServerProvider`).
+@derive(Eq, Show, std.Json)
+pub struct ServerProvider {
+    pub id: str,
+    pub driver_kind: str,
+    pub display_name: str,
+    pub installed: bool,
+    pub state: ProviderState,
+    pub auth_status: ProviderAuthStatus = .Unknown,
+    pub message: Option<str> = .None,
+    pub models: Vec<ServerProviderModel> = [],
+}
+
+/// Reasoning effort option descriptor shared by Claude Code, Codex, and thinking Pi models.
+pub fn effort_option_descriptor(choices: [(str, str)]) -> ProviderOptionDescriptor {
+    let opts: Vec<ProviderOptionChoice> = [
+        ProviderOptionChoice { id: c.0.clone(), label: c.1.clone() } for c in choices
+    ]
+    ProviderOptionDescriptor.Select {
+        id: "effort",
+        label: "Effort",
+        options: move opts,
+        is_reasoning: true,
+    }
+}
+
+/// Antigravity ACP `thought_level` option descriptor.
+pub fn thought_level_option_descriptor() -> ProviderOptionDescriptor {
+    ProviderOptionDescriptor.Select {
+        id: "thought_level",
+        label: "Thought level",
+        options: [
+            ProviderOptionChoice { id: "low", label: "Low" },
+            ProviderOptionChoice { id: "medium", label: "Medium" },
+            ProviderOptionChoice { id: "high", label: "High" },
+        ],
+        is_reasoning: true,
+    }
+}
+
+/// Short display label for a model in footers and compact pickers.
+pub fn model_short_label(model: ServerProviderModel) -> str {
+    if model.short_name is .Some(short) && !short.is_empty() {
+        return short.clone()
+    }
+    if !model.name.is_empty() {
+        return model.name.clone()
+    }
+    model.slug.clone()
+}
+
+/// Returns the model's reasoning option descriptor, if it advertises one.
+pub fn reasoning_option_of(model: ServerProviderModel) -> Option<ProviderOptionDescriptor> {
+    for opt in model.options {
+        if opt is .Select { is_reasoning: true, .. } {
+            return .Some(opt.clone())
+        }
+    }
+    for opt in model.options {
+        if opt is .Select { id, .. } && (id == "effort" || id == "thought_level") {
+            return .Some(opt.clone())
+        }
+    }
+    .None
+}
+
+/// Returns the option descriptor's stable ID.
+pub fn option_descriptor_id(desc: ProviderOptionDescriptor) -> str {
+    match desc {
+        .Select { id, .. } => id.clone(),
+        .Boolean { id, .. } => id.clone(),
+    }
+}
+
+/// Human-readable label for a selected option value, if valid for `desc`.
+pub fn option_choice_label(desc: ProviderOptionDescriptor, value: str) -> Option<str> {
+    let norm = std.text.lower(value.trim())
+    if norm.is_empty() { return .None }
+    match desc {
+        .Select { options, .. } => {
+            for c in options {
+                if std.text.lower(c.id.trim()) == norm {
+                    return .Some(c.label.clone())
+                }
+            }
+            .None
+        },
+        .Boolean { label, .. } => {
+            if norm == "true" { .Some(label.clone()) } else { .None }
+        },
+    }
+}
+
+priv fn claude_options() -> Vec<ProviderOptionDescriptor> {
+    [effort_option_descriptor([
+        ("low", "Low"),
+        ("medium", "Medium"),
+        ("high", "High"),
+        ("xhigh", "XHigh"),
+        ("max", "Max"),
+    ])]
+}
+
+priv fn codex_options() -> Vec<ProviderOptionDescriptor> {
+    [effort_option_descriptor([
+        ("low", "Low"),
+        ("medium", "Medium"),
+        ("high", "High"),
+        ("xhigh", "XHigh"),
+    ])]
+}
+
+priv fn pi_thinking_options() -> Vec<ProviderOptionDescriptor> {
+    [effort_option_descriptor([
+        ("low", "Low"),
+        ("medium", "Medium"),
+        ("high", "High"),
+        ("xhigh", "XHigh"),
+    ])]
+}
+
+priv fn opencode_variant_options() -> Vec<ProviderOptionDescriptor> {
+    [ProviderOptionDescriptor.Select {
+        id: "variant",
+        label: "Variant",
+        options: [
+            ProviderOptionChoice { id: "low", label: "Low" },
+            ProviderOptionChoice { id: "medium", label: "Medium" },
+            ProviderOptionChoice { id: "high", label: "High" },
+        ],
+        is_reasoning: true,
+    }]
+}
+
+/// Curated fallback `ServerProvider` snapshot for one built-in harness.
+pub fn builtin_provider_snapshot(harness: str) -> Option<ServerProvider> {
+    match harness {
+        "claude-code" => .Some(ServerProvider {
+            id: "claude-code",
+            driver_kind: "claudeAgent",
+            display_name: "Claude Code",
+            installed: true,
+            state: .Ready,
+            models: [
+                ServerProviderModel { slug: "opus", name: "Claude Opus", short_name: .Some("Opus"), is_default: true, options: claude_options() },
+                ServerProviderModel { slug: "sonnet", name: "Claude Sonnet", short_name: .Some("Sonnet"), options: claude_options() },
+                ServerProviderModel { slug: "haiku", name: "Claude Haiku", short_name: .Some("Haiku"), options: claude_options() },
+                ServerProviderModel { slug: "fable", name: "Claude Fable", short_name: .Some("Fable"), options: claude_options() },
+            ],
+        }),
+        "codex" => .Some(ServerProvider {
+            id: "codex",
+            driver_kind: "codex",
+            display_name: "Codex",
+            installed: true,
+            state: .Ready,
+            models: [
+                ServerProviderModel { slug: "gpt-6.3-astra", name: "GPT-6.3-Astra", short_name: .Some("GPT-6.3-Astra"), is_default: true, options: codex_options() },
+                ServerProviderModel { slug: "gpt-6.2-sol", name: "GPT-6.2-Sol", short_name: .Some("GPT-6.2-Sol"), options: codex_options() },
+                ServerProviderModel { slug: "gpt-6.1-terra", name: "GPT-6.1 Terra", short_name: .Some("GPT-6.1 Terra"), options: codex_options() },
+                ServerProviderModel { slug: "gpt-6-luna", name: "GPT-6-Luna", short_name: .Some("GPT-6-Luna"), options: codex_options() },
+            ],
+        }),
+        "opencode" => .Some(ServerProvider {
+            id: "opencode",
+            driver_kind: "opencode",
+            display_name: "OpenCode",
+            installed: true,
+            state: .Ready,
+            models: [
+                ServerProviderModel {
+                    slug: "opencode/big-pickle",
+                    name: "Big Pickle",
+                    short_name: .Some("Big Pickle"),
+                    sub_provider: .Some("opencode"),
+                    is_default: true,
+                    options: opencode_variant_options(),
+                },
+                ServerProviderModel {
+                    slug: "opencode/deepseek-v4.1-flash-free",
+                    name: "DeepSeek V4.1 Flash",
+                    short_name: .Some("DeepSeek V4.1 Flash"),
+                    sub_provider: .Some("opencode"),
+                    options: opencode_variant_options(),
+                },
+            ],
+        }),
+        "cursor" => .Some(ServerProvider {
+            id: "cursor",
+            driver_kind: "cursor",
+            display_name: "Cursor",
+            installed: true,
+            state: .Ready,
+            models: [
+                ServerProviderModel { slug: "default", name: "Auto", short_name: .Some("Auto"), is_default: true },
+                ServerProviderModel { slug: "composer-2.5[fast=false]", name: "Composer 2.5", short_name: .Some("Composer 2.5") },
+            ],
+        }),
+        "antigravity" => .Some(ServerProvider {
+            id: "antigravity",
+            driver_kind: "antigravity",
+            display_name: "Antigravity",
+            installed: true,
+            state: .Ready,
+            models: [
+                ServerProviderModel {
+                    slug: "gemini-4-neon-high",
+                    name: "Gemini 4 Neon",
+                    short_name: .Some("Gemini 4 Neon"),
+                    is_default: true,
+                    options: [thought_level_option_descriptor()],
+                },
+                ServerProviderModel {
+                    slug: "gemini-3.1-pro-high",
+                    name: "Gemini 3.1 Pro",
+                    short_name: .Some("Gemini 3.1 Pro"),
+                    options: [thought_level_option_descriptor()],
+                },
+            ],
+        }),
+        "pi" => .Some(ServerProvider {
+            id: "pi",
+            driver_kind: "pi",
+            display_name: "Pi CLI",
+            installed: true,
+            state: .Ready,
+            models: [
+                ServerProviderModel {
+                    slug: "anthropic/claude-opus-5-6",
+                    name: "Claude Opus 5.6",
+                    short_name: .Some("Claude Opus 5.6"),
+                    sub_provider: .Some("anthropic"),
+                    is_default: true,
+                    options: pi_thinking_options(),
+                },
+                ServerProviderModel {
+                    slug: "anthropic/claude-sonnet-5-6",
+                    name: "Claude Sonnet 5.6",
+                    short_name: .Some("Claude Sonnet 5.6"),
+                    sub_provider: .Some("anthropic"),
+                    options: pi_thinking_options(),
+                },
+            ],
+        }),
+        "acp" => .Some(ServerProvider {
+            id: "acp",
+            driver_kind: "acp",
+            display_name: "Generic ACP",
+            installed: true,
+            state: .Ready,
+            models: [],
+        }),
+        _ => .None,
+    }
+}
+
+/// All curated built-in provider snapshots in standard picker order.
+pub fn builtin_provider_snapshots() -> Vec<ServerProvider> {
+    let ids: [str; 7] = ["claude-code", "codex", "opencode", "cursor", "antigravity", "pi", "acp"]
+    let out: Vec<ServerProvider> = []
+    for id in ids {
+        if builtin_provider_snapshot(id) is .Some(p) { out.push(move p) }
+    }
+    out
+}
+
+priv fn check_provider_str(s: str, field: str, allow_empty: bool) -> Result<(), str> {
+    if !allow_empty && s.trim().is_empty() { return .Err("$field must not be empty") }
+    if s.contains("\0") { return .Err("$field contains a NUL byte") }
+    if s.len() > MAX_PROVIDER_STR_BYTES { return .Err("$field exceeds $MAX_PROVIDER_STR_BYTES bytes") }
+    .Ok(())
+}
+
+priv fn check_opt_str(s: Option<str>, field: str) -> Result<(), str> {
+    if s is .Some(val) { check_provider_str(val, field, true)? }
+    .Ok(())
+}
+
+/// Strictly validates a reported provider list against hub caps and string hygiene rules.
+pub fn validate_provider_list(providers: [ServerProvider]) -> Result<(), str> {
+    if providers.len() > MAX_PROVIDERS_PER_DEVICE {
+        return .Err("too many providers (max $MAX_PROVIDERS_PER_DEVICE)")
+    }
+    for p in providers {
+        check_provider_str(p.id, "provider.id", false)?
+        check_provider_str(p.driver_kind, "provider.driver_kind", false)?
+        check_provider_str(p.display_name, "provider.display_name", false)?
+        check_opt_str(p.message, "provider.message")?
+        if p.models.len() > MAX_MODELS_PER_PROVIDER {
+            return .Err("too many models for ${p.id} (max $MAX_MODELS_PER_PROVIDER)")
+        }
+        for m in p.models {
+            check_provider_str(m.slug, "model.slug", false)?
+            check_provider_str(m.name, "model.name", false)?
+            check_opt_str(m.short_name, "model.short_name")?
+            check_opt_str(m.sub_provider, "model.sub_provider")?
+            if m.options.len() > MAX_OPTIONS_PER_MODEL {
+                return .Err("too many options for ${m.slug} (max $MAX_OPTIONS_PER_MODEL)")
+            }
+            for opt in m.options {
+                match opt {
+                    .Select { id, label, description, options, current_value, .. } => {
+                        check_provider_str(id, "option.id", false)?
+                        check_provider_str(label, "option.label", false)?
+                        check_opt_str(description, "option.description")?
+                        check_opt_str(current_value, "option.current_value")?
+                        if options.len() > MAX_CHOICES_PER_OPTION {
+                            return .Err("too many choices for option $id (max $MAX_CHOICES_PER_OPTION)")
+                        }
+                        for c in options {
+                            check_provider_str(c.id, "choice.id", false)?
+                            check_provider_str(c.label, "choice.label", false)?
+                            check_opt_str(c.description, "choice.description")?
+                        }
+                    },
+                    .Boolean { id, label, description, .. } => {
+                        check_provider_str(id, "option.id", false)?
+                        check_provider_str(label, "option.label", false)?
+                        check_opt_str(description, "option.description")?
+                    },
+                }
+            }
+        }
+    }
+    .Ok(())
+}
