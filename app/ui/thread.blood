@@ -94,6 +94,70 @@ pub fn sanitize_step_label(raw: str, max_chars: u64 = STEP_LABEL_MAX_CHARS) -> s
     if truncated { "$clean…" } else { clean }
 }
 
+priv const TOOL_PAYLOAD_KEYS: [str; 11] = [
+    "command", "cmd", "script", "file_path", "path", "pattern", "query", "url", "prompt", "input", "text",
+]
+
+priv fn extract_tool_payload_value(payload_json: str) -> Option<str> {
+    let trimmed = payload_json.trim()
+    if trimmed.is_empty() || trimmed == "{}" { return .None }
+    if (try std.json.Value.parse(trimmed)) is .Ok(.Object { keys, values }) {
+        for wanted in TOOL_PAYLOAD_KEYS {
+            for i in 0..keys.len() {
+                if keys[i] == wanted {
+                    if values[i] is .Str(s) && !s.trim().is_empty() {
+                        return .Some(s.clone())
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn strip_tool_prefix(raw: str, name: str) -> str {
+    let s = raw.trim()
+    let prefix = "$name:"
+    if s.len() > prefix.len() && std.text.lower(s[0u64..prefix.len()]) == std.text.lower(prefix) {
+        return s[prefix.len()..s.len()].trim().clone()
+    }
+    let exec_prefix = "execute:"
+    if s.len() > exec_prefix.len() && std.text.lower(s[0u64..exec_prefix.len()]) == exec_prefix {
+        return s[exec_prefix.len()..s.len()].trim().clone()
+    }
+    s.clone()
+}
+
+/// Extracts the clean copyable command/input for a tool call, preferring `payload_json` fields
+/// (so Claude Code `Bash` steps copy the actual command instead of `"Bash: Bash"`).
+pub fn tool_step_copy_text(name: str, summary: str, payload_json: str) -> str {
+    if extract_tool_payload_value(payload_json) is .Some(val) {
+        return val
+    }
+    let cleaned = strip_tool_prefix(summary, name)
+    if !cleaned.is_empty() && std.text.lower(cleaned) != std.text.lower(name.trim()) {
+        return cleaned
+    }
+    let raw_payload = payload_json.trim()
+    if !raw_payload.is_empty() && raw_payload != "{}" {
+        return raw_payload.clone()
+    }
+    if !cleaned.is_empty() { cleaned } else { name.clone() }
+}
+
+/// Formats the single-line display label for a tool call step without redundant `"Bash: Bash"` duplication.
+priv fn tool_step_display_label(name: str, summary: str, payload_json: str) -> str {
+    let sum = summary.trim()
+    let redundant = sum.is_empty() || std.text.lower(sum) == std.text.lower(name.trim())
+    let detail = if redundant {
+        extract_tool_payload_value(payload_json) ?? ""
+    } else {
+        sum.clone()
+    }
+    let raw = if detail.is_empty() { name.clone() } else { "$name: $detail" }
+    sanitize_step_label(raw)
+}
+
 @derive(Hash)
 priv struct Ref { thing_id: core.domain.ThingId, kind: str, name: str }
 
@@ -172,9 +236,9 @@ priv fn build_stream(network: core.client.NetworkId, thread: core.domain.Thread,
         }
         for part in msg.parts {
             match part {
-                .ToolCall { call_id, name, status, summary, .. } => {
-                    let raw_label = if summary.is_empty() { name.clone() } else { "$name: $summary" }
-                    let label = sanitize_step_label(raw_label)
+                .ToolCall { call_id, name, status, summary, payload_json } => {
+                    let label = tool_step_display_label(name, summary, payload_json)
+                    let raw_label = tool_step_copy_text(name, summary, payload_json)
                     let failed = status == "failed" || status == "error"
                     let entry = StepEntry { call_id: call_id.clone(), tool: name.clone(), label, raw_label, failed }
                     let updated = false
@@ -610,7 +674,11 @@ priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
                         _ => 0u64,
                     }
                     for i in 0..stream.len() {
-                        let open = stream[i] is .Steps { key, .. } && app.steps_expanded(key)
+                        let step_toggle_key = match stream[i] {
+                            .Steps { key, live, .. } => if live { "live:$key" } else { "done:$key" },
+                            _ => "",
+                        }
+                        let open = !step_toggle_key.is_empty() && app.steps_expanded(step_toggle_key)
                         let item_scope = "$scope:$i"
                         let sel_active = app.has_active_select_in(item_scope)
                         let rev = ItemRev { item: stream[i].hash(), open, dark: app.state.theme == .Dark, size: TEXT_BASE, room, tz: app.tz_offset_min, copied: copied_hash, sel_active }.hash()
@@ -692,10 +760,11 @@ priv fn draw_stream_item(mut v: ui.View<Msg>, app: App, p: Palette, size: f32, r
         .User { text, things, at_ms } => draw_bubble(mut v, app, p, size, room, item_scope, text, things, core.client.format_clock_time(at_ms, tz_offset_min)),
         .Steps { key, live, duration_s, steps } => {
             if live {
+                let live_key = "live:$key"
                 v.col("item", ui.Box { gap: 6.0 }) { mut v =>
                     let live_lbl = if steps.len() == 1 { "Working · 1 step" } else { "Working · ${steps.len()} steps" }
                     v.row("toggle", ui.Box { h: .Fixed(26.0), gap: 8.0, align: .Center, style: row_style(mut v, p, false) }) { mut v =>
-                        v.on_click(.ToggleSteps(key.clone()))
+                        v.on_click(.ToggleSteps(live_key.clone()))
                         v.describe_label(live_lbl)
                         draw_icon(mut v, "dot", .CircleDot, 14.0, p.muted_foreground)
                         say_within(mut v, "did", live_lbl, std.num.max(60.0, room - 64.0), TEXT_SM, MEDIUM, p.muted_foreground)
@@ -709,11 +778,12 @@ priv fn draw_stream_item(mut v: ui.View<Msg>, app: App, p: Palette, size: f32, r
                 }
                 return
             }
+            let done_key = "done:$key"
             v.col("item", ui.Box { gap: 8.0 }) { mut v =>
                 let label = steps_label(steps)
                 let failed = steps.find_index({ step => step.failed }).is_some()
                 v.row("toggle", ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center, style: row_style(mut v, p, false) }) { mut v =>
-                    v.on_click(.ToggleSteps(key.clone()))
+                    v.on_click(.ToggleSteps(done_key.clone()))
                     v.describe_label(label)
                     let took = format_duration(duration_s)
                     say_within(mut v, "did", label, std.num.max(60.0, room - 80.0), TEXT_SM, REGULAR, if failed { p.destructive } else { p.muted_foreground })

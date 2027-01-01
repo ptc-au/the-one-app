@@ -245,7 +245,8 @@ pub enum Msg {
     ToggleFoldThread { network: core.client.NetworkId, thread: core.domain.ThreadId },
     ToggleSubagentsCard { network: core.client.NetworkId, thread: core.domain.ThreadId },
     CopyText { key: str, text: str },
-    ActivateSelect { key: str, text: str },
+    ClearCopied { seq: u64 },
+    ActivateSelect { key: str, text: str, force: bool = false },
     SelectText { key: str, change: ui.EditorChange },
 
     Share,
@@ -488,6 +489,8 @@ pub struct App {
     pub mobile_shell: bool = false,
     pub copied_key: Option<str> = .None,
     pub copied_at_ms: i64 = 0i64,
+    priv copied_seq: u64 = 0u64,
+    priv pending_copy_clear_seq: Option<u64> = .None,
     priv active_select_key: Option<str> = .None,
     priv active_select_doc: Option<BodyDoc> = .None,
     pub now_ms: i64,
@@ -684,13 +687,25 @@ pub fn App.has_active_select_in(app: App, prefix: str) -> bool {
     }
 }
 
+/// Whether the active selectable editor currently holds a non-empty text selection.
+pub fn App.has_non_empty_selection(app: App) -> bool {
+    let .Some(entry) = app.active_select_doc else { return false }
+    match entry.doc.session(entry.pane) {
+        .Some(sess) => !sess.selection.is_empty(),
+        .None => false,
+    }
+}
+
 /// Activates a single on-demand read-only `SharedDocument` for Desktop text selection.
-pub fn App.activate_select_doc(mut app: App, key: str, text: str) {
+/// When `force` is false (hover/move), never replaces an active block that holds a non-empty selection.
+pub fn App.activate_select_doc(mut app: App, key: str, text: str, force: bool = false) {
     if !app.selectable_text_enabled() || key.is_empty() || text.is_empty() { return }
     if app.active_select_key == .Some(key.clone()) {
         if app.active_select_doc is .Some(entry) && entry.doc.text() == text {
             return
         }
+    } else if !force && app.has_non_empty_selection() {
+        return
     }
     let doc_id = ui.key("sel-doc").child(app.fresh_id("sdoc"))
     if ui.SharedDocument.new(doc_id, text.clone(), ui.doc.HistoryLimit {}, 2u64) is .Some(doc) {
@@ -1670,8 +1685,8 @@ pub fn App.update(mut app: App, move msg: Msg) {
             let def = core.harness.default_model(id).map({ move m => m.id }) ?? ""
             match target {
                 .Some(.Existing { network, thread }) => app.pick_harness_model_for(network, thread, id, def),
-                .Some(.NewInWorkspace { .. }) => app.pick_new_harness_model(id, def),
-                .None => app.pick_harness_model(id, def),
+                .Some(.NewInWorkspace { .. }) => app.pick_new_harness_model(id, def, target),
+                .None => app.pick_harness_model(id, def, target),
             }
         },
         .PickHarnessModel { harness, model } => {
@@ -1680,8 +1695,8 @@ pub fn App.update(mut app: App, move msg: Msg) {
             app.picker_target = .None
             match target {
                 .Some(.Existing { network, thread }) => app.pick_harness_model_for(network, thread, harness, model),
-                .Some(.NewInWorkspace { .. }) => app.pick_new_harness_model(harness, model),
-                .None => app.pick_harness_model(harness, model),
+                .Some(.NewInWorkspace { .. }) => app.pick_new_harness_model(harness, model, target),
+                .None => app.pick_harness_model(harness, model, target),
             }
         },
         .PickEffort(effort) => {
@@ -1702,9 +1717,10 @@ pub fn App.update(mut app: App, move msg: Msg) {
             }
         },
         .PickNewHarnessModel { harness, model } => {
+            let target = app.picker_target.clone()
             app.picker = .None
             app.picker_target = .None
-            app.pick_new_harness_model(harness, model)
+            app.pick_new_harness_model(harness, model, target)
         },
         .PickNewEffort(effort) => {
             app.pick_new_effort(effort)
@@ -1779,12 +1795,20 @@ pub fn App.update(mut app: App, move msg: Msg) {
             }
         },
         .CopyText { key, text } => {
+            app.copied_seq += 1u64
             app.copied_key = .Some(key)
             app.copied_at_ms = app.now_ms
+            app.pending_copy_clear_seq = .Some(app.copied_seq)
             app.effects.push(.CopyText { text })
         },
-        .ActivateSelect { key, text } => {
-            app.activate_select_doc(key, text)
+        .ClearCopied { seq } => {
+            if app.copied_seq == seq {
+                app.copied_key = .None
+                app.copied_at_ms = 0i64
+            }
+        },
+        .ActivateSelect { key, text, force } => {
+            app.activate_select_doc(key, text, force)
         },
         .SelectText { key, change } => {
             app.apply_select_text(key, change)
@@ -2386,9 +2410,9 @@ priv fn prune_model_options(
     out
 }
 
-priv fn App.pick_new_harness_model(mut app: App, harness: str, model: str) {
+priv fn App.pick_new_harness_model(mut app: App, harness: str, model: str, target: Option<PickerTarget> = .None) {
     let model_opt: Option<str> = if model.is_empty() { .None } else { .Some(model.clone()) }
-    let providers = picker_providers(app, app.picker_target)
+    let providers = picker_providers(app, target)
     let candidate = app.model_options.clone()
     if core.domain.synced_effort_from_options(candidate).is_none() {
         if app.effort is .Some(e) && !e.is_empty() { candidate.insert("effort", e.clone()) }
@@ -2432,9 +2456,9 @@ priv fn App.pick_new_effort(mut app: App, effort: str) {
 }
 
 /// Changes the agent and model of the open thread, or else of the next one.
-priv fn App.pick_harness_model(mut app: App, harness: str, model: str) {
+priv fn App.pick_harness_model(mut app: App, harness: str, model: str, target: Option<PickerTarget> = .None) {
     let .Some((net, thread)) = app.open_thread() else {
-        app.pick_new_harness_model(harness, model)
+        app.pick_new_harness_model(harness, model, target)
         return
     }
     app.pick_harness_model_for(net.id.clone(), thread.id.clone(), harness, model)

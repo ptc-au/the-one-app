@@ -599,9 +599,9 @@ priv fn draw_channel_message(
             // Collapsible ToolCall steps (if any)
             let steps: Vec<StepEntry> = []
             for part in msg.parts {
-                if part is .ToolCall { call_id, name, status, summary, .. } {
-                    let raw_label = if summary.is_empty() { name.clone() } else { "$name: $summary" }
-                    let label = sanitize_step_label(raw_label)
+                if part is .ToolCall { call_id, name, status, summary, payload_json } {
+                    let label = tool_step_display_label(name, summary, payload_json)
+                    let raw_label = tool_step_copy_text(name, summary, payload_json)
                     let failed = status == "failed" || status == "error"
                     steps.push(StepEntry { call_id: call_id.clone(), tool: name.clone(), label, raw_label, failed })
                 }

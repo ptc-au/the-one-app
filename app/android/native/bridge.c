@@ -561,3 +561,128 @@ int32_t one_android_register(uint64_t java_vm) {
     }
     return ver;
 }
+
+// --- Android ClipboardManager implementation for `blood_ui_clipboard_write` ---
+
+uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t len) {
+    if (host == 0) return 0;
+
+    pthread_mutex_lock(&g_lock);
+    JavaVM *vm = g_vm;
+    jobject global_view = g_view;
+    if (!vm || !global_view) {
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
+    JNIEnv *env = NULL;
+    bool attached = false;
+    jint rc = (*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6);
+    if (rc == JNI_EDETACHED) {
+        if ((*vm)->AttachCurrentThread(vm, &env, NULL) == JNI_OK) {
+            attached = true;
+        } else {
+            env = NULL;
+        }
+    }
+    jobject view = env ? (*env)->NewLocalRef(env, global_view) : NULL;
+    pthread_mutex_unlock(&g_lock);
+
+    if (!env || !view) {
+        if (attached && vm) (*vm)->DetachCurrentThread(vm);
+        return 0;
+    }
+
+    uint64_t ok = 0;
+    jclass view_cls = NULL;
+    jobject ctx = NULL;
+    jclass ctx_cls = NULL;
+    jstring svc_name = NULL;
+    jobject cm = NULL;
+    jclass cm_cls = NULL;
+    jclass str_cls = NULL;
+    jbyteArray bytes = NULL;
+    jstring charset = NULL;
+    jstring jtext = NULL;
+    jstring label = NULL;
+    jclass clip_cls = NULL;
+    jobject clip = NULL;
+
+    // Cap payload to 4 MiB and decode exact UTF-8 via `new String(byte[], "UTF-8")` (safe for 4-byte emoji & NULs).
+    uint64_t clamped = (!text || len == 0) ? 0 : (len > (4ULL * 1024ULL * 1024ULL) ? (4ULL * 1024ULL * 1024ULL) : len);
+
+    view_cls = (*env)->GetObjectClass(env, view);
+    if (!view_cls) goto cleanup;
+    jmethodID get_ctx = (*env)->GetMethodID(env, view_cls, "getContext", "()Landroid/content/Context;");
+    if (!get_ctx || (*env)->ExceptionCheck(env)) goto cleanup;
+    ctx = (*env)->CallObjectMethod(env, view, get_ctx);
+    if (!ctx || (*env)->ExceptionCheck(env)) goto cleanup;
+
+    ctx_cls = (*env)->GetObjectClass(env, ctx);
+    if (!ctx_cls) goto cleanup;
+    jmethodID get_svc = (*env)->GetMethodID(env, ctx_cls, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;");
+    if (!get_svc || (*env)->ExceptionCheck(env)) goto cleanup;
+    svc_name = (*env)->NewStringUTF(env, "clipboard");
+    if (!svc_name || (*env)->ExceptionCheck(env)) goto cleanup;
+    cm = (*env)->CallObjectMethod(env, ctx, get_svc, svc_name);
+    if (!cm || (*env)->ExceptionCheck(env)) goto cleanup;
+
+    if (clamped == 0) {
+        jtext = (*env)->NewStringUTF(env, "");
+    } else {
+        bytes = (*env)->NewByteArray(env, (jsize)clamped);
+        if (!bytes || (*env)->ExceptionCheck(env)) goto cleanup;
+        (*env)->SetByteArrayRegion(env, bytes, 0, (jsize)clamped, (const jbyte *)text);
+        if ((*env)->ExceptionCheck(env)) goto cleanup;
+        str_cls = (*env)->FindClass(env, "java/lang/String");
+        if (!str_cls || (*env)->ExceptionCheck(env)) goto cleanup;
+        jmethodID str_ctor = (*env)->GetMethodID(env, str_cls, "<init>", "([BLjava/lang/String;)V");
+        if (!str_ctor || (*env)->ExceptionCheck(env)) goto cleanup;
+        charset = (*env)->NewStringUTF(env, "UTF-8");
+        if (!charset || (*env)->ExceptionCheck(env)) goto cleanup;
+        jtext = (jstring)(*env)->NewObject(env, str_cls, str_ctor, bytes, charset);
+    }
+    if (!jtext || (*env)->ExceptionCheck(env)) goto cleanup;
+
+    clip_cls = (*env)->FindClass(env, "android/content/ClipData");
+    if (!clip_cls || (*env)->ExceptionCheck(env)) goto cleanup;
+    jmethodID new_plain = (*env)->GetStaticMethodID(
+        env, clip_cls, "newPlainText",
+        "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;"
+    );
+    if (!new_plain || (*env)->ExceptionCheck(env)) goto cleanup;
+    label = (*env)->NewStringUTF(env, "text");
+    if (!label || (*env)->ExceptionCheck(env)) goto cleanup;
+    clip = (*env)->CallStaticObjectMethod(env, clip_cls, new_plain, label, jtext);
+    if (!clip || (*env)->ExceptionCheck(env)) goto cleanup;
+
+    cm_cls = (*env)->GetObjectClass(env, cm);
+    if (!cm_cls) goto cleanup;
+    jmethodID set_clip = (*env)->GetMethodID(env, cm_cls, "setPrimaryClip", "(Landroid/content/ClipData;)V");
+    if (!set_clip || (*env)->ExceptionCheck(env)) goto cleanup;
+    (*env)->CallVoidMethod(env, cm, set_clip, clip);
+    if (!(*env)->ExceptionCheck(env)) {
+        ok = 1;
+    }
+
+cleanup:
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        ok = 0;
+    }
+    if (clip) (*env)->DeleteLocalRef(env, clip);
+    if (clip_cls) (*env)->DeleteLocalRef(env, clip_cls);
+    if (label) (*env)->DeleteLocalRef(env, label);
+    if (jtext) (*env)->DeleteLocalRef(env, jtext);
+    if (charset) (*env)->DeleteLocalRef(env, charset);
+    if (bytes) (*env)->DeleteLocalRef(env, bytes);
+    if (str_cls) (*env)->DeleteLocalRef(env, str_cls);
+    if (cm_cls) (*env)->DeleteLocalRef(env, cm_cls);
+    if (cm) (*env)->DeleteLocalRef(env, cm);
+    if (svc_name) (*env)->DeleteLocalRef(env, svc_name);
+    if (ctx_cls) (*env)->DeleteLocalRef(env, ctx_cls);
+    if (ctx) (*env)->DeleteLocalRef(env, ctx);
+    if (view_cls) (*env)->DeleteLocalRef(env, view_cls);
+    if (view) (*env)->DeleteLocalRef(env, view);
+    if (attached) (*vm)->DetachCurrentThread(vm);
+    return ok;
+}

@@ -103,9 +103,11 @@ priv fn selectable_text(
     face: u8,
     color: ui.Color,
     trim_lh: bool = false,
+    line_h_override: f32 = 0.0,
 ) {
     let base_font = font_for(size, face)
-    let font = ui.Font { trim_line_height: trim_lh, ..base_font }
+    let lh = if line_h_override > 0.0 { line_h_override } else { base_font.line_height }
+    let font = ui.Font { line_height: lh, trim_line_height: trim_lh, ..base_font }
     if app is .Some(a) && !doc_key.is_empty() && a.selectable_text_enabled() {
         if a.active_select_key == .Some(doc_key.clone()) {
             if a.active_select_doc is .Some(entry) && entry.doc.text() == text {
@@ -129,7 +131,8 @@ priv fn selectable_text(
         let txt = text.clone()
         v.on_input_masked(ui.InputMask.of(.Move).with(.Down)) { move e =>
             match e.kind {
-                .Move | .Down { button: .Left, .. } => .Send(.ActivateSelect { key: dk.clone(), text: txt.clone() }),
+                .Move => .Send(.ActivateSelect { key: dk.clone(), text: txt.clone(), force: false }),
+                .Down { button: .Left, .. } => .Send(.ActivateSelect { key: dk.clone(), text: txt.clone(), force: true }),
                 _ => .Pass,
             }
         }

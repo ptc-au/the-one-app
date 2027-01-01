@@ -73,7 +73,7 @@ priv fn draw_block(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, block:
             if level > 0 { v.describe_heading() }
         },
         .Code { lang, text } => draw_code(mut v, p, room, lang, text, app, block_key),
-        .Row { cells, head } => draw_cells(mut v, p, size, room, cells, head),
+        .Row { cells, head } => draw_cells(mut v, p, size, room, cells, head, app, block_key),
         .Rule => rule(mut v, "rule", p.border),
     }
 }
@@ -87,12 +87,13 @@ priv fn heading_size(body: f32, level: u64) -> f32 {
     }
 }
 
-priv fn draw_cells(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, cells: [Vec<Span>], head: bool) {
+priv fn draw_cells(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, cells: [Vec<Span>], head: bool, app: Option<view App> = .None, block_key: str = "") {
     let w = room / std.num.max(cells.len(), 1).to_f32()
     let look = Look { size, face: if head { SEMIBOLD } else { REGULAR }, color: p.foreground }
     v.row("cells", ui.Box { pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
         for c in 0..cells.len() {
-            v.col_ix(c, ui.Box { w: .Fixed(w), pad: ui.Insets { right: CELL_GAP } }) { mut v => draw_words(mut v, p, look, w - CELL_GAP, cells[c], .None, "") }
+            let cell_key = if block_key.is_empty() { "" } else { "$block_key:c$c" }
+            v.col_ix(c, ui.Box { w: .Fixed(w), pad: ui.Insets { right: CELL_GAP } }) { mut v => draw_words(mut v, p, look, w - CELL_GAP, cells[c], app, cell_key) }
         }
     }
     rule(mut v, "under", p.border)
@@ -114,6 +115,12 @@ priv fn draw_words(mut v: ui.View<Msg>, p: Palette, look: Look, room: f32, spans
         selectable_text(mut v, app, "content", block_key, text, .Fill, look.size, look.face, look.color, false)
         return
     }
+    if app is .Some(a) && !block_key.is_empty() && !text.is_empty() && a.selectable_text_enabled() {
+        if a.active_select_key == .Some(block_key.clone()) {
+            selectable_text(mut v, app, "content", block_key, text, .Fill, look.size, look.face, look.color, false)
+            return
+        }
+    }
     let line_h = line_height_for(look.size)
     let lines = flow(mut v, look, room, spans)
     v.col("content", ui.Box {}) { mut v =>
@@ -121,6 +128,16 @@ priv fn draw_words(mut v: ui.View<Msg>, p: Palette, look: Look, room: f32, spans
         for l in 0..lines.len() {
             v.row_ix(l, ui.Box { h: .Fixed(line_h), align: .Center }) { mut v =>
                 for r in 0..lines[l].len() { draw_run(mut v, p, look, r, lines[l][r], spans[lines[l][r].span]) }
+            }
+        }
+    }
+    if app is .Some(a) && !block_key.is_empty() && !text.is_empty() && a.selectable_text_enabled() {
+        let dk = block_key.clone()
+        let txt = text.clone()
+        v.on_input_masked(ui.InputMask.of(.Down)) { move e =>
+            match e.kind {
+                .Down { button: .Left, .. } => .Send(.ActivateSelect { key: dk.clone(), text: txt.clone(), force: true }),
+                _ => .Pass,
             }
         }
     }
@@ -269,7 +286,7 @@ priv fn draw_code(mut v: ui.View<Msg>, p: Palette, room: f32, lang: str, code: s
             v.spacer("gap", .Fill, .Fixed(6.0))
         }
         if use_selectable {
-            selectable_text(mut v, app, "code-text", block_key, code, .Fill, TEXT_XS, MONO_REGULAR, p.foreground, false)
+            selectable_text(mut v, app, "code-text", block_key, code, .Fill, TEXT_XS, MONO_REGULAR, p.foreground, false, CODE_LINE_H)
         } else {
             let col_w = width_of(mut v, "0", TEXT_XS, MONO_REGULAR)
             let cols = std.num.max(((room - SPACE_3 * 2.0) / col_w).to_u64(), 8)
@@ -291,9 +308,9 @@ priv fn draw_code(mut v: ui.View<Msg>, p: Palette, room: f32, lang: str, code: s
             if can_activate {
                 let dk = block_key.clone()
                 let txt = code.clone()
-                v.on_input_masked(ui.InputMask.of(.Move).with(.Down)) { move e =>
+                v.on_input_masked(ui.InputMask.of(.Down)) { move e =>
                     match e.kind {
-                        .Move | .Down { button: .Left, .. } => .Send(.ActivateSelect { key: dk.clone(), text: txt.clone() }),
+                        .Down { button: .Left, .. } => .Send(.ActivateSelect { key: dk.clone(), text: txt.clone(), force: true }),
                         _ => .Pass,
                     }
                 }
