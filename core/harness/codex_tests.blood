@@ -1,0 +1,229 @@
+namespace core.harness
+
+/// `codex app-server` as version 0.180 answers, for a turn that depends on the prompt's first word.
+priv const CODEX: str = """
+import json, os, signal, sys, time
+assert sys.argv[1:] == ["app-server"]
+notes = os.environ["NOTES"]
+
+def note(name, text=""):
+    with open(os.path.join(notes, name), "w") as f: f.write(text)
+
+def send(**message): print(json.dumps(message), flush=True)
+def notice(method, **params): send(method=method, params={"threadId": "t-1", "turnId": "turn-1", **params})
+
+def item(method, **fields): notice("item/" + method, item=fields)
+
+def ask(mid, method, **params):
+    send(id=mid, method=method, params={"threadId": "t-1", "turnId": "turn-1", **params})
+    while True:
+        answer = json.loads(sys.stdin.readline())
+        if answer.get("id") == mid and "method" not in answer: return answer
+
+def done(status="completed", error=None): notice("turn/completed", turn={"id": "turn-1", "status": status, "error": error})
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "method" not in msg: continue
+    method, mid, params = msg["method"], msg.get("id"), msg.get("params")
+    if method == "initialize":
+        assert params["capabilities"] == {"experimentalApi": True} and params["clientInfo"]["name"]
+        print("a banner", flush=True)
+        send(id=mid, result={"userAgent": "codex/0.180.0"})
+    elif method == "initialized":
+        greeted = True
+    elif method == "model/list":
+        assert greeted
+        first = {"model": "gpt-a", "displayName": "GPT A", "isDefault": True, "defaultReasoningEffort": "medium",
+                 "supportedReasoningEfforts": [{"reasoningEffort": e, "description": ""} for e in ["low", "medium", "xhigh", "ultra"]]}
+        if params.get("cursor") is None: send(id=mid, result={"data": [first], "nextCursor": "more"})
+        else: send(id=mid, result={"data": [{"model": "gpt-b", "displayName": "GPT B", "isDefault": False, "supportedReasoningEfforts": []}], "nextCursor": None})
+    elif method == "thread/start":
+        note("thread", json.dumps(params))
+        note("token", os.environ.get("ONE_MCP_TOKEN", ""))
+        send(id=5, method="account/chatgptAuthTokens/refresh", params={})
+        send(id=mid, result={"thread": {"id": "t-1"}})
+    elif method == "turn/start":
+        note("turn", json.dumps(params))
+        mode = params["input"][0]["text"].split(" ")[0]
+        if mode == "refuse":
+            send(id=mid, error={"code": -32600, "message": "no such model"})
+            continue
+        send(id=mid, result={"turn": {"id": "turn-1"}})
+        if mode == "work":
+            item("started", id="m-1", type="agentMessage", text="")
+            notice("item/agentMessage/delta", itemId="m-1", delta="Look")
+            notice("item/agentMessage/delta", itemId="m-1", delta="ing.")
+            item("completed", id="m-1", type="agentMessage", text="Looking.")
+            item("started", id="c-1", type="commandExecution", command="touch a", status="inProgress")
+            answers = [ask(0, "item/commandExecution/requestApproval", itemId="c-1", command="touch a", cwd="/work", reason="needs\\nit")]
+            item("completed", id="c-1", type="commandExecution", command="touch a", status="completed", aggregatedOutput="made", exitCode=0)
+            item("started", id="f-1", type="fileChange", status="inProgress", changes=[{"path": "/work/a", "kind": {"type": "update"}, "diff": "-old\\n+new"}])
+            answers.append(ask("two", "item/fileChange/requestApproval", itemId="f-1", reason=None))
+            item("completed", id="f-1", type="fileChange", status="declined", changes=[{"path": "/work/a", "kind": {"type": "update"}, "diff": "-old\\n+new"}])
+            answers.append(ask(3, "mcpServer/elicitation/request", mode="form", message="Allow the board to run tool \\"post\\"?",
+                               requestedSchema={"type": "object", "properties": {}}, _meta={"tool_params": {"text": "hi"}}))
+            answers.append(ask(4, "item/tool/requestUserInput", questions=[]))
+            answers.append(ask(6, "item/newer/request"))
+            note("answers", json.dumps(answers))
+            send(method="item/agentMessage/delta", params={"threadId": "a-subagent", "itemId": "x", "delta": "not for people"})
+            item("completed", id="m-2", type="agentMessage", text="Done.")
+            done()
+        elif mode == "fail":
+            notice("error", error={"message": "slow down"}, willRetry=True)
+            done("failed", {"message": "rate limit exceeded"})
+        elif mode == "crash":
+            notice("item/agentMessage/delta", itemId="m-1", delta="Half")
+            notice("error", error={"message": "out of cheese"}, willRetry=False)
+            print("codex panic", file=sys.stderr, flush=True)
+            sys.exit(4)
+        elif mode == "wait":
+            notice("item/agentMessage/delta", itemId="m-1", delta="Waiting.")
+        elif mode == "stubborn":
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            note("pid", str(os.getpid()))
+            notice("item/agentMessage/delta", itemId="m-1", delta="Not listening.")
+            time.sleep(60)
+    elif method == "turn/interrupt":
+        note("interrupt", json.dumps(params))
+        send(id=mid, result={})
+        done("interrupted")
+note("left")
+"""
+
+priv fn mock_codex(dir: str) -> DriverSpec needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic("$dir/codex.py", std.bytes.of_str(CODEX).view_of())?
+    DriverSpec.new("codex", "Codex", "python3", ["$dir/codex.py"], .CodexJson, HarnessCapabilities.minimal())
+}
+
+priv fn codex_config(dir: str) -> AcpThreadConfig {
+    AcpThreadConfig {
+        cwd: dir.clone(), mcp_url: .Some("http://127.0.0.1:9/mcp"), mcp_token: "secret", thread_id: .Some("s-2"), actor_id: .Some("p-ada"),
+        agent_thing_id: .Some("campus"), model: .Some("gpt-a"), effort: .Some("high"), extra_env: [("NOTES", dir.clone())],
+    }
+}
+
+priv fn noted(dir: str, name: str) -> std.json.Value needs { std.sys.Fs } {
+    std.json.Value.parse(std.sys.Fs.read_text("$dir/$name") ?? "") ?? std.json.Value.Null
+}
+
+test "a Codex turn streams, shows its steps, and does what people allow" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-codex")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let asked: Vec<str> = []
+        let done = run_prompt_stream(
+            mock_codex(dir)?, codex_config(dir), "work -hard", { _ev => true },
+            { summary, options, _gone =>
+                asked.push(summary.clone())
+                assert [o.id.clone() for o in options] == ["allow", "deny"]
+                // Yes to the command, no to the change, yes to the tool.
+                .Some(if asked.len() == 2 { "deny" } else { "allow" })
+            },
+            { => false },
+        )?
+        assert ending(done) == .TurnCompleted && done.exit_code == .Some(0) && done.stop_reason == .Some("end_turn")
+        assert done.driver_session_id == .Some("t-1")
+        assert texts(done) == ["Look", "ing.", "\nDone."]
+        assert asked == [
+            "Run a command: needs it\ntouch a\nin /work",
+            "Change files\nupdate /work/a\n-old\n+new",
+            "Allow the board to run tool \"post\"?\n{\"text\":\"hi\"}",
+        ]
+        let steps: Vec<str> = []
+        for event in done.events {
+            if event is .Part { part: .ToolCall { name, status, summary, .. } } { steps.push("$name $status $summary") }
+        }
+        assert steps == [
+            "command_execution in_progress touch a", "command_execution completed touch a",
+            "file_change in_progress update /work/a", "file_change failed update /work/a",
+        ]
+
+        let answers = noted(dir, "answers")
+        let .List { items } = answers else { assert false; return }
+        assert std.json.encode(items[0]) == "{\"id\":0,\"result\":{\"decision\":\"accept\"}}"
+        assert std.json.encode(items[1]) == "{\"id\":\"two\",\"result\":{\"decision\":\"decline\"}}"
+        assert std.json.encode(items[2]) == "{\"id\":3,\"result\":{\"action\":\"accept\",\"content\":{}}}"
+        assert std.json.encode(items[3]) == "{\"id\":4,\"result\":{\"answers\":{}}}"
+        assert json_field(items[4], "error").is_some()
+
+        let thread = noted(dir, "thread")
+        assert json_str(thread, "cwd") == .Some(dir.clone()) && json_str(thread, "model") == .Some("gpt-a")
+        assert json_str(thread, "sandbox") == .Some("workspace-write") && json_str(thread, "approvalPolicy") == .Some("untrusted")
+        let server = json_at(json_at(json_at(thread, "config"), "mcp_servers"), "the-one-app")
+        assert json_str(server, "url") == .Some("http://127.0.0.1:9/mcp") && json_str(server, "bearer_token_env_var") == .Some("ONE_MCP_TOKEN")
+        let headers = json_at(server, "http_headers")
+        assert json_str(headers, "X-Thread-Id") == .Some("s-2") && json_str(headers, "X-Actor-Id") == .Some("p-ada")
+        assert json_str(headers, "X-Agent-Thing-Id") == .Some("campus")
+        assert !std.json.encode(thread).contains("secret") && std.sys.Fs.read_text("$dir/token")? == "secret"
+        assert json_str(noted(dir, "turn"), "effort") == .Some("high")
+    }
+}
+
+test "a Codex turn that goes wrong says why" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-codex")?
+        defer temp.close_quiet()
+        let driver = mock_codex(temp.path())?
+        for (prompt, why) in [
+            ("fail", "rate limit exceeded"), ("refuse", "turn/start failed: no such model"),
+            ("crash", "Codex exited with code 4 before the turn ended: out of cheese"),
+        ] {
+            let done = run_acp_prompt(driver, codex_config(temp.path()), prompt)?
+            assert ending(done) is .TurnFailed { reason } && reason.contains(why)
+            if prompt == "crash" { assert texts(done) == ["Half"] && done.exit_code == .Some(4) && done.stderr.contains("codex panic") }
+        }
+    }
+}
+
+test "a stop interrupts Codex's turn, and ends a Codex that doesn't listen" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-codex")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let driver = mock_codex(dir)?
+        for prompt in ["wait", "stubborn"] {
+            let began = std.perf.now_ns()
+            let done = run_prompt_stream(
+                driver, codex_config(dir), prompt, { event => event is .TurnStarted }, { _s, _o, _gone => .None }, { => false },
+            )?
+            assert ending(done) is .TurnCancelled { .. } && done.driver_session_id == .Some("t-1")
+            assert std.perf.now_ns() < began + 4_000_000_000
+        }
+        let interrupt = noted(dir, "interrupt")
+        assert json_str(interrupt, "threadId") == .Some("t-1") && json_str(interrupt, "turnId") == .Some("turn-1")
+        // The first one left by itself.
+        assert std.sys.Fs.exists("$dir/left")?
+        let pid = std.sys.Fs.read_text("$dir/pid")?
+        assert run_shell("kill -0 $pid 2>/dev/null && echo alive || echo gone")?.trim() == "gone"
+    }
+}
+
+test "a stop before Codex has started a turn still keeps the thread's session" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-codex")?
+        defer temp.close_quiet()
+        let config = AcpThreadConfig { resume_driver_id: .Some("t-0"), ..codex_config(temp.path()) }
+        let done = run_prompt_stream(mock_codex(temp.path())?, config, "work", { _ev => true }, { _s, _o, _gone => .None }, { => true })?
+        assert ending(done) is .TurnCancelled { .. } && done.driver_session_id == .Some("t-0")
+    }
+}
+
+test "Codex's own list has every model, with the efforts that a thread can be saved with" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-codex")?
+        defer temp.close_quiet()
+        let driver = mock_codex(temp.path())?
+        let server = CodexServer.start(driver.command, driver.args, temp.path(), merged_env([("NOTES", temp.path().clone())]))?
+        let listed = try list_codex_models(mut server, { => false })
+        let (code, _) = server.stop(false, 1_000_000_000)
+        assert code == .Some(0)
+        let models = codex_models(listed?)
+        assert [m.slug.clone() for m in models] == ["gpt-a", "gpt-b"]
+        assert models[0].name == "GPT A" && models[0].is_default && !models[1].is_default && models[1].options.is_empty()
+        assert reasoning_option_of(models[0]) is .Some(.Select { id: "effort", options, current_value, .. })
+            && [o.label.clone() for o in options] == ["Low", "Medium", "Extra High"] && current_value == .Some("medium")
+            && options[1].is_default
+    }
+}

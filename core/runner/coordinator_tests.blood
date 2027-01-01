@@ -658,10 +658,9 @@ test "a runner that hears of the unsharing only from a whole snapshot stops too"
     assert w.c.synced(w.snapshot, w.seq + 2) == [Action.Cancel { turn_id: turn_id("m-1") }]
 }
 
-test "why a turn failed isn't that Codex reads its input" {
-    let notice = "Reading additional input from stdin. Close stdin to start the turn."
-    assert with_last_line("Codex failed", "$notice\n") == "Codex failed"
-    assert with_last_line("Codex failed", "no rollout found\n$notice\n\n") == "Codex failed: no rollout found"
+test "why a turn failed has the last line of the agent's error output" {
+    assert with_last_line("Codex failed", " \n") == "Codex failed"
+    assert with_last_line("Codex failed", "starting\nno space left\n\n") == "Codex failed: no space left"
 }
 
 test "P2-8: moving a child workspace out of a shared device subtree cancels non-owner turns and drops their queued prompts" {

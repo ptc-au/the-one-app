@@ -63,8 +63,8 @@ pub fn builtin_drivers() -> Vec<DriverSpec> {
             id: "opencode",
             name: "OpenCode",
             command: "opencode",
-            args: ["acp"],
-            protocol: ProtocolKind.AcpStdio,
+            args: [],
+            protocol: ProtocolKind.OpenCodeHttp,
             capabilities: HarnessCapabilities {
                 fork: false,
                 rollback: false,

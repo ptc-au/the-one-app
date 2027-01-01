@@ -1,0 +1,343 @@
+namespace core.harness
+
+@derive(std.Json)
+priv struct OpenCodeMcpServer {
+    @std.Json(rename: "type")
+    kind: str,
+    url: str,
+    headers: Map<str, str>,
+    oauth: bool,
+}
+
+@derive(std.Json)
+priv struct OpenCodeMcpBody { config: OpenCodeMcpServer }
+
+@derive(std.Json)
+priv struct OpenCodeFolder { directory: str }
+
+@derive(Eq, Show, std.Json)
+priv struct OpenCodeModelRef {
+    @std.Json(rename: "providerID")
+    provider_id: str,
+    id: str,
+    @std.Json(omit_empty)
+    variant: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct OpenCodeModelBody { model: OpenCodeModelRef }
+
+@derive(std.Json)
+priv struct OpenCodeRule { action: str, resource: str, effect: str }
+
+@derive(std.Json)
+priv struct OpenCodeRulesBody { permissions: Vec<OpenCodeRule> }
+
+@derive(std.Json)
+priv struct OpenCodeSessionBody {
+    location: OpenCodeFolder,
+    @std.Json(omit_empty)
+    model: Option<OpenCodeModelRef>,
+    permissions: Vec<OpenCodeRule>,
+}
+
+@derive(std.Json)
+priv struct OpenCodePromptBody { text: str }
+
+@derive(std.Json)
+priv struct OpenCodeDecision {
+    decision: str,
+    @std.Json(omit_empty)
+    message: Option<str> = .None,
+}
+
+/// Something that happened in a session, of this turn's agent or of a subagent.
+@derive(Eq, Show)
+priv enum OpenCodeEvent {
+    TextStarted,
+    Text { delta: str },
+    TextEnded { text: str },
+    Step { delta: ToolCallDelta },
+    Asked { id: str, action: str, resources: Vec<str>, call_id: str },
+    Form { id: str },
+    Succeeded,
+    Failed { why: str },
+    Interrupted,
+}
+
+priv fn opencode_rules() -> Vec<OpenCodeRule> {
+    [
+        OpenCodeRule { action: "shell", resource: "*", effect: "ask" },
+        OpenCodeRule { action: "edit", resource: "*", effect: "ask" },
+        OpenCodeRule { action: "external_directory", resource: "*", effect: "ask" },
+        OpenCodeRule { action: "the-one-app_*", resource: "*", effect: "allow" },
+    ]
+}
+
+/// Takes `provider/model` apart. A model's own ID may have slashes in it too.
+priv fn opencode_model_ref(slug: str, variant: Option<str>) -> Option<OpenCodeModelRef> {
+    let .Ok(slash) = try slug.find("/") else { return .None }
+    if slash == 0 || slash + 1 == slug.len() { return .None }
+    .Some(OpenCodeModelRef { provider_id: slug[0..slash].clone(), id: slug[slash + 1..slug.len()].clone(), variant: variant.clone() })
+}
+
+/// The session that an event is about, and the event.
+priv fn decode_opencode_event(data: str) -> Option<(str, OpenCodeEvent)> {
+    let .Ok(val) = try std.json.Value.parse(data) else { return .None }
+    let kind = json_str(val, "type") ?? ""
+    let body = json_at(val, "data")
+    let event: OpenCodeEvent = match kind {
+        "session.text.started" => .TextStarted,
+        "session.text.delta" => .Text { delta: json_str(body, "delta") ?? "" },
+        "session.text.ended" => .TextEnded { text: json_str(body, "text") ?? "" },
+        "session.tool.input.started" | "session.tool.called" | "session.tool.success" | "session.tool.failed" =>
+            .Step { delta: opencode_step(kind, body) },
+        "permission.asked" => .Asked {
+            id: json_str(body, "id") ?? "",
+            action: json_str(body, "action") ?? "",
+            resources: json_texts(body, "resources"),
+            call_id: json_str(json_at(body, "source"), "id") ?? "",
+        },
+        "form.created" => {
+            let form = json_at(body, "form")
+            return .Some((json_str(form, "sessionID") ?? "", .Form { id: json_str(form, "id") ?? "" }))
+        },
+        "session.execution.succeeded" => .Succeeded,
+        "session.execution.failed" => .Failed { why: opencode_error(body, "OpenCode turn failed") },
+        "session.execution.interrupted" => .Interrupted,
+        _ => return .None,
+    }
+    .Some((json_str(body, "sessionID") ?? "", event))
+}
+
+priv fn opencode_error(body: std.json.Value, otherwise: str) -> str {
+    json_str(json_at(body, "error"), "message") ?? otherwise.clone()
+}
+
+priv fn opencode_step(kind: str, body: std.json.Value) -> ToolCallDelta {
+    let none = ToolCallDelta { call_id: json_str(body, "id") ?? "", name: .None, status: .None, summary: .None, payload_json: .None }
+    match kind {
+        "session.tool.input.started" => {
+            let name = json_str(body, "name")
+            ToolCallDelta { name: name.clone(), summary: name, status: .Some("in_progress"), ..none }
+        },
+        "session.tool.called" => {
+            let input = json_at(body, "input")
+            let raw = std.json.encode(input)
+            ToolCallDelta { summary: opencode_summary(input), raw_input: .Some(raw.clone()), payload_json: .Some(raw), ..none }
+        },
+        "session.tool.success" => {
+            let content = json_at(body, "content")
+            ToolCallDelta { status: .Some("completed"), payload_json: .Some(std.json.encode(content)), ..none }
+        },
+        _ => ToolCallDelta {
+            status: .Some("failed"),
+            payload_json: .Some(std.json.encode(opencode_error(body, "The tool failed"))),
+            ..none
+        },
+    }
+}
+
+/// What a tool works on, when its input says so in one of the usual ways.
+priv fn opencode_summary(input: std.json.Value) -> Option<str> {
+    for key in ["command", "filePath", "path", "pattern", "query", "url", "description"] {
+        if json_str(input, key) is .Some(text) && !text.is_empty() { return .Some(text) }
+    }
+    .None
+}
+
+/// Shows what the tool really gets. A resource that isn't in there, such as a folder outside the workspace, comes after.
+priv fn opencode_question(action: str, resources: [str], step: Option<ToolCallState>) -> str {
+    let detail = match step { .Some(known) => cached_tool_detail(known), .None => "" }
+    let lines: Vec<str> = [short_line(action)]
+    if !detail.is_empty() { lines.push(detail.clone()) }
+    for resource in resources { if !detail.contains(resource) { lines.push(resource.clone()) } }
+    std.text.join(lines, "\n")
+}
+
+priv struct OpenCodeTurn {
+    log: TurnLog,
+    session_id: Option<str>,
+    interrupted: bool,
+    // Whether the text that is being said came in pieces.
+    streamed: bool,
+}
+
+/// Runs one turn with `opencode serve`.
+pub fn run_opencode_http(
+    driver: DriverSpec,
+    config: AcpThreadConfig,
+    prompt: str,
+    on_event: HarnessEvent -> bool,
+    on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
+    should_cancel: || -> bool,
+) -> AcpTurnResult needs { LocalHttp, std.sys.Process, std.sys.Env } fails { HarnessError } {
+    let turn = OpenCodeTurn { log: TurnLog.new(config), session_id: config.resume_driver_id.clone(), interrupted: false, streamed: false }
+    turn.log.emit(.TurnStarted, on_event)
+    if turn.log.cancel.sent || should_cancel() {
+        turn.log.start_cancel()
+        let OpenCodeTurn { log, session_id, .. } = move turn
+        return log.finish("OpenCode", .None, "", session_id, on_event)
+    }
+    let server = match try OpenCodeServer.start(driver.command, driver.args, config.cwd, thread_vars(config), should_cancel) {
+        .Ok(started) => started,
+        .Err(e) => {
+            if !should_cancel() { fail e }
+            turn.log.start_cancel()
+            let OpenCodeTurn { log, session_id, .. } = move turn
+            return log.finish("OpenCode", .None, "", session_id, on_event)
+        },
+    }
+    let talked = try turn.talk(mut server, config, prompt, on_event, on_permission, should_cancel)
+    if talked is .Err(e) { turn.log.stopped_by(e, should_cancel()) }
+    let (exit_code, stderr) = server.stop(turn.log.cancel.grace_expired, turn.log.patience(config))
+    let OpenCodeTurn { log, session_id, .. } = move turn
+    log.finish("OpenCode", exit_code, stderr, session_id, on_event)
+}
+
+priv fn OpenCodeTurn.talk(
+    mut t: OpenCodeTurn,
+    mut server: OpenCodeServer,
+    config: AcpThreadConfig,
+    prompt: str,
+    on_event: HarnessEvent -> bool,
+    on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
+    should_cancel: || -> bool,
+) needs { LocalHttp } fails { HarnessError } {
+    LocalHttp.listen("${server.url}/api/event", server.authorization)?
+    add_opencode_tools(mut server, config, should_cancel)?
+    let session = open_opencode_session(mut server, config, should_cancel)?
+    t.session_id = .Some(session.clone())
+    if should_cancel() { return t.log.start_cancel() }
+    let said = std.json.encode(OpenCodePromptBody { text: prompt.replace("\0", "") })
+    let _ = server.call(.Post, "/api/session/$session/prompt", .Some(said), should_cancel)?
+    while !t.log.is_over(should_cancel) {
+        if t.log.cancel.sent && !t.interrupted {
+            t.interrupted = true
+            let _ = server.request(.Post, "/api/session/$session/interrupt", .None, { => true })?
+        }
+        match LocalHttp.next_event()? {
+            .Said { data } => if decode_opencode_event(data) is .Some((from, event)) {
+                t.hear(mut server, session, from, event, on_event, on_permission)?
+            },
+            .Quiet => drain_stderr_bounded(mut server.child, mut server.stderr_buf, 8),
+            .Ended => return,
+        }
+    }
+}
+
+/// Lets OpenCode use the One App's tools as whoever the turn is for.
+priv fn add_opencode_tools(mut server: OpenCodeServer, config: AcpThreadConfig, give_up: || -> bool)
+    needs { LocalHttp }
+    fails { HarnessError }
+{
+    let .Some(url) = filled_text(config.mcp_url) else { return }
+    let headers = mcp_headers(config)
+    if !config.mcp_token.is_empty() { headers.insert("Authorization", "Bearer ${config.mcp_token}") }
+    let body = OpenCodeMcpBody { config: OpenCodeMcpServer { kind: "remote", url, headers, oauth: false } }
+    let _ = server.call(.Put, in_folder("/api/experimental/mcp/the-one-app", config.cwd), .Some(std.json.encode(body)), give_up)?
+}
+
+/// Goes on with the session of the last turn while OpenCode has it, and otherwise starts one.
+priv fn open_opencode_session(mut server: OpenCodeServer, config: AcpThreadConfig, give_up: || -> bool) -> str
+    needs { LocalHttp }
+    fails { HarnessError }
+{
+    let model: Option<OpenCodeModelRef> = match filled_text(config.model) {
+        .Some(slug) => {
+            let variant = opencode_variant(mut server, config, slug, give_up)?
+            .Some(opencode_model_ref(slug, variant) ?? fail HarnessError.Protocol("OpenCode's models are called provider/model, not \"$slug\""))
+        },
+        .None => .None,
+    }
+    if filled_text(config.resume_driver_id) is .Some(earlier) {
+        let path = "/api/session/$earlier"
+        let found = server.request(.Get, path, .None, give_up)?
+        if found.status == 200 {
+            let rules = std.json.encode(OpenCodeRulesBody { permissions: opencode_rules() })
+            let _ = server.call(.Patch, path, .Some(rules), give_up)?
+            if model is .Some(chosen) {
+                let _ = server.call(.Post, "$path/model", .Some(std.json.encode(OpenCodeModelBody { model: chosen })), give_up)?
+            }
+            return earlier
+        }
+        if found.status != 404 { fail HarnessError.Protocol("GET $path: ${opencode_refusal(found)}") }
+    }
+    let body = OpenCodeSessionBody { location: OpenCodeFolder { directory: config.cwd.clone() }, model, permissions: opencode_rules() }
+    let made = server.call(.Post, "/api/session", .Some(std.json.encode(body)), give_up)?
+    json_str(json_at(made, "data"), "id") ?? fail HarnessError.Protocol("OpenCode made a session without an ID")
+}
+
+/// The chosen variant. An effort that was chosen without looking at the model counts when the model has it.
+priv fn opencode_variant(mut server: OpenCodeServer, config: AcpThreadConfig, slug: str, give_up: || -> bool) -> Option<str>
+    needs { LocalHttp }
+    fails { HarnessError }
+{
+    if filled_text(config.model_options.get_cloned("variant")) is .Some(chosen) {
+        return if chosen == "default" { .None } else { .Some(chosen) }
+    }
+    let .Some(effort) = chosen_effort(config) else { return .None }
+    for model in server.models(config.cwd, give_up)? {
+        if model.slug() == slug && model.variants.contains(effort) { return .Some(effort) }
+    }
+    .None
+}
+
+priv fn OpenCodeTurn.hear(
+    mut t: OpenCodeTurn,
+    mut server: OpenCodeServer,
+    session: str,
+    from: str,
+    event: OpenCodeEvent,
+    on_event: HarnessEvent -> bool,
+    on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
+) needs { LocalHttp } fails { HarnessError } {
+    // A subagent waits for answers too. The rest of what it does is for the agent that started it.
+    match event {
+        .Asked { id, action, resources, call_id } => {
+            let question = opencode_question(action, resources, t.log.steps.get_cloned(call_id))
+            let choice = t.log.ask(mut server.child, question, on_event, on_permission)
+            let decision = opencode_decision(choice == .Some("allow"), action)
+            return settle(mut server, .Post, "/api/session/$from/permission/$id/reply", .Some(std.json.encode(decision)))?
+        },
+        .Form { id } => return settle(mut server, .Delete, "/api/session/$from/form/$id", .None)?,
+        _ => if from != session { return },
+    }
+    match event {
+        .TextStarted => { t.streamed = false },
+        .Text { delta } => {
+            t.log.say(delta, !t.streamed, on_event)
+            t.streamed = true
+        },
+        .TextEnded { text } => if !t.streamed { t.log.say(text, true, on_event) },
+        .Step { delta } => t.log.step(delta, on_event),
+        .Succeeded => {
+            t.log.completed = true
+            t.log.over = true
+        },
+        .Failed { why } => {
+            t.log.error = .Some(why.clone())
+            t.log.over = true
+        },
+        .Interrupted => {
+            t.log.start_cancel()
+            t.log.over = true
+        },
+        .Asked { .. } | .Form { .. } => {},
+    }
+}
+
+/// Without a message, a refusal would stop the whole turn.
+priv fn opencode_decision(allowed: bool, action: str) -> OpenCodeDecision {
+    if allowed { return OpenCodeDecision { decision: "once" } }
+    OpenCodeDecision {
+        decision: "reject",
+        message: .Some("The user declined the $action request. Do not retry it; continue without it or ask the user how to proceed."),
+    }
+}
+
+/// Answers something that OpenCode waits for. It may have stopped waiting already.
+priv fn settle(mut server: OpenCodeServer, method: LocalMethod, path: str, body: Option<str>) needs { LocalHttp } fails { HarnessError } {
+    let reply = server.request(method, path, body, { => true })?
+    if reply.status >= 400 && reply.status != 404 && reply.status != 409 { fail HarnessError.Protocol("$method $path: ${opencode_refusal(reply)}") }
+}

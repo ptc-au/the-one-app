@@ -155,6 +155,7 @@ priv fn agent_work(
             harness: if config.harness.trim().is_empty() { .None } else { .Some(config.harness.clone()) },
             model: config.model.clone(),
             effort: config.effort.clone(),
+            model_options: config.model_options.clone(),
             agent_id: .Some(place.agent_id.clone()),
             mention: .Some(place.clone()),
         },

@@ -190,9 +190,69 @@ priv fn run_probe_cmd(binary_path: str, args: [str]) -> Option<str> needs { std.
     }
 }
 
+priv const PROBE_NS: u64 = 20_000_000_000
+priv const PROBE_STOP_NS: u64 = 2_000_000_000
+
+/// The models that this computer's Codex offers, with the efforts that each one takes.
+priv fn probe_codex_models(command: str, cwd: str, give_up: || -> bool) -> Vec<core.domain.ServerProviderModel>
+    needs { std.sys.Env, std.sys.Process }
+    fails { HarnessError }
+{
+    let until = std.perf.now_ns() + PROBE_NS
+    let server = CodexServer.start(command, [], cwd, merged_env([("PATH", expanded_search_path())]))?
+    let listed = try list_codex_models(mut server, { => give_up() || std.perf.now_ns() >= until })
+    let _ = server.stop(false, PROBE_STOP_NS)
+    codex_models(listed?)
+}
+
+priv fn list_codex_models(mut server: CodexServer, give_up: || -> bool) -> Vec<std.json.Value> fails { HarnessError } {
+    if server.greet(give_up)? is .Err(why) { fail HarnessError.Protocol(why) }
+    let out: Vec<std.json.Value> = []
+    let cursor: Map<str, str> = Map.new()
+    while true {
+        match server.call("model/list", cursor, give_up)? {
+            .Ok(page) => {
+                for entry in json_list(page, "data") { out.push(entry.clone()) }
+                let .Some(next) = json_str(page, "nextCursor") else { break }
+                cursor.insert("cursor", next)
+            },
+            .Err(why) => fail HarnessError.Protocol(why),
+        }
+    }
+    out
+}
+
+/// The models of every provider that is set up in this computer's OpenCode.
+priv fn probe_opencode_models(command: str, cwd: str, give_up: || -> bool) -> Vec<core.domain.ServerProviderModel>
+    needs { LocalHttp, std.sys.Env, std.sys.Process }
+    fails { HarnessError }
+{
+    let server = OpenCodeServer.start(command, [], cwd, [("PATH", expanded_search_path())], give_up)?
+    let listed = try list_opencode_models(mut server, cwd, give_up)
+    let _ = server.stop(false, PROBE_STOP_NS)
+    listed?
+}
+
+priv fn list_opencode_models(mut server: OpenCodeServer, cwd: str, give_up: || -> bool) -> Vec<core.domain.ServerProviderModel>
+    needs { LocalHttp }
+    fails { HarnessError }
+{
+    let models = server.models(cwd, give_up)?
+    let providers = server.call(.Get, in_folder("/api/provider", cwd), .None, give_up)?
+    let first = json_at(server.call(.Get, in_folder("/api/model/default", cwd), .None, give_up)?, "data")
+    let default_slug: Option<str> = match (json_str(first, "providerID"), json_str(first, "id")) {
+        (.Some(provider), .Some(id)) => .Some("$provider/$id"),
+        _ => .None,
+    }
+    opencode_models(models, providers, default_slug)
+}
+
 /// Probes locally installed CLIs (`claude`, `codex`, `opencode`, `pi`, `agy`, `cursor-agent`)
-/// and live model catalogs (`opencode models`, `pi --list-models`), merging with curated fallbacks.
-pub fn probe_local_providers() -> Vec<core.domain.ServerProvider> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+/// and the live model catalogs of Codex, OpenCode and Pi. The curated models stand in for a catalog that can't be read.
+/// `cwd` is where the agents work, because OpenCode can have other models there.
+pub fn probe_local_providers(cwd: str, give_up: || -> bool) -> Vec<core.domain.ServerProvider>
+    needs { LocalHttp, std.sys.Env, std.sys.Fs, std.sys.Process }
+{
     let probe_specs: [(str, str); 6] = [
         ("claude-code", "claude"),
         ("codex", "codex"),
@@ -215,30 +275,20 @@ pub fn probe_local_providers() -> Vec<core.domain.ServerProvider> needs { std.sy
                 })
             },
             .Some(bin_path) => {
-                let models = if id == "opencode" {
-                    match run_probe_cmd(bin_path, ["models"]) {
-                        .Some(raw) => {
-                            let parsed = parse_opencode_models(raw)
-                            if parsed.len() > 0 { parsed } else { base.models.clone() }
-                        },
-                        .None => base.models.clone(),
-                    }
-                } else if id == "pi" {
-                    match run_probe_cmd(bin_path, ["--list-models"]) {
-                        .Some(raw) => {
-                            let parsed = parse_pi_models(raw)
-                            if parsed.len() > 0 { parsed } else { base.models.clone() }
-                        },
-                        .None => base.models.clone(),
-                    }
-                } else {
-                    base.models.clone()
+                let live: Vec<core.domain.ServerProviderModel> = match id {
+                    "codex" => probe_codex_models(bin_path, cwd, give_up) ?? [],
+                    "opencode" => {
+                        let listed = probe_opencode_models(bin_path, cwd, give_up) ?? []
+                        if listed.is_empty() { parse_opencode_models(run_probe_cmd(bin_path, ["models"]) ?? "") } else { listed }
+                    },
+                    "pi" => parse_pi_models(run_probe_cmd(bin_path, ["--list-models"]) ?? ""),
+                    _ => [],
                 }
                 out.push(core.domain.ServerProvider {
                     installed: true,
                     state: .Ready,
                     message: .None,
-                    models: move models,
+                    models: if live.is_empty() { base.models.clone() } else { live },
                     ..base
                 })
             },

@@ -1,0 +1,238 @@
+namespace core.runner
+
+/// `opencode serve` as version 2.7 answers, for a turn that depends on the prompt's first word. It keeps what it was
+/// asked in the folder that it is started with.
+priv const OPENCODE: str = """
+import base64, json, os, queue, subprocess, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+notes, args = sys.argv[1], sys.argv[2:]
+assert args == ["serve", "--hostname", "127.0.0.1", "--port", "0", "--stdio"], args
+assert os.environ["OPENCODE_PASSWORD"] == os.environ["OPENCODE_SERVER_PASSWORD"]
+allowed = "Basic " + base64.b64encode(("opencode:" + os.environ["OPENCODE_PASSWORD"]).encode()).decode()
+events, answers, log, reads = queue.Queue(), queue.Queue(), threading.Lock(), [0]
+
+def note(pid): open(os.path.join(notes, "pid-%d" % pid), "w").close()
+def emit(kind, **data): events.put({"type": kind, "data": {"sessionID": "ses_1", **data}})
+def text(*deltas):
+    emit("session.text.started")
+    for delta in deltas: emit("session.text.delta", delta=delta)
+    emit("session.text.ended", text="".join(deltas) or "Whole.")
+
+def play(mode):
+    emit("session.execution.started")
+    if mode == "work":
+        text("Look", "ing.")
+        emit("session.text.delta", sessionID="ses_other", delta="not for people")
+        emit("session.tool.input.started", id="c-1", name="shell")
+        emit("session.tool.called", id="c-1", input={"command": "touch a"})
+        emit("permission.asked", id="per_1", action="shell", resources=["touch a"], source={"type": "tool", "id": "c-1"})
+        answers.get()
+        emit("session.tool.success", id="c-1", content=[{"type": "text", "text": "made"}])
+        emit("permission.asked", sessionID="ses_sub", id="per_2", action="external_directory", resources=["/etc/*"])
+        answers.get()
+        events.put({"type": "form.created", "data": {"form": {"id": "frm_1", "sessionID": "ses_1"}}})
+        answers.get()
+        emit("session.tool.input.started", id="c-2", name="edit")
+        emit("session.tool.failed", id="c-2", error={"type": "x", "message": "no such file"})
+        text()
+        emit("session.execution.succeeded")
+    elif mode == "fail":
+        emit("session.execution.failed", error={"type": "provider.no-route", "message": "Model unavailable"})
+    elif mode == "crash":
+        text("Half")
+        time.sleep(0.2)
+        print("out of cheese", file=sys.stderr, flush=True)
+        os._exit(3)
+    elif mode in ("wait", "stubborn"):
+        text("Waiting.")
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_): pass
+    def reply(self, status, body=None):
+        data = b"" if body is None else json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+    def handle_any(self):
+        url = urlsplit(self.path)
+        size = int(self.headers.get("content-length", 0))
+        body = json.loads(self.rfile.read(size)) if size else None
+        route = self.command + " " + url.path
+        if self.headers["authorization"] != allowed: return self.reply(401, {"message": "who are you"})
+        if url.path == "/api/event":
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(b'data: {"type":"server.connected","data":{}}\\n\\n')
+            while True:
+                try: event = events.get(timeout=0.1)
+                except queue.Empty: piece = b": heartbeat\\n\\n"
+                else: piece = b"data: " + json.dumps(event).encode() + b"\\n\\n"
+                # An event can come in pieces.
+                self.wfile.write(piece[:9]); self.wfile.flush(); self.wfile.write(piece[9:]); self.wfile.flush()
+        with log, open(os.path.join(notes, "asked"), "a") as f: f.write(route + " " + json.dumps(body, sort_keys=True) + "\\n")
+        if "directory" in url.query: assert parse_qs(url.query)["location[directory]"] == [os.getcwd()]
+        if route == "GET /api/model":
+            reads[0] += 1
+            if reads[0] == 1: return self.reply(503, {"message": "loading"})
+            names = ["a"] if reads[0] < 4 else ["a", "b"]
+            return self.reply(200, {"data": [{"id": n, "providerID": "lab", "name": n.upper(), "variants": [{"id": "low"}, {"id": "high"}]} for n in names]})
+        if route == "GET /api/model/default": return self.reply(200, {"data": {"id": "b", "providerID": "lab"}})
+        if route == "GET /api/provider": return self.reply(200, {"data": [{"id": "lab", "name": "The Lab"}]})
+        if route == "POST /api/session": return self.reply(200, {"data": {"id": "ses_1"}})
+        if route == "GET /api/session/ses_1": return self.reply(200, {"data": {"id": "ses_1"}})
+        if route.startswith("GET /api/session/"): return self.reply(404, {"message": "no such session"})
+        if route == "POST /api/session/ses_1/prompt":
+            threading.Thread(target=play, args=(body["text"].split(" ")[0],), daemon=True).start()
+            return self.reply(200, {"data": {"id": "msg_1"}})
+        if route.endswith("/interrupt"):
+            if not os.path.exists(os.path.join(notes, "stubborn")): emit("session.execution.interrupted", reason="user")
+            return self.reply(200, {"interrupted": True})
+        if "/permission/" in route or "/form/" in route: answers.put(body)
+        self.reply(204)
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = handle_any
+
+note(os.getpid())
+if os.path.exists(os.path.join(notes, "broken")): sys.exit("bad config")
+if os.path.exists(os.path.join(notes, "stubborn")): note(subprocess.Popen(["sleep", "300"]).pid)
+server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+server.daemon_threads = True
+threading.Thread(target=server.serve_forever, daemon=True).start()
+print("loading", flush=True)
+print(json.dumps({"url": "http://127.0.0.1:%d" % server.server_port}), flush=True)
+sys.stdin.read()
+if os.path.exists(os.path.join(notes, "stubborn")): time.sleep(60)
+"""
+
+priv fn opencode_driver(dir: str) -> core.harness.DriverSpec {
+    core.harness.DriverSpec.new(
+        "opencode", "OpenCode", "python3", ["$dir/opencode.py", "$dir/notes"], .OpenCodeHttp, core.harness.HarnessCapabilities.minimal(),
+    )
+}
+
+priv fn opencode_config(dir: str) -> core.harness.AcpThreadConfig {
+    let config = core.harness.AcpThreadConfig {
+        cwd: "$dir/work", mcp_url: .Some("http://127.0.0.1:9/mcp"), mcp_token: "secret", thread_id: .Some("s-2"), actor_id: .Some("p-ada"),
+        agent_thing_id: .Some("campus"), model: .Some("lab/a"), extra_env: [],
+    }
+    config.model_options.insert("variant", "high")
+    config
+}
+
+priv fn furnish_opencode(dir: str) needs { std.sys.Process, std.sys.Fs } fails { LiveFailed } {
+    furnish(dir)?
+    std.sys.Fs.write_atomic("$dir/opencode.py", std.bytes.of_str(OPENCODE).view_of()) catch {
+        _ => fail LiveFailed { why: "couldn't write the mock" },
+    }
+}
+
+/// What the mock was asked, and forgets it.
+priv fn asked_of(dir: str) -> Vec<str> needs { std.sys.Process } fails { LiveFailed } {
+    let text = shell("cat \"$$1/notes/asked\"; rm \"$$1/notes/asked\"", dir, "")?
+    [line.clone() for line in text.lines()]
+}
+
+priv fn said_in(done: core.harness.AcpTurnResult) -> str {
+    let out = ""
+    for event in done.events { if event is .TextDelta { text } { out = "$out$text" } }
+    out
+}
+
+test "an OpenCode turn streams, shows its steps, and does what people allow" {
+    provide { std.sys.Host, LocalHttp.Live, http.LiteralLookup, http.TlsNone } {
+        let temp = std.test.TempDir.with_prefix("one-opencode")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        furnish_opencode(dir)?
+        let asked: Vec<str> = []
+        let done = core.harness.run_prompt_stream(
+            opencode_driver(dir), opencode_config(dir), "work", { _ev => true },
+            { summary, _options, _gone =>
+                asked.push(summary.clone())
+                .Some(if asked.len() == 1 { "allow" } else { "deny" })
+            },
+            { => false },
+        )?
+        assert done.events[done.events.len() - 1] == .TurnCompleted && done.driver_session_id == .Some("ses_1") && done.exit_code == .Some(0)
+        assert said_in(done) == "Looking.\nWhole."
+        assert asked == ["shell\ntouch a", "external_directory\n/etc/*"]
+        let steps: Vec<str> = []
+        for event in done.events {
+            if event is .Part { part: .ToolCall { name, status, summary, payload_json, .. } } { steps.push("$name $status $summary $payload_json") }
+        }
+        assert steps == [
+            "shell in_progress shell {}", "shell in_progress touch a {\"command\":\"touch a\"}",
+            "shell completed touch a [{\"type\":\"text\",\"text\":\"made\"}]",
+            "edit in_progress edit {}", "edit failed edit \"no such file\"",
+        ]
+        let rules = "[{\"action\": \"shell\", \"effect\": \"ask\", \"resource\": \"*\"}, {\"action\": \"edit\", \"effect\": \"ask\", \"resource\": \"*\"}, {\"action\": \"external_directory\", \"effect\": \"ask\", \"resource\": \"*\"}, {\"action\": \"the-one-app_*\", \"effect\": \"allow\", \"resource\": \"*\"}]"
+        let declined = "The user declined the external_directory request. Do not retry it; continue without it or ask the user how to proceed."
+        assert asked_of(dir)? == [
+            "PUT /api/experimental/mcp/the-one-app {\"config\": {\"headers\": {\"Authorization\": \"Bearer secret\", \"X-Actor-Id\": \"p-ada\", \"X-Agent-Thing-Id\": \"campus\", \"X-Thread-Id\": \"s-2\"}, \"oauth\": false, \"type\": \"remote\", \"url\": \"http://127.0.0.1:9/mcp\"}}",
+            "POST /api/session {\"location\": {\"directory\": \"$dir/work\"}, \"model\": {\"id\": \"a\", \"providerID\": \"lab\", \"variant\": \"high\"}, \"permissions\": $rules}",
+            "POST /api/session/ses_1/prompt {\"text\": \"work\"}",
+            "POST /api/session/ses_1/permission/per_1/reply {\"decision\": \"once\"}",
+            "POST /api/session/ses_sub/permission/per_2/reply {\"decision\": \"reject\", \"message\": \"$declined\"}",
+            "DELETE /api/session/ses_1/form/frm_1 null",
+        ]
+        expect_no_agents(dir)?
+    }
+}
+
+test "an OpenCode turn goes on with the last session while it is there, with the model and effort of now" {
+    provide { std.sys.Host, LocalHttp.Live, http.LiteralLookup, http.TlsNone } {
+        let temp = std.test.TempDir.with_prefix("one-opencode")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        furnish_opencode(dir)?
+        // An effort that the model doesn't have is left out.
+        for (effort, model) in [("low", "{\"id\": \"b\", \"providerID\": \"lab\", \"variant\": \"low\"}"), ("max", "{\"id\": \"b\", \"providerID\": \"lab\"}")] {
+            let config = core.harness.AcpThreadConfig {
+                model: .Some("lab/b"), effort: .Some(effort.clone()), model_options: Map.new(), mcp_url: .None,
+                resume_driver_id: .Some("ses_1"), ..opencode_config(dir)
+            }
+            let done = core.harness.run_acp_prompt(opencode_driver(dir), config, "fail")?
+            assert done.events[done.events.len() - 1] == .TurnFailed { reason: "Model unavailable" } && done.driver_session_id == .Some("ses_1")
+            let asked = asked_of(dir)?
+            assert asked.contains("POST /api/session/ses_1/model {\"model\": $model}")
+            assert !asked.contains("POST /api/session null") && asked[asked.len() - 1] == "POST /api/session/ses_1/prompt {\"text\": \"fail\"}"
+        }
+        let lost = core.harness.AcpThreadConfig { resume_driver_id: .Some("ses_0"), ..opencode_config(dir) }
+        let fresh = core.harness.run_acp_prompt(opencode_driver(dir), lost, "fail")?
+        assert fresh.driver_session_id == .Some("ses_1")
+        expect_no_agents(dir)?
+    }
+}
+
+test "an OpenCode that breaks says why, and a stop ends one that doesn't listen" {
+    provide { std.sys.Host, LocalHttp.Live, http.LiteralLookup, http.TlsNone } {
+        let temp = std.test.TempDir.with_prefix("one-opencode")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        furnish_opencode(dir)?
+        let crashed = core.harness.run_acp_prompt(opencode_driver(dir), opencode_config(dir), "crash")?
+        assert crashed.events[crashed.events.len() - 1] is .TurnFailed { .. } && said_in(crashed) == "Half"
+        assert crashed.exit_code == .Some(3) && crashed.stderr.contains("out of cheese")
+        let _ = asked_of(dir)?
+        for mode in ["wait", "stubborn"] {
+            let _ = shell("[ \"$$2\" = wait ] || touch \"$$1/notes/stubborn\"", dir, mode)?
+            let began = std.perf.now_ns()
+            let stopped = core.harness.run_prompt_stream(
+                opencode_driver(dir), opencode_config(dir), mode, { event => event is .TurnStarted }, { _s, _o, _gone => .None }, { => false },
+            )?
+            assert stopped.events[stopped.events.len() - 1] is .TurnCancelled { .. } && stopped.driver_session_id == .Some("ses_1")
+            assert std.perf.now_ns() < began + 4_000_000_000
+            let asked = asked_of(dir)?
+            assert asked[asked.len() - 1] == "POST /api/session/ses_1/interrupt null"
+            expect_no_agents(dir)?
+        }
+        let _ = shell("touch \"$$1/notes/broken\"", dir, "")?
+        let broken = try core.harness.run_acp_prompt(opencode_driver(dir), opencode_config(dir), "work")
+        assert broken is .Err(.Process(why)) && why.contains("bad config")
+        expect_no_agents(dir)?
+    }
+}

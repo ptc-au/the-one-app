@@ -23,6 +23,7 @@ pub struct Turn {
     pub harness: Option<str>,
     pub model: Option<str>,
     pub effort: Option<str> = .None,
+    pub model_options: Map<str, str> = Map.new(),
     /// The AI Agent whose turn it is.
     pub agent_id: Option<core.domain.ThingId> = .None,
     pub resume_driver_id: Option<str> = .None,
@@ -399,6 +400,7 @@ priv fn Coordinator.start(
             .Some(e) => .Some(e),
             .None => s.effort.clone(),
         },
+        model_options: s.model_options.clone(),
         agent_id: s.agent_thing_id.clone(),
         resume_driver_id,
     }))

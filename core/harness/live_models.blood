@@ -1,0 +1,105 @@
+namespace core.harness
+
+/// A model from OpenCode's own list.
+@derive(Eq, Show)
+priv struct OpenCodeModel {
+    provider_id: str,
+    id: str,
+    name: str,
+    variants: Vec<str>,
+}
+
+fn OpenCodeModel.slug(m: OpenCodeModel) -> str { "${m.provider_id}/${m.id}" }
+
+priv fn parse_opencode_catalog(reply: std.json.Value) -> Vec<OpenCodeModel> {
+    let out: Vec<OpenCodeModel> = []
+    for entry in json_list(reply, "data") {
+        if json_bool(entry, "enabled") == .Some(false) { continue }
+        let (.Some(provider_id), .Some(id)) = (json_str(entry, "providerID"), json_str(entry, "id")) else { continue }
+        let variants: Vec<str> = []
+        for variant in json_list(entry, "variants") { if json_str(variant, "id") is .Some(name) { variants.push(name) } }
+        out.push(OpenCodeModel { provider_id, name: json_str(entry, "name") ?? id.clone(), id, variants })
+    }
+    out
+}
+
+/// What the picker shows for OpenCode's models. `providers` is the list of providers, which has their names.
+priv fn opencode_models(models: [OpenCodeModel], providers: std.json.Value, first: Option<str>) -> Vec<core.domain.ServerProviderModel> {
+    let names: Map<str, str> = Map.new()
+    for provider in json_list(providers, "data") {
+        if json_str(provider, "id") is .Some(id) && json_str(provider, "name") is .Some(name) { names.insert(id, name) }
+    }
+    let sorted = models.to_vec()
+    sorted.sort_by_key { m => "${std.text.lower(m.name)}\0${m.slug()}" }
+    let out: Vec<core.domain.ServerProviderModel> = []
+    for model in sorted {
+        // A cut ID would name another model.
+        if model.slug().len() > MAX_PROVIDER_STR_BYTES { continue }
+        if out.len() == MAX_MODELS_PER_PROVIDER { break }
+        let name = clip_provider_str(model.name)
+        let provider = clip_provider_str(names.get_cloned(model.provider_id) ?? model.provider_id.clone())
+        out.push(core.domain.ServerProviderModel {
+            slug: model.slug(),
+            short_name: .Some(name.clone()),
+            name,
+            sub_provider: if provider == "OpenCode" { .None } else { .Some(provider) },
+            is_default: first == .Some(model.slug()),
+            options: if model.variants.is_empty() { [] } else { [opencode_variants(model)] },
+        })
+    }
+    out
+}
+
+/// OpenCode doesn't say which variant it uses by itself, except for providers where that is known.
+priv fn opencode_variants(model: OpenCodeModel) -> core.domain.ProviderOptionDescriptor {
+    let wanted: Vec<str> = match model.provider_id {
+        "anthropic" => ["high"],
+        "openai" | "opencode" | "opencode-go" => ["medium", "high"],
+        id => if id.starts_with("google") { ["high"] } else { [] },
+    }
+    if model.variants.len() == 1 { return reasoning_option("variant", model.variants, model.variants[0]) }
+    for id in wanted { if model.variants.contains(id) { return reasoning_option("variant", model.variants, id) } }
+    let ids: Vec<str> = ["default"]
+    for id in model.variants { ids.push(id.clone()) }
+    reasoning_option("variant", ids, "default")
+}
+
+/// What the picker shows for the answers to Codex's `model/list`.
+priv fn codex_models(entries: [std.json.Value]) -> Vec<core.domain.ServerProviderModel> {
+    let out: Vec<core.domain.ServerProviderModel> = []
+    for entry in entries {
+        if out.len() == MAX_MODELS_PER_PROVIDER { break }
+        let .Some(slug) = json_str(entry, "model") else { continue }
+        if slug.is_empty() || slug.len() > MAX_PROVIDER_STR_BYTES { continue }
+        let name = clip_provider_str(json_str(entry, "displayName") ?? slug.clone())
+        let efforts: Vec<str> = []
+        for choice in json_list(entry, "supportedReasoningEfforts") {
+            // A thread can't be saved with any other one.
+            if json_str(choice, "reasoningEffort") is .Some(effort) && core.domain.parse_effort(effort) == .Some(effort.clone()) { efforts.push(effort) }
+        }
+        out.push(core.domain.ServerProviderModel {
+            slug,
+            short_name: .Some(name.clone()),
+            name,
+            is_default: json_bool(entry, "isDefault") == .Some(true),
+            options: if efforts.is_empty() { [] } else { [reasoning_option("effort", efforts, json_str(entry, "defaultReasoningEffort") ?? "")] },
+        })
+    }
+    out
+}
+
+priv fn reasoning_option(id: str, ids: Vec<str>, chosen: str) -> core.domain.ProviderOptionDescriptor {
+    let options: Vec<core.domain.ProviderOptionChoice> = []
+    for i in 0..std.num.min(ids.len(), core.domain.MAX_CHOICES_PER_OPTION) {
+        let choice = clip_provider_str(ids[i])
+        if choice.is_empty() { continue }
+        options.push(core.domain.ProviderOptionChoice { label: reasoning_label(choice), is_default: choice == chosen, id: choice })
+    }
+    let current_value: Option<str> = if ids.contains(chosen) { .Some(chosen.clone()) } else { .None }
+    .Select { id: id.clone(), label: "Reasoning", options, current_value, is_reasoning: true }
+}
+
+priv fn reasoning_label(id: str) -> str {
+    if id == "xhigh" { return "Extra High" }
+    "${std.text.upper(id[0..1])}${id[1..id.len()]}"
+}

@@ -24,7 +24,10 @@ pub fn HarnessCapabilities.minimal() -> HarnessCapabilities {
 pub enum ProtocolKind {
     AcpStdio,
     ClaudeStreamJson,
+    /// `codex app-server`: JSON-RPC over the agent's input and output.
     CodexJson,
+    /// `opencode serve`: HTTP and server-sent events on this computer.
+    OpenCodeHttp,
     CliJson,
 }
 

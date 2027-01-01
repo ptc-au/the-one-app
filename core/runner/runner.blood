@@ -97,7 +97,9 @@ pub fn run_network(config: RunnerConfig, stopping: std.sync.Atomic<bool>)
     defer signals.release()
     scope {
         let probe_task = fork {
-            let providers = core.harness.probe_local_providers()
+            let providers = provide { LocalHttp.Live, http.LiteralLookup, http.TlsNone } {
+                core.harness.probe_local_providers(config.workdir, { => stopping.load(.Acquire) })
+            }
             let _ = probed.send(move providers)
         }
         defer probe_task.join_ok()

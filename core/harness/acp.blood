@@ -16,8 +16,10 @@ pub struct AcpThreadConfig {
     /// The AI Agent whose turn this is. The MCP server posts in channels only as that agent.
     pub agent_thing_id: Option<str> = .None,
     pub model: Option<str> = .None,
-    /// "low", "medium" or "high". Only Claude and Codex take it.
+    /// How hard to think, when `model_options` doesn't say. ACP agents don't take it.
     pub effort: Option<str> = .None,
+    /// What was chosen for the model, by option ID, such as OpenCode's `variant`.
+    pub model_options: Map<str, str> = Map.new(),
     pub extra_env: Vec<(str, str)>,
     pub resume_driver_id: Option<str> = .None,
     pub shutdown_timeout_ns: u64 = DEFAULT_SHUTDOWN_TIMEOUT_NS,
@@ -881,7 +883,7 @@ priv fn wait_for_response(
 }
 
 /// Dispatches a prompt turn across all supported harness protocols (`AcpStdio`,
-/// `ClaudeStreamJson`, and `CodexJson`), streaming `HarnessEvent`s live to `on_event`,
+/// `ClaudeStreamJson`, `CodexJson` and `OpenCodeHttp`), streaming `HarnessEvent`s live to `on_event`,
 /// handling permission requests via `on_permission` (which gets a check for whether the agent is gone, and then nobody
 /// needs the answer), respecting `should_cancel` and
 /// `cancel_grace_ns`, and preserving streamed events, exit code, and stderr on crash or
@@ -893,11 +895,12 @@ pub fn run_prompt_stream(
     on_event: HarnessEvent -> bool,
     on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
     should_cancel: || -> bool,
-) -> AcpTurnResult needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { HarnessError } {
+) -> AcpTurnResult needs { LocalHttp, std.sys.Process, std.sys.Env, std.sys.Fs } fails { HarnessError } {
     match driver.protocol {
         ProtocolKind.AcpStdio => run_acp_stdio_stream(driver, config, prompt, on_event, on_permission, should_cancel)?,
         ProtocolKind.ClaudeStreamJson => run_claude_stream_json(driver, config, prompt, on_event, on_permission, should_cancel)?,
-        ProtocolKind.CodexJson => run_codex_json(driver, config, prompt, on_event, should_cancel)?,
+        ProtocolKind.CodexJson => run_codex_app_server(driver, config, prompt, on_event, on_permission, should_cancel)?,
+        ProtocolKind.OpenCodeHttp => run_opencode_http(driver, config, prompt, on_event, on_permission, should_cancel)?,
         ProtocolKind.CliJson => fail HarnessError.UnsupportedProtocol {
             driver_id: driver.id.clone(),
             protocol: driver.protocol,
@@ -905,7 +908,9 @@ pub fn run_prompt_stream(
     }
 }
 
-priv fn thread_env(config: AcpThreadConfig) -> Vec<str> needs { std.sys.Env } {
+priv fn thread_env(config: AcpThreadConfig) -> Vec<str> needs { std.sys.Env } { merged_env(thread_vars(config)) }
+
+priv fn thread_vars(config: AcpThreadConfig) -> Vec<(str, str)> {
     let overrides: Vec<(str, str)> = []
     if config.mcp_url is .Some(url) {
         overrides.push(("ONE_MCP_URL", url.clone()))
@@ -923,7 +928,7 @@ priv fn thread_env(config: AcpThreadConfig) -> Vec<str> needs { std.sys.Env } {
     for pair in config.extra_env {
         overrides.push((pair.0.clone(), pair.1.clone()))
     }
-    merged_env(overrides.view_of())
+    overrides
 }
 
 /// Goes on with the session of the thread's last turn when the agent can, and otherwise starts one. Returns why not when
@@ -1197,7 +1202,7 @@ pub fn run_acp_prompt(
     driver: DriverSpec,
     config: AcpThreadConfig,
     prompt: str,
-) -> AcpTurnResult needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { HarnessError } {
+) -> AcpTurnResult needs { LocalHttp, std.sys.Process, std.sys.Env, std.sys.Fs } fails { HarnessError } {
     run_prompt_stream(
         driver,
         config,

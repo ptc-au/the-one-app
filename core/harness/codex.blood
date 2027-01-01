@@ -1,355 +1,339 @@
 namespace core.harness
 
-priv fn json_nonzero_number(val: std.json.Value, key: str) -> bool {
-    if json_field(val, key) is .Some(v) {
-        if v is std.json.Value.Number { .. } {
-            let raw = std.json.encode(v)
-            return raw != "0" && raw != "0.0"
-        }
-    }
-    false
+@derive(std.Json)
+priv struct CodexMcpServer {
+    url: str,
+    // Everyone on this computer can read a command line or a log, so the token goes in the environment.
+    @std.Json(omit_empty)
+    bearer_token_env_var: Option<str> = .None,
+    http_headers: Map<str, str>,
 }
 
-/// Escapes a string for safe inclusion inside a TOML basic string (`"..."`).
-pub fn toml_escape_str(s: str) -> str {
-    let out = std.bytes.Bytes.new()
-    let bytes = std.bytes.of_str(s)
-    for i in 0..bytes.len() {
-        let b = bytes[i]
-        if b == 92u8 {
-            out.push_str("\\\\")
-        } else if b == 34u8 {
-            out.push_str("\\\"")
-        } else if b == 10u8 {
-            out.push_str("\\n")
-        } else if b == 13u8 {
-            out.push_str("\\r")
-        } else if b == 9u8 {
-            out.push_str("\\t")
-        } else {
-            out.push_byte(b)
-        }
-    }
-    out.into_str_lossy()
+@derive(std.Json)
+priv struct CodexConfig { mcp_servers: Map<str, CodexMcpServer> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct CodexThreadParams {
+    @std.Json(omit_empty)
+    thread_id: Option<str> = .None,
+    @std.Json(omit_empty)
+    cwd: Option<str> = .None,
+    @std.Json(omit_empty)
+    model: Option<str> = .None,
+    sandbox: str,
+    approval_policy: str,
+    approvals_reviewer: str,
+    config: CodexConfig,
 }
 
-priv fn push_codex_config_args(mut args: Vec<str>, config: AcpThreadConfig) {
-    args.push("-c")
-    args.push("sandbox_mode=\"workspace-write\"")
-    if config.mcp_url is .Some(url) && url.len() > 0 {
-        args.push("-c")
-        args.push("mcp_servers.the-one-app.url=\"${toml_escape_str(url)}\"")
-        // Everyone on this computer can read a command line, so the token goes in the environment.
-        if !config.mcp_token.is_empty() {
-            args.push("-c")
-            args.push("mcp_servers.the-one-app.bearer_token_env_var=\"$MCP_TOKEN_ENV\"")
-        }
-        let hdr_parts: Vec<str> = []
-        if config.thread_id is .Some(tid) && tid.len() > 0 {
-            hdr_parts.push("\"X-Thread-Id\"=\"${toml_escape_str(tid)}\"")
-        }
-        if config.actor_id is .Some(aid) && aid.len() > 0 {
-            hdr_parts.push("\"X-Actor-Id\"=\"${toml_escape_str(aid)}\"")
-        }
-        if config.agent_thing_id is .Some(agent) {
-            hdr_parts.push("\"X-Agent-Thing-Id\"=\"${toml_escape_str(agent)}\"")
-        }
-        if hdr_parts.len() > 0 {
-            let joined = std.text.join(hdr_parts, ",")
-            args.push("-c")
-            args.push("mcp_servers.the-one-app.http_headers={$joined}")
-        }
+@derive(std.Json)
+priv struct CodexInput {
+    @std.Json(rename: "type")
+    kind: str,
+    text: str,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct CodexTurnParams {
+    thread_id: str,
+    input: Vec<CodexInput>,
+    @std.Json(omit_empty)
+    effort: Option<str> = .None,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct CodexInterruptParams { thread_id: str, turn_id: str }
+
+/// The headers by which the One App knows whose turn its tools are used in.
+priv fn mcp_headers(config: AcpThreadConfig) -> Map<str, str> {
+    let headers: Map<str, str> = Map.new()
+    if filled_text(config.thread_id) is .Some(id) { headers.insert("X-Thread-Id", id) }
+    if filled_text(config.actor_id) is .Some(id) { headers.insert("X-Actor-Id", id) }
+    if filled_text(config.agent_thing_id) is .Some(id) { headers.insert("X-Agent-Thing-Id", id) }
+    headers
+}
+
+priv fn codex_thread_params(config: AcpThreadConfig, resume: Option<str>) -> CodexThreadParams {
+    let servers: Map<str, CodexMcpServer> = Map.new()
+    if filled_text(config.mcp_url) is .Some(url) {
+        servers.insert("the-one-app", CodexMcpServer {
+            url,
+            bearer_token_env_var: if config.mcp_token.is_empty() { .None } else { .Some(MCP_TOKEN_ENV.clone()) },
+            http_headers: mcp_headers(config),
+        })
+    }
+    CodexThreadParams {
+        thread_id: resume.clone(),
+        cwd: filled_text(.Some(config.cwd.clone())),
+        model: filled_text(config.model),
+        sandbox: "workspace-write",
+        // Asks before each command that isn't known to only read, and each change of a file, as Claude does.
+        approval_policy: "untrusted",
+        approvals_reviewer: "user",
+        config: CodexConfig { mcp_servers: servers },
     }
 }
 
-priv fn build_codex_args(
-    driver: DriverSpec,
-    config: AcpThreadConfig,
-) -> Vec<str> {
-    let args: Vec<str> = []
-    for a in driver.args {
-        args.push(a.clone())
+priv fn codex_turn_params(config: AcpThreadConfig, thread_id: str, prompt: str) -> CodexTurnParams {
+    CodexTurnParams {
+        thread_id: thread_id.clone(),
+        input: [CodexInput { kind: "text", text: prompt.replace("\0", "") }],
+        effort: chosen_effort(config),
     }
-    args.push("exec")
-    if config.resume_driver_id is .Some(sid) && sid.len() > 0 {
-        args.push("resume")
-        args.push("--json")
-        args.push("--skip-git-repo-check")
-        push_codex_config_args(mut args, config)
-        if config.model is .Some(m) && m.len() > 0 {
-            args.push("-m")
-            args.push(m.clone())
-        }
-        push_effort(mut args, config)
-        args.push(sid.clone())
-    } else {
-        args.push("--json")
-        args.push("--skip-git-repo-check")
-        push_codex_config_args(mut args, config)
-        if config.cwd.len() > 0 {
-            args.push("-C")
-            args.push(config.cwd.clone())
-        }
-        if config.model is .Some(m) && m.len() > 0 {
-            args.push("-m")
-            args.push(m.clone())
-        }
-        push_effort(mut args, config)
-    }
-    // The prompt comes from stdin, because an argument can't be longer than 128 KiB.
-    args.push("-")
-    args
 }
 
+/// How hard the thread's model should think.
+priv fn chosen_effort(config: AcpThreadConfig) -> Option<str> {
+    let chosen = core.domain.synced_effort_from_options(config.model_options) ?? config.effort.clone() ?? ""
+    core.domain.parse_effort(chosen)
+}
+
+/// What a step shows for one of Codex's items. Messages and thoughts aren't steps.
+priv fn codex_step(item: std.json.Value, done: bool) -> Option<ToolCallDelta> {
+    let kind = json_str(item, "type") ?? ""
+    let (name, summary): (str, str) = match kind {
+        "commandExecution" => ("command_execution", json_str(item, "command") ?? ""),
+        "fileChange" => ("file_change", std.text.join(codex_changed_files(item), ", ")),
+        "mcpToolCall" | "dynamicToolCall" | "collabAgentToolCall" => {
+            let tool = json_str(item, "tool") ?? kind.clone()
+            (tool.clone(), tool)
+        },
+        "webSearch" => ("web_search", json_str(item, "query") ?? ""),
+        "imageView" => ("image_view", json_str(item, "path") ?? ""),
+        "imageGeneration" => ("image_generation", ""),
+        _ => return .None,
+    }
+    let status = match json_str(item, "status") ?? "" {
+        "failed" | "declined" => "failed",
+        _ => if done { "completed" } else { "in_progress" },
+    }
+    .Some(ToolCallDelta {
+        call_id: json_str(item, "id") ?? "",
+        summary: .Some(if summary.is_empty() { name.clone() } else { summary }),
+        name: .Some(name),
+        status: .Some(status.clone()),
+        payload_json: .Some(std.json.encode(item)),
+    })
+}
+
+priv fn codex_changed_files(item: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for change in json_list(item, "changes") {
+        let kind = json_str(json_at(change, "kind"), "type") ?? "change"
+        out.push("$kind ${json_str(change, "path") ?? ""}")
+    }
+    out
+}
+
+/// What Codex waits for, and its two answers as JSON.
 @derive(Eq, Show)
-pub enum CodexFrame {
-    ThreadStarted { thread_id: str },
-    AgentMessage { text: str },
-    ToolCallUpdate { delta: ToolCallDelta },
-    TurnCompleted,
-    TurnFailed { message: str },
-    StreamError { message: str },
-    Ignored,
+priv enum CodexQuestion {
+    Person { summary: str, allow: str, deny: str },
+    /// Nobody here can choose, so this is the answer.
+    Nobody { answer: str },
+    Unknown,
 }
 
-/// Decodes one JSONL line from `codex exec --json`.
-pub fn decode_codex_line(line: str) -> CodexFrame fails { HarnessError } {
-    let trimmed = line.trim()
-    if trimmed.len() == 0 {
-        fail HarnessError.MalformedFrame("empty codex json line")
-    }
-    let val = std.json.Value.parse(trimmed) catch {
-        e => fail HarnessError.MalformedFrame("invalid codex json frame: $e"),
-    }
-    let .Some(kind) = json_str(val, "type") else {
-        return CodexFrame.Ignored
-    }
-    if kind == "thread.started" {
-        if json_str(val, "thread_id") is .Some(tid) && tid.len() > 0 {
-            return CodexFrame.ThreadStarted { thread_id: tid }
-        }
-        return CodexFrame.Ignored
-    }
-    if kind == "item.started" || kind == "item.updated" || kind == "item.completed" {
-        let .Some(item) = json_field(val, "item") else { return CodexFrame.Ignored }
-        let .Some(item_type) = json_str(item, "type") else { return CodexFrame.Ignored }
-        if item_type == "agent_message" {
-            if kind == "item.completed" {
-                if json_str(item, "text") is .Some(text) && text.len() > 0 {
-                    return CodexFrame.AgentMessage { text }
-                }
+/// `item` is the file change or command that the question is about, when Codex showed it before.
+priv fn codex_question(method: str, params: std.json.Value, item: std.json.Value) -> CodexQuestion {
+    let given = short_line(json_str(params, "reason") ?? "")
+    let reason = if given.is_empty() { "" } else { ": $given" }
+    match method {
+        "item/commandExecution/requestApproval" => {
+            let lines: Vec<str> = ["Run a command$reason"]
+            let command = json_str(params, "command") ?? json_str(item, "command") ?? ""
+            if !command.is_empty() { lines.push(command) }
+            if json_str(params, "cwd") is .Some(cwd) { lines.push("in $cwd") }
+            let network = json_at(params, "networkApprovalContext")
+            if network != .Null { lines.push("network ${std.json.encode(network)}") }
+            .Person {
+                summary: std.text.join(lines, "\n"),
+                allow: "{\"decision\":\"accept\"}",
+                deny: "{\"decision\":\"decline\"}",
             }
-            return CodexFrame.Ignored
-        }
-        // Skip wrapper tool_call named "exec" — Codex emits a paired command_execution item with full details.
-        if item_type == "tool_call" && json_str(item, "tool") == .Some("exec") {
-            return CodexFrame.Ignored
-        }
-        if item_type == "command_execution"
-            || item_type == "tool_call"
-            || item_type == "mcp_tool_call"
-            || item_type == "file_change"
-            || item_type == "web_search"
-        {
-            let call_id = json_str(item, "id") ?? ""
-            let name = json_str(item, "tool") ?? item_type.clone()
-            let summary: Option<str> = match json_str(item, "command") {
-                .Some(c) => .Some(move c),
-                .None => match json_str(item, "query") {
-                    .Some(q) => .Some(move q),
-                    .None => .Some(name.clone()),
-                },
+        },
+        "item/fileChange/requestApproval" => {
+            let lines: Vec<str> = ["Change files$reason"]
+            let changes = json_list(item, "changes")
+            let files = codex_changed_files(item)
+            for i in 0..changes.len() { lines.push("${files[i]}\n${json_str(changes[i], "diff") ?? ""}".trim().clone()) }
+            if json_str(params, "grantRoot") is .Some(root) { lines.push("and anything else in $root") }
+            .Person { summary: std.text.join(lines, "\n"), allow: "{\"decision\":\"accept\"}", deny: "{\"decision\":\"decline\"}" }
+        },
+        "item/permissions/requestApproval" => {
+            let wanted = std.json.encode(json_at(params, "permissions"))
+            .Person {
+                summary: "Allow more access$reason\n$wanted",
+                allow: "{\"permissions\":$wanted,\"scope\":\"turn\"}",
+                deny: "{\"permissions\":{},\"scope\":\"turn\"}",
             }
-            let status = match json_str(item, "status") {
-                .Some(s) => s,
-                .None => if kind == "item.completed" {
-                    if json_nonzero_number(item, "exit_code") {
-                        "failed"
-                    } else {
-                        "completed"
-                    }
-                } else {
-                    "in_progress"
-                },
-            }
-            return CodexFrame.ToolCallUpdate {
-                delta: ToolCallDelta {
-                    call_id,
-                    name: .Some(move name),
-                    status: .Some(move status),
-                    summary,
-                    payload_json: .Some(std.json.encode(item)),
-                },
-            }
-        }
-        return CodexFrame.Ignored
+        },
+        "mcpServer/elicitation/request" => codex_tool_question(params),
+        // Codex goes on without an answer.
+        "item/tool/requestUserInput" => .Nobody { answer: "{\"answers\":{}}" },
+        _ => .Unknown,
     }
-    if kind == "turn.completed" {
-        return CodexFrame.TurnCompleted
-    }
-    if kind == "turn.failed" {
-        let msg = match json_field(val, "error") {
-            .Some(err_obj) => json_str(err_obj, "message") ?? json_str(val, "message") ?? "Codex turn failed",
-            .None => json_str(val, "message") ?? "Codex turn failed",
-        }
-        return CodexFrame.TurnFailed { message: move msg }
-    }
-    if kind == "error" {
-        let msg = json_str(val, "message") ?? "Codex stream error"
-        return CodexFrame.StreamError { message: move msg }
-    }
-    CodexFrame.Ignored
 }
 
-/// Runs native `codex exec --json` and streams `HarnessEvent`s live.
-pub fn run_codex_json(
+/// Codex asks like this before it uses a tool of an MCP server. A server's own form can't be filled in here.
+priv fn codex_tool_question(params: std.json.Value) -> CodexQuestion {
+    let needs_form = !json_list(json_at(params, "requestedSchema"), "required").is_empty()
+    if json_str(params, "mode") == .Some("url") || needs_form { return .Nobody { answer: "{\"action\":\"cancel\"}" } }
+    let input = input_text(json_at(json_at(params, "_meta"), "tool_params"))
+    .Person {
+        summary: "${short_line(json_str(params, "message") ?? "Use a tool")}\n$input".trim().clone(),
+        allow: "{\"action\":\"accept\",\"content\":{}}",
+        deny: "{\"action\":\"decline\"}",
+    }
+}
+
+/// One turn, from Codex's side.
+priv struct CodexTurn {
+    log: TurnLog,
+    thread_id: Option<str>,
+    turn_id: Option<str>,
+    interrupted: bool,
+    // The messages that came in pieces, which are whole when they end.
+    streamed: Set<str>,
+}
+
+/// Runs one turn with `codex app-server`.
+pub fn run_codex_app_server(
     driver: DriverSpec,
     config: AcpThreadConfig,
     prompt: str,
     on_event: HarnessEvent -> bool,
+    on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
     should_cancel: || -> bool,
 ) -> AcpTurnResult needs { std.sys.Process, std.sys.Env } fails { HarnessError } {
-    let cmd = std.sys.command(driver.command)
-    for a in build_codex_args(driver, config) {
-        std.sys.arg(mut cmd, a)
+    let server = CodexServer.start(driver.command, driver.args, config.cwd, thread_env(config))?
+    let turn = CodexTurn {
+        log: TurnLog.new(config),
+        thread_id: config.resume_driver_id.clone(),
+        turn_id: .None,
+        interrupted: false,
+        streamed: Set.new(),
     }
-    if config.cwd.len() > 0 {
-        std.sys.in_dir(mut cmd, config.cwd)
-    }
-    cmd.env = .Some(thread_env(config))
+    let talked = try turn.talk(mut server, config, prompt, on_event, on_permission, should_cancel)
+    if talked is .Err(e) { turn.log.stopped_by(e, should_cancel()) }
+    let (exit_code, stderr) = server.stop(turn.log.cancel.grace_expired, turn.log.patience(config))
+    let CodexTurn { log, thread_id, .. } = move turn
+    log.finish("Codex", exit_code, stderr, thread_id, on_event)
+}
 
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
-        e => fail HarnessError.Process("spawn ${driver.command}: $e"),
+priv fn CodexTurn.talk(
+    mut t: CodexTurn,
+    mut server: CodexServer,
+    config: AcpThreadConfig,
+    prompt: str,
+    on_event: HarnessEvent -> bool,
+    on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
+    should_cancel: || -> bool,
+) fails { HarnessError } {
+    t.log.emit(.TurnStarted, on_event)
+    if t.log.cancel.sent || should_cancel() {
+        t.log.start_cancel()
+        return
     }
-
-    let events: Vec<HarnessEvent> = []
-    let tool_calls: Map<str, ToolCallState> = Map.new()
-    let pending = std.bytes.Bytes.new()
-    let stderr_buf = std.bytes.Bytes.new()
-    let stop_reason: Option<str> = .None
-    let turn_error: Option<str> = .None
-    let last_error: Option<str> = .None
-    let driver_session_id: Option<str> = config.resume_driver_id.clone()
-    let saw_completed = false
-    let emitted_text = false
-    let post_result_deadline_ns: Option<u64> = .None
-    let post_result_timed_out = false
-    let cancel = CancelState {
-        sent: false,
-        grace_expired: false,
-        deadline_ns: 0u64,
-        grace_ns: config.cancel_grace_ns,
+    if server.greet(should_cancel)? is .Err(why) { fail HarnessError.Protocol(why) }
+    let thread_id = open_codex_thread(mut server, config, should_cancel)?
+    t.thread_id = .Some(thread_id.clone())
+    let asked = server.ask("turn/start", codex_turn_params(config, thread_id, prompt), 0, should_cancel)?
+    while !t.log.is_over(should_cancel) {
+        if t.log.cancel.sent && !t.interrupted && t.turn_id is .Some(turn_id) {
+            t.interrupted = true
+            let _ = server.ask(
+                "turn/interrupt", CodexInterruptParams { thread_id: thread_id.clone(), turn_id: turn_id.clone() },
+                t.log.cancel.grace_ns, { => true },
+            )?
+        }
+        match server.hear()? {
+            .Message(.Answer { id, result, error }) => {
+                if id != asked { continue }
+                if error is .Some(why) { fail HarnessError.Protocol("turn/start failed: $why") }
+                t.turn_id = json_str(json_at(result, "turn"), "id")
+            },
+            .Message(.Notice { method, params }) => t.notice(method, params, on_event),
+            .Message(.Request { id, method, params }) => t.answer(mut server, id, method, params, on_event, on_permission, should_cancel)?,
+            .Quiet => {},
+            .Gone => return,
+        }
     }
+}
 
-    let keep_going = emit_event(HarnessEvent.TurnStarted, mut events, on_event)
-    if !keep_going || should_cancel() {
-        signal_cli_cancel(child, mut cancel)
-        cancel.grace_expired = true
-        child.close_stdin()
-    } else {
-        let stream_res = try {
-            if !write_line(mut child, prompt.replace("\0", ""), mut pending, mut stderr_buf, 0u64, should_cancel)? {
-                signal_cli_cancel(child, mut cancel)
+/// Goes on with the thread of the last turn while Codex has it, and otherwise starts one.
+priv fn open_codex_thread(mut server: CodexServer, config: AcpThreadConfig, give_up: || -> bool) -> str fails { HarnessError } {
+    if filled_text(config.resume_driver_id) is .Some(earlier) {
+        match server.call("thread/resume", codex_thread_params(config, .Some(earlier.clone())), give_up)? {
+            .Ok(_) => return earlier,
+            .Err(why) => if !why.contains("no rollout found") { fail HarnessError.Protocol(why) },
+        }
+    }
+    match server.call("thread/start", codex_thread_params(config, .None), give_up)? {
+        .Ok(opened) => {
+            json_str(json_at(opened, "thread"), "id") ?? fail HarnessError.Protocol("thread/start answered without a thread ID")
+        },
+        .Err(why) => fail HarnessError.Protocol(why),
+    }
+}
+
+priv fn CodexTurn.notice(mut t: CodexTurn, method: str, params: std.json.Value, on_event: HarnessEvent -> bool) {
+    // A subagent has a thread of its own. What it says is for the agent that started it.
+    if json_str(params, "threadId") != t.thread_id { return }
+    match method {
+        "item/agentMessage/delta" => {
+            let id = json_str(params, "itemId") ?? ""
+            t.log.say(json_str(params, "delta") ?? "", t.streamed.insert(id), on_event)
+        },
+        "item/started" | "item/completed" => {
+            let .Some(item) = json_field(params, "item") else { return }
+            let done = method == "item/completed"
+            if done && json_str(item, "type") == .Some("agentMessage") {
+                if t.streamed.insert(json_str(item, "id") ?? "") { t.log.say(json_str(item, "text") ?? "", true, on_event) }
+            } else if codex_step(item, done) is .Some(step) {
+                t.log.step(step, on_event)
             }
-            child.close_stdin()
-            while true {
-                let line = match poll_cli_line(
-                    mut child, mut pending, mut stderr_buf, mut cancel, post_result_deadline_ns, should_cancel,
-                )? {
-                    CliPollLine.Line { text } => move text,
-                    CliPollLine.Eof | CliPollLine.CancelGraceExpired => break,
-                    CliPollLine.PostResultTimeout => {
-                        post_result_timed_out = true
-                        break
-                    },
-                }
-                if line.trim().len() == 0 { continue }
-                let frame = decode_codex_line(line) catch {
-                    HarnessError.MalformedFrame(_) => continue,
-                    e => fail e,
-                }
-                match frame {
-                    CodexFrame.ThreadStarted { thread_id } => {
-                        driver_session_id = .Some(move thread_id)
-                    },
-                    CodexFrame.AgentMessage { text } => {
-                        let out_text = if emitted_text { "\n$text" } else { text }
-                        emitted_text = true
-                        if !emit_event(HarnessEvent.TextDelta { text: move out_text }, mut events, on_event) {
-                            signal_cli_cancel(child, mut cancel)
-                        }
-                    },
-                    CodexFrame.ToolCallUpdate { delta } => {
-                        let part = merge_tool_call(mut tool_calls, delta.clone())
-                        if !emit_event(HarnessEvent.Part { part: move part }, mut events, on_event) {
-                            signal_cli_cancel(child, mut cancel)
-                        }
-                    },
-                    CodexFrame.TurnCompleted => {
-                        saw_completed = true
-                        stop_reason = .Some("end_turn")
-                        post_result_deadline_ns = .Some(std.perf.now_ns() + config.shutdown_timeout_ns)
-                    },
-                    CodexFrame.TurnFailed { message } => {
-                        turn_error = .Some(move message)
-                        post_result_deadline_ns = .Some(std.perf.now_ns() + config.shutdown_timeout_ns)
-                    },
-                    CodexFrame.StreamError { message } => {
-                        last_error = .Some(move message)
-                    },
-                    CodexFrame.Ignored => {},
-                }
+        },
+        "error" => {
+            t.log.last_error = json_str(json_at(params, "error"), "message")
+        },
+        "turn/completed" => {
+            let ended = json_at(params, "turn")
+            match json_str(ended, "status") ?? "" {
+                "completed" => { t.log.completed = true },
+                "interrupted" => t.log.start_cancel(),
+                _ => {
+                    let why = json_str(json_at(ended, "error"), "message") ?? t.log.last_error.clone() ?? "Codex turn failed"
+                    t.log.error = .Some(why)
+                },
             }
-        }
-        if stream_res is .Err(e) {
-            turn_error = .Some("$e")
-        }
+            t.log.over = true
+        },
+        _ => {},
     }
+}
 
-    let exit_code = wait_cli_exit(
-        move child,
-        mut stderr_buf,
-        cancel.grace_expired || post_result_timed_out,
-        config.shutdown_timeout_ns,
-    )
-    let stderr_str = stderr_buf.into_str_lossy()
-
-    if turn_error is .Some(reason) {
-        let _ = emit_event(HarnessEvent.TurnFailed { reason }, mut events, on_event)
-    } else if cancel.grace_expired {
-        let _ = emit_event(
-            HarnessEvent.TurnCancelled { reason: "cancelled (killed after grace period)" },
-            mut events,
-            on_event,
-        )
-    } else if cancel.sent {
-        let _ = emit_event(HarnessEvent.TurnCancelled { reason: "cancelled" }, mut events, on_event)
-    } else if saw_completed {
-        if exit_code is .Some(code) && code != 0i32 {
-            let reason = match last_error {
-                .Some(err) => "Codex CLI exited with code $code: $err",
-                .None => "Codex CLI exited with code $code",
-            }
-            let _ = emit_event(HarnessEvent.TurnFailed { reason }, mut events, on_event)
-        } else {
-            let _ = emit_event(HarnessEvent.TurnCompleted, mut events, on_event)
-        }
-    } else if exit_code is .Some(code) && code != 0i32 {
-        let reason = match last_error {
-            .Some(err) => "Codex CLI exited with code $code: $err",
-            .None => "Codex CLI exited with code $code",
-        }
-        let _ = emit_event(HarnessEvent.TurnFailed { reason }, mut events, on_event)
-    } else if exit_code.is_none() {
-        let _ = emit_event(
-            HarnessEvent.TurnFailed { reason: "Codex CLI timed out on shutdown and was killed" },
-            mut events,
-            on_event,
-        )
-    } else {
-        let reason = last_error ?? "Codex CLI exited before emitting turn.completed"
-        let _ = emit_event(HarnessEvent.TurnFailed { reason }, mut events, on_event)
+priv fn CodexTurn.answer(
+    mut t: CodexTurn,
+    mut server: CodexServer,
+    id: str,
+    method: str,
+    params: std.json.Value,
+    on_event: HarnessEvent -> bool,
+    on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
+    should_cancel: || -> bool,
+) fails { HarnessError } {
+    let item = t.log.step_payload(json_str(params, "itemId") ?? "")
+    let line = match codex_question(method, params, item) {
+        .Person { summary, allow, deny } => {
+            let choice = t.log.ask(mut server.child, summary, on_event, on_permission)
+            "{\"id\":$id,\"result\":${if choice == .Some("allow") { allow } else { deny }}}"
+        },
+        .Nobody { answer } => "{\"id\":$id,\"result\":$answer}",
+        .Unknown => codex_refusal(id, method),
     }
-
-    AcpTurnResult { events, stop_reason, exit_code, stderr: move stderr_str, driver_session_id }
+    server.write(line, t.log.cancel.grace_ns, { => t.log.cancel.sent || should_cancel() })?
 }

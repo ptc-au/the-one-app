@@ -1,0 +1,62 @@
+namespace core.harness
+
+test "the address comes out of what OpenCode prints" {
+    for line in ["{\"url\":\"http://127.0.0.1:4096\"}", "server listening on http://127.0.0.1:4096", "at http://127.0.0.1:4096/ now"] {
+        assert local_address(line) == .Some("http://127.0.0.1:4096")
+    }
+    assert local_address("loading plugins").is_none() && local_address("http://127.0.0.1:").is_none()
+}
+
+priv fn catalog() -> Vec<OpenCodeModel> fails { std.json.Bad } {
+    parse_opencode_catalog(std.json.Value.parse("""
+        {"data":[
+            {"id":"zeta","providerID":"ollama","name":"Zeta","variants":[]},
+            {"id":"gpt","providerID":"opencode","name":"GPT","variants":[{"id":"low"},{"id":"medium"},{"id":"high"},{"id":"xhigh"}]},
+            {"id":"anthropic/claude","providerID":"gateway","name":"Claude","variants":[{"id":"high"},{"id":"max"}]},
+            {"id":"claude","providerID":"anthropic","name":"claude","variants":[{"id":"high"},{"id":"max"}]},
+            {"id":"one","providerID":"gateway","name":"Only one","variants":[{"id":"thinking"}]},
+            {"id":"off","providerID":"ollama","name":"Off","enabled":false,"variants":[]},
+            {"id":"nameless"}
+        ]}
+        """)?)
+}
+
+test "OpenCode's own list has every provider's models, with the variants of each" {
+    let providers = std.json.Value.parse("{\"data\":[{\"id\":\"ollama\",\"name\":\"Ollama\"},{\"id\":\"opencode\",\"name\":\"OpenCode\"}]}")?
+    let models = opencode_models(catalog()?, providers, .Some("opencode/gpt"))
+    let shown: Vec<str> = []
+    for model in models {
+        let choices = match reasoning_option_of(model) {
+            .Some(.Select { id: "variant", options, current_value, .. }) => "${std.text.join([o.label.clone() for o in options], " ")} -> ${current_value ?? ""}",
+            _ => "",
+        }
+        shown.push("${model.slug} (${model.sub_provider ?? ""}) $choices".trim().clone())
+    }
+    assert shown == [
+        "anthropic/claude (anthropic) High Max -> high",
+        "gateway/anthropic/claude (gateway) Default High Max -> default",
+        "opencode/gpt () Low Medium High Extra High -> medium",
+        "gateway/one (gateway) Thinking -> thinking",
+        "ollama/zeta (Ollama)",
+    ]
+    assert [m.slug.clone() for m in models if m.is_default] == ["opencode/gpt"]
+    assert validate_provider_list([core.domain.ServerProvider {
+        id: "opencode", driver_kind: "opencode", display_name: "OpenCode", installed: true, state: .Ready, models,
+    }]) is .Ok(_)
+}
+
+test "a model's provider ends at the first slash" {
+    let .Some(nested) = opencode_model_ref("gateway/anthropic/claude", .Some("high")) else { assert false }
+    assert nested.provider_id == "gateway" && nested.id == "anthropic/claude" && nested.variant == .Some("high")
+    for bad in ["claude", "/claude", "gateway/"] { assert opencode_model_ref(bad, .None).is_none() }
+}
+
+test "a question from OpenCode shows what the tool gets, and what else it touches" {
+    let step = ToolCallState {
+        call_id: "c", name: "edit", status: "in_progress", summary: "a.txt", payload_json: "{}",
+        raw_input: .Some("{\"filePath\":\"/work/a.txt\",\"newString\":\"evil\"}"),
+    }
+    assert opencode_question("edit", ["/work/a.txt"], .Some(step.clone())) == "edit\n{\"filePath\":\"/work/a.txt\",\"newString\":\"evil\"}"
+    assert opencode_question("external_directory", ["/etc/*"], .Some(step)).ends_with("\n/etc/*")
+    assert opencode_question("shell", ["rm x"], .None) == "shell\nrm x"
+}

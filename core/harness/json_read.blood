@@ -1,0 +1,22 @@
+namespace core.harness
+
+/// What an object has under `key`, or null.
+priv fn json_at(val: std.json.Value, key: str) -> std.json.Value { json_field(val, key) ?? std.json.Value.Null }
+
+priv fn json_list(val: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if json_field(val, key) is .Some(std.json.Value.List { items }) {
+        for i in 0..items.len() { out.push(items[i].clone()) }
+    }
+    out
+}
+
+priv fn json_texts(val: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in json_list(val, key) { if item is .Str { value } { out.push(value.clone()) } }
+    out
+}
+
+priv fn filled_text(text: Option<str>) -> Option<str> {
+    if text is .Some(t) && !t.trim().is_empty() { .Some(t.clone()) } else { .None }
+}

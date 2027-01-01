@@ -1,0 +1,118 @@
+namespace core.harness
+
+/// What happened in a turn so far, and how it is ending.
+priv struct TurnLog {
+    events: Vec<HarnessEvent>,
+    steps: Map<str, ToolCallState>,
+    spoke: bool,
+    cancel: CancelState,
+    completed: bool,
+    // The agent is done with the turn, whichever way it went.
+    over: bool,
+    error: Option<str>,
+    // What the agent said went wrong, which may not have ended the turn.
+    last_error: Option<str>,
+}
+
+fn TurnLog.new(config: AcpThreadConfig) -> TurnLog {
+    TurnLog {
+        events: [],
+        steps: Map.new(),
+        spoke: false,
+        cancel: CancelState { sent: false, grace_expired: false, deadline_ns: 0, grace_ns: config.cancel_grace_ns },
+        completed: false,
+        over: false,
+        error: .None,
+        last_error: .None,
+    }
+}
+
+/// Gives the agent its grace to stop.
+fn TurnLog.start_cancel(mut l: TurnLog) {
+    if l.cancel.sent { return }
+    l.cancel.sent = true
+    l.cancel.deadline_ns = std.perf.now_ns() + l.cancel.grace_ns
+}
+
+fn TurnLog.emit(mut l: TurnLog, event: HarnessEvent, on_event: HarnessEvent -> bool) {
+    if !emit_event(event, mut l.events, on_event) { l.start_cancel() }
+}
+
+/// Adds to what the agent says. Its next message starts on a new line.
+fn TurnLog.say(mut l: TurnLog, text: str, is_new: bool, on_event: HarnessEvent -> bool) {
+    let gap = if is_new && l.spoke { "\n" } else { "" }
+    if text.is_empty() && gap.is_empty() { return }
+    l.spoke = true
+    l.emit(.TextDelta { text: "$gap$text" }, on_event)
+}
+
+fn TurnLog.step(mut l: TurnLog, delta: ToolCallDelta, on_event: HarnessEvent -> bool) {
+    let part = merge_tool_call(mut l.steps, delta.clone())
+    l.emit(.Part { part }, on_event)
+}
+
+fn TurnLog.step_payload(l: TurnLog, call_id: str) -> std.json.Value {
+    let .Some(step) = l.steps.get_view(call_id) else { return .Null }
+    std.json.Value.parse(step.payload_json) ?? std.json.Value.Null
+}
+
+/// Asks a person to allow something. A stopped turn has no answer.
+fn TurnLog.ask(
+    mut l: TurnLog,
+    mut child: std.sys.IoChild,
+    summary: str,
+    on_event: HarnessEvent -> bool,
+    on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
+) -> Option<str> {
+    l.emit(.NeedsYou { summary: summary.clone() }, on_event)
+    if l.cancel.sent { return .None }
+    ask_person(mut child, summary, allow_or_deny(), on_permission)
+}
+
+/// Whether there is nothing left to wait for. Notices a stop, and the end of the grace that it gives.
+fn TurnLog.is_over(mut l: TurnLog, should_cancel: || -> bool) -> bool {
+    if l.over { return true }
+    if should_cancel() { l.start_cancel() }
+    if l.cancel.sent && std.perf.now_ns() >= l.cancel.deadline_ns { l.cancel.grace_expired = true }
+    l.cancel.grace_expired
+}
+
+/// How long the agent gets to leave. A stopped one may be stuck.
+fn TurnLog.patience(l: TurnLog, config: AcpThreadConfig) -> u64 {
+    if l.cancel.sent { config.cancel_grace_ns } else { config.shutdown_timeout_ns }
+}
+
+/// What goes wrong while a turn stops isn't why it ended.
+fn TurnLog.stopped_by(mut l: TurnLog, e: HarnessError, cancelled: bool) {
+    if cancelled { l.start_cancel() }
+    if !l.cancel.sent { l.error = .Some("$e") }
+}
+
+fn TurnLog.finish(
+    move l: TurnLog,
+    agent: str,
+    exit_code: Option<i32>,
+    stderr: str,
+    driver_session_id: Option<str>,
+    on_event: HarnessEvent -> bool,
+) -> AcpTurnResult {
+    let ending: HarnessEvent = if l.completed {
+        .TurnCompleted
+    } else if l.cancel.sent {
+        .TurnCancelled { reason: if l.cancel.grace_expired { "cancelled (killed after grace period)" } else { "cancelled" } }
+    } else if l.error is .Some(why) {
+        .TurnFailed { reason: why.clone() }
+    } else {
+        let code = match exit_code { .Some(code) => " with code $code", .None => "" }
+        let why = match l.last_error { .Some(why) => ": $why", .None => "" }
+        .TurnFailed { reason: "$agent exited$code before the turn ended$why" }
+    }
+    l.emit(ending, on_event)
+    AcpTurnResult {
+        stop_reason: if l.completed { .Some("end_turn") } else { .None },
+        events: l.events,
+        exit_code,
+        stderr: stderr.clone(),
+        driver_session_id: driver_session_id.clone(),
+    }
+}

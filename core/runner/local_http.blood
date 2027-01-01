@@ -1,0 +1,114 @@
+namespace core.runner
+
+/// How long a look at the events waits. A stop is noticed in between.
+priv const EVENT_WAIT_MS: u64 = 50
+priv const REQUEST_MS: u64 = 10_000
+priv const MAX_ANSWER_BYTES: u64 = 16_777_216
+
+priv linear struct Events { stream: http.HttpStream, parser: http.SseParser }
+
+priv linear enum Listening {
+    Nothing,
+    To(Events),
+}
+
+/// Talks to the agents that run as servers on this computer.
+pub layer LocalHttp.Live: core.harness.LocalHttp
+    needs { http.HostLookup, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+{
+    let listening: std.sync.Mutex<Listening> = std.sync.Mutex.new<Listening>(.Nothing)
+    defer hang_up(move listening)
+
+    fn new_password() -> str fails { core.harness.HarnessError } {
+        let raw = std.sys.Random.bytes(24) catch {
+            e => fail core.harness.HarnessError.Process("random bytes: $e"),
+        }
+        std.enc.hex_str(raw)
+    }
+
+    fn request(request: core.harness.LocalRequest) -> core.harness.LocalReply fails { core.harness.HarnessError } {
+        let stream = open_local(request, REQUEST_MS, .Some(MAX_ANSWER_BYTES))?
+        let status = stream.status()
+        let text = try stream.read_all_text()
+        stream.close()
+        match text {
+            .Ok(body) => core.harness.LocalReply { status, body },
+            .Err(e) => fail no_answer(e),
+        }
+    }
+
+    fn listen(url: str, authorization: str) fails { core.harness.HarnessError } {
+        let stream = open_local(core.harness.LocalRequest { method: .Get, url: url.clone(), authorization: authorization.clone() }, EVENT_WAIT_MS, .None)?
+        if !stream.is_ok() {
+            let status = stream.status()
+            stream.close()
+            fail core.harness.HarnessError.Protocol("$url answered $status")
+        }
+        listen_to(listening, .To(Events { stream, parser: http.SseParser.new() }))
+    }
+
+    fn next_event() -> core.harness.LocalEvent fails { core.harness.HarnessError } {
+        let current = listening.with { mut now => std.mem.replace(mut now, .Nothing) }
+        match move current {
+            .Nothing => .Ended,
+            .To(events) => {
+                let heard = try events.next()
+                listen_to(listening, .To(move events))
+                heard?
+            },
+        }
+    }
+
+    fn stop_listening() { listen_to(listening, .Nothing) }
+}
+
+priv fn open_local(request: core.harness.LocalRequest, idle_ms: u64, max_body_bytes: Option<u64>) -> http.HttpStream
+    needs { http.HostLookup, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { core.harness.HarnessError }
+{
+    let method: http.Method = match request.method { .Get => .Get, .Post => .Post, .Put => .Put, .Patch => .Patch, .Delete => .Delete }
+    let timeout = http.ClientTimeout { headers_ms: REQUEST_MS, idle_ms, total_ms: 0, ..http.ClientTimeout.default() }
+    let asked = http.ClientRequest.new(method, request.url)
+        .with_timeout(timeout)
+        .with_header("authorization", request.authorization) catch {
+        e => fail core.harness.HarnessError.Protocol("$e"),
+    }
+    if request.body is .Some(json) { asked = asked.with_json_body(json) }
+    let config = http.StreamConfig { allow_http: true, allow_private_ips: true, max_body_bytes, ..http.StreamConfig.default() }
+    http.HttpStream.open(asked, config) catch { e => fail no_answer(e) }
+}
+
+/// Waits a moment for the next event.
+priv fn Events.next(mut e: Events) -> core.harness.LocalEvent
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { core.harness.HarnessError }
+{
+    match try e.stream.next_sse(mut e.parser) {
+        .Ok(.Some(event)) => .Said { data: event.data.clone() },
+        .Ok(.None) => .Ended,
+        .Err(.Request { kind: .Timeout { phase: .Idle }, .. }) => .Quiet,
+        .Err(why) => fail no_answer(why),
+    }
+}
+
+priv fn no_answer(e: http.ClientError) -> core.harness.HarnessError { .Protocol("no answer from the agent: $e") }
+
+priv fn listen_to(listening: std.sync.Mutex<Listening>, move next: Listening)
+    needs { http.Tls, std.sys.Net, std.sys.Poll }
+{
+    close_events(listening.with { mut now => std.mem.replace(mut now, move next) })
+}
+
+priv fn close_events(move old: Listening) needs { http.Tls, std.sys.Net, std.sys.Poll } {
+    match move old {
+        .Nothing => {},
+        .To(events) => {
+            let Events { stream, .. } = move events
+            stream.close()
+        },
+    }
+}
+
+priv fn hang_up(move listening: std.sync.Mutex<Listening>) needs { http.Tls, std.sys.Net, std.sys.Poll } {
+    close_events(std.sync.Mutex.into_inner(move listening))
+}

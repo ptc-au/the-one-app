@@ -84,6 +84,31 @@ priv fn pop_pending_line(mut pending: std.bytes.Bytes) -> Option<str> {
     .None
 }
 
+/// What an agent said within one poll.
+priv enum Heard {
+    Line { text: str },
+    Quiet,
+    Gone,
+}
+
+priv fn hear_line(mut child: std.sys.IoChild, mut pending: std.bytes.Bytes, mut stderr_buf: std.bytes.Bytes) -> Heard
+    fails { HarnessError }
+{
+    if pop_pending_line(mut pending) is .Some(line) { return .Line { text: line } }
+    let n = child.read_stdout_within(mut pending, READ_POLL_NS) catch {
+        std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => {
+            drain_stderr_bounded(mut child, mut stderr_buf, 8u64)
+            return .Quiet
+        },
+        e => fail HarnessError.Process("read stdout: $e"),
+    }
+    let line = if n == 0u64 { take_tail(mut pending) } else { pop_pending_line(mut pending) }
+    match line {
+        .Some(text) => .Line { text },
+        .None => if n == 0u64 { .Gone } else { .Quiet },
+    }
+}
+
 /// What is left once the output has ended without a last newline.
 priv fn take_tail(mut pending: std.bytes.Bytes) -> Option<str> {
     let tail = try std.bytes.to_str(pending.view_of())
@@ -99,4 +124,12 @@ priv fn ask_person(
     on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
 ) -> Option<str> {
     on_permission(summary, options, { => has_exited(mut child) })
+}
+
+/// The two answers that Codex and OpenCode take from a person.
+priv fn allow_or_deny() -> Vec<PermissionOption> {
+    [
+        PermissionOption { id: "allow", name: "Allow", kind: "allow_once" },
+        PermissionOption { id: "deny", name: "Deny", kind: "reject_once" },
+    ]
 }

@@ -1,0 +1,143 @@
+namespace core.harness
+
+/// Its plugins and login may take a while to load on a busy computer.
+priv const OPENCODE_START_NS: u64 = 20_000_000_000
+priv const OPENCODE_RETRY_NS: u64 = 250_000_000
+priv const OPENCODE_RETRIES: u64 = 40
+
+/// A running `opencode serve`, which only whoever has its password can use.
+priv linear struct OpenCodeServer {
+    child: std.sys.IoChild,
+    stderr_buf: std.bytes.Bytes,
+    url: str,
+    authorization: str,
+}
+
+/// Starts a server on a free port. It stops when its input closes, so it can't outlive this process.
+fn OpenCodeServer.start(
+    command: str,
+    args: [str],
+    cwd: str,
+    env: [(str, str)],
+    give_up: || -> bool,
+) -> OpenCodeServer needs { LocalHttp, std.sys.Process, std.sys.Env } fails { HarnessError } {
+    let password = LocalHttp.new_password()?
+    let cmd = std.sys.command(command)
+    for a in args { std.sys.arg(mut cmd, a) }
+    for a in ["serve", "--hostname", "127.0.0.1", "--port", "0", "--stdio"] { std.sys.arg(mut cmd, a) }
+    if cwd.len() > 0 { std.sys.in_dir(mut cmd, cwd) }
+    let vars = env.to_vec()
+    // The second name is the older one, which would otherwise come from the person's own environment.
+    for name in ["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD"] { vars.push((name.clone(), password.clone())) }
+    cmd.env = .Some(merged_env(vars))
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
+        e => fail HarnessError.Process("spawn $command: $e"),
+    }
+    let stderr_buf = std.bytes.Bytes.new()
+    let found = try opencode_address(mut child, mut stderr_buf, give_up)
+    match found {
+        .Ok(url) => OpenCodeServer {
+            child,
+            stderr_buf,
+            url,
+            authorization: "Basic ${std.enc.base64_str(std.bytes.of_str("opencode:$password"), .Standard)}",
+        },
+        .Err(e) => {
+            child.abort()
+            fail e
+        },
+    }
+}
+
+priv fn opencode_address(mut child: std.sys.IoChild, mut stderr_buf: std.bytes.Bytes, give_up: || -> bool) -> str fails { HarnessError } {
+    let pending = std.bytes.Bytes.new()
+    let until = std.perf.now_ns() + OPENCODE_START_NS
+    while !give_up() && std.perf.now_ns() < until {
+        match hear_line(mut child, mut pending, mut stderr_buf)? {
+            .Line { text } => if local_address(text) is .Some(url) { return url },
+            .Quiet => {},
+            .Gone => {
+                drain_stderr_bounded(mut child, mut stderr_buf, 64)
+                let why = std.bytes.to_str(stderr_buf.view_of()) ?? ""
+                fail HarnessError.Process("opencode serve stopped before it listened: ${why.trim()}")
+            },
+        }
+    }
+    fail HarnessError.Process("opencode serve didn't say where it listens")
+}
+
+/// The address in what `opencode serve` prints once it listens, as JSON or in a sentence.
+priv fn local_address(line: str) -> Option<str> {
+    let start = "http://127.0.0.1:"
+    let .Ok(at) = try line.find(start) else { return .None }
+    let digits = std.bytes.of_str(line[at + start.len()..line.len()])
+    let end = digits.find_index { b => b < 48 || b > 57 } ?? digits.len()
+    if end == 0 { .None } else { .Some(line[at..at + start.len() + end].clone()) }
+}
+
+fn OpenCodeServer.stop(move s: OpenCodeServer, kill: bool, timeout_ns: u64) -> (Option<i32>, str) needs { LocalHttp, std.sys.Process } {
+    LocalHttp.stop_listening()
+    let OpenCodeServer { child, stderr_buf, .. } = move s
+    child.close_stdin()
+    let code = wait_cli_exit(move child, mut stderr_buf, kill, timeout_ns)
+    (code, stderr_buf.into_str_lossy())
+}
+
+/// The path of something that depends on the folder that an agent works in.
+priv fn in_folder(path: str, cwd: str) -> str {
+    let out = "$path?location%5Bdirectory%5D="
+    std.url.encode_component(mut out, cwd)
+    out
+}
+
+/// Sends a request. OpenCode answers 503 while it is still loading.
+fn OpenCodeServer.request(mut s: OpenCodeServer, method: LocalMethod, path: str, body: Option<str>, give_up: || -> bool) -> LocalReply
+    needs { LocalHttp }
+    fails { HarnessError }
+{
+    let asked = LocalRequest { method, url: "${s.url}$path", authorization: s.authorization.clone(), body: body.clone() }
+    let reply = LocalHttp.request(asked)?
+    for _ in 0..OPENCODE_RETRIES {
+        if reply.status != 503 || give_up() { break }
+        s.pause()?
+        reply = LocalHttp.request(asked)?
+    }
+    reply
+}
+
+/// Sends a request that has to work, and returns what it answers as JSON.
+fn OpenCodeServer.call(mut s: OpenCodeServer, method: LocalMethod, path: str, body: Option<str>, give_up: || -> bool) -> std.json.Value
+    needs { LocalHttp }
+    fails { HarnessError }
+{
+    let reply = s.request(method, path, body, give_up)?
+    if reply.status < 200 || reply.status > 299 { fail HarnessError.Protocol("$method $path: ${opencode_refusal(reply)}") }
+    std.json.Value.parse(reply.body) ?? std.json.Value.Null
+}
+
+priv fn opencode_refusal(reply: LocalReply) -> str {
+    let body = std.json.Value.parse(reply.body) ?? std.json.Value.Null
+    json_str(body, "message") ?? json_str(json_at(body, "data"), "message") ?? "HTTP ${reply.status}"
+}
+
+/// Waits a little, or until the server is gone.
+fn OpenCodeServer.pause(mut s: OpenCodeServer) fails { HarnessError } {
+    let _ = s.child.wait_within(OPENCODE_RETRY_NS) catch { e => fail HarnessError.Process("wait for OpenCode: $e") }
+}
+
+/// Every model that OpenCode can use in a folder. It answers before it has asked its providers, so the answer counts
+/// once it is the same three times.
+fn OpenCodeServer.models(mut s: OpenCodeServer, cwd: str, give_up: || -> bool) -> Vec<OpenCodeModel>
+    needs { LocalHttp }
+    fails { HarnessError }
+{
+    let (last, same): (Vec<OpenCodeModel>, u64) = ([], 0)
+    for _ in 0..OPENCODE_RETRIES {
+        if same == 2 || give_up() { break }
+        let now = parse_opencode_catalog(s.call(.Get, in_folder("/api/model", cwd), .None, give_up)?)
+        same = if !now.is_empty() && now == last { same + 1 } else { 0 }
+        last = now
+        s.pause()?
+    }
+    last
+}

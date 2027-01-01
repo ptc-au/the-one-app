@@ -1,0 +1,137 @@
+namespace core.harness
+
+/// A running `codex app-server`. It speaks JSON-RPC, one message on each line.
+priv linear struct CodexServer {
+    child: std.sys.IoChild,
+    pending: std.bytes.Bytes,
+    stderr_buf: std.bytes.Bytes,
+    next_id: i64,
+}
+
+priv enum CodexMessage {
+    Answer { id: i64, result: std.json.Value, error: Option<str> },
+    /// Codex waits for the answer. `id` is JSON, because it can be a number or a string.
+    Request { id: str, method: str, params: std.json.Value },
+    Notice { method: str, params: std.json.Value },
+}
+
+priv enum CodexHeard {
+    Message(CodexMessage),
+    Quiet,
+    Gone,
+}
+
+@derive(std.Json)
+priv struct CodexClientInfo { name: str, title: str, version: str }
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct CodexCapabilities { experimental_api: bool }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct CodexInitializeParams { client_info: CodexClientInfo, capabilities: CodexCapabilities }
+
+/// What isn't JSON, such as a banner, is nothing.
+priv fn decode_codex_message(line: str) -> Option<CodexMessage> {
+    let .Ok(val) = try std.json.Value.parse(line) else { return .None }
+    let params = json_at(val, "params")
+    let id = json_field(val, "id")
+    if json_str(val, "method") is .Some(method) {
+        return match id {
+            .Some(id) => .Some(.Request { id: std.json.encode(id), method, params }),
+            .None => .Some(.Notice { method, params }),
+        }
+    }
+    let .Some(answered) = id else { return .None }
+    let .Ok(number) = try std.json.decode<i64>(std.json.encode(answered)) else { return .None }
+    let error: Option<str> = match json_field(val, "error") {
+        .Some(why) => .Some(json_str(why, "message") ?? std.json.encode(why)),
+        .None => .None,
+    }
+    .Some(.Answer { id: number, result: json_at(val, "result"), error })
+}
+
+fn CodexServer.start(command: str, args: [str], cwd: str, move env: Vec<str>) -> CodexServer
+    needs { std.sys.Process }
+    fails { HarnessError }
+{
+    let cmd = std.sys.command(command)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.arg(mut cmd, "app-server")
+    if cwd.len() > 0 { std.sys.in_dir(mut cmd, cwd) }
+    cmd.env = .Some(env)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
+        e => fail HarnessError.Process("spawn $command: $e"),
+    }
+    CodexServer { child, pending: std.bytes.Bytes.new(), stderr_buf: std.bytes.Bytes.new(), next_id: 1 }
+}
+
+/// Codex ends once its input is closed. Returns its exit code, unless it had to be killed, and its error output.
+fn CodexServer.stop(move s: CodexServer, kill: bool, timeout_ns: u64) -> (Option<i32>, str) needs { std.sys.Process } {
+    let CodexServer { child, stderr_buf, .. } = move s
+    child.close_stdin()
+    let code = wait_cli_exit(move child, mut stderr_buf, kill, timeout_ns)
+    (code, stderr_buf.into_str_lossy())
+}
+
+fn CodexServer.hear(mut s: CodexServer) -> CodexHeard fails { HarnessError } {
+    match hear_line(mut s.child, mut s.pending, mut s.stderr_buf)? {
+        .Line { text } => match decode_codex_message(text) { .Some(message) => .Message(message), .None => .Quiet },
+        .Quiet => .Quiet,
+        .Gone => .Gone,
+    }
+}
+
+fn CodexServer.write(mut s: CodexServer, line: str, patience_ns: u64, give_up: || -> bool) fails { HarnessError } {
+    if !write_line(mut s.child, line, mut s.pending, mut s.stderr_buf, patience_ns, give_up)? {
+        fail HarnessError.Process("Codex stopped reading its input")
+    }
+}
+
+/// Sends a request and returns its ID, without waiting for the answer.
+fn CodexServer.ask<P: std.Json>(mut s: CodexServer, method: str, params: P, patience_ns: u64, give_up: || -> bool) -> i64
+    fails { HarnessError }
+{
+    let id = s.next_id
+    s.next_id += 1
+    s.write("{\"id\":$id,\"method\":\"$method\",\"params\":${std.json.encode(params)}}", patience_ns, give_up)?
+    id
+}
+
+/// Sends a request and waits for its answer, which is an `Err` when Codex refuses. No turn runs yet, so nothing else
+/// that it says matters.
+fn CodexServer.call<P: std.Json>(mut s: CodexServer, method: str, params: P, give_up: || -> bool) -> Result<std.json.Value, str>
+    fails { HarnessError }
+{
+    let asked = s.ask(method, params, 0, give_up)?
+    while !give_up() {
+        match s.hear()? {
+            .Message(.Answer { id, result, error }) => {
+                if id != asked { continue }
+                return match error { .Some(why) => .Err("$method failed: $why"), .None => .Ok(result) }
+            },
+            .Message(.Request { id, method: wanted, .. }) => s.write(codex_refusal(id, wanted), 0, give_up)?,
+            .Message(.Notice { .. }) | .Quiet => {},
+            .Gone => fail HarnessError.Protocol("Codex stopped before it answered $method"),
+        }
+    }
+    fail HarnessError.Protocol("gave up waiting for $method")
+}
+
+priv fn codex_refusal(id: str, method: str) -> str {
+    let why = std.json.encode("Method not found: $method")
+    "{\"id\":$id,\"error\":{\"code\":-32601,\"message\":$why}}"
+}
+
+/// The first thing that Codex has to hear.
+fn CodexServer.greet(mut s: CodexServer, give_up: || -> bool) -> Result<(), str> fails { HarnessError } {
+    let params = CodexInitializeParams {
+        client_info: CodexClientInfo { name: "the-one-app", title: "the One App", version: "2.0.0" },
+        capabilities: CodexCapabilities { experimental_api: true },
+    }
+    let greeted = s.call("initialize", params, give_up)?
+    if greeted is .Err(why) { return .Err(why) }
+    s.write("{\"method\":\"initialized\"}", 0, give_up)?
+    .Ok(())
+}

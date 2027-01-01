@@ -1,5 +1,14 @@
 namespace core.harness
 
+/// For agents that aren't servers.
+priv layer NoLocalHttp: LocalHttp {
+    fn new_password() -> str fails { HarnessError } { fail HarnessError.Process("no server here") }
+    fn request(_request: LocalRequest) -> LocalReply fails { HarnessError } { fail HarnessError.Process("no server here") }
+    fn listen(_url: str, _authorization: str) fails { HarnessError } { fail HarnessError.Process("no server here") }
+    fn next_event() -> LocalEvent fails { HarnessError } { .Ended }
+    fn stop_listening() {}
+}
+
 /// One agent for each protocol. `MODE` says what it does once it has started.
 priv const AGENT: str = """
 import json, os, signal, sys, time
@@ -45,15 +54,31 @@ elif protocol == "claude":
     send(type="assistant", message={"content": [{"type": "text", "text": str(len(prompt))}]})
     send(type="result", subtype="success", is_error=False, stop_reason="end_turn", result="")
 else:
-    if mode == "deaf": time.sleep(20)
-    assert sys.argv[-1] == "-"
-    # Fills its own output before it reads, as an agent with a lot to say does.
-    send(type="noise", text="x" * 300000)
-    prompt = sys.stdin.read()
-    if mode == "garble": garble()
-    assert chr(0) not in prompt
-    send(type="item.completed", item={"id": "i", "type": "agent_message", "text": str(len(prompt.rstrip(chr(10))))})
-    send(type="turn.completed")
+    assert sys.argv[2:] == ["app-server"]
+    for line in sys.stdin:
+        msg = json.loads(line)
+        method, mid, params = msg.get("method"), msg.get("id"), msg.get("params", {})
+        if method == "initialize":
+            send(id=mid, result={})
+        elif method in ("thread/start", "thread/resume"):
+            if mode == "lost" and method == "thread/resume":
+                send(id=mid, error={"code": -32600, "message": "no rollout found for thread id old"})
+                continue
+            session = params.get("threadId", "new")
+            send(id=mid, result={"thread": {"id": session}})
+            if mode == "deaf": time.sleep(20)
+        elif method == "turn/start":
+            text = params["input"][0]["text"]
+            assert chr(0) not in text
+            if mode == "ask_and_quit":
+                send(id=9, method="item/commandExecution/requestApproval", params={"threadId": session, "itemId": "i", "command": "ls"})
+                time.sleep(0.2)
+                sys.exit(3)
+            if mode == "garble": garble()
+            send(id=mid, result={"turn": {"id": "turn"}})
+            said = (session + " " if mode in ("normal", "lost") else "") + str(len(text))
+            send(method="item/completed", params={"threadId": session, "item": {"id": "i", "type": "agentMessage", "text": said}})
+            send(method="turn/completed", params={"threadId": session, "turn": {"id": "turn", "status": "completed", "error": None}})
 """
 
 priv fn agent(dir: str, name: str, protocol: ProtocolKind) -> DriverSpec {
@@ -81,7 +106,7 @@ priv fn write_agent(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 test "a long prompt gets to every agent whole, and a garbled line doesn't end the turn" {
-    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
         let temp = std.test.TempDir.with_prefix("one-stdio")?
         defer temp.close_quiet()
         write_agent(temp.path())?
@@ -91,12 +116,12 @@ test "a long prompt gets to every agent whole, and a garbled line doesn't end th
             assert texts(done) == [if driver.id == "acp" { "new 200000" } else { "200000" }]
         }
         let codex = agent(temp.path(), "codex", .CodexJson)
-        assert texts(run_acp_prompt(codex, setup(temp.path(), "normal"), "a\0b")?) == ["2"]
+        assert texts(run_acp_prompt(codex, setup(temp.path(), "normal"), "a\0b")?) == ["new 2"]
     }
 }
 
 test "a stop reaches an agent that doesn't read its long prompt" {
-    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
         let temp = std.test.TempDir.with_prefix("one-stdio")?
         defer temp.close_quiet()
         write_agent(temp.path())?
@@ -121,11 +146,11 @@ priv fn wait_until(check: || -> bool, deadline_ns: u64) -> bool {
 }
 
 test "nobody is waited for once the agent that asked is gone" {
-    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
         let temp = std.test.TempDir.with_prefix("one-stdio")?
         defer temp.close_quiet()
         write_agent(temp.path())?
-        for driver in [agent(temp.path(), "acp", .AcpStdio), agent(temp.path(), "claude", .ClaudeStreamJson)] {
+        for driver in agents(temp.path()) {
             let waited = false
             let give_up = std.perf.now_ns() + 10_000_000_000
             let done = run_prompt_stream(
@@ -142,8 +167,8 @@ test "nobody is waited for once the agent that asked is gone" {
     }
 }
 
-test "an ACP turn goes on with the last session when the agent still has it" {
-    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+test "an ACP or Codex turn goes on with the last session when the agent still has it" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
         let temp = std.test.TempDir.with_prefix("one-stdio")?
         defer temp.close_quiet()
         write_agent(temp.path())?
@@ -152,6 +177,12 @@ test "an ACP turn goes on with the last session when the agent still has it" {
             let done = run_acp_prompt(driver, setup(temp.path(), mode, .Some("old")), "hi")?
             assert ending(done) == .TurnCompleted && done.driver_session_id == .Some(session.clone())
             // What a loaded session repeats was said in an earlier turn.
+            assert texts(done) == ["$session 2"]
+        }
+        let codex = agent(temp.path(), "codex", .CodexJson)
+        for (mode, session) in [("normal", "old"), ("lost", "new")] {
+            let done = run_acp_prompt(codex, setup(temp.path(), mode, .Some("old")), "hi")?
+            assert ending(done) == .TurnCompleted && done.driver_session_id == .Some(session.clone())
             assert texts(done) == ["$session 2"]
         }
     }

@@ -1,0 +1,43 @@
+namespace core.harness
+
+@derive(Copy, Eq, Show)
+pub enum LocalMethod { Get, Post, Put, Patch, Delete }
+
+@derive(Eq, Show)
+pub struct LocalRequest {
+    pub method: LocalMethod,
+    pub url: str,
+    pub authorization: str,
+    /// JSON.
+    pub body: Option<str> = .None,
+}
+
+@derive(Eq, Show)
+pub struct LocalReply {
+    pub status: u16,
+    pub body: str,
+}
+
+@derive(Eq, Show)
+pub enum LocalEvent {
+    Said { data: str },
+    /// Nothing new within a moment.
+    Quiet,
+    Ended,
+}
+
+/// How a driver talks to an agent that runs as a server on this computer. Whoever runs the agents provides it, so that
+/// this package, which the app's screens use too, needs no network access of its own.
+pub service LocalHttp {
+    /// A password for a server that is about to start.
+    fn new_password() -> str fails { HarnessError }
+
+    fn request(request: LocalRequest) -> LocalReply fails { HarnessError }
+
+    /// Starts to listen to a server's events, in place of the one before.
+    fn listen(url: str, authorization: str) fails { HarnessError }
+
+    fn next_event() -> LocalEvent fails { HarnessError }
+
+    fn stop_listening()
+}
