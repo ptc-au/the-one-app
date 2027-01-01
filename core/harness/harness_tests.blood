@@ -25,87 +25,117 @@ test "driver registry exposes honest built-in drivers and rejects unknown IDs" {
     assert lookup_driver("nonexistent") is .Err(HarnessError.UnknownDriver { .. })
 }
 
-test "pure ACP JSON-RPC encode/decode round-trip and malformed frame handling" {
+test "ACP v1 wire format matches real opencode acp schema and rejects non-ACP drivers" {
     let init_raw = encode_initialize(jsonrpc.Id.int(1i64))?
-    let init_msg = jsonrpc.parse_message(init_raw)?
-    assert init_msg is jsonrpc.Message.Request { request } && request.method == "initialize"
+    let init_val = std.json.Value.parse(init_raw)?
+    let init_params = obj_get(init_val, "params") ?? std.json.Value.Null
+    assert obj_get(init_params, "clientCapabilities") is .Some(std.json.Value.Object { .. })
 
-    let new_raw = encode_session_new(jsonrpc.Id.int(2i64), "/tmp/work", .Some("http://127.0.0.1:8080/mcp"))?
-    let new_msg = jsonrpc.parse_message(new_raw)?
-    assert new_msg is jsonrpc.Message.Request { request } && request.method == "session/new"
+    let new_raw = encode_session_new(
+        jsonrpc.Id.int(2i64),
+        "/tmp/work",
+        .Some("http://127.0.0.1:8080/mcp"),
+        .Some("s-1"),
+        .Some("p-andre"),
+    )?
+    let new_val = std.json.Value.parse(new_raw)?
+    let new_params = obj_get(new_val, "params") ?? std.json.Value.Null
+    let .Some(std.json.Value.List { items: servers }) = obj_get(new_params, "mcpServers") else { assert false }
+    assert servers.len() == 1
+    assert obj_str(servers[0], "type") == .Some("http")
+    assert obj_str(servers[0], "name") == .Some("ptc-roam")
+    assert obj_get(servers[0], "headers") is .Some(std.json.Value.List { items }) && items.len() == 2
 
-    let prompt_raw = encode_session_prompt(jsonrpc.Id.int(3i64), "acp-s1", "hello")?
-    let prompt_msg = jsonrpc.parse_message(prompt_raw)?
-    assert prompt_msg is jsonrpc.Message.Request { request } && request.method == "session/prompt"
+    let prompt_raw = encode_session_prompt(jsonrpc.Id.int(3i64), "ses_abc", "hello")?
+    let prompt_val = std.json.Value.parse(prompt_raw)?
+    let prompt_params = obj_get(prompt_val, "params") ?? std.json.Value.Null
+    let .Some(std.json.Value.List { items: blocks }) = obj_get(prompt_params, "prompt") else { assert false }
+    assert obj_str(blocks[0], "type") == .Some("text")
+    assert obj_str(blocks[0], "text") == .Some("hello")
 
-    let cancel_raw = encode_session_cancel("acp-s1")?
-    let cancel_msg = jsonrpc.parse_message(cancel_raw)?
-    assert cancel_msg is jsonrpc.Message.Notification { notification } && notification.method == "session/cancel"
+    let cancel_raw = encode_session_cancel("ses_abc")?
+    assert jsonrpc.parse_message(cancel_raw)? is jsonrpc.Message.Notification { notification } && notification.method == "session/cancel"
 
-    assert extract_session_id("{\"sessionId\":\"acp-42\"}")? == "acp-42"
-
-    // Decode streaming notifications into HarnessEvent.
-    let delta = decode_frame(
+    // Real OpenCode 2.7.0 session/new fixture with configOptions advertising model.
+    let opencode_new_fixture = """
+        {"sessionId":"ses_d310ee87","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"opencode-go/deepseek-v4.1-flash","options":[]},{"id":"mode","category":"mode","type":"select","currentValue":"build","options":[]}]}
         """
-        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-42","update":{"kind":"agent_message_chunk","text":"hi "}}}
+    let info = parse_session_new_result(opencode_new_fixture)?
+    assert info.session_id == "ses_d310ee87"
+    assert info.has_model_config
+
+    // Real ACP v1 session/update frames.
+    let chunk = decode_frame(
+        """
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_d310ee87","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi "}}}}
         """
     )?
-    assert delta == AcpFrame.Event { event: HarnessEvent.TextDelta { text: "hi " } }
+    assert chunk == AcpFrame.Event { event: HarnessEvent.TextDelta { text: "hi " } }
 
     let tool = decode_frame(
         """
-        {"jsonrpc":"2.0","method":"session/update","params":{"update":{"kind":"tool_call","call_id":"c1","name":"read_file","status":"done","summary":"Read main.blood","payload_json":"{\\"path\\":\\"main.blood\\"}"}}}
+        {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_d310ee87","update":{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"Read main.blood","kind":"read","status":"completed","rawInput":{"path":"main.blood"}}}}
         """
     )?
-    assert tool == AcpFrame.Event {
+    assert tool is AcpFrame.Event {
         event: HarnessEvent.Part {
             part: core.domain.MessagePart.ToolCall {
-                call_id: "c1",
-                name: "read_file",
-                status: "done",
+                call_id: "call_1",
+                name: "read",
+                status: "completed",
                 summary: "Read main.blood",
-                payload_json: "{\"path\":\"main.blood\"}",
+                ..
             },
         },
     }
 
-    let cp = decode_frame(
+    // Agent-to-client session/request_permission is decoded as PermissionRequest, NOT a fatal error.
+    let perm = decode_frame(
         """
-        {"jsonrpc":"2.0","method":"session/update","params":{"update":{"kind":"checkpoint","checkpoint_id":"s1:t1","label":"Turn 1","added":5,"removed":2}}}
+        {"jsonrpc":"2.0","id":99,"method":"session/request_permission","params":{"sessionId":"ses_d310ee87","toolCall":{"toolCallId":"call_2","title":"Run git push"},"options":[{"optionId":"allow_once","name":"Allow once","kind":"allow_once"}]}}
         """
     )?
-    assert cp == AcpFrame.Event {
-        event: HarnessEvent.Part {
-            part: core.domain.MessagePart.Checkpoint {
-                checkpoint_id: "s1:t1",
-                label: "Turn 1",
-                added: 5u64,
-                removed: 2u64,
-            },
-        },
+    assert perm == AcpFrame.PermissionRequest {
+        id: jsonrpc.Id.int(99i64),
+        summary: "Run git push",
+        option_ids: ["allow_once"],
     }
 
-    let resp = decode_frame(
-        """
-        {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}
-        """
-    )?
-    assert resp is AcpFrame.Response { id, result_json: .Some(_), error: .None } && id == jsonrpc.Id.int(3i64)
-
-    // Malformed frames fail explicitly.
     assert (try decode_frame("{not-json")) is .Err(HarnessError.MalformedFrame(_))
     assert (try decode_frame("   ")) is .Err(HarnessError.MalformedFrame(_))
+
+    // Non-ACP driver (pi is CliJson) is rejected explicitly.
+    provide { std.sys.SystemProcess, std.sys.SystemEnv } {
+        let pi = lookup_driver("pi")?
+        let rejected = try run_acp_prompt(
+            pi,
+            AcpSessionConfig {
+                cwd: "/tmp",
+                mcp_url: .None,
+                session_id: .None,
+                model: .None,
+                extra_env: [],
+            },
+            "hello",
+        )
+        assert rejected is .Err(HarnessError.UnsupportedProtocol { driver_id: "pi", .. })
+    }
 }
 
-test "end-to-end ACP stdio runner drives mock ACP script and streams events" {
+test "ACP stdio runner streams live events, handles permission request, model config, cancel, and crashes" {
     provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
         let tmp = run_shell("mktemp -d")?.trim().clone()
         defer { let _: Option<str> = try run_shell("rm -rf '$tmp'") }
 
-        let script_path = "$tmp/mock_acp.py"
+        let script_path = "$tmp/mock_acp_v1.py"
         let script = """
-import json, os, sys
-for line in sys.stdin:
+import json, os, sys, time
+mode = os.environ.get("MOCK_MODE", "normal")
+selected_model = ""
+while True:
+    line = sys.stdin.readline()
+    if not line:
+        break
     line = line.strip()
     if not line:
         continue
@@ -113,14 +143,32 @@ for line in sys.stdin:
     method = msg.get("method")
     mid = msg.get("id")
     if method == "initialize":
-        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {"mcpCapabilities": {"http": True}}}}), flush=True)
     elif method == "session/new":
-        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "mock-sess-1"}}), flush=True)
+        assert msg["params"]["mcpServers"][0]["type"] == "http"
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "ses_mock_1", "configOptions": [{"id": "model", "category": "model", "type": "select", "currentValue": "default", "options": []}]}}), flush=True)
+    elif method == "session/set_config_option":
+        selected_model = msg["params"]["value"]
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"configOptions": []}}), flush=True)
     elif method == "session/prompt":
-        mcp_url = os.environ.get("PTC_ROAM_MCP_URL", "")
-        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"kind": "agent_message_chunk", "text": "mcp=" + mcp_url}}}), flush=True)
-        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"kind": "tool_call", "call_id": "tc-1", "name": "things_list", "status": "ok", "summary": "Listed 2 things", "payload_json": "{}"}}}), flush=True)
-        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}), flush=True)
+        assert msg["params"]["prompt"][0]["type"] == "text"
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "ses_mock_1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "model=" + selected_model}}}}), flush=True)
+        if mode == "permission":
+            print(json.dumps({"jsonrpc": "2.0", "id": 77, "method": "session/request_permission", "params": {"sessionId": "ses_mock_1", "toolCall": {"toolCallId": "tc-p", "title": "Approve tool"}, "options": [{"optionId": "allow_once", "name": "Allow", "kind": "allow_once"}]}}), flush=True)
+            reply = json.loads(sys.stdin.readline())
+            chosen = reply["result"]["outcome"]["optionId"]
+            print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "ses_mock_1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "perm=" + chosen}}}}), flush=True)
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}), flush=True)
+        elif mode == "cancel":
+            cancel_line = sys.stdin.readline()
+            cmsg = json.loads(cancel_line)
+            assert cmsg["method"] == "session/cancel"
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "cancelled"}}), flush=True)
+        elif mode == "crash":
+            print("fatal mock crash", file=sys.stderr, flush=True)
+            sys.exit(2)
+        else:
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}), flush=True)
 """
         std.sys.Fs.write_atomic(script_path, std.bytes.of_str(script).view_of())?
 
@@ -128,45 +176,101 @@ for line in sys.stdin:
             "mock-acp",
             "Mock ACP",
             "python3",
-            [script_path],
+            [script_path.clone()],
             ProtocolKind.AcpStdio,
             HarnessCapabilities.minimal(),
         )
-        let events = run_acp_prompt(
+
+        // 1. Live streaming + model selection + permission request round-trip.
+        let streamed: Vec<HarnessEvent> = []
+        let perm_res = run_acp_prompt_stream(
+            driver.clone(),
+            AcpSessionConfig {
+                cwd: tmp.clone(),
+                mcp_url: .Some("http://127.0.0.1:9999/mcp"),
+                session_id: .Some("s-1"),
+                actor_id: .Some("p-andre"),
+                model: .Some("claude-sonnet"),
+                extra_env: [("MOCK_MODE", "permission")],
+            },
+            "Run tool",
+            { ev =>
+                streamed.push(ev.clone())
+                true
+            },
+            { _summary, opts => if opts.len() > 0 { .Some(opts[0].clone()) } else { .None } },
+        )?
+        assert perm_res.exit_code == .Some(0i32)
+        assert perm_res.stop_reason == .Some("end_turn")
+        assert streamed == perm_res.events
+        assert perm_res.events.contains(HarnessEvent.TextDelta { text: "model=claude-sonnet" })
+        assert perm_res.events.contains(HarnessEvent.NeedsYou { summary: "Approve tool" })
+        assert perm_res.events.contains(HarnessEvent.TextDelta { text: "perm=allow_once" })
+        assert perm_res.events[perm_res.events.len() - 1] == HarnessEvent.TurnCompleted
+
+        // 2. Cancellation distinguishes TurnCancelled from TurnCompleted.
+        let cancel_res = run_acp_prompt_stream(
+            driver.clone(),
+            AcpSessionConfig {
+                cwd: tmp.clone(),
+                mcp_url: .Some("http://127.0.0.1:9999/mcp"),
+                session_id: .Some("s-2"),
+                model: .Some("m1"),
+                extra_env: [("MOCK_MODE", "cancel")],
+            },
+            "Long run",
+            { ev => !(ev is HarnessEvent.TextDelta { .. }) },
+            { _s, _o => .None },
+        )?
+        assert cancel_res.stop_reason == .Some("cancelled")
+        assert cancel_res.events[cancel_res.events.len() - 1] == HarnessEvent.TurnCancelled { reason: "cancelled" }
+
+        // 3. Mid-turn crash preserves streamed events, exit code, and stderr (never TurnCompleted).
+        let crash_res = run_acp_prompt(
             driver,
             AcpSessionConfig {
                 cwd: tmp.clone(),
                 mcp_url: .Some("http://127.0.0.1:9999/mcp"),
-                session_id: .Some("s-test"),
-                model: .Some("test-model"),
-                extra_env: [],
+                session_id: .Some("s-3"),
+                model: .Some("m1"),
+                extra_env: [("MOCK_MODE", "crash")],
             },
-            "Do the thing",
+            "Crash mid turn",
         )?
-
-        assert events.len() == 4
-        assert events[0] == HarnessEvent.TurnStarted
-        assert events[1] == HarnessEvent.TextDelta { text: "mcp=http://127.0.0.1:9999/mcp" }
-        assert events[2] is HarnessEvent.Part { part: core.domain.MessagePart.ToolCall { call_id: "tc-1", .. } }
-        assert events[3] == HarnessEvent.TurnCompleted
+        assert crash_res.exit_code == .Some(2i32)
+        assert crash_res.stderr.contains("fatal mock crash")
+        assert crash_res.events.contains(HarnessEvent.TextDelta { text: "model=m1" })
+        assert crash_res.events[crash_res.events.len() - 1] is HarnessEvent.TurnFailed { .. }
     }
 }
 
-test "git worktree and hidden-ref checkpoint capture/restore keeps HEAD unchanged" {
+test "checkpoints handle multi-turn diffs, staged edits, spaces/slashes, unborn HEAD, subdir, and error cleanup" {
     provide { std.sys.SystemProcess, std.sys.SystemEnv } {
         let tmp = run_shell("mktemp -d")?.trim().clone()
         defer { let _: Option<str> = try run_shell("rm -rf '$tmp'") }
 
+        // 1. Unborn HEAD (fresh git init with zero commits).
+        let fresh = "$tmp/fresh"
+        let _ = run_shell("mkdir -p '$fresh' && cd '$fresh' && git init -q && printf 'hello\nworld\n' > a.txt")?
+        let fresh_cp = capture_checkpoint(fresh, CheckpointSpec {
+            session_id: "ws/1 with spaces",
+            turn_id: "turn 1",
+            label: "Initial",
+        })?
+        assert fresh_cp.added == 2u64 && fresh_cp.removed == 0u64
+
+        // 2. Real repo with worktree, multi-turn per-turn diffs, staged edits preserved, and subdir restore.
         let repo = "$tmp/repo"
         let wt = "$tmp/wt-1"
         let _ = run_shell("""
-            mkdir -p '$repo' &&
+            mkdir -p '$repo/sub' &&
             cd '$repo' &&
             git init -q &&
             git config user.name 'Test' &&
             git config user.email 'test@ptc.local' &&
             printf 'line1\nline2\n' > notes.txt &&
-            git add notes.txt &&
+            printf 'sub\n' > sub/f.txt &&
+            git add -A &&
             git commit -q -m 'init'
         """)?
 
@@ -177,36 +281,51 @@ test "git worktree and hidden-ref checkpoint capture/restore keeps HEAD unchange
             base_ref: "HEAD",
         })?
         assert wt_info.path == wt
-
         let head_before = run_shell("git -C '$wt' rev-parse HEAD")?.trim().clone()
 
-        // Modify tracked file and add a new untracked file.
+        // Turn 1: modify tracked file and add untracked file.
         let _ = run_shell("printf 'line1\nline2-edited\nline3\n' > '$wt/notes.txt' && printf 'extra\n' > '$wt/new.txt'")?
-
-        let cp = capture_checkpoint(wt, CheckpointSpec {
-            session_id: "sess-1",
+        let cp1 = capture_checkpoint(wt, CheckpointSpec {
+            session_id: "ws/1 with spaces",
             turn_id: "turn-1",
             label: "Turn 1",
         })?
-        assert cp.ref_name == "refs/ptc-checkpoints/sess-1/turn-1"
-        assert cp.added == 3u64
-        assert cp.removed == 1u64
-
-        // HEAD branch commit must be completely unchanged.
-        let head_after = run_shell("git -C '$wt' rev-parse HEAD")?.trim().clone()
-        assert head_before == head_after
-
-        // Mutate working tree further and add an unwanted file, then restore checkpoint.
-        let _ = run_shell("printf 'corrupted\n' > '$wt/notes.txt' && printf 'junk\n' > '$wt/junk.txt'")?
-        restore_checkpoint(wt, cp.ref_name)?
-
-        let restored_notes = run_shell("cat '$wt/notes.txt'")?
-        assert restored_notes == "line1\nline2-edited\nline3\n"
-        let restored_new = run_shell("cat '$wt/new.txt'")?
-        assert restored_new == "extra\n"
-        let junk_exists = run_shell("test -e '$wt/junk.txt' && echo yes || echo no")?.trim().clone()
-        assert junk_exists == "no"
+        assert cp1.added == 3u64 && cp1.removed == 1u64
         assert run_shell("git -C '$wt' rev-parse HEAD")?.trim().clone() == head_before
+
+        // Turn 2: add 1 line to new.txt; per-turn diff against cp1 must be +1/-0 (not cumulative!).
+        let _ = run_shell("printf 'extra\nsecond\n' > '$wt/new.txt'")?
+        let cp2 = capture_checkpoint(wt, CheckpointSpec {
+            session_id: "ws/1 with spaces",
+            turn_id: "turn-2",
+            label: "Turn 2",
+            prev_ref: .Some(cp1.ref_name.clone()),
+        })?
+        assert cp2.added == 1u64 && cp2.removed == 0u64
+
+        // Stage an edit in the user's real index, add a junk untracked dir, then restore cp1 from a subdirectory.
+        let _ = run_shell("printf 'staged-v\n' > '$wt/staged.txt' && git -C '$wt' add staged.txt && mkdir -p '$wt/junkdir' && printf 'x\n' > '$wt/junkdir/j.txt'")?
+        restore_checkpoint("$wt/sub", cp1.ref_name)?
+
+        assert run_shell("cat '$wt/notes.txt'")? == "line1\nline2-edited\nline3\n"
+        assert run_shell("cat '$wt/new.txt'")? == "extra\n"
+        assert run_shell("test -e '$wt/junkdir/j.txt' && echo yes || echo no")?.trim().clone() == "no"
+        // User's staged index entry must still be intact in the real index!
+        let cached = run_shell("git -C '$wt' diff --cached --name-only")?.trim().clone()
+        assert cached == "staged.txt"
+        assert run_shell("git -C '$wt' rev-parse HEAD")?.trim().clone() == head_before
+
+        // 3. Error cleanup: untracked empty nested git repo causes `git add -A` to fail; temp index must NOT leak.
+        let _ = run_shell("mkdir -p '$wt/nested_empty' && git -C '$wt/nested_empty' init -q")?
+        let fail_cp = try capture_checkpoint(wt, CheckpointSpec {
+            session_id: "leak-check",
+            turn_id: "t-err",
+            label: "Should fail",
+        })
+        assert fail_cp is .Err(HarnessError.Git(_))
+        let git_dir = run_shell("git -C '$wt' rev-parse --absolute-git-dir")?.trim().clone()
+        let leaked = run_shell("ls '$git_dir' | grep 'ptc-cp-idx-' || true")?.trim().clone()
+        assert leaked == ""
 
         remove_worktree(repo, wt)?
     }

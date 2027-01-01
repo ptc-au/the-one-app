@@ -164,7 +164,7 @@ pub struct Device {
 pub enum SessionStatus {
     Idle,
     Working,
-    NeedsInput { summary: str },
+    NeedsYou { summary: str },
     Failed { reason: str },
 }
 

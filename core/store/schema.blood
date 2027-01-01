@@ -128,10 +128,22 @@ INSERT INTO devices_v3 (
     cap_run_harness, cap_terminal, cap_worktrees, iroh_endpoint_id, online
 )
 SELECT
-    id, owner_id, workspace_id, thing_id, name, platform,
-    CASE WHEN platform IN ('ios', 'android') THEN 0 ELSE 1 END,
-    CASE WHEN platform IN ('ios', 'android') THEN 0 ELSE 1 END,
-    CASE WHEN platform IN ('ios', 'android') THEN 0 ELSE 1 END,
+    id, owner_id, workspace_id, thing_id, name,
+    CASE LOWER(platform)
+        WHEN 'macos' THEN 'macos'
+        WHEN 'mac' THEN 'macos'
+        WHEN 'darwin' THEN 'macos'
+        WHEN 'windows' THEN 'windows'
+        WHEN 'win' THEN 'windows'
+        WHEN 'linux' THEN 'linux'
+        WHEN 'ios' THEN 'ios'
+        WHEN 'iphone' THEN 'ios'
+        WHEN 'android' THEN 'android'
+        ELSE 'linux'
+    END,
+    CASE WHEN LOWER(platform) IN ('ios', 'iphone', 'android') THEN 0 ELSE 1 END,
+    CASE WHEN LOWER(platform) IN ('ios', 'iphone', 'android') THEN 0 ELSE 1 END,
+    CASE WHEN LOWER(platform) IN ('ios', 'iphone', 'android') THEN 0 ELSE 1 END,
     iroh_endpoint_id, online
 FROM devices;
 
@@ -146,6 +158,99 @@ ALTER TABLE messages ADD COLUMN parts_json TEXT NOT NULL DEFAULT '[]';
 """
 
 priv const PG_MIGRATE_ADVISORY_LOCK_KEY: i64 = 739_104_211i64
+
+@derive(std.Json)
+priv struct LegacyDeviceEnrolled {
+    id: core.domain.DeviceId,
+    thing_id: Option<core.domain.ThingId> = .None,
+    workspace_id: Option<core.domain.WorkspaceId> = .None,
+    owner_id: Option<core.domain.PersonId> = .None,
+    name: str,
+    platform: str,
+    iroh_endpoint_id: str,
+}
+
+@derive(std.Json)
+priv struct LegacyDeviceEnrolledWrap {
+    DeviceEnrolled: LegacyDeviceEnrolled,
+}
+
+@derive(std.Json)
+priv struct LegacyMessageAppended {
+    id: core.domain.MessageId,
+    session_id: core.domain.SessionId,
+    author_id: Option<core.domain.PersonId> = .None,
+    role: str,
+    content: str,
+    seq: u64,
+}
+
+@derive(std.Json)
+priv struct LegacyMessageAppendedWrap {
+    MessageAppended: LegacyMessageAppended,
+}
+
+priv fn normalize_platform(raw: str) -> core.domain.DevicePlatform {
+    if std.text.eq_ignore_ascii_case(raw, "macos")
+        || std.text.eq_ignore_ascii_case(raw, "mac")
+        || std.text.eq_ignore_ascii_case(raw, "darwin") {
+        core.domain.DevicePlatform.MacOS
+    } else if std.text.eq_ignore_ascii_case(raw, "windows")
+        || std.text.eq_ignore_ascii_case(raw, "win") {
+        core.domain.DevicePlatform.Windows
+    } else if std.text.eq_ignore_ascii_case(raw, "ios")
+        || std.text.eq_ignore_ascii_case(raw, "iphone") {
+        core.domain.DevicePlatform.IOS
+    } else if std.text.eq_ignore_ascii_case(raw, "android") {
+        core.domain.DevicePlatform.Android
+    } else {
+        core.domain.DevicePlatform.Linux
+    }
+}
+
+priv fn try_upgrade_legacy_event(raw: str) -> Option<core.domain.Event> {
+    if (try std.json.decode<core.domain.Event>(raw)) is .Ok(_) {
+        return .None
+    }
+    if (try std.json.decode<LegacyDeviceEnrolledWrap>(raw)) is .Ok(wrap) {
+        let d = wrap.DeviceEnrolled
+        let platform = normalize_platform(d.platform)
+        let capabilities = platform.default_capabilities()
+        return .Some(core.domain.Event.DeviceEnrolled {
+            id: d.id,
+            owner_id: d.owner_id,
+            workspace_id: d.workspace_id,
+            thing_id: d.thing_id,
+            name: d.name,
+            platform,
+            capabilities,
+            iroh_endpoint_id: d.iroh_endpoint_id,
+        })
+    }
+    if (try std.json.decode<LegacyMessageAppendedWrap>(raw)) is .Ok(wrap) {
+        let m = wrap.MessageAppended
+        return .Some(core.domain.Event.MessageAppended {
+            id: m.id,
+            session_id: m.session_id,
+            author_id: m.author_id,
+            role: m.role,
+            content: m.content,
+            parts: [],
+            seq: m.seq,
+        })
+    }
+    .None
+}
+
+priv fn upgrade_legacy_events_in(tx: sql.Tx) needs { sql.Db } fails { sql.Error } {
+    let rows = tx.query_as<EventRow>(sql"SELECT seq, payload_json FROM events ORDER BY seq")?
+    for r in rows {
+        if try_upgrade_legacy_event(r.payload_json) is .Some(ev) {
+            let encoded = std.json.encode(ev)
+            let _ = tx.exec(sql"UPDATE events SET payload_json = ${encoded} WHERE seq = ${r.seq}")?
+        }
+    }
+}
 
 priv fn run_migrations(migrations: [sql.Migration]) -> u64 needs { sql.Db } fails { sql.Error } {
     sql.migrate(migrations)?
@@ -164,11 +269,17 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
         sql.tx_write { mut tx =>
             let _ = tx.exec(sql"SELECT pg_advisory_xact_lock(${PG_MIGRATE_ADVISORY_LOCK_KEY})")?
             provide { sql.InTx(tx.id()) } {
-                run_migrations(migrations.view_of())?
+                let n = run_migrations(migrations.view_of())?
+                upgrade_legacy_events_in(tx)?
+                n
             }
         }?
     } else {
-        sql.migrate(migrations.view_of())?
+        let n = sql.migrate(migrations.view_of())?
+        sql.tx_write { mut tx =>
+            upgrade_legacy_events_in(tx)?
+        }?
+        n
     }
     std.Log.info("core.store.migrate.ok", [.Uint("applied", applied)])
 }

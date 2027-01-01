@@ -232,13 +232,20 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
             core.domain.Command.ShareDevice { device_id: dev.clone(), workspace_id: ws1.clone(), thing_id: dev_thing.clone() },
             core.domain.Command.RenameDevice { id: dev.clone(), name: "Studio Mac" },
             core.domain.Command.SetDeviceOnline { id: dev.clone(), online: true },
-            core.domain.Command.CreateSession { id: sess.clone(), workspace_id: ws1.clone(), device_id: .Some(dev.clone()), title: "Build" },
+            core.domain.Command.CreateSession { id: sess.clone(), workspace_id: ws1.clone(), actor_id: andre.clone(), device_id: .Some(dev.clone()), title: "Build" },
             core.domain.Command.ConfigureSession {
                 session_id: sess.clone(),
                 actor_id: .Some(andre.clone()),
                 device_id: .Some(dev.clone()),
                 harness: .Some("claude-code"),
                 model: .Some("claude-sonnet"),
+            },
+            core.domain.Command.ConfigureSession {
+                session_id: sess.clone(),
+                actor_id: .Some(andre.clone()),
+                device_id: .None,
+                harness: .None,
+                model: .Some("claude-opus"),
             },
             core.domain.Command.SetSessionStatus {
                 session_id: sess.clone(),
@@ -295,5 +302,81 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
             assert !mark_outbox_done(item.id)?
         }
         assert pending_outbox(100)?.len() == 0
+    }
+}
+
+test "populated v2 database upgrades cleanly to v3 on SQLite with replay parity" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        // Apply only v1 and v2 migrations to simulate a populated v2 database.
+        let v2_migs: Vec<sql.Migration> = [
+            sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
+            sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
+        ]
+        let _ = sql.migrate(v2_migs.view_of())?
+
+        let _ = sql"INSERT INTO people (id, name, email, active) VALUES ('p-v2', 'Andre', 'andre@ptc.com', 1)".exec()?
+        let _ = sql"INSERT INTO things (id, workspace_id, kind, name, payload_json, override_of, disabled, archived) VALUES ('t-dev-v2', 'global', 'device', 'Legacy Mac', '{}', NULL, 0, 0)".exec()?
+        let _ = sql"INSERT INTO devices (id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id, online) VALUES ('dev-v2', 't-dev-v2', 'global', 'p-v2', 'Legacy Mac', 'macOS', 'iroh-v2-1', 1)".exec()?
+        let _ = sql"INSERT INTO sessions (id, workspace_id, device_id, title, archived) VALUES ('s-v2', 'global', 'dev-v2', 'Legacy Session', 0)".exec()?
+        let _ = sql"INSERT INTO messages (id, session_id, author_id, role, content, seq) VALUES ('m-v2', 's-v2', 'p-v2', 'user', 'Hello v2', 1)".exec()?
+
+        let ev1 = std.json.encode(core.domain.Event.PersonCreated {
+            id: core.domain.PersonId.new("p-v2"),
+            name: "Andre",
+            email: "andre@ptc.com",
+        })
+        let ev2 = std.json.encode(core.domain.Event.ThingCreated {
+            id: core.domain.ThingId.new("t-dev-v2"),
+            workspace_id: core.domain.WorkspaceId.global(),
+            kind: "device",
+            name: "Legacy Mac",
+            payload_json: "{}",
+            override_of: .None,
+            disabled: false,
+        })
+        let ev3 = """
+            {"DeviceEnrolled":{"id":{"raw":"dev-v2"},"thing_id":{"raw":"t-dev-v2"},"workspace_id":{"raw":"global"},"owner_id":{"raw":"p-v2"},"name":"Legacy Mac","platform":"macOS","iroh_endpoint_id":"iroh-v2-1"}}
+            """
+        let ev4 = std.json.encode(core.domain.Event.DeviceOnlineChanged {
+            id: core.domain.DeviceId.new("dev-v2"),
+            online: true,
+        })
+        let ev5 = std.json.encode(core.domain.Event.SessionCreated {
+            id: core.domain.SessionId.new("s-v2"),
+            workspace_id: core.domain.WorkspaceId.global(),
+            device_id: .Some(core.domain.DeviceId.new("dev-v2")),
+            title: "Legacy Session",
+        })
+        let ev6 = """
+            {"MessageAppended":{"id":{"raw":"m-v2"},"session_id":{"raw":"s-v2"},"author_id":{"raw":"p-v2"},"role":"user","content":"Hello v2","seq":1}}
+            """
+        let _ = sql"INSERT INTO events (seq, payload_json) VALUES (1, ${ev1})".exec()?
+        let _ = sql"INSERT INTO events (seq, payload_json) VALUES (2, ${ev2})".exec()?
+        let _ = sql"INSERT INTO events (seq, payload_json) VALUES (3, ${ev3})".exec()?
+        let _ = sql"INSERT INTO events (seq, payload_json) VALUES (4, ${ev4})".exec()?
+        let _ = sql"INSERT INTO events (seq, payload_json) VALUES (5, ${ev5})".exec()?
+        let _ = sql"INSERT INTO events (seq, payload_json) VALUES (6, ${ev6})".exec()?
+        let _ = sql"UPDATE store_meta SET next_event_seq = 7 WHERE id = 1".exec()?
+
+        migrate()?
+        migrate()?
+
+        let snap = load_snapshot()?
+        let .Some(dev) = snap.devices.get_cloned(core.domain.DeviceId.new("dev-v2")) else { assert false }
+        assert dev.platform == core.domain.DevicePlatform.MacOS
+        assert dev.capabilities == core.domain.DeviceCapabilities.desktop()
+
+        let stored = events_since(0)?
+        assert stored.len() == 6
+        let replayed = core.domain.Snapshot.empty()
+        for item in stored {
+            core.domain.apply_event(mut replayed, item.event)
+        }
+        assert replayed == snap
+
+        let msgs = session_messages(core.domain.SessionId.new("s-v2"))?
+        assert msgs.len() == 1
+        assert msgs[0].content == "Hello v2"
+        assert msgs[0].parts.is_empty()
     }
 }

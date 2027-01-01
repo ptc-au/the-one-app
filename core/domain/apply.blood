@@ -198,12 +198,15 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
 
         Event.SessionConfigured { session_id, device_id, harness, model } => {
             if snap.sessions.get_cloned(session_id) is .Some(s) {
+                let next_dev = if device_id.is_some() { device_id.clone() } else { s.device_id.clone() }
+                let next_harness = if harness.is_some() { harness.clone() } else { s.harness.clone() }
+                let next_model = if model.is_some() { model.clone() } else { s.model.clone() }
                 snap.sessions.insert(
                     session_id.clone(),
                     Session {
-                        device_id: device_id.clone(),
-                        harness: harness.clone(),
-                        model: model.clone(),
+                        device_id: move next_dev,
+                        harness: move next_harness,
+                        model: move next_model,
                         ..s
                     },
                 )

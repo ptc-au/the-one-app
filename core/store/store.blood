@@ -403,7 +403,9 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
             }
             let n = tx.exec(sql"""
                 UPDATE sessions
-                SET device_id = ${dev}, harness = ${harness}, model = ${model}
+                SET device_id = COALESCE(${dev}, device_id),
+                    harness = COALESCE(${harness}, harness),
+                    model = COALESCE(${model}, model)
                 WHERE id = ${session_id.as_str().to_owned()}
             """) catch { e => fail StoreError.Sql(e) }
             require_affected(n, 1i64, "configure session")?

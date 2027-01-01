@@ -176,7 +176,27 @@ priv fn use_rest(port: u16) needs { http.Client } fails { http.ClientError } {
         override_of: .None,
         disabled: false,
     })?
-    let _ = rest_command(base, core.domain.Command.CreateSession { id: session.clone(), workspace_id: ws.clone(), device_id: .None, title: "Plan" })?
+    let andre = core.domain.PersonId.new("p-andre")
+    let dev = core.domain.DeviceId.new("dev-rest")
+    let _ = rest_command(base, core.domain.Command.CreatePerson { id: andre.clone(), name: "Andre", email: "andre@ptc.com" })?
+    let _ = rest_command(base, core.domain.Command.EnrollDevice {
+        id: dev.clone(),
+        owner_id: .Some(andre.clone()),
+        workspace_id: .None,
+        thing_id: .None,
+        name: "Rest Mac",
+        platform: core.domain.DevicePlatform.MacOS,
+        capabilities: core.domain.DeviceCapabilities.desktop(),
+        iroh_endpoint_id: "iroh-rest-1",
+    })?
+    let _ = rest_command(base, core.domain.Command.SetDeviceOnline { id: dev.clone(), online: true })?
+    let _ = rest_command(base, core.domain.Command.CreateSession {
+        id: session.clone(),
+        workspace_id: ws.clone(),
+        actor_id: andre.clone(),
+        device_id: .Some(dev.clone()),
+        title: "Plan",
+    })?
     let _ = rest_command(base, core.domain.Command.AppendMessage {
         id: core.domain.MessageId.new("m-1"),
         session_id: session.clone(),
@@ -193,10 +213,11 @@ priv fn use_rest(port: u16) needs { http.Client } fails { http.ClientError } {
     assert messages.len() == 1 && messages[0].content == "Hello"
     assert http.Client.get("$base/api/sessions/none/messages")?.status == 404
 
-    let events = http.Client.get("$base/api/events?after=2")?.json<Vec<core.domain.SequencedEvent>>()?
-    assert [e.seq for e in events] == [3u64, 4]
+    let events = http.Client.get("$base/api/events?after=5")?.json<Vec<core.domain.SequencedEvent>>()?
+    assert [e.seq for e in events] == [6u64, 7]
     assert http.Client.get("$base/api/events?after=x")?.status == 400
     assert http.Client.get("$base/ws")?.status == 426
+    assert http.Client.get("$base/mcp")?.status == 405
     assert http.Client.get("$base/nope")?.status == 404
 
     let body = http.Client.get("$base/api/snapshot")?.json<SnapshotBody>()?
@@ -204,7 +225,7 @@ priv fn use_rest(port: u16) needs { http.Client } fails { http.ClientError } {
     for e in http.Client.get("$base/api/events")?.json<Vec<core.domain.SequencedEvent>>()? {
         core.domain.apply_event(mut replayed, e.event)
     }
-    assert body.seq == 4 && body.snapshot == replayed
+    assert body.seq == 7 && body.snapshot == replayed
 
     // POST /mcp exposes the injected PTC Roam MCP tool surface over HTTP.
     let mcp_req = """
@@ -234,17 +255,17 @@ priv fn use_live_sync(port: u16)
     assert a.sync.presence[0].person_id == .Some(core.domain.PersonId.new("ana"))
     a.send(core.wire.ClientMsg.Command { req_id: "r3", cmd: new_workspace("ws-3") })?
     a.send(core.wire.ClientMsg.Command { req_id: "r4", cmd: core.domain.Command.RenameWorkspace { id: core.domain.WorkspaceId.new("ws-1"), name: "Renamed" } })?
-    a.reach(4)?
+    a.reach(5)?
 
     cached.disconnected()
     let back = dial(port, move cached)?
     defer back.hang_up()
     back.subscribe("ben")?
-    assert back.next()? is core.wire.ServerMsg.EventBatch { events } && [e.seq for e in events] == [3u64, 4]
+    assert back.next()? is core.wire.ServerMsg.EventBatch { events } && [e.seq for e in events] == [4u64, 5]
     assert back.sync.action() == core.wire.SyncAction.Ready
 
     let (seq, truth) = core.store.load_snapshot_at_head()?
-    assert seq == 4
+    assert seq == 5
     assert a.sync.last_seq == seq && a.sync.snapshot == truth
     assert back.sync.last_seq == seq && back.sync.snapshot == truth
     assert core.store.pending_outbox(10)?.len() == 0
@@ -282,6 +303,14 @@ priv fn meet_and_leave(mut a: TestClient, port: u16) -> core.wire.ClientSync
     assert rest_command("http://127.0.0.1:$port", new_workspace("ws-2"))?.status == 200
     a.reach(2)?
     b.reach(2)?
+
+    // Writes posted via POST /mcp also wake the hub and reach live WebSocket subscribers.
+    let mcp_write = """
+        {"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"workspace_create","arguments":{"id":"ws-mcp-live","parent_id":"global","name":"MCP Live","private":false}}}
+        """
+    assert http.Client.post("http://127.0.0.1:$port/mcp", http.ClientBody.Text(mcp_write))?.status == 200
+    a.reach(3)?
+    b.reach(3)?
 
     // Presence follows B around.
     b.send(core.wire.ClientMsg.Presence { workspace_id: .Some(core.domain.WorkspaceId.new("ws-1")), session_id: .None })?

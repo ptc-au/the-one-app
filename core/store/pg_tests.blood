@@ -50,10 +50,23 @@ test "postgres concurrent migrate and concurrent writers serialize cleanly and r
                 name: "B",
                 private: false,
             })?
+            let dev = core.domain.DeviceId.new("pg-dev-$tag")
+            let _ = apply(core.domain.Command.EnrollDevice {
+                id: dev.clone(),
+                owner_id: .Some(p_upper.clone()),
+                workspace_id: .None,
+                thing_id: .None,
+                name: "PG Runner",
+                platform: core.domain.DevicePlatform.Linux,
+                capabilities: core.domain.DeviceCapabilities.desktop(),
+                iroh_endpoint_id: "iroh-pg-$tag",
+            })?
+            let _ = apply(core.domain.Command.SetDeviceOnline { id: dev.clone(), online: true })?
             let _ = apply(core.domain.Command.CreateSession {
                 id: sess.clone(),
                 workspace_id: core.domain.WorkspaceId.global(),
-                device_id: .None,
+                actor_id: p_upper.clone(),
+                device_id: .Some(dev.clone()),
                 title: "Race",
             })?
 
@@ -141,6 +154,122 @@ test "postgres concurrent migrate and concurrent writers serialize cleanly and r
                 core.domain.apply_event(mut replayed, item.event)
             }
             assert replayed == snap
+        }
+    }
+}
+
+priv fn replace_pg_db_name(url: str, new_db: str) -> str {
+    let q_pos = url.len()
+    for i in 0..url.len() {
+        if url.byte(i) == 63u8 {
+            q_pos = i
+            break
+        }
+    }
+    let slash_pos = 0u64
+    for i in 0..q_pos {
+        if url.byte(i) == 47u8 {
+            slash_pos = i
+        }
+    }
+    let prefix = url[0..(slash_pos + 1)]
+    let suffix = url[q_pos..url.len()]
+    "$prefix$new_db$suffix"
+}
+
+@tag("pg")
+test "populated v2 database upgrades cleanly to v3 on Postgres with replay parity" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, crypto.Unaudited, tls.Disabled } {
+        let .Some(url) = std.sys.Env.var("PTC_ROAM_PG_URL") else {
+            std.test.fail_msg("PTC_ROAM_PG_URL must be set to run @tag(\"pg\") tests")
+            return
+        }
+        let admin_pool = sql.pg.Pool.open_url(url)?
+        defer sql.pg.Pool.close(move admin_pool)
+        provide { sql.pg.Pooled(admin_pool) } {
+            let _ = sql"DROP DATABASE IF EXISTS ptc_roam_v2_upgrade WITH (FORCE)".exec()?
+            let _ = sql"CREATE DATABASE ptc_roam_v2_upgrade".exec()?
+        }
+
+        let tmp_url = replace_pg_db_name(url, "ptc_roam_v2_upgrade")
+        {
+            let pool = sql.pg.Pool.open_url(tmp_url)?
+            defer sql.pg.Pool.close(move pool)
+            provide { sql.pg.Pooled(pool) } {
+                let v2_migs: Vec<sql.Migration> = [
+                    sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
+                    sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
+                ]
+                let _ = sql.migrate(v2_migs.view_of())?
+
+                let _ = sql"INSERT INTO people (id, name, email, active) VALUES ('p-pg-v2', 'Andre', 'andre@ptc.com', 1)".exec()?
+                let _ = sql"INSERT INTO things (id, workspace_id, kind, name, payload_json, override_of, disabled, archived) VALUES ('t-pg-dev', 'global', 'device', 'PG Mac', '{}', NULL, 0, 0)".exec()?
+                let _ = sql"INSERT INTO devices (id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id, online) VALUES ('dev-pg-v2', 't-pg-dev', 'global', 'p-pg-v2', 'PG Mac', 'macOS', 'iroh-pg-v2', 1)".exec()?
+                let _ = sql"INSERT INTO sessions (id, workspace_id, device_id, title, archived) VALUES ('s-pg-v2', 'global', 'dev-pg-v2', 'PG Legacy', 0)".exec()?
+                let _ = sql"INSERT INTO messages (id, session_id, author_id, role, content, seq) VALUES ('m-pg-v2', 's-pg-v2', 'p-pg-v2', 'user', 'Hello PG v2', 1)".exec()?
+
+                let ev1 = std.json.encode(core.domain.Event.PersonCreated {
+                    id: core.domain.PersonId.new("p-pg-v2"),
+                    name: "Andre",
+                    email: "andre@ptc.com",
+                })
+                let ev2 = std.json.encode(core.domain.Event.ThingCreated {
+                    id: core.domain.ThingId.new("t-pg-dev"),
+                    workspace_id: core.domain.WorkspaceId.global(),
+                    kind: "device",
+                    name: "PG Mac",
+                    payload_json: "{}",
+                    override_of: .None,
+                    disabled: false,
+                })
+                let ev3 = """
+                    {"DeviceEnrolled":{"id":{"raw":"dev-pg-v2"},"thing_id":{"raw":"t-pg-dev"},"workspace_id":{"raw":"global"},"owner_id":{"raw":"p-pg-v2"},"name":"PG Mac","platform":"macOS","iroh_endpoint_id":"iroh-pg-v2"}}
+                    """
+                let ev4 = std.json.encode(core.domain.Event.DeviceOnlineChanged {
+                    id: core.domain.DeviceId.new("dev-pg-v2"),
+                    online: true,
+                })
+                let ev5 = std.json.encode(core.domain.Event.SessionCreated {
+                    id: core.domain.SessionId.new("s-pg-v2"),
+                    workspace_id: core.domain.WorkspaceId.global(),
+                    device_id: .Some(core.domain.DeviceId.new("dev-pg-v2")),
+                    title: "PG Legacy",
+                })
+                let ev6 = """
+                    {"MessageAppended":{"id":{"raw":"m-pg-v2"},"session_id":{"raw":"s-pg-v2"},"author_id":{"raw":"p-pg-v2"},"role":"user","content":"Hello PG v2","seq":1}}
+                    """
+                let _ = sql"INSERT INTO events (seq, payload_json) VALUES (1, ${ev1})".exec()?
+                let _ = sql"INSERT INTO events (seq, payload_json) VALUES (2, ${ev2})".exec()?
+                let _ = sql"INSERT INTO events (seq, payload_json) VALUES (3, ${ev3})".exec()?
+                let _ = sql"INSERT INTO events (seq, payload_json) VALUES (4, ${ev4})".exec()?
+                let _ = sql"INSERT INTO events (seq, payload_json) VALUES (5, ${ev5})".exec()?
+                let _ = sql"INSERT INTO events (seq, payload_json) VALUES (6, ${ev6})".exec()?
+                let _ = sql"UPDATE store_meta SET next_event_seq = 7 WHERE id = 1".exec()?
+
+                migrate()?
+                migrate()?
+
+                let snap = load_snapshot()?
+                let .Some(dev) = snap.devices.get_cloned(core.domain.DeviceId.new("dev-pg-v2")) else { assert false }
+                assert dev.platform == core.domain.DevicePlatform.MacOS
+                assert dev.capabilities == core.domain.DeviceCapabilities.desktop()
+
+                let stored = events_since(0)?
+                assert stored.len() == 6
+                let replayed = core.domain.Snapshot.empty()
+                for item in stored {
+                    core.domain.apply_event(mut replayed, item.event)
+                }
+                assert replayed == snap
+
+                let msgs = session_messages(core.domain.SessionId.new("s-pg-v2"))?
+                assert msgs.len() == 1
+                assert msgs[0].content == "Hello PG v2"
+                assert msgs[0].parts.is_empty()
+            }
+        }
+        provide { sql.pg.Pooled(admin_pool) } {
+            let _ = sql"DROP DATABASE IF EXISTS ptc_roam_v2_upgrade WITH (FORCE)".exec()?
         }
     }
 }

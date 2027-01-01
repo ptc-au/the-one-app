@@ -20,34 +20,6 @@ pub fn HarnessCapabilities.minimal() -> HarnessCapabilities {
     }
 }
 
-pub fn HarnessCapabilities.full() -> HarnessCapabilities {
-    HarnessCapabilities {
-        fork: true,
-        rollback: true,
-        steer: true,
-        plan: true,
-        checkpoints: true,
-    }
-}
-
-priv fn merged_env(overrides: [(str, str)]) -> Vec<str> needs { std.sys.Env } {
-    let entries: Vec<str> = []
-    for pair in std.sys.Env.vars() {
-        let overridden = for ov in overrides {
-            if ov.0 == pair.0 { break true }
-        } else {
-            false
-        }
-        if !overridden {
-            entries.push("${pair.0}=${pair.1}")
-        }
-    }
-    for ov in overrides {
-        entries.push("${ov.0}=${ov.1}")
-    }
-    entries
-}
-
 @derive(Copy, Eq, Show, std.Json)
 pub enum ProtocolKind {
     AcpStdio,
@@ -88,16 +60,44 @@ pub enum HarnessEvent {
     TurnStarted,
     TextDelta { text: str },
     Part { part: core.domain.MessagePart },
-    NeedsInput { summary: str },
+    NeedsYou { summary: str },
     TurnCompleted,
+    TurnCancelled { reason: str },
     TurnFailed { reason: str },
+}
+
+@derive(Eq, Show)
+pub struct AcpTurnResult {
+    pub events: Vec<HarnessEvent>,
+    pub stop_reason: Option<str>,
+    pub exit_code: Option<i32>,
+    pub stderr: str,
 }
 
 @derive(Eq, Show)
 pub enum HarnessError {
     UnknownDriver { id: str },
+    UnsupportedProtocol { driver_id: str, protocol: ProtocolKind },
     Protocol(str),
     Process(str),
     Git(str),
     MalformedFrame(str),
+}
+
+priv fn merged_env(overrides: [(str, str)]) -> Vec<str> needs { std.sys.Env } {
+    let entries: Vec<str> = []
+    for pair in std.sys.Env.vars() {
+        let overridden = for ov in overrides {
+            if ov.0 == pair.0 { break true }
+        } else {
+            false
+        }
+        if !overridden {
+            entries.push("${pair.0}=${pair.1}")
+        }
+    }
+    for ov in overrides {
+        entries.push("${ov.0}=${ov.1}")
+    }
+    entries
 }

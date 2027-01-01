@@ -1,5 +1,11 @@
 namespace core.mcp
 
+@derive(Eq, Show)
+pub struct McpContext {
+    pub session_id: Option<str> = .None,
+    pub actor_id: Option<str> = .None,
+}
+
 @derive(std.Json)
 priv struct WorkspacesListArgs {
     parent_id: Option<str> = .None,
@@ -34,7 +40,7 @@ priv struct ThingUpdateArgs {
     id: str,
     name: str,
     payload_json: str,
-    disabled: bool = false,
+    disabled: Option<bool> = .None,
 }
 
 @derive(std.Json)
@@ -44,8 +50,39 @@ priv struct DevicesListArgs {
 }
 
 @derive(std.Json)
+priv struct DeviceShareArgs {
+    device_id: str,
+    workspace_id: str,
+    thing_id: str,
+}
+
+@derive(std.Json)
+priv struct DeviceUnshareArgs {
+    device_id: str,
+}
+
+@derive(std.Json)
+priv struct SessionsListArgs {
+    workspace_id: str,
+}
+
+@derive(std.Json)
+priv struct SessionGetArgs {
+    session_id: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct SessionCreateArgs {
+    id: str,
+    workspace_id: str,
+    actor_id: Option<str> = .None,
+    device_id: Option<str> = .None,
+    title: str,
+}
+
+@derive(std.Json)
 priv struct SessionConfigureArgs {
-    session_id: str,
+    session_id: Option<str> = .None,
     actor_id: Option<str> = .None,
     device_id: Option<str> = .None,
     harness: Option<str> = .None,
@@ -55,7 +92,7 @@ priv struct SessionConfigureArgs {
 @derive(std.Json)
 priv struct SessionPostPartArgs {
     message_id: str,
-    session_id: str,
+    session_id: Option<str> = .None,
     author_id: Option<str> = .None,
     role: str = "assistant",
     content: str = "",
@@ -66,6 +103,32 @@ priv struct SessionPostPartArgs {
 priv struct AppliedReply {
     seq: u64,
     events_count: u64,
+}
+
+@derive(std.Json)
+priv struct WorkspacesListReply {
+    workspaces: Vec<core.domain.Workspace>,
+}
+
+@derive(std.Json)
+priv struct ThingsListReply {
+    things: Vec<core.domain.Thing>,
+}
+
+@derive(std.Json)
+priv struct DevicesListReply {
+    devices: Vec<core.domain.Device>,
+}
+
+@derive(std.Json)
+priv struct SessionsListReply {
+    sessions: Vec<core.domain.Session>,
+}
+
+@derive(std.Json)
+priv struct SessionGetReply {
+    session: core.domain.Session,
+    messages: Vec<core.domain.Message>,
 }
 
 priv fn schema(raw: str) -> mcp.Schema fails { mcp.Error } {
@@ -112,7 +175,7 @@ pub fn builtin_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
         ),
         mcp.Tool.new(
             "thing_update",
-            "Update an existing Thing.",
+            "Update an existing Thing. Omitting disabled preserves its current disabled state.",
             schema(
                 """
                 {"type":"object","required":["id","name","payload_json"],"properties":{"id":{"type":"string"},"name":{"type":"string"},"payload_json":{"type":"string"},"disabled":{"type":"boolean"}}}
@@ -129,11 +192,56 @@ pub fn builtin_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
             )?,
         ),
         mcp.Tool.new(
-            "session_configure",
-            "Configure a session's target device, harness, and model.",
+            "device_share",
+            "Share a personal device into a workspace as a Device Thing.",
             schema(
                 """
-                {"type":"object","required":["session_id"],"properties":{"session_id":{"type":"string"},"actor_id":{"type":"string"},"device_id":{"type":"string"},"harness":{"type":"string"},"model":{"type":"string"}}}
+                {"type":"object","required":["device_id","workspace_id","thing_id"],"properties":{"device_id":{"type":"string"},"workspace_id":{"type":"string"},"thing_id":{"type":"string"}}}
+                """
+            )?,
+        ),
+        mcp.Tool.new(
+            "device_unshare",
+            "Unshare a device from its workspace and archive its Device Thing.",
+            schema(
+                """
+                {"type":"object","required":["device_id"],"properties":{"device_id":{"type":"string"}}}
+                """
+            )?,
+        ),
+        mcp.Tool.new(
+            "sessions_list",
+            "List active sessions in a workspace.",
+            schema(
+                """
+                {"type":"object","required":["workspace_id"],"properties":{"workspace_id":{"type":"string"}}}
+                """
+            )?,
+        ),
+        mcp.Tool.new(
+            "session_get",
+            "Read a session and its messages (defaults to current injected session).",
+            schema(
+                """
+                {"type":"object","properties":{"session_id":{"type":"string"}}}
+                """
+            )?,
+        ),
+        mcp.Tool.new(
+            "session_create",
+            "Create a session in a workspace for an actor on an online usable device.",
+            schema(
+                """
+                {"type":"object","required":["id","workspace_id","title"],"properties":{"id":{"type":"string"},"workspace_id":{"type":"string"},"actor_id":{"type":"string"},"device_id":{"type":"string"},"title":{"type":"string"}}}
+                """
+            )?,
+        ),
+        mcp.Tool.new(
+            "session_configure",
+            "Configure a session's target device, harness, and model (patch semantics).",
+            schema(
+                """
+                {"type":"object","properties":{"session_id":{"type":"string"},"actor_id":{"type":"string"},"device_id":{"type":"string"},"harness":{"type":"string"},"model":{"type":"string"}}}
                 """
             )?,
         ),
@@ -142,7 +250,7 @@ pub fn builtin_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
             "Append a structured MessagePart (ThingRef, Checkpoint, ToolCall, etc.) to a session.",
             schema(
                 """
-                {"type":"object","required":["message_id","session_id","part"],"properties":{"message_id":{"type":"string"},"session_id":{"type":"string"},"author_id":{"type":"string"},"role":{"type":"string"},"content":{"type":"string"},"part":{"type":"object"}}}
+                {"type":"object","required":["message_id","part"],"properties":{"message_id":{"type":"string"},"session_id":{"type":"string"},"author_id":{"type":"string"},"role":{"type":"string"},"content":{"type":"string"},"part":{"type":"object"}}}
                 """
             )?,
         ),
@@ -155,13 +263,60 @@ priv fn ok_json<T: std.Json>(value: T) -> mcp.Tool.Result {
     }
 }
 
+priv fn format_domain_error(e: core.domain.DomainError) -> str {
+    match e {
+        .EmptyField { field } => "$field can't be empty",
+        .InvalidPayload { reason } => "Invalid payload: $reason",
+        .WorkspaceNotFound { id } => "Workspace ${id.as_str()} doesn't exist",
+        .WorkspaceAlreadyExists { id } => "Workspace ${id.as_str()} already exists",
+        .CannotModifyGlobal => "The Global workspace can't be changed",
+        .WorkspaceCycle { workspace_id, parent_id } => "Workspace ${workspace_id.as_str()} can't move inside ${parent_id.as_str()}",
+        .WorkspaceArchived { id } => "Workspace ${id.as_str()} is archived",
+        .MoveStrandsOverride { workspace_id, thing_id, target_id } => "Moving workspace ${workspace_id.as_str()} would strand override ${thing_id.as_str()} from ${target_id.as_str()}",
+        .ThingNotFound { id } => "Thing ${id.as_str()} doesn't exist",
+        .ThingAlreadyExists { id } => "Thing ${id.as_str()} already exists",
+        .ThingArchived { id } => "Thing ${id.as_str()} is archived",
+        .InvalidOverride { thing_id, target_id } => "Thing ${thing_id.as_str()} can't override ${target_id.as_str()}",
+        .DuplicateOverride { workspace_id, target_root } => "Workspace ${workspace_id.as_str()} already overrides Thing ${target_root.as_str()}",
+        .ReservedDeviceThing { id } => "Thing ${id.as_str()} belongs to a Device",
+        .PersonNotFound { id } => "Person ${id.as_str()} doesn't exist",
+        .PersonAlreadyExists { id } => "Person ${id.as_str()} already exists",
+        .GroupNotFound { id } => "Group ${id.as_str()} doesn't exist",
+        .GroupAlreadyExists { id } => "Group ${id.as_str()} already exists",
+        .DeviceNotFound { id } => "Device ${id.as_str()} doesn't exist",
+        .DeviceAlreadyExists { id } => "Device ${id.as_str()} already exists",
+        .DeviceAlreadyShared { id } => "Device ${id.as_str()} is already shared in a workspace",
+        .DeviceNotShared { id } => "Device ${id.as_str()} isn't shared in a workspace",
+        .DeviceCannotRunHarness { id } => "Device ${id.as_str()} can't run coding harnesses",
+        .DeviceOffline { id } => "Device ${id.as_str()} is offline",
+        .DeviceNotAccessible { id, workspace_id } => "Device ${id.as_str()} isn't accessible in workspace ${workspace_id.as_str()}",
+        .NoUsableDeviceOnline { workspace_id } => "No usable device is online for workspace ${workspace_id.as_str()}",
+        .DuplicateIrohEndpoint { endpoint_id } => "Another Device already uses endpoint $endpoint_id",
+        .SessionNotFound { id } => "Session ${id.as_str()} doesn't exist",
+        .SessionAlreadyExists { id } => "Session ${id.as_str()} already exists",
+        .SessionArchived { id } => "Session ${id.as_str()} is archived",
+        .MessageAlreadyExists { id } => "Message ${id.as_str()} already exists",
+        .MissingMessageContext => "The server didn't load the message's Session",
+    }
+}
+
 priv fn err_store(e: core.store.StoreError) -> mcp.Tool.Result {
-    mcp.Tool.Result.error("$e")
+    match e {
+        core.store.StoreError.Domain(de) => mcp.Tool.Result.error(format_domain_error(de)),
+        core.store.StoreError.Sql(_) => mcp.Tool.Result.error("Database error"),
+        core.store.StoreError.Codec(msg) => mcp.Tool.Result.error("Store codec error: $msg"),
+        core.store.StoreError.Integrity(msg) => mcp.Tool.Result.error("Store integrity error: $msg"),
+    }
+}
+
+priv fn resolve_opt(explicit: Option<str>, fallback: Option<str>) -> Option<str> {
+    if explicit.is_some() { explicit.clone() } else { fallback.clone() }
 }
 
 pub fn dispatch_tool(
     name: str,
     arguments_raw: str,
+    ctx: McpContext = McpContext {},
 ) -> mcp.Tool.Result needs { sql.Db, std.Log } {
     let raw = if arguments_raw.trim().len() == 0 { "{}" } else { arguments_raw }
 
@@ -169,23 +324,36 @@ pub fn dispatch_tool(
         let args = std.json.decode<WorkspacesListArgs>(raw) catch {
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
         }
+        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
         match args.parent_id {
             .Some(pid) => {
-                let kids = core.store.workspace_children(core.domain.WorkspaceId.new(pid)) catch {
-                    e => return err_store(e),
+                let parent_ws = core.domain.WorkspaceId.new(pid)
+                if !snap.workspaces.contains(parent_ws) {
+                    return mcp.Tool.Result.error(format_domain_error(.WorkspaceNotFound { id: parent_ws }))
                 }
-                return ok_json(kids)
+                let out: Vec<core.domain.Workspace> = []
+                if !core.domain.is_effectively_archived(snap, parent_ws) {
+                    for wid in snap.workspaces.keys_view() {
+                        if snap.workspaces.get_cloned(wid) is .Some(ws)
+                            && ws.parent_id == .Some(parent_ws.clone())
+                            && !core.domain.is_effectively_archived(snap, wid) {
+                            out.push(move ws)
+                        }
+                    }
+                    out.sort_by { (a: core.domain.Workspace, b: core.domain.Workspace) -> std.Ordering => a.id.cmp(b.id) }
+                }
+                return ok_json(WorkspacesListReply { workspaces: move out })
             },
             .None => {
-                let snap = core.store.load_snapshot() catch { e => return err_store(e) }
                 let out: Vec<core.domain.Workspace> = []
                 for wid in snap.workspaces.keys_view() {
-                    if snap.workspaces.get_cloned(wid) is .Some(ws) && !ws.archived {
+                    if snap.workspaces.get_cloned(wid) is .Some(ws)
+                        && !core.domain.is_effectively_archived(snap, wid) {
                         out.push(move ws)
                     }
                 }
                 out.sort_by { (a: core.domain.Workspace, b: core.domain.Workspace) -> std.Ordering => a.id.cmp(b.id) }
-                return ok_json(out)
+                return ok_json(WorkspacesListReply { workspaces: move out })
             },
         }
     }
@@ -207,10 +375,13 @@ pub fn dispatch_tool(
         let args = std.json.decode<ThingsListArgs>(raw) catch {
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
         }
-        let things = core.store.effective_things(core.domain.WorkspaceId.new(args.workspace_id)) catch {
-            e => return err_store(e),
+        let ws_id = core.domain.WorkspaceId.new(args.workspace_id)
+        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
+        if !snap.workspaces.contains(ws_id) {
+            return mcp.Tool.Result.error(format_domain_error(.WorkspaceNotFound { id: ws_id }))
         }
-        return ok_json(things)
+        let things = core.domain.effective_things(snap, ws_id)
+        return ok_json(ThingsListReply { things: move things })
     }
 
     if name == "thing_create" {
@@ -237,11 +408,22 @@ pub fn dispatch_tool(
         let args = std.json.decode<ThingUpdateArgs>(raw) catch {
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
         }
+        let tid = core.domain.ThingId.new(args.id)
+        let next_disabled = match args.disabled {
+            .Some(b) => b,
+            .None => {
+                let snap = core.store.load_snapshot() catch { e => return err_store(e) }
+                let .Some(existing) = snap.things.get_view(tid) else {
+                    return mcp.Tool.Result.error(format_domain_error(.ThingNotFound { id: tid }))
+                }
+                existing.disabled
+            },
+        }
         let res = core.store.apply(core.domain.Command.UpdateThing {
-            id: core.domain.ThingId.new(args.id),
+            id: move tid,
             name: args.name,
             payload_json: args.payload_json,
-            disabled: args.disabled,
+            disabled: next_disabled,
         }) catch { e => return err_store(e) }
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }
@@ -250,20 +432,105 @@ pub fn dispatch_tool(
         let args = std.json.decode<DevicesListArgs>(raw) catch {
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
         }
+        let ws_id = core.domain.WorkspaceId.new(args.workspace_id)
         let snap = core.store.load_snapshot() catch { e => return err_store(e) }
-        let actor: Option<core.domain.PersonId> = match args.actor_id {
+        if !snap.workspaces.contains(ws_id) {
+            return mcp.Tool.Result.error(format_domain_error(.WorkspaceNotFound { id: ws_id }))
+        }
+        let actor: Option<core.domain.PersonId> = match resolve_opt(args.actor_id, ctx.actor_id) {
             .Some(pid) => .Some(core.domain.PersonId.new(pid)),
             .None => .None,
         }
-        let devs = core.domain.usable_devices(snap, actor, core.domain.WorkspaceId.new(args.workspace_id))
-        return ok_json(devs)
+        let devs = core.domain.usable_devices(snap, actor, ws_id)
+        return ok_json(DevicesListReply { devices: move devs })
+    }
+
+    if name == "device_share" {
+        let args = std.json.decode<DeviceShareArgs>(raw) catch {
+            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let res = core.store.apply(core.domain.Command.ShareDevice {
+            device_id: core.domain.DeviceId.new(args.device_id),
+            workspace_id: core.domain.WorkspaceId.new(args.workspace_id),
+            thing_id: core.domain.ThingId.new(args.thing_id),
+        }) catch { e => return err_store(e) }
+        return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
+    }
+
+    if name == "device_unshare" {
+        let args = std.json.decode<DeviceUnshareArgs>(raw) catch {
+            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let res = core.store.apply(core.domain.Command.UnshareDevice {
+            device_id: core.domain.DeviceId.new(args.device_id),
+        }) catch { e => return err_store(e) }
+        return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
+    }
+
+    if name == "sessions_list" {
+        let args = std.json.decode<SessionsListArgs>(raw) catch {
+            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let ws_id = core.domain.WorkspaceId.new(args.workspace_id)
+        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
+        if !snap.workspaces.contains(ws_id) {
+            return mcp.Tool.Result.error(format_domain_error(.WorkspaceNotFound { id: ws_id }))
+        }
+        let out: Vec<core.domain.Session> = []
+        for sid in snap.sessions.keys_view() {
+            if snap.sessions.get_cloned(sid) is .Some(s) && s.workspace_id == ws_id && !s.archived {
+                out.push(move s)
+            }
+        }
+        out.sort_by { (a: core.domain.Session, b: core.domain.Session) -> std.Ordering => a.id.cmp(b.id) }
+        return ok_json(SessionsListReply { sessions: move out })
+    }
+
+    if name == "session_get" {
+        let args = std.json.decode<SessionGetArgs>(raw) catch {
+            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let .Some(sid_str) = resolve_opt(args.session_id, ctx.session_id) else {
+            return mcp.Tool.Result.error("session_id is required")
+        }
+        let sid = core.domain.SessionId.new(sid_str)
+        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
+        let .Some(session) = snap.sessions.get_cloned(sid) else {
+            return mcp.Tool.Result.error(format_domain_error(.SessionNotFound { id: sid }))
+        }
+        let messages = core.store.session_messages(sid) catch { e => return err_store(e) }
+        return ok_json(SessionGetReply { session, messages })
+    }
+
+    if name == "session_create" {
+        let args = std.json.decode<SessionCreateArgs>(raw) catch {
+            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let .Some(actor_str) = resolve_opt(args.actor_id, ctx.actor_id) else {
+            return mcp.Tool.Result.error("actor_id is required")
+        }
+        let dev: Option<core.domain.DeviceId> = match args.device_id {
+            .Some(did) => .Some(core.domain.DeviceId.new(did)),
+            .None => .None,
+        }
+        let res = core.store.apply(core.domain.Command.CreateSession {
+            id: core.domain.SessionId.new(args.id),
+            workspace_id: core.domain.WorkspaceId.new(args.workspace_id),
+            actor_id: core.domain.PersonId.new(actor_str),
+            device_id: move dev,
+            title: args.title,
+        }) catch { e => return err_store(e) }
+        return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }
 
     if name == "session_configure" {
         let args = std.json.decode<SessionConfigureArgs>(raw) catch {
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
         }
-        let actor: Option<core.domain.PersonId> = match args.actor_id {
+        let .Some(sid_str) = resolve_opt(args.session_id, ctx.session_id) else {
+            return mcp.Tool.Result.error("session_id is required")
+        }
+        let actor: Option<core.domain.PersonId> = match resolve_opt(args.actor_id, ctx.actor_id) {
             .Some(pid) => .Some(core.domain.PersonId.new(pid)),
             .None => .None,
         }
@@ -272,7 +539,7 @@ pub fn dispatch_tool(
             .None => .None,
         }
         let res = core.store.apply(core.domain.Command.ConfigureSession {
-            session_id: core.domain.SessionId.new(args.session_id),
+            session_id: core.domain.SessionId.new(sid_str),
             actor_id: move actor,
             device_id: move dev,
             harness: args.harness,
@@ -285,13 +552,16 @@ pub fn dispatch_tool(
         let args = std.json.decode<SessionPostPartArgs>(raw) catch {
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
         }
-        let author: Option<core.domain.PersonId> = match args.author_id {
+        let .Some(sid_str) = resolve_opt(args.session_id, ctx.session_id) else {
+            return mcp.Tool.Result.error("session_id is required")
+        }
+        let author: Option<core.domain.PersonId> = match resolve_opt(args.author_id, ctx.actor_id) {
             .Some(pid) => .Some(core.domain.PersonId.new(pid)),
             .None => .None,
         }
         let res = core.store.apply(core.domain.Command.AppendMessage {
             id: core.domain.MessageId.new(args.message_id),
-            session_id: core.domain.SessionId.new(args.session_id),
+            session_id: core.domain.SessionId.new(sid_str),
             author_id: move author,
             role: args.role,
             content: args.content,

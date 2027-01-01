@@ -394,9 +394,13 @@ test "device enrollment guards reserved Device Thing and RenameDevice keeps both
         iroh_endpoint_id: "iroh-ep-mac-001",
     }) == .Err(DomainError.DuplicateIrohEndpoint { endpoint_id: "iroh-ep-mac-001" })
 
+    // Bring device online before creating a session on it.
+    let _ = run_cmd(mut snap, Command.SetDeviceOnline { id: dev_id.clone(), online: true })?
+
     let _ = run_cmd(mut snap, Command.CreateSession {
         id: sess_id.clone(),
         workspace_id: WorkspaceId.global(),
+        actor_id: owner.clone(),
         device_id: .Some(dev_id.clone()),
         title: "Slice 1",
     })?
@@ -464,13 +468,29 @@ test "device enrollment guards reserved Device Thing and RenameDevice keeps both
         subject: GrantSubject.Person(owner.clone()),
         role: Role.None,
     })?
+    // RenameDevice still succeeds even when the device's shared workspace is archived.
+    let _ = run_cmd(mut snap, Command.RenameDevice { id: arch_dev.clone(), name: "Archived Box Renamed" })?
+    assert snap.devices.get_cloned(arch_dev) is .Some(d) && d.name == "Archived Box Renamed"
+
     // CreateSession in an active workspace referencing a device in an archived workspace is rejected.
+    let _ = run_cmd(mut snap, Command.SetDeviceOnline { id: arch_dev.clone(), online: true })?
     assert decide(snap, Command.CreateSession {
         id: SessionId.new("s-bad-dev"),
         workspace_id: WorkspaceId.global(),
+        actor_id: PersonId.new("p-other"),
         device_id: .Some(arch_dev.clone()),
         title: "Blocked",
-    }) == .Err(DomainError.WorkspaceArchived { id: arch_ws.clone() })
+    }) == .Err(DomainError.PersonNotFound { id: PersonId.new("p-other") })
+
+    let sam2 = PersonId.new("p-sam-arch")
+    let _ = run_cmd(mut snap, Command.CreatePerson { id: sam2.clone(), name: "Sam2", email: "s2@ptc.com" })?
+    assert decide(snap, Command.CreateSession {
+        id: SessionId.new("s-bad-dev"),
+        workspace_id: WorkspaceId.global(),
+        actor_id: sam2.clone(),
+        device_id: .Some(arch_dev.clone()),
+        title: "Blocked",
+    }) == .Err(DomainError.DeviceNotAccessible { id: arch_dev.clone(), workspace_id: WorkspaceId.global() })
 }
 
 test "personal vs shared devices, usability rules, private inheritance, and session configuration" {
@@ -504,6 +524,18 @@ test "personal vs shared devices, usability rules, private inheritance, and sess
         iroh_endpoint_id: "iroh-personal-mac",
     })?
     assert snap.things.len() == 0
+
+    // Enrolling a mobile device with run_harness: true is rejected.
+    assert decide(snap, Command.EnrollDevice {
+        id: DeviceId.new("dev-bad-phone"),
+        owner_id: .Some(andre.clone()),
+        workspace_id: .None,
+        thing_id: .None,
+        name: "Bad iPhone",
+        platform: DevicePlatform.IOS,
+        capabilities: DeviceCapabilities.desktop(),
+        iroh_endpoint_id: "iroh-bad-phone",
+    }) is .Err(DomainError.InvalidPayload { .. })
 
     // Phone has run_harness == false.
     let _ = run_cmd(mut snap, Command.EnrollDevice {
@@ -539,9 +571,16 @@ test "personal vs shared devices, usability rules, private inheritance, and sess
         thing_id: ThingId.new("t-dup"),
     }) == .Err(DomainError.DeviceAlreadyShared { id: shared_box.clone() })
 
-    // Offline devices are rejected as DeviceOffline.
+    // Offline devices are rejected as DeviceOffline, and CreateSession with no usable device returns NoUsableDeviceOnline.
     assert is_device_usable(snap, mac, .Some(andre.clone()), team_ws)
         == .Err(DomainError.DeviceOffline { id: mac.clone() })
+    assert decide(snap, Command.CreateSession {
+        id: SessionId.new("s-no-dev"),
+        workspace_id: team_ws.clone(),
+        actor_id: andre.clone(),
+        device_id: .None,
+        title: "No Online Device",
+    }) == .Err(DomainError.NoUsableDeviceOnline { workspace_id: team_ws.clone() })
 
     // Bring all three online.
     let _ = run_cmd(mut snap, Command.SetDeviceOnline { id: mac.clone(), online: true })?
@@ -566,8 +605,9 @@ test "personal vs shared devices, usability rules, private inheritance, and sess
     assert sam_priv[0].id == shared_box
 
     // "Turn off here" disabled override on `disabled_ws` blocks the shared device there.
+    let shared_off = ThingId.new("t-dev-shared-off")
     let _ = run_cmd(mut snap, Command.CreateThing {
-        id: ThingId.new("t-dev-shared-off"),
+        id: shared_off.clone(),
         workspace_id: disabled_ws.clone(),
         kind: "device",
         name: "Lab Linux",
@@ -578,11 +618,12 @@ test "personal vs shared devices, usability rules, private inheritance, and sess
     assert is_device_usable(snap, shared_box, .Some(sam.clone()), disabled_ws)
         == .Err(DomainError.DeviceNotAccessible { id: shared_box.clone(), workspace_id: disabled_ws.clone() })
 
-    // ConfigureSession validates device usability and updates harness/model; SetSessionStatus updates status.
+    // ConfigureSession validates device usability and uses patch semantics; SetSessionStatus updates status.
     let sess = SessionId.new("s-v3")
     let _ = run_cmd(mut snap, Command.CreateSession {
         id: sess.clone(),
         workspace_id: priv_ws.clone(),
+        actor_id: sam.clone(),
         device_id: .None,
         title: "Harness Test",
     })?
@@ -601,22 +642,31 @@ test "personal vs shared devices, usability rules, private inheritance, and sess
         harness: .Some("claude-code"),
         model: .Some("claude-sonnet"),
     })?
+    // Patch semantics: omitting device_id and harness preserves their existing values.
+    let _ = run_cmd(mut snap, Command.ConfigureSession {
+        session_id: sess.clone(),
+        actor_id: .Some(sam.clone()),
+        device_id: .None,
+        harness: .None,
+        model: .Some("claude-opus"),
+    })?
     let _ = run_cmd(mut snap, Command.SetSessionStatus {
         session_id: sess.clone(),
-        status: SessionStatus.NeedsInput { summary: "Confirm deployment" },
+        status: SessionStatus.NeedsYou { summary: "Confirm deployment" },
     })?
     let .Some(s_after) = snap.sessions.get_cloned(sess) else { assert false }
     assert s_after.device_id == .Some(shared_box.clone())
     assert s_after.harness == .Some("claude-code")
-    assert s_after.model == .Some("claude-sonnet")
-    assert s_after.status == SessionStatus.NeedsInput { summary: "Confirm deployment" }
+    assert s_after.model == .Some("claude-opus")
+    assert s_after.status == SessionStatus.NeedsYou { summary: "Confirm deployment" }
 
-    // UnshareDevice archives the Device Thing and detaches workspace_id/thing_id.
+    // UnshareDevice archives the Device Thing AND any active overrides pointing to it.
     let _ = run_cmd(mut snap, Command.UnshareDevice { device_id: shared_box.clone() })?
     let .Some(d_unshared) = snap.devices.get_cloned(shared_box) else { assert false }
     assert d_unshared.workspace_id == .None
     assert d_unshared.thing_id == .None
     assert snap.things.get_cloned(shared_thing) is .Some(t) && t.archived
+    assert snap.things.get_cloned(shared_off) is .Some(ov) && ov.archived
     assert is_device_usable(snap, shared_box, .Some(sam.clone()), team_ws)
         == .Err(DomainError.DeviceNotAccessible { id: shared_box.clone(), workspace_id: team_ws.clone() })
 }
@@ -870,9 +920,15 @@ test "verify property: JSON-encoded event log replay reproduces identical projec
                     disabled: false,
                 }
             } else {
+                let actor = if people_ids.len() > 0 {
+                    people_ids[t.pick(people_ids.len())].clone()
+                } else {
+                    PersonId.new("p-missing")
+                }
                 Command.CreateSession {
                     id: SessionId.new("s-$step"),
                     workspace_id: ws_ids[t.pick(ws_ids.len())].clone(),
+                    actor_id: move actor,
                     device_id: .None,
                     title: "S$step",
                 }

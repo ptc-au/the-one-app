@@ -1,16 +1,37 @@
 namespace core.mcp
 
-priv fn send_json(mut srv: McpServer, raw: str) -> str needs { sql.Db, std.Log } fails { std.Malformed } {
-    let replies = srv.handle_message(std.bytes.of_str(raw).view_of())
-    if replies.len() == 0 { return "" }
-    std.bytes.to_str(replies[0].view_of())?
+priv fn obj_get(val: std.json.Value, key: str) -> Option<std.json.Value> {
+    if val is std.json.Value.Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == key {
+                return .Some(values[i].clone())
+            }
+        }
+    }
+    .None
 }
 
-test "MCP server end-to-end initialize, tools/list, and tools/call persist in core.store" {
+priv fn send_parsed(mut srv: McpServer, raw: str) -> std.json.Value needs { sql.Db, std.Log } fails { std.Malformed, std.json.Bad } {
+    let replies = srv.handle_message(std.bytes.of_str(raw).view_of())
+    if replies.len() == 0 { return std.json.Value.Null }
+    let text = std.bytes.to_str(replies[0].view_of())?
+    std.json.Value.parse(text)?
+}
+
+priv fn result_structured(resp: std.json.Value) -> std.json.Value {
+    let res = obj_get(resp, "result") ?? std.json.Value.Null
+    obj_get(res, "structuredContent") ?? std.json.Value.Null
+}
+
+priv fn is_tool_error(resp: std.json.Value) -> bool {
+    let res = obj_get(resp, "result") ?? std.json.Value.Null
+    obj_get(res, "isError") == .Some(std.json.Value.Bool { value: true })
+}
+
+test "MCP server returns object structuredContent, respects per-session identity, and persists cleanly" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         core.store.migrate()?
 
-        // Seed a person, an online Mac, an online iPhone (run_harness: false), and a session.
         let andre = core.domain.PersonId.new("p-andre")
         let mac = core.domain.DeviceId.new("dev-mac")
         let iphone = core.domain.DeviceId.new("dev-iphone")
@@ -39,121 +60,178 @@ test "MCP server end-to-end initialize, tools/list, and tools/call persist in co
         let _ = core.store.apply(core.domain.Command.SetDeviceOnline { id: mac.clone(), online: true })?
         let _ = core.store.apply(core.domain.Command.SetDeviceOnline { id: iphone.clone(), online: true })?
 
-        let srv = McpServer.new()?
+        // Per-session identity injected into McpServer.
+        let srv = McpServer.new(McpContext {
+            session_id: .Some("s-mcp"),
+            actor_id: .Some("p-andre"),
+        })?
 
         // 1. initialize -> notifications/initialized
-        let init_resp = send_json(
+        let init_val = send_parsed(
             mut srv,
             """
             {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test-harness","version":"1.0"}}}
             """,
         )?
-        assert init_resp.contains("ptc-roam")
-        let _ = send_json(
+        assert obj_get(init_val, "result") is .Some(std.json.Value.Object { .. })
+        let _ = send_parsed(
             mut srv,
             """
             {"jsonrpc":"2.0","method":"notifications/initialized"}
             """,
         )?
 
-        // 2. tools/list
-        let list_resp = send_json(
+        // 2. tools/list exposes all 13 tools
+        let list_val = send_parsed(
             mut srv,
             """
             {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
             """,
         )?
-        assert list_resp.contains("workspaces_list")
-        assert list_resp.contains("things_list")
-        assert list_resp.contains("devices_list")
-        assert list_resp.contains("session_configure")
-        assert list_resp.contains("session_post_part")
+        let list_res = obj_get(list_val, "result") ?? std.json.Value.Null
+        let .Some(std.json.Value.List { items: tools }) = obj_get(list_res, "tools") else { assert false }
+        assert tools.len() == 13
 
-        // 3. workspace_create + workspaces_list
-        let ws_resp = send_json(
+        // 3. workspace_create + workspaces_list (object structuredContent + archived parent filtering)
+        let ws_val = send_parsed(
             mut srv,
             """
             {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"workspace_create","arguments":{"id":"ws-eng","parent_id":"global","name":"Engineering","private":false}}}
             """,
         )?
-        assert !ws_resp.contains("\"isError\":true")
-
-        // 4. thing_create in Global, then things_list in ws-eng confirms inheritance
-        let t_resp = send_json(
+        assert !is_tool_error(ws_val)
+        let wl_val = send_parsed(
             mut srv,
             """
-            {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"thing_create","arguments":{"id":"t-spec","workspace_id":"global","kind":"doc","name":"Architecture","payload_json":"{\\"v\\":1}"}}}
+            {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"workspaces_list","arguments":{}}}
             """,
         )?
-        assert !t_resp.contains("\"isError\":true")
-        let tl_resp = send_json(
+        let wl_sc = result_structured(wl_val)
+        assert wl_sc is std.json.Value.Object { .. }
+        assert obj_get(wl_sc, "workspaces") is .Some(std.json.Value.List { items }) && items.len() == 2
+
+        // Unknown workspace_id returns clean error.
+        let bad_ws = send_parsed(
             mut srv,
             """
-            {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"things_list","arguments":{"workspace_id":"ws-eng"}}}
+            {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"things_list","arguments":{"workspace_id":"ws-missing"}}}
             """,
         )?
-        assert tl_resp.contains("t-spec")
-        assert tl_resp.contains("Architecture")
+        assert is_tool_error(bad_ws)
 
-        // 5. devices_list returns Andre's Mac and excludes Andre's iPhone (run_harness: false)
-        let dev_resp = send_json(
+        // 4. thing_create (disabled: true), then thing_update WITHOUT disabled preserves disabled: true!
+        let t_val = send_parsed(
             mut srv,
             """
-            {"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"devices_list","arguments":{"workspace_id":"ws-eng","actor_id":"p-andre"}}}
+            {"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"thing_create","arguments":{"id":"t-spec","workspace_id":"global","kind":"doc","name":"Architecture","payload_json":"{\\"v\\":1}","disabled":true}}}
             """,
         )?
-        assert dev_resp.contains("dev-mac")
-        assert !dev_resp.contains("dev-iphone")
-
-        // 6. Create session, then session_configure via MCP
-        let _ = core.store.apply(core.domain.Command.CreateSession {
-            id: sess.clone(),
-            workspace_id: core.domain.WorkspaceId.new("ws-eng"),
-            device_id: .None,
-            title: "MCP Session",
-        })?
-        let cfg_resp = send_json(
+        assert !is_tool_error(t_val)
+        let tu_val = send_parsed(
             mut srv,
             """
-            {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"session_configure","arguments":{"session_id":"s-mcp","actor_id":"p-andre","device_id":"dev-mac","harness":"claude-code","model":"claude-sonnet"}}}
+            {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"thing_update","arguments":{"id":"t-spec","name":"Architecture v2","payload_json":"{\\"v\\":2}"}}}
             """,
         )?
-        assert !cfg_resp.contains("\"isError\":true")
+        assert !is_tool_error(tu_val)
+        let snap_check = core.store.load_snapshot()?
+        assert snap_check.things.get_cloned(core.domain.ThingId.new("t-spec")) is .Some(t) && t.disabled
 
-        // 7. session_post_part persists a structured ThingRef MessagePart
+        // Re-enable explicitly and verify things_list returns object {"things": [...]}.
+        let _ = send_parsed(
+            mut srv,
+            """
+            {"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"thing_update","arguments":{"id":"t-spec","name":"Architecture v2","payload_json":"{\\"v\\":2}","disabled":false}}}
+            """,
+        )?
+        let tl_val = send_parsed(
+            mut srv,
+            """
+            {"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"things_list","arguments":{"workspace_id":"ws-eng"}}}
+            """,
+        )?
+        let tl_sc = result_structured(tl_val)
+        assert tl_sc is std.json.Value.Object { .. }
+        assert obj_get(tl_sc, "things") is .Some(std.json.Value.List { items }) && items.len() == 1
+
+        // 5. devices_list omits actor_id (uses injected ctx.actor_id), returns object {"devices":[mac]}, excludes iPhone.
+        let dev_val = send_parsed(
+            mut srv,
+            """
+            {"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"devices_list","arguments":{"workspace_id":"ws-eng"}}}
+            """,
+        )?
+        let dev_sc = result_structured(dev_val)
+        assert dev_sc is std.json.Value.Object { .. }
+        assert obj_get(dev_sc, "devices") is .Some(std.json.Value.List { items }) && items.len() == 1
+
+        // 6. device_share and device_unshare tools.
+        let ds_val = send_parsed(
+            mut srv,
+            """
+            {"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"device_share","arguments":{"device_id":"dev-mac","workspace_id":"ws-eng","thing_id":"t-dev-mac"}}}
+            """,
+        )?
+        assert !is_tool_error(ds_val)
+        let du_val = send_parsed(
+            mut srv,
+            """
+            {"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"device_unshare","arguments":{"device_id":"dev-mac"}}}
+            """,
+        )?
+        assert !is_tool_error(du_val)
+
+        // 7. session_create, sessions_list, session_configure (patch), session_post_part, session_get — all using injected ctx!
+        let sc_val = send_parsed(
+            mut srv,
+            """
+            {"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"session_create","arguments":{"id":"s-mcp","workspace_id":"ws-eng","device_id":"dev-mac","title":"MCP Session"}}}
+            """,
+        )?
+        assert !is_tool_error(sc_val)
+        let sl_val = send_parsed(
+            mut srv,
+            """
+            {"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"sessions_list","arguments":{"workspace_id":"ws-eng"}}}
+            """,
+        )?
+        let sl_sc = result_structured(sl_val)
+        assert sl_sc is std.json.Value.Object { .. }
+        assert obj_get(sl_sc, "sessions") is .Some(std.json.Value.List { items }) && items.len() == 1
+
+        let cfg_val = send_parsed(
+            mut srv,
+            """
+            {"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"session_configure","arguments":{"harness":"claude-code","model":"claude-sonnet"}}}
+            """,
+        )?
+        assert !is_tool_error(cfg_val)
+
         let part_json = std.json.encode(core.domain.MessagePart.ThingRef {
             thing_id: core.domain.ThingId.new("t-spec"),
             kind: "doc",
-            name: "Architecture",
+            name: "Architecture v2",
         })
         let post_req = """
-            {"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"session_post_part","arguments":{"message_id":"m-part-1","session_id":"s-mcp","role":"assistant","content":"Referenced spec","part":$part_json}}}
+            {"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"session_post_part","arguments":{"message_id":"m-part-1","role":"assistant","content":"Referenced spec","part":$part_json}}}
             """
-        let post_resp = send_json(mut srv, post_req)?
-        assert !post_resp.contains("\"isError\":true")
+        let post_val = send_parsed(mut srv, post_req)?
+        assert !is_tool_error(post_val)
 
-        // Verify real persistence in core.store!
+        let sg_val = send_parsed(
+            mut srv,
+            """
+            {"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"session_get","arguments":{}}}
+            """,
+        )?
+        let sg_sc = result_structured(sg_val)
+        assert sg_sc is std.json.Value.Object { .. }
+        assert obj_get(sg_sc, "messages") is .Some(std.json.Value.List { items }) && items.len() == 1
+
         let snap = core.store.load_snapshot()?
         let .Some(saved_sess) = snap.sessions.get_cloned(sess) else { assert false }
         assert saved_sess.device_id == .Some(mac)
         assert saved_sess.harness == .Some("claude-code")
         assert saved_sess.model == .Some("claude-sonnet")
-
-        let msgs = core.store.session_messages(sess)?
-        assert msgs.len() == 1
-        assert msgs[0].parts.len() == 1
-        assert msgs[0].parts[0] == core.domain.MessagePart.ThingRef {
-            thing_id: core.domain.ThingId.new("t-spec"),
-            kind: "doc",
-            name: "Architecture",
-        }
-
-        // Stateless handle_jsonrpc helper works directly for HTTP POST /mcp.
-        let stat_req = """
-            {"jsonrpc":"2.0","id":9,"method":"tools/list","params":{}}
-            """
-        let stat_bytes = handle_jsonrpc(std.bytes.of_str(stat_req).view_of())
-        let stat_str = std.bytes.to_str(stat_bytes.view_of())?
-        assert stat_str.contains("session_post_part")
     }
 }

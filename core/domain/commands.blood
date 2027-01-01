@@ -84,7 +84,13 @@ pub enum Command {
     RenameDevice { id: DeviceId, name: str },
     SetDeviceOnline { id: DeviceId, online: bool },
 
-    CreateSession { id: SessionId, workspace_id: WorkspaceId, device_id: Option<DeviceId>, title: str },
+    CreateSession {
+        id: SessionId,
+        workspace_id: WorkspaceId,
+        actor_id: PersonId,
+        device_id: Option<DeviceId>,
+        title: str,
+    },
     ConfigureSession {
         session_id: SessionId,
         actor_id: Option<PersonId>,
