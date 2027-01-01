@@ -310,7 +310,7 @@ bool one_android_write_file_atomic(
 
     pthread_mutex_lock(&g_file_lock);
     pthread_mutex_lock(&g_lock);
-    bool is_current = g_active && g_active->owner_id == owner_id;
+    bool is_current = owner_id != 0 && owner_id == g_next_owner;
     pthread_mutex_unlock(&g_lock);
     if (!is_current) {
         pthread_mutex_unlock(&g_file_lock);
