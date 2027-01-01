@@ -16,7 +16,7 @@ pub struct AcpThreadConfig {
     /// The AI Agent whose turn this is. The MCP server posts in channels only as that agent.
     pub agent_thing_id: Option<str> = .None,
     pub model: Option<str> = .None,
-    /// How hard to think, when `model_options` doesn't say. ACP agents don't take it.
+    /// How hard to think, when `model_options` doesn't say.
     pub effort: Option<str> = .None,
     /// What was chosen for the model, by option ID, such as OpenCode's `variant`.
     pub model_options: Map<str, str> = Map.new(),
@@ -30,6 +30,8 @@ pub struct AcpThreadConfig {
 pub struct SessionNewInfo {
     pub session_id: str,
     pub model_config_id: Option<str>,
+    /// What else can be chosen for the session.
+    pub options: Vec<AcpConfigOption> = [],
 }
 
 @derive(Eq, Show)
@@ -161,11 +163,16 @@ priv struct AcpPermissionResponseResult {
     outcome: AcpPermissionOutcome,
 }
 
-@derive(std.Json)
-priv struct AcpConfigOptionWire {
-    id: Option<str> = .None,
-    category: Option<str> = .None,
+/// Something that an ACP agent lets people choose, such as its model.
+@derive(Eq, Show, std.Json)
+pub struct AcpConfigOption {
+    pub id: Option<str> = .None,
+    pub category: Option<str> = .None,
 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct AcpConfigOptionsWire { config_options: Vec<std.json.Value> = [] }
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -332,7 +339,7 @@ priv fn acp_mcp_servers(
     servers
 }
 
-/// Encodes an ACP v1 `session/set_config_option` JSON-RPC request (used for model selection).
+/// Encodes an ACP v1 `session/set_config_option` JSON-RPC request (used for the model and its options).
 pub fn encode_set_config_option(
     id: jsonrpc.Id,
     acp_session_id: str,
@@ -438,13 +445,41 @@ pub fn parse_session_new_result(result_json: str) -> SessionNewInfo fails { Harn
     if sid.len() == 0 {
         fail HarnessError.MalformedFrame("session/new returned empty sessionId")
     }
-    SessionNewInfo { session_id: move sid, model_config_id: model_option(wire.config_options ?? []) }
+    session_info(sid, wire.config_options ?? [])
 }
 
-priv fn model_option(options: [std.json.Value]) -> Option<str> {
+priv fn session_info(session_id: str, offered: [std.json.Value]) -> SessionNewInfo {
+    let options = config_options(offered)
+    SessionNewInfo { session_id: session_id.clone(), model_config_id: model_option(options), options }
+}
+
+priv fn config_options(offered: [std.json.Value]) -> Vec<AcpConfigOption> {
+    let out: Vec<AcpConfigOption> = []
+    for entry in offered {
+        if (try std.json.decode<AcpConfigOption>(std.json.encode(entry))) is .Ok(option) { out.push(option) }
+    }
+    out
+}
+
+/// What was chosen for the model, by the ID that the agent has for it. What the agent doesn't offer is left out.
+priv fn chosen_options(config: AcpThreadConfig, offered: [AcpConfigOption]) -> Vec<(str, str)> {
+    let wanted = config.model_options.clone()
+    // The same choice goes by either name.
+    if chosen_effort(config) is .Some(level) { for name in ["effort", "thought_level"] { wanted.insert(name.clone(), level.clone()) } }
+    let out: Vec<(str, str)> = []
+    for option in offered {
+        let .Some(id) = filled_text(option.id) else { continue }
+        if id == "model" || option.category == .Some("model") { continue }
+        let named = filled_text(wanted.get_cloned(id))
+        let chosen = if named.is_some() { named } else { filled_text(wanted.get_cloned(option.category ?? "")) }
+        if chosen is .Some(value) { out.push((id, value)) }
+    }
+    out
+}
+
+priv fn model_option(options: [AcpConfigOption]) -> Option<str> {
     let found: Option<str> = .None
-    for entry in options {
-        let .Ok(opt) = try std.json.decode<AcpConfigOptionWire>(std.json.encode(entry)) else { continue }
+    for opt in options {
         if opt.category == .Some("model") {
             if opt.id is .Some(real_id) && real_id.len() > 0 { return .Some(real_id.clone()) }
         } else if opt.id == .Some("model") {
@@ -966,7 +1001,7 @@ priv fn open_session(
                     .Ok(wire) => wire.config_options ?? [],
                     .Err(_) => [],
                 }
-                return .Ok(SessionNewInfo { session_id: sid.clone(), model_config_id: model_option(options) })
+                return .Ok(session_info(sid, options))
             },
             // The agent doesn't have it any more.
             .Some((_, .Some(_))) => {},
@@ -990,6 +1025,54 @@ priv fn open_session(
         .Some((_, .Some(err))) => .Err("session/new failed: ${err.message}"),
         .Some((made, .None)) => .Ok(parse_session_new_result(made ?? "{}")?),
     }
+}
+
+/// Sets the model and its options. Returns why not, when the agent refuses one.
+priv fn set_session_options(
+    mut child: std.sys.IoChild,
+    mut pending: std.bytes.Bytes,
+    mut stderr_buf: std.bytes.Bytes,
+    config: AcpThreadConfig,
+    info: SessionNewInfo,
+    mut next_id: i64,
+    mut cancel: CancelState,
+    mut tool_calls: Map<str, ToolCallState>,
+    mut events: Vec<HarnessEvent>,
+    on_event: HarnessEvent -> bool,
+    on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
+    should_cancel: || -> bool,
+) -> Option<str> fails { HarnessError } {
+    let offered = info.options.clone()
+    let set: Set<str> = Set.new()
+    while !cancel.sent {
+        // An agent that offers no choice of model runs on its own. Another model can have other options.
+        let next: Option<(str, str)> = match (filled_text(config.model), info.model_config_id) {
+            (.Some(model), .Some(id)) if !set.contains(id) => .Some((id.clone(), model)),
+            _ => chosen_options(config, offered).find { one => !set.contains(one.0) },
+        }
+        let .Some((option_id, value)) = next else { break }
+        let _ = set.insert(option_id.clone())
+        let request_id = jsonrpc.Id.int(next_id)
+        next_id = next_id + 1i64
+        write_reply(
+            mut child, encode_set_config_option(request_id, info.session_id, option_id, value)?,
+            mut pending, mut stderr_buf, cancel, should_cancel,
+        )?
+        let reply = wait_for_response(
+            mut child, mut pending, mut stderr_buf, request_id, .Some(info.session_id.clone()), mut cancel,
+            mut tool_calls, mut events, on_event, on_permission, should_cancel,
+        )?
+        match reply {
+            .None => return .Some("ACP process closed stdout during session/set_config_option"),
+            .Some((_, .Some(err))) => return .Some("set_config_option($option_id) failed: ${err.message}"),
+            .Some((now, .None)) => {
+                if (try std.json.decode<AcpConfigOptionsWire>(now ?? "{}")) is .Ok(wire) && !wire.config_options.is_empty() {
+                    offered = config_options(wire.config_options)
+                }
+            },
+        }
+    }
+    .None
 }
 
 priv fn run_acp_stdio_stream(
@@ -1048,35 +1131,16 @@ priv fn run_acp_stdio_stream(
             .Ok(info) => {
                 acp_sid_opt = .Some(info.session_id.clone())
 
-                let model_ok = true
-                // An agent that offers no choice of model runs on its own.
-                if config.model is .Some(model_val) && model_val.len() > 0 && info.model_config_id is .Some(real_cid) {
-                    let cfg_id = jsonrpc.Id.int(next_id)
-                    next_id = next_id + 1i64
-                    write_reply(
-                        mut child, encode_set_config_option(cfg_id, info.session_id, real_cid, model_val)?,
-                        mut pending, mut stderr_buf, cancel, should_cancel,
-                    )?
-                    let cfg_reply = wait_for_response(
-                        mut child, mut pending, mut stderr_buf, cfg_id, acp_sid_opt, mut cancel,
-                        mut tool_calls, mut events, on_event, on_permission, should_cancel,
-                    )?
-                    match cfg_reply {
-                        .None => {
-                            if !cancel.sent {
-                                turn_error = .Some("ACP process closed stdout during session/set_config_option")
-                            }
-                            model_ok = false
-                        },
-                        .Some((_, .Some(err))) => {
-                            turn_error = .Some("set_config_option($real_cid) failed: ${err.message}")
-                            model_ok = false
-                        },
-                        .Some((_, .None)) => {},
-                    }
+                if !emit_event(.DriverSession { driver_session_id: info.session_id.clone() }, mut events, on_event) {
+                    trigger_cancel(mut child, mut pending, mut stderr_buf, acp_sid_opt, mut cancel)?
                 }
+                let refused = set_session_options(
+                    mut child, mut pending, mut stderr_buf, config, info, mut next_id, mut cancel,
+                    mut tool_calls, mut events, on_event, on_permission, should_cancel,
+                )?
+                if refused is .Some(why) { if !cancel.sent { turn_error = .Some(why.clone()) } }
 
-                if model_ok {
+                if refused.is_none() {
                     let keep_going = emit_event(HarnessEvent.TurnStarted, mut events, on_event)
                     if !keep_going || cancel.sent || should_cancel() {
                         trigger_cancel(mut child, mut pending, mut stderr_buf, acp_sid_opt, mut cancel)?

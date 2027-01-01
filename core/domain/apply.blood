@@ -321,6 +321,19 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
         // A cancelled thread gets its next status from the device that ran it.
         Event.ThreadCancelRequested { .. } => {},
 
+        Event.ThreadRetried { thread_id, at_ms, .. } => {
+            if snap.threads.get_cloned(thread_id) is .Some(s) {
+                snap.threads.insert(thread_id.clone(), Thread { status: .Idle, ..s })
+            }
+            touch_thread(mut snap, thread_id, at_ms)
+        },
+
+        Event.ThreadDriverSessionSet { thread_id, session } => {
+            if snap.threads.get_cloned(thread_id) is .Some(s) {
+                snap.threads.insert(thread_id.clone(), Thread { driver_session: session.clone(), ..s })
+            }
+        },
+
         Event.ThreadArchived { id, at_ms } => {
             if snap.threads.get_cloned(id) is .Some(s) {
                 snap.threads.insert(id.clone(), Thread { archived: true, ..s })

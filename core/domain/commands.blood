@@ -33,6 +33,7 @@ pub enum DomainError {
     ThreadAlreadyExists { id: ThreadId },
     ThreadArchived { id: ThreadId },
     ThreadNotRunning { id: ThreadId },
+    ThreadNotFailed { id: ThreadId },
     MessageAlreadyExists { id: MessageId },
     MissingMessageContext,
     ChannelNotFound { id: ChannelId },
@@ -84,6 +85,7 @@ pub fn DomainError.describe(e: DomainError) -> str {
         .ThreadAlreadyExists { id } => "AI thread ${id.as_str()} already exists",
         .ThreadArchived { id } => "AI thread ${id.as_str()} is archived",
         .ThreadNotRunning { id } => "AI thread ${id.as_str()} isn't running",
+        .ThreadNotFailed { id } => "AI thread ${id.as_str()} hasn't failed",
         .MessageAlreadyExists { id } => "Message ${id.as_str()} already exists",
         .LastAdminRequired => "This is the network's last Admin. Make someone else an Admin first",
         .MissingMessageContext => "The server didn't load what the message belongs to",
@@ -151,7 +153,8 @@ pub enum Command {
         device_id: DeviceId,
     },
     RenameDevice { id: DeviceId, name: str },
-    SetDeviceOnline { id: DeviceId, online: bool },
+    /// The busy threads of a device that goes offline fail, unless `keep_threads` says that it may be back soon.
+    SetDeviceOnline { id: DeviceId, online: bool, keep_threads: bool = false },
 
     CreateThread {
         id: ThreadId,
@@ -189,6 +192,10 @@ pub enum Command {
     SetThreadStatus { thread_id: ThreadId, status: ThreadStatus },
     /// Stops the turn a thread is running. The device that runs it says when it has stopped.
     CancelThread { thread_id: ThreadId },
+    /// Runs a failed thread's last prompt again, without another message.
+    RetryThread { thread_id: ThreadId },
+    /// Without a `session`, the thread's next turn starts a new one.
+    SetThreadDriverSession { thread_id: ThreadId, session: Option<DriverSession> },
     AppendMessage {
         id: MessageId,
         thread_id: ThreadId,
@@ -310,6 +317,9 @@ pub enum Event {
     },
     ThreadStatusChanged { thread_id: ThreadId, status: ThreadStatus, at_ms: i64 = 0i64 },
     ThreadCancelRequested { thread_id: ThreadId },
+    /// `turn_id` is new for each try, and `prompt` is what it sends again.
+    ThreadRetried { thread_id: ThreadId, turn_id: MessageId, prompt: Message, at_ms: i64 = 0i64 },
+    ThreadDriverSessionSet { thread_id: ThreadId, session: Option<DriverSession> },
     MessageAppended {
         id: MessageId,
         thread_id: ThreadId,

@@ -7,6 +7,8 @@ priv const MAX_BATCH_EVENTS: u64 = 50
 priv const MAX_BATCH_BYTES: u64 = 262_144
 priv const PING_AFTER_NS: u64 = 20_000_000_000
 priv const DROP_AFTER_NS: u64 = 60_000_000_000
+// All catalogs go to everyone who subscribes, so together they stay well below what a client may fall behind.
+priv const MAX_ALL_CATALOGS_BYTES: u64 = 8_388_608
 
 priv struct Peer {
     priv client_id: u64,
@@ -15,8 +17,6 @@ priv struct Peer {
     priv device_id: Option<core.domain.DeviceId>,
     // Set while this client is the one that runs its device's threads.
     priv runs: Option<core.domain.DeviceId>,
-    // Device ID for which this client reported live provider catalogs.
-    priv reported_device: Option<core.domain.DeviceId>,
     priv subscribed: bool,
     // Newest event this subscriber has been sent.
     priv sent_seq: u64,
@@ -36,12 +36,16 @@ pub struct Hub {
     priv epoch: str,
     // The runner that each device had last, which may be gone.
     priv runners: Map<core.domain.DeviceId, str>,
-    // Live provider/model catalogs reported by online runner devices.
-    priv device_providers: Map<core.domain.DeviceId, Vec<core.domain.ServerProvider>>,
+    // What each connected runner said that its device can use, as the message that clients get.
+    priv device_providers: Map<core.domain.DeviceId, str>,
+    // How long a lost runner may take to come back before its turns count as over.
+    priv offline_grace_ns: u64,
+    // When the turns of each device that lost its runner are over.
+    priv lost_at: Map<core.domain.DeviceId, u64>,
     priv next_client_id: u64,
 }
 
-pub fn Hub.open() -> Hub needs { sql.Db } fails { core.store.StoreError } {
+pub fn Hub.open(offline_grace_ns: u64 = 0) -> Hub needs { sql.Db, std.sys.Clock } fails { core.store.StoreError } {
     let seq = core.store.head_seq()?
     // Clients read anything committed before a restart when they reconnect.
     let _ = core.store.mark_outbox_published(seq)?
@@ -52,8 +56,19 @@ pub fn Hub.open() -> Hub needs { sql.Db } fails { core.store.StoreError } {
         epoch: core.store.db_epoch()?,
         runners: Map.new(),
         device_providers: Map.new(),
+        offline_grace_ns,
+        lost_at: if offline_grace_ns > 0 { busy_devices(std.sys.Clock.now() + offline_grace_ns)? } else { Map.new() },
         next_client_id: 1,
     }
+}
+
+/// The devices with turns that an earlier run of the server left, whose runners may not come back either.
+priv fn busy_devices(until_ns: u64) -> Map<core.domain.DeviceId, u64> needs { sql.Db } fails { core.store.StoreError } {
+    let out: Map<core.domain.DeviceId, u64> = Map.new()
+    for thread in core.store.load_snapshot()?.threads.values_view() {
+        if thread.status is .Working | .NeedsYou { .. } && thread.device_id is .Some(device) { out.insert(device.clone(), until_ns) }
+    }
+    out
 }
 
 pub fn Hub.attach(mut hub: Hub, now_ns: u64) -> u64 {
@@ -65,7 +80,6 @@ pub fn Hub.attach(mut hub: Hub, now_ns: u64) -> u64 {
         person_id: .None,
         device_id: .None,
         runs: .None,
-        reported_device: .None,
         subscribed: false,
         sent_seq: 0,
         heard_ns: now_ns,
@@ -77,31 +91,36 @@ pub fn Hub.attach(mut hub: Hub, now_ns: u64) -> u64 {
 pub fn Hub.detach(mut hub: Hub, client_id: u64) needs { sql.Db, std.Log, std.sys.Clock } {
     let .Some(i) = peer_index(hub, client_id) else { return }
     let lost = hub.peers[i].runs.clone()
-    let reported = hub.peers[i].reported_device.clone()
     hub.peers.retain { p => p.client_id != client_id }
     if hub.presence.remove(client_id) { broadcast_presence(mut hub) }
-    if reported is .Some(dev_id) {
-        let still_held = for p in hub.peers {
-            if p.reported_device == .Some(dev_id.clone()) || p.runs == .Some(dev_id.clone()) { break true }
-        } else {
-            false
-        }
-        if !still_held && hub.device_providers.remove(dev_id).is_some() {
-            broadcast_device_providers(mut hub, dev_id, [])
-        }
-    }
-    if lost is .Some(device) {
-        runner_lost(device)
-        hub.publish() catch { e => log_store_error("publish", e) }
-    }
+    if lost is .Some(device) { runner_left(mut hub, device) }
 }
 
-/// Nobody runs the device's threads any more, so it is offline and its turns are over.
-priv fn runner_lost(device: core.domain.DeviceId) needs { sql.Db, std.Log, std.sys.Clock } {
-    match try core.store.apply(.SetDeviceOnline { id: device.clone(), online: false }) {
+/// The device's runner is gone, and may come back. Its device is offline until then.
+priv fn runner_left(mut hub: Hub, device: core.domain.DeviceId) needs { sql.Db, std.Log, std.sys.Clock } {
+    if hub.device_providers.remove(device).is_some() { broadcast(mut hub, providers_text(device, [])) }
+    let may_return = hub.offline_grace_ns > 0
+    if may_return { hub.lost_at.insert(device.clone(), std.sys.Clock.now() + hub.offline_grace_ns) }
+    set_offline(device, may_return)
+    hub.publish() catch { e => log_store_error("publish", e) }
+}
+
+/// Ends the turns of devices whose runner didn't come back in time.
+pub fn Hub.check_lost(mut hub: Hub, now_ns: u64) needs { sql.Db, std.Log, std.sys.Clock } {
+    let late = [d.clone() for d in hub.lost_at.keys_view() if hub.lost_at.get_cloned(d) is .Some(at) && now_ns >= at]
+    if late.is_empty() { return }
+    for device in late {
+        let _ = hub.lost_at.remove(device)
+        set_offline(device, false)
+    }
+    hub.publish() catch { e => log_store_error("publish", e) }
+}
+
+priv fn set_offline(device: core.domain.DeviceId, keep_threads: bool) needs { sql.Db, std.Log, std.sys.Clock } {
+    match try core.store.apply(.SetDeviceOnline { id: device.clone(), online: false, keep_threads }) {
         // A runner may connect before its device is enrolled.
         .Ok(_) | .Err(core.store.StoreError.Domain(.DeviceNotFound { .. })) => {},
-        .Err(e) => log_store_error("runner_lost", e),
+        .Err(e) => log_store_error("set_offline", e),
     }
 }
 
@@ -200,6 +219,12 @@ priv fn handle(mut hub: Hub, i: u64, msg: core.wire.ClientMsg) needs { sql.Db, s
         core.wire.ClientMsg.Subscribe { after_seq, person_id, device_id, epoch, runner_id } => {
             hub.peers[i].person_id = person_id.clone()
             hub.peers[i].device_id = device_id.clone()
+            let runs: Option<core.domain.DeviceId> = if runner_id.is_some() { device_id.clone() } else { .None }
+            let before = hub.peers[i].runs.clone()
+            if before is .Some(left) && before != runs {
+                hub.peers[i].runs = .None
+                runner_left(mut hub, left)
+            }
             let same_log = epoch.is_empty() || epoch == hub.epoch
             let (from, limit) = match (device_id, runner_id) {
                 // A snapshot would hide what people asked the runner to do while it was away.
@@ -241,7 +266,8 @@ priv fn take_over(mut hub: Hub, i: u64, device: core.domain.DeviceId, runner: st
     }
     hub.peers[i].runs = .Some(device.clone())
     hub.runners.insert(device.clone(), runner.clone())
-    if evicted { runner_lost(device) }
+    let _ = hub.lost_at.remove(device)
+    if evicted { set_offline(device, false) }
     replaced
 }
 
@@ -267,14 +293,7 @@ priv fn subscribe(mut hub: Hub, i: u64, after_seq: u64, limit: u64) needs { sql.
     // Deliver live provider catalogs of all currently online devices to the newly subscribed peer.
     let dev_ids = hub.device_providers.keys_view().to_vec()
     dev_ids.sort()
-    for dev_id in dev_ids {
-        if hub.device_providers.get_cloned(dev_id) is .Some(provs) {
-            hub.peers[i].send(core.wire.ServerMsg.DeviceProvidersUpdated {
-                device_id: dev_id.clone(),
-                providers: move provs,
-            })
-        }
-    }
+    for text in [hub.device_providers.get_cloned(dev_id) ?? "" for dev_id in dev_ids] { hub.peers[i].ws.send_text(text) }
 }
 
 /// Returns what brings a client from `after_seq` up to date, and the sequence it ends at.
@@ -346,6 +365,10 @@ priv fn presence_text(hub: Hub) -> str {
 
 priv fn broadcast_presence(mut hub: Hub) {
     let text = presence_text(hub)
+    broadcast(mut hub, text)
+}
+
+priv fn broadcast(mut hub: Hub, text: str) {
     for p in mut hub.peers {
         if p.subscribed { p.ws.send_text(text) }
     }
@@ -361,34 +384,31 @@ priv fn report_providers(
         hub.peers[i].send(core.wire.ServerMsg.ProtocolError { message: "Subscribe before reporting providers" })
         return
     }
-    let matches_peer = hub.peers[i].device_id == .Some(device_id.clone()) || hub.peers[i].runs == .Some(device_id.clone())
-    if !matches_peer || device_id.as_str().trim().is_empty() {
-        hub.peers[i].send(core.wire.ServerMsg.ProtocolError { message: "ReportProviders device_id does not match connected device" })
+    if hub.peers[i].runs != .Some(device_id.clone()) {
+        hub.peers[i].send(core.wire.ServerMsg.ProtocolError { message: "Only the device's runner can report its providers" })
         return
     }
     if core.domain.validate_provider_list(providers.view_of()) is .Err(why) {
         hub.peers[i].send(core.wire.ServerMsg.ProtocolError { message: "Invalid provider catalog: $why" })
         return
     }
-    hub.peers[i].reported_device = .Some(device_id.clone())
+    let text = providers_text(device_id, providers)
+    let total = text.len()
+    for other in hub.device_providers.keys_view() {
+        if other != device_id && hub.device_providers.get_view(other) is .Some(known) { total += known.len() }
+    }
+    if total > MAX_ALL_CATALOGS_BYTES {
+        hub.peers[i].send(core.wire.ServerMsg.ProtocolError { message: "The provider catalogs of all devices together are too big" })
+        return
+    }
     if providers.is_empty() {
         let _ = hub.device_providers.remove(device_id)
     } else {
-        hub.device_providers.insert(device_id.clone(), providers.clone())
+        hub.device_providers.insert(device_id.clone(), text.clone())
     }
-    broadcast_device_providers(mut hub, device_id, providers)
+    broadcast(mut hub, text)
 }
 
-priv fn broadcast_device_providers(
-    mut hub: Hub,
-    device_id: core.domain.DeviceId,
-    providers: Vec<core.domain.ServerProvider>,
-) {
-    let text = std.json.encode(core.wire.ServerMsg.DeviceProvidersUpdated {
-        device_id: device_id.clone(),
-        providers: providers.clone(),
-    })
-    for p in mut hub.peers {
-        if p.subscribed { p.ws.send_text(text) }
-    }
+priv fn providers_text(device_id: core.domain.DeviceId, providers: Vec<core.domain.ServerProvider>) -> str {
+    std.json.encode(core.wire.ServerMsg.DeviceProvidersUpdated { device_id: device_id.clone(), providers: providers.clone() })
 }

@@ -1,12 +1,15 @@
 namespace core.server
 
+// A runner that restarts or loses its network for a moment is back by then.
+priv const OFFLINE_GRACE_NS: u64 = 15_000_000_000
+
 /// Serves HTTP on the calling thread and WebSocket clients on a second one, until a signal or
 /// the server handle stops it. The schema must already be migrated.
-pub fn serve(move server: http.BoundServer, signals: std.sys.SignalWatcher)
+pub fn serve(move server: http.BoundServer, signals: std.sys.SignalWatcher, offline_grace_ns: u64 = OFFLINE_GRACE_NS)
     needs { sql.Db, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks }
     fails { core.store.StoreError, std.sys.IoError, http.RouteConflict }
 {
-    let (hub, poller, inbox) = open_hub() catch {
+    let (hub, poller, inbox) = open_hub(offline_grace_ns) catch {
         e => {
             server.close()
             fail e
@@ -37,8 +40,8 @@ pub fn serve(move server: http.BoundServer, signals: std.sys.SignalWatcher)
     }
 }
 
-priv fn open_hub() -> (Hub, std.sys.Poller, HubInbox) needs { sql.Db, std.sys.Poll } fails { core.store.StoreError, std.sys.IoError } {
-    let hub = Hub.open()?
+priv fn open_hub(offline_grace_ns: u64) -> (Hub, std.sys.Poller, HubInbox) needs { sql.Db, std.sys.Poll, std.sys.Clock } fails { core.store.StoreError, std.sys.IoError } {
+    let hub = Hub.open(offline_grace_ns)?
     let poller = std.sys.Poll.open()?
     errdefer { let _ = try std.sys.Poll.close(mut poller) }
     let inbox = HubInbox.open(mut poller)?

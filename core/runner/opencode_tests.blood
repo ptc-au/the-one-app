@@ -30,7 +30,9 @@ def play(mode):
         emit("permission.asked", id="per_1", action="shell", resources=["touch a"], source={"type": "tool", "id": "c-1"})
         answers.get()
         emit("session.tool.success", id="c-1", content=[{"type": "text", "text": "made"}])
-        emit("permission.asked", sessionID="ses_sub", id="per_2", action="external_directory", resources=["/etc/*"])
+        emit("session.tool.input.started", sessionID="ses_sub", id="c-1", name="shell")
+        emit("session.tool.called", sessionID="ses_sub", id="c-1", input={"command": "cat /etc/hosts"})
+        emit("permission.asked", sessionID="ses_sub", id="per_2", action="external_directory", resources=["/etc/*"], source={"type": "tool", "id": "c-1"})
         answers.get()
         events.put({"type": "form.created", "data": {"form": {"id": "frm_1", "sessionID": "ses_1"}}})
         answers.get()
@@ -159,7 +161,7 @@ test "an OpenCode turn streams, shows its steps, and does what people allow" {
         )?
         assert done.events[done.events.len() - 1] == .TurnCompleted && done.driver_session_id == .Some("ses_1") && done.exit_code == .Some(0)
         assert said_in(done) == "Looking.\nWhole."
-        assert asked == ["shell\ntouch a", "external_directory\n/etc/*"]
+        assert asked == ["shell\ntouch a", "external_directory\ncat /etc/hosts\n/etc/*"]
         let steps: Vec<str> = []
         for event in done.events {
             if event is .Part { part: .ToolCall { name, status, summary, payload_json, .. } } { steps.push("$name $status $summary $payload_json") }
@@ -203,7 +205,11 @@ test "an OpenCode turn goes on with the last session while it is there, with the
         }
         let lost = core.harness.AcpThreadConfig { resume_driver_id: .Some("ses_0"), ..opencode_config(dir) }
         let fresh = core.harness.run_acp_prompt(opencode_driver(dir), lost, "fail")?
-        assert fresh.driver_session_id == .Some("ses_1")
+        assert fresh.driver_session_id == .Some("ses_1") && fresh.events.contains(.DriverSession { driver_session_id: "ses_1" })
+        let _ = asked_of(dir)?
+        let odd = core.harness.AcpThreadConfig { resume_driver_id: .Some("../a?b c"), ..opencode_config(dir) }
+        let _ = core.harness.run_acp_prompt(opencode_driver(dir), odd, "fail")?
+        assert asked_of(dir)?.contains("GET /api/session/..%2Fa%3Fb%20c null")
         expect_no_agents(dir)?
     }
 }
@@ -234,5 +240,17 @@ test "an OpenCode that breaks says why, and a stop ends one that doesn't listen"
         let broken = try core.harness.run_acp_prompt(opencode_driver(dir), opencode_config(dir), "work")
         assert broken is .Err(.Process(why)) && why.contains("bad config")
         expect_no_agents(dir)?
+    }
+}
+
+test "only an agent on this computer is talked to" {
+    for url in ["http://127.0.0.1:4096", "http://127.0.0.1:4096/api/event?x=1"] { assert is_local_url(url) }
+    for url in [
+        "https://127.0.0.1:4096", "http://127.0.0.1", "http://127.0.0.1:", "http://127.0.0.1:80@example.com/", "http://127.0.0.1:99999/",
+        "http://127.0.0.1.example.com:80/", "http://localhost:80/", "http://10.0.0.1:80/",
+    ] { assert !is_local_url(url) }
+    provide { std.sys.Host, LocalHttp.Live, http.LiteralLookup, http.TlsNone } {
+        let refused = try core.harness.LocalHttp.request(core.harness.LocalRequest { method: .Get, url: "http://10.0.0.1:80/", authorization: "x" })
+        assert refused is .Err(.Protocol(why)) && why.contains("isn't on this computer")
     }
 }

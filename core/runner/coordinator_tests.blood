@@ -9,10 +9,10 @@ priv fn den() -> core.domain.WorkspaceId { core.domain.WorkspaceId.new("den") }
 priv fn ada() -> core.domain.PersonId { core.domain.PersonId.new("ada") }
 
 /// A server's log and its replica, without the server.
-priv struct World { snapshot: core.domain.Snapshot, seq: u64, c: Coordinator, first_prompt: Option<core.domain.Message> }
+priv struct World { snapshot: core.domain.Snapshot, seq: u64, c: Coordinator, first_prompt: Option<core.domain.Message>, last_prompt: Option<core.domain.Message> }
 
 pub fn World.new() -> World fails { core.domain.DomainError } {
-    let w = World { snapshot: core.domain.Snapshot.empty(), seq: 0, c: Coordinator.new(core.domain.DeviceId.new(LAPTOP)), first_prompt: .None }
+    let w = World { snapshot: core.domain.Snapshot.empty(), seq: 0, c: Coordinator.new(core.domain.DeviceId.new(LAPTOP)), first_prompt: .None, last_prompt: .None }
     let _ = w.run(.CreatePerson { id: ada(), name: "Ada", email: "ada@example.com" })?
     for name in [LAPTOP, "desktop"] {
         let id = core.domain.DeviceId.new(name)
@@ -32,7 +32,8 @@ pub fn World.new() -> World fails { core.domain.DomainError } {
 /// Commits a command, and returns what the coordinator makes of its events.
 pub fn World.run(mut w: World, move cmd: core.domain.Command) -> Vec<Action> fails { core.domain.DomainError } {
     let place = core.domain.MessageContext { message_exists: false, next_seq: w.seq + 1, parent: .TopLevel }
-    let decision = match core.domain.decide_with_message_context(w.snapshot, cmd, .Some(place), 0, w.first_prompt) {
+    let prompt = if cmd is .RetryThread { .. } { w.last_prompt.clone() } else { w.first_prompt.clone() }
+    let decision = match core.domain.decide_with_message_context(w.snapshot, cmd, .Some(place), 0, prompt) {
         .Ok(done) => done,
         .Err(e) => fail e,
     }
@@ -40,10 +41,11 @@ pub fn World.run(mut w: World, move cmd: core.domain.Command) -> Vec<Action> fai
     for event in decision.events {
         w.seq += 1
         core.domain.apply_event(mut w.snapshot, event)
-        if w.first_prompt.is_none() && event is .MessageAppended { id, thread_id, author_id, role: "user", content, parts, seq, .. } {
-            w.first_prompt = .Some(core.domain.Message {
+        if event is .MessageAppended { id, thread_id, author_id, role: "user", content, parts, seq, .. } {
+            w.last_prompt = .Some(core.domain.Message {
                 id: id.clone(), thread_id: thread_id.clone(), author_id: author_id.clone(), role: "user", content: content.clone(), parts: parts.clone(), seq,
             })
+            if w.first_prompt.is_none() { w.first_prompt = w.last_prompt.clone() }
         }
         events.push(core.domain.SequencedEvent { seq: w.seq, event: event.clone() })
     }
@@ -658,9 +660,10 @@ test "a runner that hears of the unsharing only from a whole snapshot stops too"
     assert w.c.synced(w.snapshot, w.seq + 2) == [Action.Cancel { turn_id: turn_id("m-1") }]
 }
 
-test "why a turn failed has the last line of the agent's error output" {
-    assert with_last_line("Codex failed", " \n") == "Codex failed"
-    assert with_last_line("Codex failed", "starting\nno space left\n\n") == "Codex failed: no space left"
+test "why a turn failed has the line of the agent's error output that says it" {
+    assert with_error_line("Codex failed", " \n") == "Codex failed"
+    assert with_error_line("Codex failed", "starting\nno space left\n\n") == "Codex failed: no space left"
+    assert with_error_line("Codex failed", "Error: Cannot find module 'x'\n    at y (z:1:2)\n\nNode.js v26.7.0") == "Codex failed: Error: Cannot find module 'x'"
 }
 
 test "P2-8: moving a child workspace out of a shared device subtree cancels non-owner turns and drops their queued prompts" {
@@ -715,4 +718,62 @@ test "P2-8: moving a child workspace out of a shared device subtree cancels non-
         },
     }])
     assert late.len() == 0 && w.c.is_idle()
+}
+
+test "an agent's session is saved as soon as it is known, and the next runner goes on with it" {
+    let w = World.new()?
+    let _ = w.serve(w.say("m-1", "user", "Long job")?)?
+    let saved = core.domain.DriverSession { device_id: core.domain.DeviceId.new(LAPTOP), harness: DEFAULT_HARNESS.clone(), id: "ses-1" }
+    let posts = w.report(.Session { driver_session_id: "ses-1" })
+    assert posts == [Action.Post(.SetThreadDriverSession { thread_id: chat(), session: .Some(saved.clone()) })]
+    assert w.serve(posts)?.len() == 0 && w.snapshot.threads.get(chat())?.driver_session == .Some(saved)
+    assert w.report(.Session { driver_session_id: "ses-1" }).is_empty()
+
+    // The runner dies in the middle of the turn.
+    w.c = Coordinator.new(core.domain.DeviceId.new(LAPTOP))
+    let _ = w.serve(w.c.synced(w.snapshot, w.seq))?
+    assert w.status() is .Failed { .. }
+    let again = w.serve(w.run(.RetryThread { thread_id: chat() })?)?
+    assert again.len() == 1 && again[0] is .Start(turn) && turn.resume_driver_id == .Some("ses-1") && turn.text == "Long job"
+
+    // A session that is gone is forgotten on the server too.
+    let _ = w.serve(w.report(.Ended { outcome: .Failed { reason: "No conversation found" }, checkpoint: .None }))?
+    assert w.snapshot.threads.get(chat())?.driver_session.is_none()
+
+    // Another device doesn't have this one's sessions.
+    let _ = w.run(.SetThreadDriverSession { thread_id: chat(), session: .Some(core.domain.DriverSession {
+        device_id: core.domain.DeviceId.new("desktop"), harness: DEFAULT_HARNESS.clone(), id: "ses-2",
+    }) })?
+    w.c = Coordinator.new(core.domain.DeviceId.new(LAPTOP))
+    let _ = w.serve(w.c.synced(w.snapshot, w.seq))?
+    let other = w.serve(w.say("m-2", "user", "Go on")?)?
+    assert other.len() == 1 && other[0] is .Start(turn) && turn.resume_driver_id.is_none()
+}
+
+test "trying a failed thread again runs its last prompt, without another message" {
+    let w = World.new()?
+    let _ = w.serve(w.say("m-1", "user", "First")?)?
+    let _ = w.serve(w.report(ended(.Completed)))?
+    let _ = w.serve(w.run(.AppendMessage {
+        id: turn_id("m-2"), thread_id: chat(), author_id: .Some(ada()), role: "user", content: "", parts: [.Text { text: "Ship it" }],
+    })?)?
+    let _ = w.report(.Said { text: "Half" })
+    let _ = w.serve(w.report(ended(.Failed { reason: "Signed out" })))?
+
+    let tries: Vec<core.domain.MessageId> = []
+    for _ in 0..2u64 {
+        let (actions, before) = (w.run(.RetryThread { thread_id: chat() })?, w.seq)
+        let rest = w.serve(actions)?
+        // Only the status, and no message.
+        assert w.seq == before + 1 && w.status() == .Working
+        assert rest.len() == 1 && rest[0] is .Start(turn) && turn.text == "Ship it" && turn.actor_id == .Some(ada()) && !tries.contains(turn.id)
+        if rest[0] is .Start(turn) { tries.push(turn.id.clone()) }
+        let _ = w.report(.Said { text: "Half" })
+        let _ = w.serve(w.report(ended(.Failed { reason: "Signed out" })))?
+    }
+
+    // The server gave up on a turn that still runs here, so that one goes on.
+    let _ = w.serve(w.say("m-3", "user", "Again")?)?
+    let _ = w.run(.SetThreadStatus { thread_id: chat(), status: .Failed { reason: "Device went offline" } })?
+    assert w.run(.RetryThread { thread_id: chat() })?.is_empty() && w.turn().is_some()
 }

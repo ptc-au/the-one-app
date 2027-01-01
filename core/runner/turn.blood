@@ -63,27 +63,15 @@ priv fn run_turn(
         .None => return .Ended { outcome: .Failed { reason: "This computer doesn't know the agent \"$harness\"" }, checkpoint: .None },
     }
     let before = checkpoint(config, turn, "${turn.id.as_str()}-before", .None)
-    let thread = core.harness.AcpThreadConfig {
-        cwd: config.workdir.clone(),
-        mcp_url: .Some("${config.base_url}/mcp"),
-        mcp_token: config.token.clone(),
-        thread_id: if turn.mention.is_some() { .None } else { .Some(turn.thread_id.as_str().to_owned()) },
-        actor_id: match turn.actor_id { .Some(id) => .Some(id.as_str().to_owned()), .None => .None },
-        agent_thing_id: match turn.agent_id { .Some(id) => .Some(id.as_str().to_owned()), .None => .None },
-        model: turn.model.clone(),
-        effort: turn.effort.clone(),
-        model_options: turn.model_options.clone(),
-        extra_env: [],
-        resume_driver_id: turn.resume_driver_id.clone(),
-    }
     let result = provide { LocalHttp.Live, http.LiteralLookup, http.TlsNone } {
         try core.harness.run_prompt_stream(
             driver,
-            thread,
+            driver_config(config, turn),
             turn.text,
             { event =>
                 match event {
                     .TextDelta { text } => tell(reports, turn, .Said { text: text.clone() }),
+                    .DriverSession { driver_session_id } => tell(reports, turn, .Session { driver_session_id: driver_session_id.clone() }),
                     .Part { part } => tell(reports, turn, .Step { part: part.clone() }),
                     // The rest shows in the result, and the permission callback asks for itself.
                     .TurnStarted | .NeedsYou { .. } | .TurnCompleted | .TurnCancelled { .. } | .TurnFailed { .. } => {},
@@ -103,6 +91,23 @@ priv fn run_turn(
         .Err(e) => (.Failed { reason: clip(why_not(driver, e), MAX_REASON_BYTES) }, .None),
     }
     .Ended { outcome, checkpoint: changes_since(config, turn, before), driver_session_id }
+}
+
+/// What the agent's driver gets for a turn.
+priv fn driver_config(config: RunnerConfig, turn: Turn) -> core.harness.AcpThreadConfig {
+    core.harness.AcpThreadConfig {
+        cwd: config.workdir.clone(),
+        mcp_url: .Some("${config.base_url}/mcp"),
+        mcp_token: config.token.clone(),
+        thread_id: if turn.mention.is_some() { .None } else { .Some(turn.thread_id.as_str().to_owned()) },
+        actor_id: match turn.actor_id { .Some(id) => .Some(id.as_str().to_owned()), .None => .None },
+        agent_thing_id: match turn.agent_id { .Some(id) => .Some(id.as_str().to_owned()), .None => .None },
+        model: turn.model.clone(),
+        effort: turn.effort.clone(),
+        model_options: turn.model_options.clone(),
+        extra_env: [],
+        resume_driver_id: turn.resume_driver_id.clone(),
+    }
 }
 
 priv fn find_driver(own: [core.harness.DriverSpec], id: str) -> Option<core.harness.DriverSpec> {
@@ -126,18 +131,16 @@ priv fn outcome_of(result: core.harness.AcpTurnResult) -> Outcome {
         match result.events[i] {
             .TurnCompleted => return .Completed,
             .TurnCancelled { .. } => return .Cancelled,
-            .TurnFailed { reason } => return .Failed { reason: clip(with_last_line(reason, result.stderr), MAX_REASON_BYTES) },
-            .TurnStarted | .TextDelta { .. } | .Part { .. } | .NeedsYou { .. } => {},
+            .TurnFailed { reason } => return .Failed { reason: clip(with_error_line(reason, result.stderr), MAX_REASON_BYTES) },
+            .TurnStarted | .DriverSession { .. } | .TextDelta { .. } | .Part { .. } | .NeedsYou { .. } => {},
         }
     }
     .Failed { reason: "The agent stopped without saying why" }
 }
 
 /// An agent that crashes says why on its error output.
-priv fn with_last_line(reason: str, stderr: str) -> str {
-    let lines = [line.trim().clone() for line in stderr.lines() if !line.trim().is_empty()]
-    if lines.len() == 0 { return reason.clone() }
-    "$reason: ${lines[lines.len() - 1]}"
+priv fn with_error_line(reason: str, stderr: str) -> str {
+    match core.harness.error_line(stderr) { .Some(line) => "$reason: $line", .None => reason.clone() }
 }
 
 priv fn why_not(driver: core.harness.DriverSpec, e: core.harness.HarnessError) -> str {

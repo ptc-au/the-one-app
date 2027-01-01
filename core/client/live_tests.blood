@@ -40,7 +40,7 @@ priv fn run_server_with_admin(name: str, admin_name: Option<str>, admin_email: O
                 .Ok(_) => {},
                 .Err(std.sync.SendError.Closed { item } | std.sync.SendError.Full { item }) => release(move item),
             }
-            core.server.serve(move server, signals)?
+            core.server.serve(move server, signals, 0)?
         }
     } catch {
         _ => fail LiveFailed { why: "$name stopped with an error" },

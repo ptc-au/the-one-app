@@ -1482,3 +1482,48 @@ test "IDs and names have a sane size and no NUL bytes" {
     }
     assert decide(snap, workspace_called("", "n")) is .Err(.EmptyField { .. })
 }
+
+test "only a failed thread can be tried again, and only by who may use its device" {
+    let snap = Snapshot.empty()
+    let (ada, mac, chat) = (PersonId.new("ada"), DeviceId.new("mac"), ThreadId.new("chat"))
+    for cmd in [
+        Command.CreatePerson { id: ada.clone(), name: "Ada", email: "ada@example.com" },
+        Command.EnrollDevice {
+            id: mac.clone(), owner_id: .Some(ada.clone()), workspace_id: .None, thing_id: .None,
+            name: "Mac", platform: .MacOS, capabilities: DeviceCapabilities.desktop(), iroh_endpoint_id: "ep",
+        },
+        Command.SetDeviceOnline { id: mac.clone(), online: true },
+        Command.CreateThread { id: chat.clone(), workspace_id: WorkspaceId.global(), actor_id: ada.clone(), device_id: .Some(mac.clone()), title: "Run" },
+    ] { decide_and_apply(mut snap, cmd)? }
+    let prompt = Message { id: MessageId.new("m"), thread_id: chat.clone(), author_id: .Some(ada.clone()), role: "user", content: "Go", parts: [.Text { text: "Go" }], seq: 1 }
+    let place = MessageContext { message_exists: false, next_seq: 3, parent: .TopLevel }
+    let retry = Command.RetryThread { thread_id: chat.clone() }
+    for status in [ThreadStatus.Idle, ThreadStatus.Working] {
+        decide_and_apply(mut snap, .SetThreadStatus { thread_id: chat.clone(), status: status.clone() })?
+        assert decide_with_message_context(snap, retry, .Some(place), 5, .Some(prompt.clone())) == .Err(DomainError.ThreadNotFailed { id: chat.clone() })
+    }
+
+    // A device that may be back soon keeps its turns until it isn't.
+    decide_and_apply(mut snap, .SetDeviceOnline { id: mac.clone(), online: false, keep_threads: true })?
+    assert !snap.devices.get(mac)?.online && snap.threads.get(chat)?.status == .Working
+    decide_and_apply(mut snap, .SetDeviceOnline { id: mac.clone(), online: false })?
+    assert snap.threads.get(chat)?.status == .Failed { reason: "Device went offline" }
+
+    assert decide_with_message_context(snap, retry, .Some(place), 5, .None) is .Err(.EmptyField { .. })
+    let stranger = Message { author_id: .None, ..prompt.clone() }
+    assert decide_with_message_context(snap, retry, .Some(place), 5, .Some(stranger)) is .Err(_)
+    let .Ok(done) = decide_with_message_context(snap, retry, .Some(place), 5, .Some(prompt.clone())) else { assert false }
+    assert done.events == [Event.ThreadRetried { thread_id: chat.clone(), turn_id: MessageId.new("retry-3-chat"), prompt, at_ms: 5 }]
+    for event in done.events { apply_event(mut snap, event) }
+    assert snap.threads.get(chat)?.status == .Idle
+}
+
+test "a thread that was saved before it could have a driver session still loads" {
+    let thread = Thread {
+        id: ThreadId.new("t"), workspace_id: WorkspaceId.global(), device_id: .None, harness: .None, model: .None,
+        status: .Idle, title: "T", archived: false,
+    }
+    let now = std.json.encode(thread)
+    let before = now.replace(",\"driver_session\":null", "")
+    assert before != now && std.json.decode<Thread>(before)? == thread
+}

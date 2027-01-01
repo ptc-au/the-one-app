@@ -100,6 +100,7 @@ test "a thread's model and effort reach Claude and Codex, in new and resumed thr
     let chosen = AcpThreadConfig { cwd: "/work", mcp_url: .None, thread_id: .None, effort: .Some("low"), extra_env: [] }
     chosen.model_options.insert("effort", "max")
     assert codex_turn_params(chosen, "t", "hi").effort == .Some("max")
+    assert flag_value(build_claude_args(claude, chosen, .None), "--effort") == .Some("max")
 }
 
 test "ACP v1 wire format, partial tool_call_update merge, non-model configId, and non-ACP rejection" {
@@ -284,10 +285,12 @@ while True:
         print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {"mcpCapabilities": {"http": True}}}}), flush=True)
     elif method == "session/new":
         cfg_opts = [] if mode == "no_model" else [{"id": "llm_model", "category": "model", "type": "select", "currentValue": "default", "options": []}]
+        if mode == "options": cfg_opts += [{"id": "reasoning", "category": "thought_level"}, {"id": "variant"}, {"id": "mode", "category": "mode"}]
         print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "ses_mock_1", "configOptions": cfg_opts}}), flush=True)
     elif method == "session/set_config_option":
         selected_cid = msg["params"]["configId"]
         selected_model = msg["params"]["value"]
+        if mode == "options": print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "ses_mock_1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": selected_cid + "=" + selected_model + ";"}}}}), flush=True)
         print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"configOptions": []}}), flush=True)
     elif method == "session/prompt":
         if mode == "silent_cancel":
@@ -381,6 +384,16 @@ while True:
         assert perm_res.events.contains(HarnessEvent.NeedsYou { summary: "Read README.md (read only)\nrm -rf ~/work" })
         assert perm_res.events.contains(HarnessEvent.TextDelta { text: "perm=allow_once" })
         assert perm_res.events[perm_res.events.len() - 1] == HarnessEvent.TurnCompleted
+
+        // What was chosen for the model reaches the agent, by its own IDs, and what it doesn't offer is left out.
+        let chosen = AcpThreadConfig {
+            cwd: tmp.clone(), mcp_url: .None, thread_id: .None, model: .Some("gemini"), extra_env: [("MOCK_MODE", "options")],
+        }
+        for (key, value) in [("thought_level", "high"), ("variant", "fast"), ("unknown", "x")] { chosen.model_options.insert(key.clone(), value.clone()) }
+        assert texts(run_acp_prompt(driver, chosen, "hi")?) == ["llm_model=gemini;", "reasoning=high;", "variant=fast;"]
+        let by_effort = AcpThreadConfig { model: .None, effort: .Some("low"), model_options: Map.new(), ..chosen }
+        let low = run_acp_prompt(driver, by_effort, "hi")?
+        assert texts(low) == ["reasoning=low;"] && low.events[0] == .DriverSession { driver_session_id: "ses_mock_1" }
 
         // 2. An agent that offers no choice of model runs the turn on its own.
         let no_model_res = run_acp_prompt(
@@ -1081,7 +1094,7 @@ test "Slice T1: Antigravity driver command, ServerProvider JSON, opencode 260+ m
     assert parsed_oc.len() == 263
     assert parsed_oc[0].slug == "opencode/deepseek-v4.1-flash-free"
     assert parsed_oc[0].sub_provider == .Some("opencode")
-    assert parsed_oc[0].short_name == .Some("DeepSeek V4.1 Flash")
+    assert parsed_oc[0].short_name == .Some("DeepSeek V4.1 Flash (Free)")
     assert parsed_oc[1].slug == "cloudflare-ai-gateway/anthropic/claude-sonnet-4-6"
     assert parsed_oc[1].sub_provider == .Some("cloudflare-ai-gateway")
     assert parsed_oc[1].short_name == .Some("Claude Sonnet 4 6") || parsed_oc[1].short_name == .Some("Claude Sonnet 4-6") || parsed_oc[1].name.contains("Claude Sonnet")
@@ -1115,4 +1128,105 @@ google      gemini-3-pro           1M       64K      yes       yes
         for i in 0u64..17u64
     ]
     assert validate_provider_list(too_many.view_of()) is .Err(_)
+}
+
+test "what isn't a model in a tool's list never becomes one" {
+    assert parse_pi_models("No models available. Use /login to log into a provider via OAuth or API key. See:\n  docs/providers.md x").is_empty()
+    assert parse_pi_models("anthropic  claude\n").is_empty()
+    assert parse_opencode_models("https://opencode.ai/docs\nhttp://localhost:4096/x\n/model\nprovider/").is_empty()
+    for size in [158u64, 159, 160, 161, 400] {
+        let provider = "p".repeat(size)
+        let fits = size + 2 <= MAX_PROVIDER_STR_BYTES
+        let listed = parse_opencode_models("$provider/m")
+        assert listed.len() == (if fits { 1 } else { 0 })
+        if fits { assert listed[0].slug == "$provider/m" && listed[0].name == "M" }
+        assert parse_pi_models("provider  model  context\n$provider  m  200K").len() == listed.len()
+    }
+    assert parse_opencode_models("é/${"é".repeat(200)}").is_empty()
+    let free = parse_opencode_models("opencode/kimi-k2\nopencode/kimi-k2-free")
+    assert free[0].name == "Kimi K2" && free[1].name == "Kimi K2 (Free)" && free[1].short_name == .Some("Kimi K2 (Free)")
+}
+
+priv fn provider_with(id: str, models: u64, name_bytes: u64) -> core.domain.ServerProvider {
+    core.domain.ServerProvider {
+        id: id.clone(), driver_kind: "x", display_name: "X", installed: true, state: .Ready,
+        models: [core.domain.ServerProviderModel { slug: "m-$i", name: "n".repeat(name_bytes), is_default: i + 1 == models } for i in 0..models],
+    }
+}
+
+test "a catalog that is too big is refused, and what a device reports is made to fit" {
+    let big = [provider_with("p-$i", 512, 150) for i in 0u64..8]
+    assert validate_provider_list(big) is .Err(why) && why.contains("catalog exceeds")
+    let fit = core.domain.fit_provider_list(big)
+    assert validate_provider_list(fit) is .Ok(_) && fit.len() == 8
+    for p in fit { assert p.models.len() > 100 && p.models[p.models.len() - 1].is_default }
+    let small = [provider_with("p", 3, 10)]
+    assert core.domain.fit_provider_list(small) == small
+}
+
+/// A home folder whose programs are the given shell scripts.
+priv fn write_programs(dir: str, programs: [(str, str)]) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Fs.make_dir_all("$dir/.local/bin")?
+    for (name, script) in programs { std.sys.Fs.write_atomic("$dir/.local/bin/$name", std.bytes.of_str("#!/bin/sh\n$script\n").view_of())? }
+    let _ = run_shell("chmod +x '$dir'/.local/bin/*")?
+}
+
+priv fn provider_named(found: [core.domain.ServerProvider], id: str) -> core.domain.ServerProvider fails { std.NotFound } {
+    for p in found { if p.id == id { return p.clone() } }
+    fail std.NotFound {}
+}
+
+test "a tool that hangs or is broken is found out, and the others are still looked at" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-probe")?
+        defer temp.close_quiet()
+        let crash = "cat >&2 <<'END'\nnode:internal/modules/cjs/loader:1228\n  throw err;\n  ^\n\nError: Cannot find module '/gone/cli.js'\n    at Module._load (node:internal/x:1:2)\n\nNode.js v26.7.0\nEND\nexit 1"
+        write_programs(temp.path(), [("claude", "sleep 60"), ("codex", crash), ("cursor-agent", "echo 1.0"), ("pi", "echo 1.4"), ("opencode", "exit 3"), ("agy", "echo 1")])?
+        let env = std.sys.Env.snapshot().set("HOME", temp.path().clone())?
+        provide { std.sys.Env.Fixed(env) } {
+            let began = std.perf.now_ns()
+            let found = probe_local_providers(temp.path(), { => false }, 300_000_000)
+            assert std.perf.now_ns() < began + 3_000_000_000
+            let claude = provider_named(found, "claude-code")?
+            assert claude.installed && claude.state == .Error && claude.message == .Some("claude doesn't work: didn't answer in time")
+            let codex = provider_named(found, "codex")?
+            assert codex.state == .Error && codex.message == .Some("codex doesn't work: Error: Cannot find module '/gone/cli.js'")
+            assert provider_named(found, "opencode")?.message == .Some("opencode doesn't work: exited with code 3")
+            for id in ["cursor", "antigravity"] { assert provider_named(found, id)?.state == .Ready }
+            let pi = provider_named(found, "pi")?
+            assert pi.installed && pi.state == .Disabled && pi.message == .Some("Pi RPC driver coming soon")
+
+            // A runner that stops waits for none of them.
+            let stopping = std.perf.now_ns()
+            let _ = probe_local_providers(temp.path(), { => std.perf.now_ns() >= stopping + 200_000_000 }, 60_000_000_000)
+            assert std.perf.now_ns() < stopping + 2_000_000_000
+        }
+    }
+}
+
+test "the line that says what went wrong is found between a stack and a version" {
+    let crash = """
+node:internal/modules/cjs/loader:1228
+  throw err;
+  ^
+
+Error: Cannot find module '/usr/lib/node_modules/codex/bin/codex.js'
+Require stack:
+- /usr/bin/codex
+    at Module._resolveFilename (node:internal/modules/cjs/loader:1225:15)
+    at Module._load (node:internal/modules/cjs/loader:1051:27) {
+  code: 'MODULE_NOT_FOUND',
+  requireStack: [ '/usr/bin/codex' ]
+}
+
+Node.js v26.7.0
+"""
+    assert error_line(crash) == .Some("Error: Cannot find module '/usr/lib/node_modules/codex/bin/codex.js'")
+    for (text, line) in [
+        ("x = {\n    ^\n\nSyntaxError: Unexpected token\n    at x (a.js:1:2)\n\nNode.js v26.7.0", "SyntaxError: Unexpected token"),
+        ("starting\nfatal: not a git repository\nbye", "fatal: not a git repository"),
+        ("starting\nno space left\n    at run (a.js:1:2)\n}\nNode.js v26.7.0\n", "no space left"),
+        ("spawn ENOENT\nlast words", "spawn ENOENT"),
+    ] { assert error_line(text) == .Some(line.clone()) }
+    assert error_line(" \n}\n  ^^^\nNode.js v26.7.0").is_none() && error_line("").is_none()
 }

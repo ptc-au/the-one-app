@@ -39,6 +39,8 @@ pub enum Outcome { Completed, Cancelled, Failed { reason: str } }
 pub enum Report {
     Said { text: str },
     Step { part: core.domain.MessagePart },
+    /// What the thread's next turn goes on with.
+    Session { driver_session_id: str },
     /// The agent waits for a person to choose.
     Asked { summary: str, options: Vec<core.harness.PermissionOption> },
     Ended { outcome: Outcome, checkpoint: Option<core.domain.MessagePart>, driver_session_id: Option<str> = .None },
@@ -90,14 +92,14 @@ pub struct Coordinator {
     priv seen_seq: u64,
     priv work: Vec<Work>,
     priv mentions: Vec<MentionWork>,
-    // Latest CLI thread/thread ID per One App thread, paired with the harness that produced it.
-    priv driver_threads: Map<str, (str, str)>,
+    // The agent's session of each thread. The server's copies only count in the first snapshot, for what an earlier runner left.
+    priv driver_sessions: Map<core.domain.ThreadId, core.domain.DriverSession>,
     priv synced: bool,
     priv stopping: bool,
 }
 
 pub fn Coordinator.new(device_id: core.domain.DeviceId) -> Coordinator {
-    Coordinator { device_id: device_id.clone(), seen_seq: 0, work: [], mentions: [], driver_threads: Map.new(), synced: false, stopping: false }
+    Coordinator { device_id: device_id.clone(), seen_seq: 0, work: [], mentions: [], driver_sessions: Map.new(), synced: false, stopping: false }
 }
 
 pub fn Coordinator.is_idle(c: Coordinator) -> bool { c.work.len() == 0 && c.mentions.len() == 0 }
@@ -109,6 +111,7 @@ pub fn Coordinator.synced(mut c: Coordinator, snapshot: core.domain.Snapshot, se
     c.seen_seq = seq
     c.come_online(snapshot, mut out)
     for thread in snapshot.threads.values_view() {
+        if !c.synced && thread.driver_session is .Some(session) { c.driver_sessions.insert(thread.id.clone(), session.clone()) }
         let busy = thread.status is .Working | .NeedsYou { .. }
         if c.synced || !busy || !c.runs(snapshot, thread.id) || c.index_of(thread.id).is_some() { continue }
         out.push(set_status(thread.id, .Failed { reason: "The computer restarted before this was finished" }))
@@ -137,6 +140,13 @@ pub fn Coordinator.observe(
                 let text = prompt_text(content, parts)
                 if text.is_empty() { continue }
                 c.hear(snapshot, thread_id, Prompt { id: id.clone(), actor_id: author_id.clone(), text }, mut out)
+            },
+            .ThreadRetried { thread_id, turn_id, prompt, .. } => {
+                // A turn that the server gave up on may still be going, and then that is the retry.
+                if c.stopping || !c.runs(snapshot, thread_id) || c.index_of(thread_id).is_some() { continue }
+                let text = prompt_text(prompt.content, prompt.parts)
+                if text.is_empty() { continue }
+                c.start(snapshot, thread_id, Prompt { id: turn_id.clone(), actor_id: prompt.author_id.clone(), text }, mut out)
             },
             .ScheduleFired { target: .Agent { thing_id, schedule_id }, window_minute, device_id, thread_id: .None, .. } => {
                 if c.stopping || device_id != c.device_id { continue }
@@ -201,7 +211,7 @@ pub fn Coordinator.report(
         match report {
             .Asked { .. } => out.push(.Answer { turn_id: c.work[i].turn_id.clone(), option_id: .None }),
             .Ended { .. } => c.work.retain { w => w.thread_id != thread },
-            .Said { .. } | .Step { .. } => {},
+            .Said { .. } | .Step { .. } | .Session { .. } => {},
         }
         return out
     }
@@ -212,6 +222,7 @@ pub fn Coordinator.report(
             if c.work[i].text.len() > MAX_TEXT_BYTES { c.work[i].post_text(mut out) }
         },
         .Step { part } => c.work[i].post_step(part, mut out),
+        .Session { driver_session_id } => c.keep_session(i, .Some(driver_session_id), mut out),
         .Asked { summary, options } => {
             if options.len() == 0 || c.work[i].state is .Running { cancel_requested: true } {
                 out.push(.Answer { turn_id: c.work[i].turn_id.clone(), option_id: .None })
@@ -231,9 +242,9 @@ pub fn Coordinator.report(
             }
             if c.work[i].resumed && outcome is .Failed { reason } && (!c.work[i].spoke || is_lost_session(reason)) {
                 // Going on with this session would fail every time, so the next turn starts a new one.
-                let _ = c.driver_threads.remove(thread.as_str())
+                c.keep_session(i, .None, mut out)
             } else if driver_session_id is .Some(dsid) && dsid.len() > 0 {
-                c.driver_threads.insert(thread.as_str().to_owned(), (c.work[i].harness.clone(), dsid.clone()))
+                c.keep_session(i, .Some(dsid.clone()), mut out)
             }
             c.work[i].post_text(mut out)
             if checkpoint is .Some(part) { c.work[i].post([part.clone()], mut out) }
@@ -369,8 +380,8 @@ priv fn Coordinator.start(
     let .Some(s) = snapshot.threads.get_view(thread) else { return }
     if !c.may_use(snapshot, thread, prompt.actor_id) { return }
     let harness_key = s.harness ?? DEFAULT_HARNESS
-    let resume_driver_id: Option<str> = match c.driver_threads.get_cloned(thread.as_str()) {
-        .Some((prev_harness, prev_id)) => if prev_harness == harness_key { .Some(move prev_id) } else { .None },
+    let resume_driver_id: Option<str> = match c.driver_sessions.get_view(thread) {
+        .Some(last) => if last.harness == harness_key && last.device_id == c.device_id { .Some(last.id.clone()) } else { .None },
         .None => .None,
     }
     c.work.push(Work {
@@ -404,6 +415,21 @@ priv fn Coordinator.start(
         agent_id: s.agent_thing_id.clone(),
         resume_driver_id,
     }))
+}
+
+/// Keeps the agent's session for the thread's next turn, here and on the server, in case this runner stops before that.
+priv fn Coordinator.keep_session(mut c: Coordinator, i: u64, id: Option<str>, mut out: Vec<Action>) {
+    let thread = c.work[i].thread_id.clone()
+    let session: Option<core.domain.DriverSession> = match id {
+        .Some(known) => .Some(core.domain.DriverSession { device_id: c.device_id.clone(), harness: c.work[i].harness.clone(), id: known.clone() }),
+        .None => .None,
+    }
+    if c.driver_sessions.get_cloned(thread) == session { return }
+    match session {
+        .Some(now) => { c.driver_sessions.insert(thread.clone(), now.clone()) },
+        .None => { let _ = c.driver_sessions.remove(thread) },
+    }
+    out.push(.Post(.SetThreadDriverSession { thread_id: thread, session }))
 }
 
 priv fn Work.post_text(mut w: Work, mut out: Vec<Action>) {
@@ -447,6 +473,7 @@ priv fn strip_nul(text: str) -> str {
 priv fn Report.without_nul(r: Report) -> Report {
     match r {
         .Said { text } => .Said { text: strip_nul(text) },
+        .Session { driver_session_id } => .Session { driver_session_id: strip_nul(driver_session_id) },
         .Step { part: .ToolCall { call_id, name, status, summary, payload_json } } => .Step { part: .ToolCall {
             call_id: strip_nul(call_id), name: strip_nul(name), status: strip_nul(status), summary: strip_nul(summary),
             payload_json: strip_nul(payload_json),

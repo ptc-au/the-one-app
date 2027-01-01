@@ -63,6 +63,8 @@ pub fn DriverSpec.new(
 @derive(Eq, Show, std.Json)
 pub enum HarnessEvent {
     TurnStarted,
+    /// The agent's own ID for the conversation, as soon as it is known.
+    DriverSession { driver_session_id: str },
     TextDelta { text: str },
     Part { part: core.domain.MessagePart },
     NeedsYou { summary: str },

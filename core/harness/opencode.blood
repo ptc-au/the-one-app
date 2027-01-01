@@ -208,13 +208,14 @@ priv fn OpenCodeTurn.talk(
     add_opencode_tools(mut server, config, should_cancel)?
     let session = open_opencode_session(mut server, config, should_cancel)?
     t.session_id = .Some(session.clone())
+    t.log.emit(.DriverSession { driver_session_id: session.clone() }, on_event)
     if should_cancel() { return t.log.start_cancel() }
     let said = std.json.encode(OpenCodePromptBody { text: prompt.replace("\0", "") })
-    let _ = server.call(.Post, "/api/session/$session/prompt", .Some(said), should_cancel)?
+    let _ = server.call(.Post, "/api/session/${path_part(session)}/prompt", .Some(said), should_cancel)?
     while !t.log.is_over(should_cancel) {
         if t.log.cancel.sent && !t.interrupted {
             t.interrupted = true
-            let _ = server.request(.Post, "/api/session/$session/interrupt", .None, { => true })?
+            let _ = server.request(.Post, "/api/session/${path_part(session)}/interrupt", .None, { => true })?
         }
         match LocalHttp.next_event()? {
             .Said { data } => if decode_opencode_event(data) is .Some((from, event)) {
@@ -251,7 +252,7 @@ priv fn open_opencode_session(mut server: OpenCodeServer, config: AcpThreadConfi
         .None => .None,
     }
     if filled_text(config.resume_driver_id) is .Some(earlier) {
-        let path = "/api/session/$earlier"
+        let path = "/api/session/${path_part(earlier)}"
         let found = server.request(.Get, path, .None, give_up)?
         if found.status == 200 {
             let rules = std.json.encode(OpenCodeRulesBody { permissions: opencode_rules() })
@@ -292,16 +293,18 @@ priv fn OpenCodeTurn.hear(
     on_event: HarnessEvent -> bool,
     on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
 ) needs { LocalHttp } fails { HarnessError } {
+    let subagent: Option<str> = if from == session { .None } else { .Some(from.clone()) }
     // A subagent waits for answers too. The rest of what it does is for the agent that started it.
     match event {
         .Asked { id, action, resources, call_id } => {
-            let question = opencode_question(action, resources, t.log.steps.get_cloned(call_id))
+            let question = opencode_question(action, resources, t.log.step_of(subagent, call_id))
             let choice = t.log.ask(mut server.child, question, on_event, on_permission)
             let decision = opencode_decision(choice == .Some("allow"), action)
-            return settle(mut server, .Post, "/api/session/$from/permission/$id/reply", .Some(std.json.encode(decision)))?
+            return settle(mut server, .Post, "/api/session/${path_part(from)}/permission/${path_part(id)}/reply", .Some(std.json.encode(decision)))?
         },
-        .Form { id } => return settle(mut server, .Delete, "/api/session/$from/form/$id", .None)?,
-        _ => if from != session { return },
+        .Form { id } => return settle(mut server, .Delete, "/api/session/${path_part(from)}/form/${path_part(id)}", .None)?,
+        .Step { delta } if subagent.is_some() => return t.log.hide_step(from, delta),
+        _ => if subagent.is_some() { return },
     }
     match event {
         .TextStarted => { t.streamed = false },

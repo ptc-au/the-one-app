@@ -15,7 +15,7 @@ def notice(method, **params): send(method=method, params={"threadId": "t-1", "tu
 def item(method, **fields): notice("item/" + method, item=fields)
 
 def ask(mid, method, **params):
-    send(id=mid, method=method, params={"threadId": "t-1", "turnId": "turn-1", **params})
+    send(id=mid, method=method, params={**{"threadId": "t-1", "turnId": "turn-1"}, **params})
     while True:
         answer = json.loads(sys.stdin.readline())
         if answer.get("id") == mid and "method" not in answer: return answer
@@ -43,6 +43,11 @@ for line in sys.stdin:
         note("token", os.environ.get("ONE_MCP_TOKEN", ""))
         send(id=5, method="account/chatgptAuthTokens/refresh", params={})
         send(id=mid, result={"thread": {"id": "t-1"}})
+    elif method == "thread/resume":
+        note("resumed", json.dumps(params))
+        if params["threadId"] == "t-gone": send(id=mid, error={"code": -32600, "message": "no rollout found for thread id t-gone"})
+        elif params["threadId"] == "t-bad": send(id=mid, error={"code": -32600, "message": "config is broken"})
+        else: send(id=mid, result={"thread": {"id": params["threadId"]}})
     elif method == "turn/start":
         note("turn", json.dumps(params))
         mode = params["input"][0]["text"].split(" ")[0]
@@ -68,6 +73,16 @@ for line in sys.stdin:
             note("answers", json.dumps(answers))
             send(method="item/agentMessage/delta", params={"threadId": "a-subagent", "itemId": "x", "delta": "not for people"})
             item("completed", id="m-2", type="agentMessage", text="Done.")
+            done()
+        elif mode == "subagent":
+            change = {"path": "/work/b", "kind": {"type": "add"}, "diff": "+from a subagent"}
+            # A subagent can use the same IDs as the turn's own agent.
+            item("started", id="i-1", type="commandExecution", command="echo mine", status="inProgress")
+            for made in [{"id": "i-1", "type": "fileChange", "changes": [change]}, {"id": "i-2", "type": "commandExecution", "command": "rm -rf build"}]:
+                send(method="item/started", params={"threadId": "t-sub", "turnId": "u", "item": made})
+            ask(20, "item/fileChange/requestApproval", threadId="t-sub", itemId="i-1")
+            ask(21, "item/commandExecution/requestApproval", threadId="t-sub", itemId="i-2", command="")
+            ask(22, "item/commandExecution/requestApproval", itemId="i-1", command="")
             done()
         elif mode == "fail":
             notice("error", error={"message": "slow down"}, willRetry=True)
@@ -225,5 +240,47 @@ test "Codex's own list has every model, with the efforts that a thread can be sa
         assert reasoning_option_of(models[0]) is .Some(.Select { id: "effort", options, current_value, .. })
             && [o.label.clone() for o in options] == ["Low", "Medium", "Extra High"] && current_value == .Some("medium")
             && options[1].is_default
+    }
+}
+
+test "what a subagent wants to do shows when it asks, and nowhere else" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-codex")?
+        defer temp.close_quiet()
+        let asked: Vec<str> = []
+        let done = run_prompt_stream(
+            mock_codex(temp.path())?, codex_config(temp.path()), "subagent", { _ev => true },
+            { summary, _options, _gone =>
+                asked.push(summary.clone())
+                .Some("allow")
+            },
+            { => false },
+        )?
+        assert ending(done) == .TurnCompleted
+        assert asked == ["Change files\nadd /work/b\n+from a subagent", "Run a command\nrm -rf build", "Run a command\necho mine"]
+        let parts = [e.clone() for e in done.events if e is .Part { .. }]
+        assert parts.len() == 1 && parts[0] is .Part { part: .ToolCall { summary: "echo mine", .. } }
+    }
+}
+
+test "Codex goes on with the last thread, starts one when that is gone, and says what else is wrong" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-codex")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let driver = mock_codex(dir)?
+        for (earlier, now) in [("t-old", "t-old"), ("t-gone", "t-1")] {
+            let config = AcpThreadConfig { resume_driver_id: .Some(earlier.clone()), ..codex_config(dir) }
+            let done = run_acp_prompt(driver, config, "refuse")?
+            assert json_str(noted(dir, "resumed"), "threadId") == .Some(earlier.clone())
+            assert json_str(noted(dir, "turn"), "threadId") == .Some(now.clone())
+            assert done.driver_session_id == .Some(now.clone()) && done.events.contains(.DriverSession { driver_session_id: now.clone() })
+            assert std.sys.Fs.exists("$dir/thread")? == (earlier == "t-gone")
+        }
+        let _ = run_shell("rm '$dir/thread' '$dir/turn'")?
+        let bad = AcpThreadConfig { resume_driver_id: .Some("t-bad"), ..codex_config(dir) }
+        let done = run_acp_prompt(driver, bad, "work")?
+        assert ending(done) is .TurnFailed { reason } && reason.contains("thread/resume failed: config is broken")
+        assert !std.sys.Fs.exists("$dir/thread")? && !std.sys.Fs.exists("$dir/turn")?
     }
 }

@@ -89,6 +89,7 @@ priv struct ThreadConfigureArgs {
     harness: Option<str> = .None,
     model: Option<str> = .None,
     effort: Option<str> = .None,
+    model_options: Option<Map<str, str>> = .None,
     branch: Option<str> = .None,
     worktree_path: Option<str> = .None,
 }
@@ -281,7 +282,7 @@ pub fn builtin_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
         ),
         mcp.Tool.new(
             "thread_configure",
-            "Configure a thread's target device, harness, model, effort (low, medium or high), branch, and worktree_path (patch semantics).",
+            "Configure a thread's target device, harness, model, effort (low, medium, high, xhigh or max), model_options, branch, and worktree_path (patch semantics). model_options replaces all options of the model, by option ID, such as {\"variant\": \"high\"} or {\"thought_level\": \"low\"}, and then effort is ignored.",
             schema<ThreadConfigureArgs>()?,
         ),
         mcp.Tool.new(
@@ -741,6 +742,7 @@ pub fn dispatch_tool(
             harness: args.harness,
             model: args.model,
             effort: args.effort,
+            model_options: args.model_options,
             branch: args.branch,
             worktree_path: args.worktree_path,
         }) catch { e => return err_store(e) }

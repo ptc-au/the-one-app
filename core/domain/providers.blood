@@ -11,6 +11,9 @@ pub const MAX_CHOICES_PER_OPTION: u64 = 32
 /// Maximum UTF-8 byte length for any string field in a provider snapshot.
 pub const MAX_PROVIDER_STR_BYTES: u64 = 160
 
+/// Maximum size of one device's whole catalog as JSON.
+pub const MAX_PROVIDER_CATALOG_BYTES: u64 = 524_288
+
 /// Readiness of a provider on a device (1:1 with T3 Code `ServerProviderState`).
 @derive(Copy, Eq, Show, std.Json)
 pub enum ProviderState {
@@ -54,13 +57,6 @@ pub enum ProviderOptionDescriptor {
         description: Option<str> = .None,
         current_value: bool = false,
     },
-}
-
-/// One selected value for a model option (`"true"`/`"false"` for boolean options).
-@derive(Eq, Show, std.Json)
-pub struct ProviderOptionSelection {
-    pub id: str,
-    pub value: str,
 }
 
 /// One model exposed by a provider on a device (1:1 with T3 Code `ServerProviderModel`).
@@ -254,8 +250,8 @@ pub fn builtin_provider_snapshot(harness: str) -> Option<ServerProvider> {
                 },
                 ServerProviderModel {
                     slug: "opencode/deepseek-v4.1-flash-free",
-                    name: "DeepSeek V4.1 Flash",
-                    short_name: .Some("DeepSeek V4.1 Flash"),
+                    name: "DeepSeek V4.1 Flash (Free)",
+                    short_name: .Some("DeepSeek V4.1 Flash (Free)"),
                     sub_provider: .Some("opencode"),
                     options: opencode_variant_options(),
                 },
@@ -299,7 +295,8 @@ pub fn builtin_provider_snapshot(harness: str) -> Option<ServerProvider> {
             driver_kind: "pi",
             display_name: "Pi CLI",
             installed: true,
-            state: .Ready,
+            state: .Disabled,
+            message: .Some("Pi RPC driver coming soon"),
             models: [
                 ServerProviderModel {
                     slug: "anthropic/claude-opus-5-6",
@@ -352,6 +349,20 @@ priv fn check_opt_str(s: Option<str>, field: str) -> Result<(), str> {
     .Ok(())
 }
 
+/// Takes models off the longest lists until the catalog is small enough to report. A provider's default model stays.
+pub fn fit_provider_list(providers: [ServerProvider]) -> Vec<ServerProvider> {
+    let out = providers.to_vec()
+    while std.json.encode(out).len() > MAX_PROVIDER_CATALOG_BYTES {
+        let longest: u64 = 0
+        for i in 0..out.len() { if out[i].models.len() > out[longest].models.len() { longest = i } }
+        let models = out[longest].models.clone()
+        if models.len() < 2 { break }
+        let keep = models.len() * 7 / 8
+        out[longest].models = [models[i].clone() for i in 0..models.len() if i < keep || (models[i].is_default && models.len() > 8)]
+    }
+    out
+}
+
 /// Strictly validates a reported provider list against hub caps and string hygiene rules.
 pub fn validate_provider_list(providers: [ServerProvider]) -> Result<(), str> {
     if providers.len() > MAX_PROVIDERS_PER_DEVICE {
@@ -397,6 +408,9 @@ pub fn validate_provider_list(providers: [ServerProvider]) -> Result<(), str> {
                 }
             }
         }
+    }
+    if std.json.encode(providers.to_vec()).len() > MAX_PROVIDER_CATALOG_BYTES {
+        return .Err("catalog exceeds $MAX_PROVIDER_CATALOG_BYTES bytes")
     }
     .Ok(())
 }

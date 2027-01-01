@@ -168,6 +168,14 @@ pub enum ThreadStatus {
     Failed { reason: str },
 }
 
+/// An agent's own conversation for a thread. Only that agent on that device can go on with it.
+@derive(Eq, Show, std.Json)
+pub struct DriverSession {
+    pub device_id: DeviceId,
+    pub harness: str,
+    pub id: str,
+}
+
 @derive(Eq, Show, std.Json)
 pub struct Thread {
     pub id: ThreadId,
@@ -198,6 +206,8 @@ pub struct Thread {
     pub worktree_path: Option<str> = .None,
     /// Set when a schedule of this AI Agent started the thread.
     pub agent_thing_id: Option<ThingId> = .None,
+    /// What its next turn goes on with.
+    pub driver_session: Option<DriverSession> = .None,
 }
 
 @derive(Eq, Show, std.Json, std.JsonSchema)

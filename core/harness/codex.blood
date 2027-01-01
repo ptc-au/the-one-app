@@ -144,7 +144,7 @@ priv fn codex_question(method: str, params: std.json.Value, item: std.json.Value
     match method {
         "item/commandExecution/requestApproval" => {
             let lines: Vec<str> = ["Run a command$reason"]
-            let command = json_str(params, "command") ?? json_str(item, "command") ?? ""
+            let command = filled_text(json_str(params, "command")) ?? filled_text(json_str(item, "command")) ?? ""
             if !command.is_empty() { lines.push(command) }
             if json_str(params, "cwd") is .Some(cwd) { lines.push("in $cwd") }
             let network = json_at(params, "networkApprovalContext")
@@ -241,6 +241,7 @@ priv fn CodexTurn.talk(
     if server.greet(should_cancel)? is .Err(why) { fail HarnessError.Protocol(why) }
     let thread_id = open_codex_thread(mut server, config, should_cancel)?
     t.thread_id = .Some(thread_id.clone())
+    t.log.emit(.DriverSession { driver_session_id: thread_id.clone() }, on_event)
     let asked = server.ask("turn/start", codex_turn_params(config, thread_id, prompt), 0, should_cancel)?
     while !t.log.is_over(should_cancel) {
         if t.log.cancel.sent && !t.interrupted && t.turn_id is .Some(turn_id) {
@@ -280,9 +281,18 @@ priv fn open_codex_thread(mut server: CodexServer, config: AcpThreadConfig, give
     }
 }
 
+/// The thread of the subagent that a message is from. The turn's own agent is none.
+priv fn CodexTurn.subagent_in(t: CodexTurn, params: std.json.Value) -> Option<str> {
+    let from = json_str(params, "threadId")
+    if from == t.thread_id { .None } else { .Some(from ?? "") }
+}
+
 priv fn CodexTurn.notice(mut t: CodexTurn, method: str, params: std.json.Value, on_event: HarnessEvent -> bool) {
-    // A subagent has a thread of its own. What it says is for the agent that started it.
-    if json_str(params, "threadId") != t.thread_id { return }
+    // What a subagent says is for the agent that started it.
+    if t.subagent_in(params) is .Some(from) {
+        if method == "item/started" && codex_step(json_at(params, "item"), false) is .Some(step) { t.log.hide_step(from, step) }
+        return
+    }
     match method {
         "item/agentMessage/delta" => {
             let id = json_str(params, "itemId") ?? ""
@@ -326,7 +336,10 @@ priv fn CodexTurn.answer(
     on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
     should_cancel: || -> bool,
 ) fails { HarnessError } {
-    let item = t.log.step_payload(json_str(params, "itemId") ?? "")
+    let item = match t.log.step_of(t.subagent_in(params), json_str(params, "itemId") ?? "") {
+        .Some(step) => std.json.Value.parse(step.payload_json) ?? std.json.Value.Null,
+        .None => std.json.Value.Null,
+    }
     let line = match codex_question(method, params, item) {
         .Person { summary, allow, deny } => {
             let choice = t.log.ask(mut server.child, summary, on_event, on_permission)

@@ -197,3 +197,13 @@ test "the prompt has the thread in it, and leaves out the middle of a very long 
     let long = mention_prompt(mention, turn.text, thread)
     assert long.contains("Ada: Receipts?\n\n[7 replies left out]\n\nCampus: 7x") && long.contains("Campus: 9x") && !long.contains("Campus: 6x")
 }
+
+test "what was chosen for an AI Agent's model reaches its driver" {
+    let config = campus()
+    for (key, value) in [("effort", "xhigh"), ("variant", "fast")] { config.model_options.insert(key.clone(), value.clone()) }
+    config.effort = .Some("low")
+    let w = World.with_agent(config)?
+    let .Some(turn) = only_start(w.post("m-1", "", "@Campus check receipts")?) else { assert false }
+    let given = driver_config(RunnerConfig { base_url: "http://x", token: "", device_id: core.domain.DeviceId.new(LAPTOP), workdir: "/work" }, turn)
+    assert given.model_options == config.model_options && given.effort == .Some("xhigh") && given.agent_thing_id == .Some("campus")
+}

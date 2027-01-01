@@ -203,12 +203,11 @@ priv fn write_claude_mcp_config(config: AcpThreadConfig) -> Option<str>
     .Some(move path)
 }
 
-/// Claude and Codex have the same flag. Anything but a known effort is left out, and then the agent's own setting counts.
+/// Anything but a known effort is left out, and then the agent's own setting counts.
 priv fn push_effort(mut args: Vec<str>, config: AcpThreadConfig) {
-    let .Some(text) = config.effort else { return }
-    if core.domain.parse_effort(text) is .Some(effort) {
+    if chosen_effort(config) is .Some(effort) {
         args.push("--effort")
-        args.push(effort.clone())
+        args.push(effort)
     }
 }
 
@@ -637,6 +636,9 @@ pub fn run_claude_stream_json(
                     match frame {
                         ClaudeFrame.SessionInit { session_id } => {
                             driver_session_id = .Some(session_id.clone())
+                            if !emit_event(.DriverSession { driver_session_id: session_id.clone() }, mut events, on_event) {
+                                signal_cli_cancel(child, mut cancel)
+                            }
                         },
                         ClaudeFrame.MessageStart => {
                             saw_stream_text_delta = false

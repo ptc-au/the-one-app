@@ -48,12 +48,14 @@ priv fn clip_provider_str(s: str) -> str {
     clean[0..end].clone()
 }
 
-/// Produces a calm human-readable short label from a raw model tail (e.g. `deepseek-v4.1-flash-free` -> `DeepSeek V4.1 Flash`).
+/// Turns the last part of a model's ID into a name, such as `deepseek-v4.1-flash-free` into `DeepSeek V4.1 Flash (Free)`.
 priv fn humanize_model_tail(tail: str) -> str {
     let base = tail.trim()
-    let trimmed = if base.ends_with("-free") && base.len() > 5 { base[0..(base.len() - 5)].clone() } else { base.clone() }
+    if base.ends_with("-free") && base.len() > 5 {
+        return clip_provider_str("${humanize_model_tail(base[0..base.len() - 5])} (Free)")
+    }
     let tokens: Vec<str> = []
-    for raw in trimmed.split("-") {
+    for raw in base.split("-") {
         let tok = raw.trim()
         if tok.is_empty() { continue }
         let low = std.text.lower(tok)
@@ -91,10 +93,12 @@ pub fn parse_opencode_models(output: str) -> Vec<core.domain.ServerProviderModel
         if out.len() >= MAX_MODELS_PER_PROVIDER { break }
         let line = raw_line.replace("\0", "").trim().clone()
         if line.is_empty() || line.contains(" ") || line.contains("\t") { continue }
+        if line.starts_with("http://") || line.starts_with("https://") { continue }
         let .Ok(slash) = try line.find("/") else { continue }
         if slash == 0 || slash + 1 >= line.len() { continue }
-        let slug = clip_provider_str(line)
-        if slug.is_empty() || !seen.insert(slug.clone()) { continue }
+        // A cut ID would name another model.
+        if line.len() > MAX_PROVIDER_STR_BYTES || !seen.insert(line.clone()) { continue }
+        let slug = line
         let sub = clip_provider_str(slug[0..slash].clone())
         let tail = slug[(slash + 1)..slug.len()].clone()
         // If nested like `cloudflare-ai-gateway/anthropic/claude-sonnet`, use the last path segment for the short name.
@@ -138,19 +142,23 @@ priv fn split_ws_tokens(line: str) -> Vec<str> {
 pub fn parse_pi_models(output: str) -> Vec<core.domain.ServerProviderModel> {
     let out: Vec<core.domain.ServerProviderModel> = []
     let seen: Set<str> = Set.new()
+    // What Pi says before the table, such as "No models available", isn't a model.
+    let in_table = false
     for raw_line in output.lines() {
         if out.len() >= MAX_MODELS_PER_PROVIDER { break }
         let line = raw_line.trim()
         if line.is_empty() || line.starts_with("---") || line.starts_with("===") { continue }
         let cols = split_ws_tokens(line)
         if cols.len() < 2 { continue }
-        let first = std.text.lower(cols[0])
-        if first == "provider" || first == "id" || first.starts_with("model") { continue }
-        let sub = clip_provider_str(cols[0])
-        let model_id = clip_provider_str(cols[1])
-        if sub.is_empty() || model_id.is_empty() { continue }
-        let slug = clip_provider_str("$sub/$model_id")
-        if !seen.insert(slug.clone()) { continue }
+        if std.text.lower(cols[0]) == "provider" && std.text.lower(cols[1]) == "model" {
+            in_table = true
+            continue
+        }
+        if !in_table || cols[0].starts_with("http://") || cols[0].starts_with("https://") { continue }
+        let (sub, model_id) = (cols[0].clone(), cols[1].clone())
+        let slug = "$sub/$model_id"
+        // A cut ID would name another model.
+        if slug.len() > MAX_PROVIDER_STR_BYTES || !seen.insert(slug.clone()) { continue }
         let thinking = cols.len() >= 5 && {
             let v = std.text.lower(cols[4])
             v == "yes" || v == "true"
@@ -179,17 +187,57 @@ pub fn parse_pi_models(output: str) -> Vec<core.domain.ServerProviderModel> {
     out
 }
 
-priv fn run_probe_cmd(binary_path: str, args: [str]) -> Option<str> needs { std.sys.Env, std.sys.Process } {
-    let cmd = std.sys.command(binary_path)
+/// Runs a command that should end by itself soon, and returns what it printed, or why it didn't work.
+priv fn run_probe_cmd(command: str, args: [str], timeout_ns: u64, give_up: || -> bool) -> Result<str, str>
+    needs { std.sys.Env, std.sys.Process }
+{
+    let cmd = std.sys.command(command)
     for a in args { std.sys.arg(mut cmd, a) }
     cmd.env = .Some(merged_env([("PATH", expanded_search_path())]))
-    let res: Option<std.sys.Output> = try std.sys.Process.run(cmd)
-    match res {
-        .Some(out) => .Some(out.stdout),
-        .None => .None,
+    let child = match try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) {
+        .Ok(started) => move started,
+        .Err(e) => return .Err("couldn't start: $e"),
+    }
+    child.close_stdin()
+    let until = std.perf.now_ns() + timeout_ns
+    let stderr_buf = std.bytes.Bytes.new()
+    let printed = try read_until_exit(mut child, mut stderr_buf, { => give_up() || std.perf.now_ns() >= until })
+    let in_time = printed is .Ok(.Some(_))
+    let code = wait_cli_exit(move child, mut stderr_buf, !in_time, 0)
+    match printed {
+        .Ok(.Some(text)) => {
+            if code == .Some(0) { return .Ok(text) }
+            .Err(error_line(stderr_buf.into_str_lossy()) ?? "exited with code ${code ?? -1}")
+        },
+        .Ok(.None) => .Err("didn't answer in time"),
+        .Err(e) => .Err("$e"),
     }
 }
 
+/// Everything that a program prints until it ends, or nothing when it is given up on before that.
+priv fn read_until_exit(mut child: std.sys.IoChild, mut stderr_buf: std.bytes.Bytes, give_up: || -> bool) -> Option<str>
+    fails { HarnessError }
+{
+    let pending = std.bytes.Bytes.new()
+    let lines: Vec<str> = []
+    let ended = false
+    while !give_up() {
+        if ended {
+            let exit = child.wait_within(READ_POLL_NS) catch { e => fail HarnessError.Process("wait: $e") }
+            if exit.is_some() { return .Some(std.text.join(lines, "\n")) }
+            continue
+        }
+        match hear_line(mut child, mut pending, mut stderr_buf)? {
+            .Line { text } => lines.push(text),
+            .Quiet => {},
+            .Gone => { ended = true },
+        }
+    }
+    .None
+}
+
+/// How long a command line tool may take to say its version.
+priv const VERSION_NS: u64 = 5_000_000_000
 priv const PROBE_NS: u64 = 20_000_000_000
 priv const PROBE_STOP_NS: u64 = 2_000_000_000
 
@@ -227,8 +275,9 @@ priv fn probe_opencode_models(command: str, cwd: str, give_up: || -> bool) -> Ve
     needs { LocalHttp, std.sys.Env, std.sys.Process }
     fails { HarnessError }
 {
-    let server = OpenCodeServer.start(command, [], cwd, [("PATH", expanded_search_path())], give_up)?
-    let listed = try list_opencode_models(mut server, cwd, give_up)
+    let until = std.perf.now_ns() + PROBE_NS
+    let server = OpenCodeServer.start(command, [], cwd, [("PATH", expanded_search_path())], { => give_up() || std.perf.now_ns() >= until })?
+    let listed = try list_opencode_models(mut server, cwd, { => give_up() || std.perf.now_ns() >= until })
     let _ = server.stop(false, PROBE_STOP_NS)
     listed?
 }
@@ -248,9 +297,9 @@ priv fn list_opencode_models(mut server: OpenCodeServer, cwd: str, give_up: || -
 }
 
 /// Probes locally installed CLIs (`claude`, `codex`, `opencode`, `pi`, `agy`, `cursor-agent`)
-/// and the live model catalogs of Codex, OpenCode and Pi. The curated models stand in for a catalog that can't be read.
+/// and the live model catalogs of Codex and OpenCode. The curated models stand in for a catalog that can't be read.
 /// `cwd` is where the agents work, because OpenCode can have other models there.
-pub fn probe_local_providers(cwd: str, give_up: || -> bool) -> Vec<core.domain.ServerProvider>
+pub fn probe_local_providers(cwd: str, give_up: || -> bool, version_ns: u64 = VERSION_NS) -> Vec<core.domain.ServerProvider>
     needs { LocalHttp, std.sys.Env, std.sys.Fs, std.sys.Process }
 {
     let probe_specs: [(str, str); 6] = [
@@ -264,35 +313,40 @@ pub fn probe_local_providers(cwd: str, give_up: || -> bool) -> Vec<core.domain.S
     let out: Vec<core.domain.ServerProvider> = []
     for (id, bin) in probe_specs {
         let .Some(base) = builtin_provider_snapshot(id) else { continue }
-        let found = find_cli_binary(bin)
-        match found {
-            .None => {
-                out.push(core.domain.ServerProvider {
-                    installed: false,
-                    state: .Disabled,
-                    message: .Some("$bin not found on this device"),
-                    ..base
-                })
-            },
-            .Some(bin_path) => {
-                let live: Vec<core.domain.ServerProviderModel> = match id {
-                    "codex" => probe_codex_models(bin_path, cwd, give_up) ?? [],
-                    "opencode" => {
-                        let listed = probe_opencode_models(bin_path, cwd, give_up) ?? []
-                        if listed.is_empty() { parse_opencode_models(run_probe_cmd(bin_path, ["models"]) ?? "") } else { listed }
-                    },
-                    "pi" => parse_pi_models(run_probe_cmd(bin_path, ["--list-models"]) ?? ""),
-                    _ => [],
-                }
-                out.push(core.domain.ServerProvider {
-                    installed: true,
-                    state: .Ready,
-                    message: .None,
-                    models: if live.is_empty() { base.models.clone() } else { live },
-                    ..base
-                })
-            },
+        let .Some(command) = find_cli_binary(bin) else {
+            out.push(core.domain.ServerProvider {
+                installed: false,
+                state: .Disabled,
+                message: .Some("$bin not found on this device"),
+                ..base
+            })
+            continue
         }
+        // Nothing here can talk to Pi yet, whatever state it is in.
+        if id == "pi" {
+            out.push(base)
+            continue
+        }
+        // A program can be there and not work, such as a Node.js one whose files are gone.
+        if run_probe_cmd(command, ["--version"], version_ns, give_up) is .Err(why) {
+            out.push(core.domain.ServerProvider { state: .Error, message: .Some(clip_provider_str("$bin doesn't work: $why")), ..base })
+            continue
+        }
+        let live: Vec<core.domain.ServerProviderModel> = match id {
+            "codex" => probe_codex_models(command, cwd, give_up) ?? [],
+            "opencode" => {
+                let listed = probe_opencode_models(command, cwd, give_up) ?? []
+                if !listed.is_empty() {
+                    listed
+                } else if run_probe_cmd(command, ["models"], PROBE_NS, give_up) is .Ok(printed) {
+                    parse_opencode_models(printed)
+                } else {
+                    []
+                }
+            },
+            _ => [],
+        }
+        out.push(core.domain.ServerProvider { models: if live.is_empty() { base.models.clone() } else { live }, ..base })
     }
-    out
+    core.domain.fit_provider_list(out)
 }

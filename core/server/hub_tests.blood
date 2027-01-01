@@ -364,3 +364,105 @@ test "Slice T1: ReportProviders validates caps/device, broadcasts to subscribers
         assert sync2.device_providers.get_cloned(mac).is_none()
     }
 }
+
+/// A device with a thread that it works on.
+priv fn busy_box() needs { sql.Db, std.Log, std.sys.Clock } fails { sql.Error, core.store.StoreError } {
+    core.store.migrate()?
+    let (box, ada, chat) = (core.domain.DeviceId.new("box"), core.domain.PersonId.new("p-1"), core.domain.ThreadId.new("s"))
+    for cmd in [
+        add_person("p-1"),
+        .EnrollDevice {
+            id: box.clone(), owner_id: .Some(ada.clone()), workspace_id: .None, thing_id: .None, name: "Box",
+            platform: .Linux, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "box",
+        },
+        .SetDeviceOnline { id: box.clone(), online: true },
+        .CreateThread { id: chat.clone(), workspace_id: core.domain.WorkspaceId.global(), actor_id: ada, device_id: .Some(box), title: "Plan" },
+        .SetThreadStatus { thread_id: chat, status: .Working },
+    ] { let _ = core.store.apply(cmd)? }
+}
+
+test "a runner that is back in time keeps its turns, and one that isn't loses them" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        busy_box()?
+        let (now, grace) = (std.sys.Clock.now(), 15_000_000_000u64)
+        let hub = Hub.open(grace)?
+        let first = hub.attach(0)
+        tell(mut hub, first, run_as(0, "one"))
+        hub.detach(first)
+        assert box_state()? == (false, core.domain.ThreadStatus.Working)
+        let back = hub.attach(0)
+        tell(mut hub, back, run_as(core.store.head_seq()?, "one"))
+        hub.check_lost(now + grace * 2)
+        assert box_state()?.1 == .Working
+
+        hub.detach(back)
+        hub.check_lost(now + grace - 1)
+        assert box_state()?.1 == .Working
+        // The server stops before the time is up, and the next one waits for the runner again.
+        hub = Hub.open(grace)?
+        hub.check_lost(now + grace - 1)
+        assert box_state()?.1 == .Working
+        hub.check_lost(now + grace)
+        assert box_state()? == (false, core.domain.ThreadStatus.Failed { reason: "Device went offline" })
+    }
+}
+
+test "only the runner of a device reports its providers, and takes them along when it runs another" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        busy_box()?
+        let hub = Hub.open()?
+        let box = core.domain.DeviceId.new("box")
+        let report: core.wire.ClientMsg = .ReportProviders { device_id: box.clone(), providers: core.domain.builtin_provider_snapshots() }
+        // An app on the same device isn't its runner.
+        let app = hub.attach(0)
+        tell(mut hub, app, .Subscribe { after_seq: 0, person_id: .None, device_id: .Some(box.clone()) })
+        let sync = core.wire.ClientSync.new()
+        for m in told(mut hub, app)? { let _ = sync.receive(m) }
+        tell(mut hub, app, report)
+        assert told(mut hub, app)?[0] is core.wire.ServerMsg.ProtocolError { .. }
+
+        let runner = hub.attach(0)
+        tell(mut hub, runner, run_as(0, "one"))
+        tell(mut hub, runner, report)
+        for m in told(mut hub, app)? { let _ = sync.receive(m) }
+        assert sync.device_providers.contains(box)
+        tell(mut hub, runner, .Subscribe { after_seq: 0, person_id: .None, device_id: .Some(core.domain.DeviceId.new("other")), runner_id: .Some("one") })
+        for m in told(mut hub, app)? { let _ = sync.receive(m) }
+        assert !sync.device_providers.contains(box) && box_state()?.1 is .Failed { .. }
+        let _ = told(mut hub, runner)?
+        tell(mut hub, runner, report)
+        assert told(mut hub, runner)?[0] is core.wire.ServerMsg.ProtocolError { .. }
+    }
+}
+
+test "catalogs that are too big, alone or together, are refused and nobody is dropped" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        core.store.migrate()?
+        let hub = Hub.open()?
+        let models = [core.domain.ServerProviderModel { slug: "m-$i", name: "n".repeat(150) } for i in 0u64..512]
+        let catalog = [
+            core.domain.ServerProvider { id: "p-$i", driver_kind: "x", display_name: "X", installed: true, state: .Ready, models: models.clone() } for i in 0u64..4
+        ]
+        let huge = [core.domain.ServerProvider { id: "q-$i", ..catalog[0].clone() } for i in 0u64..8]
+        let accepted: u64 = 0
+        for n in 0u64..40 {
+            let device = core.domain.DeviceId.new("d-$n")
+            let runner = hub.attach(0)
+            tell(mut hub, runner, .Subscribe { after_seq: 0, person_id: .None, device_id: .Some(device.clone()), runner_id: .Some("r-$n") })
+            let _ = told(mut hub, runner)?
+            for providers in [huge.clone(), catalog.clone()] {
+                tell(mut hub, runner, .ReportProviders { device_id: device.clone(), providers: providers.clone() })
+                let heard = told(mut hub, runner)?
+                assert heard.len() == 1 && !hub.is_finished(runner)
+                if heard[0] is core.wire.ServerMsg.DeviceProvidersUpdated { .. } { accepted += 1 }
+            }
+            // The rest would otherwise fall behind, because nobody here reads for them.
+            for p in mut hub.peers { let n = p.ws.pending().len(); p.ws.sent(n) }
+        }
+        assert accepted > 10 && accepted < 40
+        let late = hub.attach(0)
+        tell(mut hub, late, subscribe_from(0))
+        assert hub.pending(late).len() < 16_777_216 && !hub.is_finished(late)
+        assert told(mut hub, late)?.len() == accepted + 2
+    }
+}

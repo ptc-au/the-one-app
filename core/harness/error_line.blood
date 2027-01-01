@@ -1,0 +1,25 @@
+namespace core.harness
+
+priv const ERROR_SIGNS: [str; 4] = ["error:", "fatal:", "enoent", "eacces"]
+
+/// The line of a program's error output that says what went wrong, which is the last one when none looks like an error.
+/// Node.js ends with its stack and version instead.
+pub fn error_line(stderr: str) -> Option<str> {
+    let last: Option<str> = .None
+    for raw in stderr.lines() {
+        let line = raw.trim()
+        if is_stack_noise(line) { continue }
+        let low = std.text.lower(line)
+        for sign in ERROR_SIGNS { if low.contains(sign) { return .Some(line.clone()) } }
+        last = .Some(line.clone())
+    }
+    last
+}
+
+priv fn is_stack_noise(line: str) -> bool {
+    if line.starts_with("Node.js v") || (line.starts_with("at ") && line.contains(":")) { return true }
+    // Brackets, and the carets under a line of code.
+    let brackets = std.bytes.of_str("{}[]()^~,; ")
+    for b in std.bytes.of_str(line) { if !brackets.contains(b) { return false } }
+    true
+}

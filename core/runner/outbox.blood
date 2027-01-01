@@ -33,7 +33,7 @@ pub fn Outbox.answered(mut o: Outbox, req_id: str) {
 pub fn Outbox.keep_threads(mut o: Outbox, keep: (core.domain.ThreadId) -> bool) {
     o.letters.retain { one =>
         match one.cmd {
-            .AppendMessage { thread_id, .. } | .SetThreadStatus { thread_id, .. } => keep(thread_id),
+            .AppendMessage { thread_id, .. } | .SetThreadStatus { thread_id, .. } | .SetThreadDriverSession { thread_id, .. } => keep(thread_id),
             _ => true,
         }
     }

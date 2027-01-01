@@ -663,10 +663,9 @@ test "a long thread comes in pages that stop at a count or a size, and a huge me
     }
 }
 
-/// Furnishes a v10 schema database with one existing thread before Migration v11 (`model_options_json`).
-priv fn furnish_v10() needs { sql.Db } fails { sql.Error } {
+priv fn migrations_to_v10() -> Vec<sql.Migration> needs { sql.Db } {
     let new_epoch = if sql.Db.dialect() == sql.Dialect.Postgres { "gen_random_uuid()::text" } else { "lower(hex(randomblob(16)))" }
-    let up_to_v10: Vec<sql.Migration> = [
+    [
         sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
         sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
         sql.Migration { version: 3i64, name: "device_thread_parts_v3", up: MIGRATION_V3 },
@@ -678,7 +677,11 @@ priv fn furnish_v10() needs { sql.Db } fails { sql.Error } {
         sql.Migration { version: 9i64, name: "schedules_and_delegation_v9", up: MIGRATION_V9 },
         sql.Migration { version: 10i64, name: "secrets_and_comments_v10", up: MIGRATION_V10 },
     ]
-    let _ = sql.migrate(up_to_v10.view_of())?
+}
+
+/// Furnishes a v10 schema database with one existing thread before Migration v11 (`model_options_json`).
+priv fn furnish_v10() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate(migrations_to_v10().view_of())?
     let _ = sql"INSERT INTO people (id, name, email, active) VALUES ('ada', 'Ada', 'ada@example.com', 1)".exec()?
     let _ = sql"""
         INSERT INTO devices (id, owner_id, workspace_id, thing_id, name, platform, cap_run_harness, cap_terminal, cap_worktrees, iroh_endpoint_id, online)
@@ -755,5 +758,62 @@ test "v10 database upgrades to v11 on SQLite with model_options replay parity an
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         furnish_v10()?
         check_v11_upgrade()?
+    }
+}
+
+/// The same database one version later, with a choice made for the thread's model.
+priv fn furnish_v11() needs { sql.Db } fails { sql.Error } {
+    furnish_v10()?
+    let to_v11 = migrations_to_v10()
+    to_v11.push(sql.Migration { version: 11i64, name: "thread_model_options_v11", up: MIGRATION_V11 })
+    let _ = sql.migrate(to_v11.view_of())?
+    let opts: Map<str, str> = Map.new()
+    opts.insert("effort", "high")
+    let _ = sql"UPDATE threads SET model_options_json = ${std.json.encode(opts)} WHERE id = 't-old'".exec()?
+    let ev = std.json.encode(core.domain.Event.ThreadConfigured {
+        thread_id: core.domain.ThreadId.new("t-old"), device_id: .None, harness: .None, model: .None, at_ms: 1000i64,
+        effort: .Some("high"), model_options: .Some(opts),
+    })
+    let _ = sql"INSERT INTO events (seq, payload_json) VALUES (5, ${ev})".exec()?
+    let _ = sql"UPDATE store_meta SET next_event_seq = 6 WHERE id = 1".exec()?
+}
+
+priv fn check_v12_upgrade() needs { sql.Db, std.Log } fails { sql.Error, StoreError, std.NotFound } {
+    migrate()?
+    migrate()?
+    let id = core.domain.ThreadId.new("t-old")
+    let before = load_snapshot()?
+    let old = before.threads.get(id)?
+    assert old.driver_session.is_none() && old.model_options.get_cloned("effort") == .Some("high")
+    assert replayed()? == before
+
+    let session = core.domain.DriverSession { device_id: core.domain.DeviceId.new("mac"), harness: "claude-code", id: "ses-1" }
+    let save: core.domain.Command = .SetThreadDriverSession { thread_id: id.clone(), session: .Some(session.clone()) }
+    let _ = apply_at(save, 2000i64)?
+    assert apply_at(save, 2000i64)?.events.is_empty()
+    for (message, role) in [("m-1", "user"), ("m-2", "user"), ("m-2-1", "assistant")] {
+        let _ = apply_at(.AppendMessage {
+            id: core.domain.MessageId.new(message), thread_id: id.clone(), author_id: .Some(core.domain.PersonId.new("ada")),
+            role: role.clone(), content: message.clone(), parts: [.Text { text: message.clone() }],
+        }, 2000i64)?
+    }
+    let _ = apply_at(.SetThreadStatus { thread_id: id.clone(), status: .Failed { reason: "No" } }, 3000i64)?
+    // The last prompt is sent again with all its parts, and no message is added.
+    let retried = apply_at(.RetryThread { thread_id: id.clone() }, 4000i64)?
+    assert retried.events.len() == 1 && retried.events[0].event is .ThreadRetried { prompt, .. }
+        && prompt.id == core.domain.MessageId.new("m-2") && prompt.parts == [core.domain.MessagePart.Text { text: "m-2" }]
+    assert thread_messages(id)?.len() == 3
+    let after = load_snapshot()?
+    assert after.threads.get(id)?.driver_session == .Some(session) && after.threads.get(id)?.status == .Idle
+    assert replayed()? == after
+
+    let _ = apply_at(.SetThreadDriverSession { thread_id: id.clone(), session: .None }, 5000i64)?
+    assert load_snapshot()?.threads.get(id)?.driver_session.is_none() && replayed()? == load_snapshot()?
+}
+
+test "v11 database upgrades to v12 on SQLite, and keeps the session and prompt that a thread goes on with" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish_v11()?
+        check_v12_upgrade()?
     }
 }

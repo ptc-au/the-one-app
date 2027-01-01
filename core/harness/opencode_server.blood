@@ -90,6 +90,8 @@ priv fn in_folder(path: str, cwd: str) -> str {
     out
 }
 
+priv fn path_part(id: str) -> str { std.enc.percent_encode(std.bytes.of_str(id), .Component) }
+
 /// Sends a request. OpenCode answers 503 while it is still loading.
 fn OpenCodeServer.request(mut s: OpenCodeServer, method: LocalMethod, path: str, body: Option<str>, give_up: || -> bool) -> LocalReply
     needs { LocalHttp }

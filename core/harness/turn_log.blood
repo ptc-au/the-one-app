@@ -4,6 +4,8 @@ namespace core.harness
 priv struct TurnLog {
     events: Vec<HarnessEvent>,
     steps: Map<str, ToolCallState>,
+    // What subagents do. People only see it when one of them asks for something.
+    hidden_steps: Map<str, ToolCallState>,
     spoke: bool,
     cancel: CancelState,
     completed: bool,
@@ -18,6 +20,7 @@ fn TurnLog.new(config: AcpThreadConfig) -> TurnLog {
     TurnLog {
         events: [],
         steps: Map.new(),
+        hidden_steps: Map.new(),
         spoke: false,
         cancel: CancelState { sent: false, grace_expired: false, deadline_ns: 0, grace_ns: config.cancel_grace_ns },
         completed: false,
@@ -51,9 +54,14 @@ fn TurnLog.step(mut l: TurnLog, delta: ToolCallDelta, on_event: HarnessEvent -> 
     l.emit(.Part { part }, on_event)
 }
 
-fn TurnLog.step_payload(l: TurnLog, call_id: str) -> std.json.Value {
-    let .Some(step) = l.steps.get_view(call_id) else { return .Null }
-    std.json.Value.parse(step.payload_json) ?? std.json.Value.Null
+/// Keeps a step of the subagent `from`. Two subagents can use the same IDs.
+fn TurnLog.hide_step(mut l: TurnLog, from: str, delta: ToolCallDelta) {
+    let _ = merge_tool_call(mut l.hidden_steps, ToolCallDelta { call_id: "$from/${delta.call_id}", ..delta.clone() })
+}
+
+/// The step that a question is about. `subagent` is who asks, unless it is the turn's own agent.
+fn TurnLog.step_of(l: TurnLog, subagent: Option<str>, call_id: str) -> Option<ToolCallState> {
+    match subagent { .Some(from) => l.hidden_steps.get_cloned("$from/$call_id"), .None => l.steps.get_cloned(call_id) }
 }
 
 /// Asks a person to allow something. A stopped turn has no answer.

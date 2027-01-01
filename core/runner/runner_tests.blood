@@ -128,7 +128,7 @@ priv fn run_server(started: std.sync.Channel<Started>)
                 .Ok(_) => {},
                 .Err(std.sync.SendError.Closed { item } | std.sync.SendError.Full { item }) => release(move item),
             }
-            core.server.serve(move server, signals)?
+            core.server.serve(move server, signals, 0)?
         }
     } catch {
         _ => fail LiveFailed { why: "a server stopped with an error" },

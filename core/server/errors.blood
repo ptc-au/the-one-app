@@ -35,7 +35,7 @@ pub fn domain_error_status(e: core.domain.DomainError) -> u16 {
         | .DuplicateIrohEndpoint { .. }
         | .ThreadAlreadyExists { .. }
         | .ThreadArchived { .. }
-        | .ThreadNotRunning { .. }
+        | .ThreadNotRunning { .. } | .ThreadNotFailed { .. }
         | .MessageAlreadyExists { .. }
         | .LastAdminRequired
         | .ChannelAlreadyExists { .. }

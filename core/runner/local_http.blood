@@ -62,10 +62,21 @@ pub layer LocalHttp.Live: core.harness.LocalHttp
     fn stop_listening() { listen_to(listening, .Nothing) }
 }
 
+/// Whether a URL is of a port on this computer. `http://127.0.0.1:80@example.com` isn't.
+priv fn is_local_url(url: str) -> bool {
+    let start = "http://127.0.0.1:"
+    if !url.starts_with(start) { return false }
+    let rest = url[start.len()..url.len()].clone()
+    let end = match try rest.find("/") { .Ok(at) => at, .Err(_) => rest.len() }
+    let port: Option<u64> = try std.num.parse_u64(rest[0..end])
+    port is .Some(number) && number <= 65_535
+}
+
 priv fn open_local(request: core.harness.LocalRequest, idle_ms: u64, max_body_bytes: Option<u64>) -> http.HttpStream
     needs { http.HostLookup, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock }
     fails { core.harness.HarnessError }
 {
+    if !is_local_url(request.url) { fail core.harness.HarnessError.Protocol("${request.url} isn't on this computer") }
     let method: http.Method = match request.method { .Get => .Get, .Post => .Post, .Put => .Put, .Patch => .Patch, .Delete => .Delete }
     let timeout = http.ClientTimeout { headers_ms: REQUEST_MS, idle_ms, total_ms: 0, ..http.ClientTimeout.default() }
     let asked = http.ClientRequest.new(method, request.url)

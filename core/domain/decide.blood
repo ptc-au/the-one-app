@@ -309,13 +309,13 @@ pub fn decide(snap: Snapshot, cmd: Command, now_ms: i64 = 0i64) -> Result<Decisi
     decide_with_message_context(snap, cmd, .None, now_ms)
 }
 
-/// `first_prompt` is the first thing that a person said in the thread whose schedule fires.
+/// `prompt` is what a run sends again: the first thing that a person said for a schedule, and the last one for a retry.
 pub fn decide_with_message_context(
     snap: Snapshot,
     cmd: Command,
     msg_ctx: Option<MessageContext>,
     now_ms: i64 = 0i64,
-    first_prompt: Option<Message> = .None,
+    prompt: Option<Message> = .None,
 ) -> Result<Decision, DomainError> {
     match cmd {
         Command.CreateWorkspace { id, parent_id, name, private } => {
@@ -819,7 +819,7 @@ pub fn decide_with_message_context(
             .Ok(decision_new(move events, move effects))
         },
 
-        Command.SetDeviceOnline { id, online } => {
+        Command.SetDeviceOnline { id, online, keep_threads } => {
             if !snap.devices.contains(id) {
                 return .Err(DomainError.DeviceNotFound { id: id.clone() })
             }
@@ -827,7 +827,7 @@ pub fn decide_with_message_context(
                 Event.DeviceOnlineChanged { id: id.clone(), online },
             ]
             // A device that is gone can't say how its turns ended.
-            if !online { fail_busy_threads(mut events, snap, id, now_ms) }
+            if !online && !keep_threads { fail_busy_threads(mut events, snap, id, now_ms) }
             let effects: Vec<OutboxEffect> = [
                 OutboxEffect.NotifyDevicePresence { device_id: id.clone(), online },
             ]
@@ -970,7 +970,7 @@ pub fn decide_with_message_context(
             ], [OutboxEffect.NotifyWorkspaceChanged { workspace_id: thread.workspace_id.clone() }]))
         },
 
-        Command.FireSchedule { target, window_minute, device_id } => fire_schedule(snap, target, window_minute, device_id, msg_ctx, first_prompt, now_ms),
+        Command.FireSchedule { target, window_minute, device_id } => fire_schedule(snap, target, window_minute, device_id, msg_ctx, prompt, now_ms),
 
         Command.SetThreadStatus { thread_id, status } => {
             let .Some(thread) = snap.threads.get_view(thread_id) else {
@@ -1013,6 +1013,36 @@ pub fn decide_with_message_context(
             }
             let effects: Vec<OutboxEffect> = [OutboxEffect.CancelThread { thread_id: thread_id.clone() }]
             .Ok(decision_new(move events, move effects))
+        },
+
+        Command.RetryThread { thread_id } => {
+            let .Some(thread) = snap.threads.get_view(thread_id) else {
+                return .Err(DomainError.ThreadNotFound { id: thread_id.clone() })
+            }
+            if thread.archived { return .Err(DomainError.ThreadArchived { id: thread_id.clone() }) }
+            require_active_workspace(snap, thread.workspace_id)?
+            if !(thread.status is ThreadStatus.Failed { .. }) { return .Err(DomainError.ThreadNotFailed { id: thread_id.clone() }) }
+            let .Some(again) = prompt else { return .Err(DomainError.EmptyField { field: "prompt" }) }
+            if thread.device_id is .Some(did) { require_device_access(snap, did, again.author_id, thread.workspace_id)? }
+            let .Some(ctx) = msg_ctx else { return .Err(DomainError.MissingMessageContext) }
+            // The messages of the failed try have its turn's ID in theirs.
+            let turn_id = MessageId.new("retry-${ctx.next_seq}-${thread_id.as_str()}")
+            .Ok(decision_new([
+                Event.ThreadRetried { thread_id: thread_id.clone(), turn_id, prompt: again.clone(), at_ms: now_ms },
+            ], [OutboxEffect.NotifyWorkspaceChanged { workspace_id: thread.workspace_id.clone() }]))
+        },
+
+        Command.SetThreadDriverSession { thread_id, session } => {
+            let .Some(thread) = snap.threads.get_view(thread_id) else {
+                return .Err(DomainError.ThreadNotFound { id: thread_id.clone() })
+            }
+            if session is .Some(one) {
+                require_id(one.device_id.as_str(), "session.device_id")?
+                require_name(one.harness, "session.harness")?
+                require_name(one.id, "session.id")?
+            }
+            if thread.driver_session == session.clone() { return .Ok(decision_new([], [])) }
+            .Ok(decision_new([Event.ThreadDriverSessionSet { thread_id: thread_id.clone(), session: session.clone() }], []))
         },
 
         Command.AppendMessage { id, thread_id, author_id, role, content, parts } => {
