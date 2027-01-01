@@ -295,6 +295,7 @@ priv fn format_domain_error(e: core.domain.DomainError) -> str {
         .SessionNotFound { id } => "Session ${id.as_str()} doesn't exist",
         .SessionAlreadyExists { id } => "Session ${id.as_str()} already exists",
         .SessionArchived { id } => "Session ${id.as_str()} is archived",
+        .SessionNotRunning { id } => "Session ${id.as_str()} isn't running",
         .MessageAlreadyExists { id } => "Message ${id.as_str()} already exists",
         .MissingMessageContext => "The server didn't load the message's Session",
     }

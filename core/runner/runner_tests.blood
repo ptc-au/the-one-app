@@ -1,0 +1,552 @@
+namespace core.runner
+
+priv const WAIT_MS: u64 = 10_000
+priv const TOKEN: str = "token"
+
+/// An ACP v1 agent that does what the prompt's first word says. It notes its process ID, so that a test sees whether it is gone.
+priv const AGENT: str = """
+import json, os, subprocess, sys, time
+notes = sys.argv[1]
+
+def note(pid):
+    open(os.path.join(notes, "pid-%d" % pid), "w").close()
+
+def send(**msg):
+    print(json.dumps({"jsonrpc": "2.0", **msg}), flush=True)
+
+def update(**fields):
+    send(method="session/update", params={"sessionId": "ses", "update": fields})
+
+def say(text):
+    update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": text})
+
+note(os.getpid())
+model, tools = "", ""
+for line in sys.stdin:
+    msg = json.loads(line)
+    method, mid, params = msg.get("method"), msg.get("id"), msg.get("params", {})
+    if method == "initialize":
+        send(id=mid, result={"protocolVersion": 1, "agentCapabilities": {"mcpCapabilities": {"http": True}}})
+    elif method == "session/new":
+        server = params["mcpServers"][0]
+        tools = server["url"] + " " + " ".join(sorted(h["value"] for h in server["headers"]))
+        send(id=mid, result={"sessionId": "ses", "configOptions": [{"id": "model", "category": "model", "type": "select", "currentValue": "m", "options": []}]})
+    elif method == "session/set_config_option":
+        model = params["value"]
+        send(id=mid, result={"configOptions": []})
+    elif method == "session/prompt":
+        mode = params["prompt"][0]["text"].split(" ")[0]
+        stop = "end_turn"
+        if mode == "stubborn":
+            note(subprocess.Popen(["sleep", "300"]).pid)
+        open(os.path.join(notes, "began-" + mode), "w").close()
+        if mode == "deploy":
+            say("Looking ")
+            say("around.")
+            update(sessionUpdate="tool_call", toolCallId="t1", title="Edit notes.txt", kind="edit", status="in_progress")
+            send(id=77, method="session/request_permission", params={"sessionId": "ses", "toolCall": {"toolCallId": "t1", "title": "Edit notes.txt"}, "options": [
+                {"optionId": "yes-1", "name": "Allow once", "kind": "allow_once"}, {"optionId": "no-1", "name": "Reject", "kind": "reject_once"}]})
+            chosen = json.loads(sys.stdin.readline())["result"]["outcome"]["optionId"]
+            with open("notes.txt", "a") as f:
+                f.write("one more line\\n")
+            update(sessionUpdate="tool_call_update", toolCallId="t1", status="completed")
+            say("Done with " + chosen + " " + model + " " + tools)
+        elif mode == "talk":
+            while True:
+                say("tick ")
+                time.sleep(0.02)
+        elif mode == "listen":
+            say("Listening.")
+            assert json.loads(sys.stdin.readline())["method"] == "session/cancel"
+            open(os.path.join(notes, "asked-to-stop"), "w").close()
+            stop = "cancelled"
+        elif mode == "stubborn":
+            say("Not listening.")
+            time.sleep(300)
+        elif mode == "flaky":
+            done = os.path.join(notes, "crashed")
+            if not os.path.exists(done):
+                open(done, "w").close()
+                say("Half")
+                print("out of cheese", file=sys.stderr, flush=True)
+                sys.exit(3)
+            say("Better now.")
+        else:
+            say("Hi from " + tools)
+        send(id=mid, result={"stopReason": stop})
+"""
+
+@derive(Eq, Show)
+priv struct LiveFailed { why: str }
+
+/// Where a server listens, and how to stop it.
+priv struct Started { port: u16, handle: http.ServerHandle }
+
+@derive(Copy, Eq)
+priv enum Scene { FullTurn, Stop, Trouble, Apart }
+
+priv fn release(move late: Started) {
+    let Started { handle, .. } = move late
+    handle.shutdown()
+    handle.release()
+}
+
+/// Runs a real server with a database of its own until its handle stops it.
+priv fn run_server(started: std.sync.Channel<Started>)
+    needs { std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals }
+    fails { LiveFailed }
+{
+    try {
+        provide { sql.sqlite.Memory } {
+            core.store.migrate()?
+            let _ = core.store.init_network(core.store.InitNetworkRequest {
+                name: .Some("Home"),
+                icon: .None,
+                iroh_relay_url: .None,
+                new_invite_token: TOKEN,
+                rotate_invite: false,
+                updated_at_ms: 1i64,
+                admin_name: .None,
+                admin_email: .None,
+                fallback_admin_id: "admin",
+            })?
+            let signals = std.sys.Signals.open([.Term])?
+            defer { let _ = try signals.close() }
+            let (server, handle) = http.BoundServer.bind(.{ drain_ms: 200 })?
+            match started.send(Started { port: server.port(), handle }) {
+                .Ok(_) => {},
+                .Err(std.sync.SendError.Closed { item } | std.sync.SendError.Full { item }) => release(move item),
+            }
+            core.server.serve(move server, signals)?
+        }
+    } catch {
+        _ => fail LiveFailed { why: "a server stopped with an error" },
+    }
+}
+
+priv fn next_server(started: std.sync.Channel<Started>) -> Started fails { LiveFailed } {
+    match started.recv_timeout(WAIT_MS * 1_000_000) {
+        .Ok(server) => move server,
+        .Err(_) => fail LiveFailed { why: "a server didn't start" },
+    }
+}
+
+/// Runs a script with `$1` and `$2`, and returns what it prints.
+priv fn shell(script: str, first: str, second: str) -> str needs { std.sys.Process } fails { LiveFailed } {
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-ec")
+    std.sys.arg(mut cmd, script)
+    std.sys.arg(mut cmd, "sh")
+    std.sys.arg(mut cmd, first)
+    std.sys.arg(mut cmd, second)
+    let done = std.sys.Process.run(cmd) catch { _ => fail LiveFailed { why: "this didn't work: $script" } }
+    done.stdout.trim().clone()
+}
+
+// A Git repository to work in, and a folder for the notes.
+priv const FURNISH: str = """
+mkdir -p "$$1/work" "$$1/notes"
+cd "$$1/work"
+git init -q .
+echo first > notes.txt
+git add .
+git -c user.name=bo -c user.email=bo@example.com commit -q -m start
+"""
+
+// Prints every noted process that is still there, also one that nobody waited for.
+priv const LEFT_BEHIND: str = """
+for f in "$$1"/notes/pid-*; do
+    pid=$${f##*-}
+    n=0
+    while kill -0 "$$pid" 2>/dev/null && [ $$n -lt 30 ]; do n=$$((n + 1)); sleep 0.1; done
+    if kill -0 "$$pid" 2>/dev/null; then echo "$$pid"; fi
+done
+"""
+
+// Waits for the agent to begin in the mode `$2`.
+priv const BEGAN: str = """
+n=0
+while [ ! -e "$$1/notes/began-$$2" ] && [ $$n -lt 200 ]; do n=$$((n + 1)); sleep 0.05; done
+test -e "$$1/notes/began-$$2"
+sleep 0.2
+"""
+
+priv fn furnish(dir: str) needs { std.sys.Process, std.sys.Fs } fails { LiveFailed } {
+    let _ = shell(FURNISH, dir, "")?
+    std.sys.Fs.write_atomic("$dir/agent.py", std.bytes.of_str(AGENT).view_of()) catch { _ => fail LiveFailed { why: "couldn't write the agent" } }
+}
+
+priv fn agent(dir: str, id: str) -> core.harness.DriverSpec {
+    core.harness.DriverSpec.new(id, "Mock", "python3", ["$dir/agent.py", "$dir/notes"], .AcpStdio, core.harness.HarnessCapabilities.minimal())
+}
+
+priv fn config_for(url: str, dir: str) -> RunnerConfig {
+    RunnerConfig {
+        base_url: url.clone(),
+        device_id: laptop(),
+        workdir: "$dir/work",
+        drivers: [
+            agent(dir, DEFAULT_HARNESS),
+            core.harness.DriverSpec.new("missing", "Missing", "$dir/nothing-here", [], .AcpStdio, core.harness.HarnessCapabilities.minimal()),
+        ],
+    }
+}
+
+priv fn expect_no_agents(dir: str) needs { std.sys.Process } fails { LiveFailed } {
+    let left = shell(LEFT_BEHIND, dir, "")?
+    if left != "" { fail LiveFailed { why: "agents left behind: $left" } }
+}
+
+priv fn laptop() -> core.domain.DeviceId { core.domain.DeviceId.new("laptop") }
+
+priv fn plan() -> core.domain.SessionId { core.domain.SessionId.new("plan") }
+
+priv fn broken(e: core.client.LinkError) -> LiveFailed { LiveFailed { why: e.describe() } }
+
+priv fn send(mut net: core.client.NetworkSession, cmd: core.domain.Command) needs { http.Client } fails { LiveFailed } {
+    core.client.send_command(mut net, cmd) catch { e => fail broken(e) }
+}
+
+/// A person's app, joined to a network with a session for the laptop to run.
+priv fn move_in(url: str) -> core.client.NetworkSession needs { http.Client } fails { LiveFailed } {
+    let me = core.domain.PersonId.new("bo")
+    let net = core.client.join_network(url, TOKEN, me, core.domain.DeviceId.new("phone")) catch { e => fail broken(e) }
+    send(mut net, .CreatePerson { id: me.clone(), name: "Bo", email: "bo@example.com" })?
+    send(mut net, .EnrollDevice {
+        id: laptop(), owner_id: .Some(me.clone()), workspace_id: .None, thing_id: .None, name: "Laptop",
+        platform: .Linux, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "laptop",
+    })?
+    net
+}
+
+/// A session can only go to a device that is online, so this waits for the runner.
+priv fn start_session(mut net: core.client.NetworkSession, mut link: core.client.Link)
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { LiveFailed }
+{
+    wait_online(mut net, mut link, true)?
+    send(mut net, .CreateSession {
+        id: plan(), workspace_id: core.domain.WorkspaceId.global(), actor_id: net.person_id.clone(), device_id: .Some(laptop()), title: "Plan",
+    })?
+    send(mut net, .ConfigureSession { session_id: plan(), actor_id: .Some(net.person_id.clone()), device_id: .None, harness: .None, model: .Some("big") })?
+    net.set_messages(plan(), core.client.fetch_messages(net.base_url, plan()) catch { e => fail broken(e) })
+}
+
+priv fn wait_online(mut net: core.client.NetworkSession, mut link: core.client.Link, online: bool)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { LiveFailed }
+{
+    while !(net.snapshot().devices.get_view(laptop()) is .Some(device) && device.online == online) {
+        hear(mut net, mut link, "online=$online")?
+    }
+}
+
+priv fn status(net: core.client.NetworkSession) -> core.domain.SessionStatus {
+    match net.snapshot().sessions.get_view(plan()) { .Some(s) => s.status.clone(), .None => .Idle }
+}
+
+priv fn say(mut net: core.client.NetworkSession, id: str, text: str) needs { http.Client } fails { LiveFailed } {
+    send(mut net, .AppendMessage {
+        id: core.domain.MessageId.new(id), session_id: plan(), author_id: .Some(net.person_id.clone()), role: "user", content: text.clone(), parts: [],
+    })?
+}
+
+/// What the agent said and did since the person's message `id`.
+priv fn answers(net: core.client.NetworkSession, id: str) -> Vec<core.domain.Message> {
+    let out: Vec<core.domain.Message> = []
+    for message in net.messages_of(plan()) {
+        if message.id.as_str().starts_with("$id-") { out.push(message.clone()) }
+    }
+    out
+}
+
+/// Reads live events until the turn for the message `id` has said something and the session has settled.
+priv fn settle(mut net: core.client.NetworkSession, mut link: core.client.Link, id: str) -> core.domain.SessionStatus
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { LiveFailed }
+{
+    while answers(net, id).len() == 0 || status(net) is .Working | .NeedsYou { .. } { hear(mut net, mut link, "$id to settle")? }
+    status(net)
+}
+
+/// The next thing that the server sends, which has to come soon.
+priv fn hear(mut net: core.client.NetworkSession, mut link: core.client.Link, hoping: str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { LiveFailed }
+{
+    let heard = core.client.poll_ws(mut net, mut link, WAIT_MS) catch { e => fail broken(e) }
+    if !heard {
+        let at = "${status(net)}"
+        fail LiveFailed { why: "the server went quiet while waiting for $hoping, at $at" }
+    }
+}
+
+/// From a prompt to a question, its answer, and the saved changes.
+priv fn full_turn(mut net: core.client.NetworkSession, mut link: core.client.Link, id: str)
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { LiveFailed }
+{
+    say(mut net, id, "deploy it")?
+    let worked = false
+    while !(status(net) is .NeedsYou { .. }) {
+        hear(mut net, mut link, "a question")?
+        if status(net) == .Working { worked = true }
+    }
+    assert worked
+    assert status(net) == .NeedsYou { summary: "Edit notes.txt" }
+    let before = answers(net, id)
+    assert before.len() == 3
+    assert before[0].content == "Looking around."
+    assert before[1].parts[0] is .ToolCall { call_id: "t1", name: "edit", status: "in_progress", .. }
+    assert before[2].parts[0] is .Question { options, .. } && options.len() == 2
+    let .Question { options, .. } = before[2].parts[0] else { assert false }
+
+    say(mut net, "$id.answer", options[0])?
+    assert settle(mut net, mut link, id)? == .Idle
+    let all = answers(net, id)
+    assert all.len() == 6
+    assert all[3].parts[0] is .ToolCall { call_id: "t1", status: "completed", .. }
+    assert all[4].content == "Done with yes-1 big ${net.base_url}/mcp bo plan"
+    assert all[5].parts[0] is .Checkpoint { label: "Changes", added: 1, removed: 0, .. }
+}
+
+/// Stops an agent that keeps talking, one that listens, one that doesn't, and one that waits for an answer.
+priv fn stop_turns(mut net: core.client.NetworkSession, mut link: core.client.Link, dir: str)
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, tls.Tls }
+    fails { LiveFailed }
+{
+    for mode in ["talk", "listen", "stubborn", "deploy"] {
+        say(mut net, mode, "$mode please")?
+        while status(net) != .Working { hear(mut net, mut link, "$mode to start")? }
+        if mode == "deploy" {
+            while !(status(net) is .NeedsYou { .. }) { hear(mut net, mut link, "a question")? }
+        } else {
+            let _ = shell(BEGAN, dir, mode)?
+        }
+        send(mut net, .CancelSession { session_id: plan() })?
+        while status(net) != .Idle { hear(mut net, mut link, "$mode to stop")? }
+        expect_no_agents(dir)?
+    }
+    assert answers(net, "talk")[0].content.starts_with("tick tick")
+    assert answers(net, "listen")[0].content == "Listening."
+    assert shell(r"ls $1/notes", dir, "")?.contains("asked-to-stop")
+    // A session that isn't running has nothing to stop, and still works.
+    assert (try core.client.send_command(mut net, .CancelSession { session_id: plan() })) is .Err(.Refused { status, .. }) && status == 409
+    say(mut net, "after", "hello")?
+    assert settle(mut net, mut link, "after")? == .Idle
+}
+
+priv fn use_harness(mut net: core.client.NetworkSession, id: str) needs { http.Client } fails { LiveFailed } {
+    send(mut net, .ConfigureSession { session_id: plan(), actor_id: .None, device_id: .None, harness: .Some(id.clone()), model: .None })?
+}
+
+priv fn failure(mut net: core.client.NetworkSession, mut link: core.client.Link, id: str, text: str) -> str
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { LiveFailed }
+{
+    // What the app does, also to try again.
+    send(mut net, .SetSessionStatus { session_id: plan(), status: .Working })?
+    say(mut net, id, text)?
+    while !(status(net) is .Failed { .. }) { hear(mut net, mut link, "$id to fail")? }
+    match status(net) { .Failed { reason } => reason.clone(), _ => "" }
+}
+
+/// Agents that don't exist, can't start, or crash, and the same message again after that.
+priv fn trouble(mut net: core.client.NetworkSession, mut link: core.client.Link)
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { LiveFailed }
+{
+    use_harness(mut net, "nobody")?
+    assert failure(mut net, mut link, "unknown", "hello")? == "This computer doesn't know the agent \"nobody\""
+    use_harness(mut net, "missing")?
+    assert failure(mut net, mut link, "absent", "hello")?.starts_with("Couldn't run Missing on this computer")
+    use_harness(mut net, DEFAULT_HARNESS)?
+    let crash = failure(mut net, mut link, "flaky", "flaky thing")?
+    assert crash.contains("out of cheese")
+    assert answers(net, "flaky")[0].content == "Half"
+
+    send(mut net, .SetSessionStatus { session_id: plan(), status: .Working })?
+    say(mut net, "again", "flaky thing")?
+    assert settle(mut net, mut link, "again")? == .Idle
+    assert answers(net, "again")[0].content == "Better now."
+}
+
+/// Runs a scene in one network, with a runner of its own.
+priv fn one_network(scene: Scene, url: str, dir: str)
+    needs {
+        http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
+        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    }
+    fails { LiveFailed }
+{
+    furnish(dir)?
+    let net = move_in(url)?
+    let link = core.client.open_link(mut net) catch { e => fail broken(e) }
+    defer link.close()
+    let stopping = std.sync.Atomic.new<bool>(false)
+    let configs = [config_for(url, dir)]
+    scope {
+        let runner = fork { run_networks(configs, stopping) }
+        let played = try {
+            start_session(mut net, mut link)?
+            match scene {
+                .FullTurn => full_turn(mut net, mut link, "m1")?,
+                .Stop => stop_turns(mut net, mut link, dir)?,
+                .Trouble | .Apart => trouble(mut net, mut link)?,
+            }
+        }
+        stopping.store(true, .Release)
+        runner.join_ok()
+        played?
+    }
+    wait_online(mut net, mut link, false)?
+    expect_no_agents(dir)?
+}
+
+/// The same IDs in two networks, with a runner for each and then one runner for both.
+priv fn two_networks(a_url: str, b_url: str, dir: str)
+    needs {
+        http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
+        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    }
+    fails { LiveFailed }
+{
+    furnish("$dir/a")?
+    furnish("$dir/b")?
+    let a = move_in(a_url)?
+    let b = move_in(b_url)?
+    let a_link = core.client.open_link(mut a) catch { e => fail broken(e) }
+    defer a_link.close()
+    let b_link = core.client.open_link(mut b) catch { e => fail broken(e) }
+    defer b_link.close()
+    let configs = [config_for(a_url, "$dir/a"), config_for(b_url, "$dir/b")]
+    let stop_a = std.sync.Atomic.new<bool>(false)
+    let stop_b = std.sync.Atomic.new<bool>(false)
+    scope {
+        let a_runner = fork { run_network(configs[0], stop_a) }
+        let b_runner = fork { run_network(configs[1], stop_b) }
+        let played = try {
+            start_session(mut a, mut a_link)?
+            start_session(mut b, mut b_link)?
+            // One network waits for its person while the other one works, fails and stops.
+            say(mut a, "m1", "deploy it")?
+            while !(status(a) is .NeedsYou { .. }) { hear(mut a, mut a_link, "a question")? }
+            full_turn(mut b, mut b_link, "m1")?
+            let _ = failure(mut b, mut b_link, "m2", "flaky thing")?
+            assert status(a) is .NeedsYou { .. } && answers(a, "m2").len() == 0
+            // Without its runner, one network has no laptop, and the other doesn't notice.
+            stop_b.store(true, .Release)
+            wait_online(mut b, mut b_link, false)?
+            say(mut a, "yes", "Allow once")?
+            assert settle(mut a, mut a_link, "m1")? == .Idle
+            assert answers(a, "m1")[4].content == "Done with yes-1 big $a_url/mcp bo plan"
+            for name in ["a", "b"] { assert shell(r"wc -l < $1/$2/work/notes.txt", dir, name)? == "2" }
+        }
+        stop_a.store(true, .Release)
+        stop_b.store(true, .Release)
+        a_runner.join_ok()
+        b_runner.join_ok()
+        played?
+    }
+    wait_online(mut a, mut a_link, false)?
+
+    let stop_both = std.sync.Atomic.new<bool>(false)
+    scope {
+        let both = fork { run_networks(configs, stop_both) }
+        let played = try {
+            wait_online(mut a, mut a_link, true)?
+            wait_online(mut b, mut b_link, true)?
+            say(mut a, "m3", "hello")?
+            say(mut b, "m3", "hello")?
+            assert settle(mut a, mut a_link, "m3")? == .Idle
+            while answers(b, "m3").len() == 0 || status(b) != .Idle { hear(mut b, mut b_link, "m3 to settle")? }
+            assert answers(a, "m3")[0].content == "Hi from $a_url/mcp bo plan"
+            assert answers(b, "m3")[0].content == "Hi from $b_url/mcp bo plan"
+        }
+        stop_both.store(true, .Release)
+        both.join_ok()
+        played?
+    }
+    wait_online(mut a, mut a_link, false)?
+    wait_online(mut b, mut b_link, false)?
+    expect_no_agents("$dir/a")?
+    expect_no_agents("$dir/b")?
+}
+
+/// Two servers, and what happens in a scene between them and its runners.
+priv fn play(scene: Scene)
+    needs {
+        http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
+        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.TlsRoots,
+    }
+    fails { LiveFailed, std.sys.IoError }
+{
+    let dir = std.test.TempDir.with_prefix("one-runner")?
+    defer dir.close_quiet()
+    let root = dir.path().clone()
+    let started = std.sync.Channel.new<Started>(2)
+    defer std.sync.Channel.close_drain(move started) { move late => release(move late) }
+    provide { std.sys.Env.Fixed(std.sys.Env.snapshot()) } {
+        scope {
+            let first = fork { run_server(started)? }
+            let second = fork { run_server(started)? }
+            let played = try with_servers(scene, started, root)
+            let first_ended = first.join()
+            let second_ended = second.join()
+            assert played == .Ok(())
+            first_ended?
+            second_ended?
+        }
+    }
+}
+
+priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, dir: str)
+    needs {
+        http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
+        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    }
+    fails { LiveFailed }
+{
+    let first = next_server(started)?
+    defer release(move first)
+    let second = next_server(started)?
+    defer release(move second)
+    let url = "http://127.0.0.1:${first.port}"
+    if scene == .Apart { two_networks(url, "http://127.0.0.1:${second.port}", dir)? } else { one_network(scene, url, dir)? }
+}
+
+test "a live turn asks, is answered from another device, and saves its changes" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        play(.FullTurn)?
+    }
+}
+
+test "a live stop ends the agent, whether it listens or not" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        play(.Stop)?
+    }
+}
+
+test "a live failure says why, and the same message works again after it" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        play(.Trouble)?
+    }
+}
+
+test "live runners in two networks with the same IDs stay apart" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        play(.Apart)?
+    }
+}

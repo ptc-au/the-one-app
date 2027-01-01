@@ -67,6 +67,10 @@ priv fn is_device_thing(snap: Snapshot, thing_id: ThingId) -> bool {
     false
 }
 
+priv fn has_online_device(snap: Snapshot, sess: Session) -> bool {
+    sess.device_id is .Some(id) && snap.devices.get_view(id) is .Some(dev) && dev.online
+}
+
 priv fn check_move_strands_overrides(
     snap: Snapshot,
     moved_id: WorkspaceId,
@@ -678,9 +682,26 @@ pub fn decide_with_message_context(
             let effects: Vec<OutboxEffect> = [
                 OutboxEffect.NotifyWorkspaceChanged { workspace_id: move ws_id },
             ]
-            if sess.status == SessionStatus.Working && status == SessionStatus.Idle {
-                effects.push(OutboxEffect.CancelSession { session_id: session_id.clone() })
+            .Ok(decision_new(move events, move effects))
+        },
+
+        Command.CancelSession { session_id } => {
+            let .Some(sess) = snap.sessions.get_view(session_id) else {
+                return .Err(DomainError.SessionNotFound { id: session_id.clone() })
             }
+            if sess.archived {
+                return .Err(DomainError.SessionArchived { id: session_id.clone() })
+            }
+            if !(sess.status is SessionStatus.Working | SessionStatus.NeedsYou { .. }) {
+                return .Err(DomainError.SessionNotRunning { id: session_id.clone() })
+            }
+            let events: Vec<Event> = [Event.SessionCancelRequested { session_id: session_id.clone() }]
+            // The device settles the status once its agent has stopped. With no device to do that, the
+            // session would look busy forever.
+            if !has_online_device(snap, sess) {
+                events.push(Event.SessionStatusChanged { session_id: session_id.clone(), status: SessionStatus.Idle })
+            }
+            let effects: Vec<OutboxEffect> = [OutboxEffect.CancelSession { session_id: session_id.clone() }]
             .Ok(decision_new(move events, move effects))
         },
 

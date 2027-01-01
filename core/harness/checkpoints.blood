@@ -112,6 +112,11 @@ priv fn remove_file_quiet(path: str) needs { std.sys.Process } {
     }
 }
 
+/// Whether `dir` is inside a Git working tree, so that it can be checkpointed.
+pub fn is_git_worktree(dir: str) -> bool needs { std.sys.Process } {
+    (try git_run(dir, ["rev-parse", "--is-inside-work-tree"])) is .Ok(out) && out.trim() == "true"
+}
+
 pub fn create_worktree(spec: WorktreeSpec) -> WorktreeInfo needs { std.sys.Process } fails { HarnessError } {
     let _ = git_run(
         spec.repo_dir,

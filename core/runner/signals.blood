@@ -1,0 +1,52 @@
+namespace core.runner
+
+priv const ANSWER_POLL_NS: u64 = 50_000_000
+
+/// How the network's thread reaches the workers of its turns: to stop one, or to answer what its agent asks.
+pub struct Signals { priv turns: std.sync.Mutex<Map<core.domain.MessageId, Signal>> }
+
+priv struct Signal {
+    priv cancelled: bool,
+    // The chosen option, or `.Some(.None)` for a refusal.
+    priv answer: Option<Option<str>>,
+}
+
+pub fn Signals.new() -> Signals { Signals { turns: std.sync.Mutex.new(Map.new<core.domain.MessageId, Signal>()) } }
+
+pub fn Signals.release(move s: Signals) {
+    let Signals { turns } = move s
+    let _ = std.sync.Mutex.into_inner(move turns)
+}
+
+pub fn Signals.open(s: Signals, turn: core.domain.MessageId) {
+    s.turns.with { mut turns => turns.insert(turn.clone(), Signal { cancelled: false, answer: .None }) }
+}
+
+pub fn Signals.close(s: Signals, turn: core.domain.MessageId) {
+    s.turns.with { mut turns => let _ = turns.remove(turn) }
+}
+
+pub fn Signals.cancel(s: Signals, turn: core.domain.MessageId) {
+    s.turns.with { mut turns => let _ = turns.modify(turn) { mut signal => signal.cancelled = true } }
+}
+
+pub fn Signals.answer(s: Signals, turn: core.domain.MessageId, option_id: Option<str>) {
+    s.turns.with { mut turns => let _ = turns.modify(turn) { mut signal => signal.answer = .Some(option_id.clone()) } }
+}
+
+pub fn Signals.is_cancelled(s: Signals, turn: core.domain.MessageId) -> bool {
+    s.turns.with { mut turns => turns.get_view(turn) is .Some(signal) && signal.cancelled }
+}
+
+/// Waits until a person answers. A cancelled turn has no answer.
+pub fn Signals.wait_for_answer(s: Signals, turn: core.domain.MessageId) -> Option<str> needs { std.tasks.Tasks } {
+    while !s.is_cancelled(turn) {
+        let answer: Option<Option<str>> = .None
+        s.turns.with { mut turns =>
+            let _ = turns.modify(turn) { mut signal => answer = std.mem.replace(mut signal.answer, .None) }
+        }
+        if answer is .Some(choice) { return choice.clone() }
+        std.tasks.sleep(std.time.nanos(ANSWER_POLL_NS)) catch { std.tasks.Cancelled { .. } => return .None }
+    }
+    .None
+}

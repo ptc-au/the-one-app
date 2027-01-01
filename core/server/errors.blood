@@ -30,6 +30,7 @@ pub fn domain_error_status(e: core.domain.DomainError) -> u16 {
         | .DuplicateIrohEndpoint { .. }
         | .SessionAlreadyExists { .. }
         | .SessionArchived { .. }
+        | .SessionNotRunning { .. }
         | .MessageAlreadyExists { .. } => 409,
         .DeviceNotAccessible { .. } => 403,
         .MissingMessageContext => 500,
@@ -68,6 +69,7 @@ pub fn domain_error_message(e: core.domain.DomainError) -> str {
         .SessionNotFound { id } => "Session ${id.as_str()} doesn't exist",
         .SessionAlreadyExists { id } => "Session ${id.as_str()} already exists",
         .SessionArchived { id } => "Session ${id.as_str()} is archived",
+        .SessionNotRunning { id } => "Session ${id.as_str()} isn't running",
         .MessageAlreadyExists { id } => "Message ${id.as_str()} already exists",
         .MissingMessageContext => "The server didn't load the message's Session",
     }

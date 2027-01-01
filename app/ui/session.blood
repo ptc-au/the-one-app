@@ -1,5 +1,8 @@
 namespace app.ui
 
+/// The height of a row that stands for a Thing or a checkpoint in a reply.
+priv const CARD_ROW_H: f32 = 36.0
+
 priv enum SessionDevice {
     Online(str),
     Offline,
@@ -180,7 +183,7 @@ priv fn draw_session(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client
     let stream = build_stream(session, messages)
     let dev = session_device(net, session)
     let online = dev is .Online(_)
-    let question = active_question(session, messages, app.is_answering(session.id))
+    let question = active_question(session, messages, app.is_answering(net.id, session.id))
 
     v.col("session", ui.Box { h: .Fill }) { mut v =>
         v.scroll("messages", ui.Box { h: .Fill }) { mut v =>
@@ -252,8 +255,8 @@ priv fn draw_stream_item(mut v: ui.View<Msg>, app: App, p: Palette, size: f32, i
             }
         },
         .ThingRef { thing_id, kind, name } => {
-            let style = v.style(ui.Style { border: .Some(over(p.background, p.border)), border_w: 1.0, radius: 10.0 })
-            v.row_ix(ix, ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center, style, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            let style = v.style(ui.Style { border: .Some(over(p.background, p.border)), border_w: 1.0, radius: RADIUS_LG })
+            v.row_ix(ix, ui.Box { h: .Fixed(CARD_ROW_H), gap: SPACE_2, align: .Center, style, pad: ui.Insets.xy(SPACE_3, 0.0) }) { mut v =>
                 say(mut v, "name", name, size, MEDIUM, p.foreground)
                 say(mut v, "kind", kind, size, REGULAR, p.muted_foreground)
                 v.space()
@@ -261,8 +264,8 @@ priv fn draw_stream_item(mut v: ui.View<Msg>, app: App, p: Palette, size: f32, i
             }
         },
         .Checkpoint { label, added, removed } => {
-            let style = v.style(ui.Style { border: .Some(over(p.background, p.border)), border_w: 1.0, radius: 8.0 })
-            v.row_ix(ix, ui.Box { h: .Fixed(36.0), gap: 10.0, align: .Center, style, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            let style = v.style(ui.Style { border: .Some(over(p.background, p.border)), border_w: 1.0, radius: RADIUS_MD })
+            v.row_ix(ix, ui.Box { h: .Fixed(CARD_ROW_H), gap: 10.0, align: .Center, style, pad: ui.Insets.xy(SPACE_3, 0.0) }) { mut v =>
                 say(mut v, "label", label, TEXT_XS, MONO_REGULAR, p.muted_foreground)
                 v.space()
                 say(mut v, "added", "+$added", TEXT_XS, MONO_MEDIUM, p.success)
@@ -359,8 +362,8 @@ priv fn draw_question(mut v: ui.View<Msg>, p: Palette, q: ActiveQuestion, size: 
     v.col("question", ui.Box { gap: 12.0 }) { mut v =>
         v.text_box("prompt", q.prompt, .Fill, .Hug, ink(mut v, size, MEDIUM, p.foreground))
         if q.options.len() > 0 {
-            let opt_h = if phone { 48.0 } else { 32.0 }
-            v.col("answers", ui.Box { gap: 6.0 }) { mut v =>
+            let (row_h, gap): (f32, f32) = if phone { (48.0, 6.0) } else { (36.0, SPACE_1) }
+            v.col("answers", ui.Box { gap }) { mut v =>
                 for i in 0..q.options.len() {
                     let option = q.options[i]
                     let style = v.style(ui.Style {
@@ -370,7 +373,7 @@ priv fn draw_question(mut v: ui.View<Msg>, p: Palette, q: ActiveQuestion, size: 
                         hover_bg: .Some(p.accent),
                         pressed_bg: .Some(p.accent),
                     })
-                    v.row_ix(i, ui.Box { h: .Fixed(opt_h), align: .Center, style, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                    v.row_ix(i, ui.Box { h: .Fixed(row_h), align: .Center, style, pad: ui.Insets.xy(SPACE_3, 0.0) }) { mut v =>
                         v.on_click(.AnswerOption(option.clone()))
                         v.describe_label(option)
                         say(mut v, "text", option, size, REGULAR, p.foreground)

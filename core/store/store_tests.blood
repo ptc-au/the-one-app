@@ -251,6 +251,7 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
                 session_id: sess.clone(),
                 status: core.domain.SessionStatus.Working,
             },
+            core.domain.Command.CancelSession { session_id: sess.clone() },
             core.domain.Command.AppendMessage {
                 id: core.domain.MessageId.new("m-1"),
                 session_id: sess.clone(),

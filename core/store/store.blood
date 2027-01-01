@@ -420,6 +420,8 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
             require_affected(n, 1i64, "set session status")?
         },
 
+        core.domain.Event.SessionCancelRequested { .. } => {},
+
         core.domain.Event.MessageAppended { id, session_id, author_id, role, content, parts, seq, created_at_ms } => {
             let author: Option<str> = match author_id {
                 .Some(a) => .Some(a.as_str().to_owned()),

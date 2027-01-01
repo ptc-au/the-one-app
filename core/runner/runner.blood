@@ -1,0 +1,254 @@
+namespace core.runner
+
+/// Turns that one network runs at the same time. More wait for a free worker.
+priv const MAX_TURNS: u64 = 16
+
+priv const FIRST_RETRY_MS: u64 = 500
+priv const LAST_RETRY_MS: u64 = 30_000
+/// The longest that a report or a stop waits for the next look at the connection.
+priv const LISTEN_MS: u64 = 50
+priv const PING_NS: u64 = 20_000_000_000
+/// A server that says nothing for this long is gone, though the connection may not know yet.
+priv const SILENT_NS: u64 = 50_000_000_000
+/// How long a stopping runner tries to deliver its last messages.
+priv const GOODBYE_NS: u64 = 5_000_000_000
+
+/// This computer in one network.
+@derive(Eq, Show)
+pub struct RunnerConfig {
+    pub base_url: str,
+    pub device_id: core.domain.DeviceId,
+    /// Where the agents work. Each turn's changes are saved when it is in a Git repository.
+    pub workdir: str,
+    /// Agents to use in place of the built-in ones with the same ID.
+    pub drivers: Vec<core.harness.DriverSpec> = [],
+}
+
+/// Everything a network's thread keeps between connections.
+priv struct Desk {
+    sync: core.wire.ClientSync,
+    joined: bool,
+    coordinator: Coordinator,
+    outbox: Outbox,
+    stopping_since: Option<u64>,
+}
+
+/// Runs each network on its own until `stopping` is set. They share nothing but the computer.
+pub fn run_networks(configs: [RunnerConfig], stopping: std.sync.Atomic<bool>)
+    needs {
+        http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Net,
+        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    }
+{
+    scope {
+        let networks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        defer { Vec.drain_with(move networks) { move network => network.join_ok() } }
+        for i in 0..configs.len() { networks.push_linear(fork { run_network(configs[i], stopping) }) }
+    }
+}
+
+/// Keeps this computer online in one network and runs its sessions, until `stopping` is set.
+pub fn run_network(config: RunnerConfig, stopping: std.sync.Atomic<bool>)
+    needs {
+        http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Net,
+        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    }
+{
+    defer go_offline(config)
+    let turns = std.sync.Channel.unbounded<Turn>()
+    defer std.sync.Channel.release(move turns)
+    let reports = std.sync.Channel.unbounded<(core.domain.SessionId, Report)>()
+    defer std.sync.Channel.release(move reports)
+    let signals = Signals.new()
+    defer signals.release()
+    scope {
+        let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        defer {
+            turns.close()
+            Vec.drain_with(move workers) { move worker => worker.join_ok() }
+        }
+        for _ in 0..MAX_TURNS { workers.push_linear(fork { work(config, turns, signals, reports) }) }
+        keep_connected(config, turns, signals, reports, stopping)
+    }
+}
+
+priv fn go_offline(config: RunnerConfig) needs { http.Client, std.Log } {
+    match try core.client.post_command(config.base_url, .SetDeviceOnline { id: config.device_id.clone(), online: false }) {
+        .Ok(_) => {},
+        .Err(e) => log_link(config, "offline", e),
+    }
+}
+
+priv fn log_link(config: RunnerConfig, what: str, e: core.client.LinkError) needs { std.Log } {
+    let why = "$e"
+    std.Log.warn("core.runner.link", [.Str("server", config.base_url), .Str("during", what), .Str("error", why)])
+}
+
+/// Connects, and connects again whenever the connection ends. Turns go on without one.
+priv fn keep_connected(
+    config: RunnerConfig,
+    turns: std.sync.Channel<Turn>,
+    signals: Signals,
+    reports: std.sync.Channel<(core.domain.SessionId, Report)>,
+    stopping: std.sync.Atomic<bool>,
+)
+    needs {
+        http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock,
+        std.sys.Random, std.sys.TlsRoots,
+    }
+{
+    let desk = Desk {
+        sync: core.wire.ClientSync.new(),
+        joined: false,
+        coordinator: Coordinator.new(config.device_id),
+        outbox: Outbox.new(),
+        stopping_since: .None,
+    }
+    let retry_ms = FIRST_RETRY_MS
+    while !desk.is_done() {
+        match try connect(config, mut desk, turns, signals) {
+            .Ok(link) => {
+                retry_ms = FIRST_RETRY_MS
+                let ended = try talk(mut desk, mut link, turns, signals, reports, stopping)
+                link.close()
+                if ended is .Err(e) { log_link(config, "connection", e) }
+                desk.sync.disconnected()
+                desk.outbox.send_again()
+            },
+            .Err(e) => log_link(config, "connect", e),
+        }
+        let until = std.sys.Clock.now() + retry_ms * 1_000_000
+        while !desk.is_done() && std.sys.Clock.now() < until {
+            desk.catch_up_with_workers(turns, signals, reports, stopping)
+            std.tasks.sleep(std.time.nanos(LISTEN_MS * 1_000_000)) catch { std.tasks.Cancelled { .. } => return }
+        }
+        retry_ms = std.num.min(retry_ms * 2, LAST_RETRY_MS)
+    }
+}
+
+/// Gets what was missed over HTTP, where it can be any size, and then listens from there on.
+priv fn connect(config: RunnerConfig, mut desk: Desk, turns: std.sync.Channel<Turn>, signals: Signals) -> core.client.Link
+    needs { http.Client, http.HostLookup, tls.Tls, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+    fails { core.client.LinkError }
+{
+    let missed: core.wire.ServerMsg = if desk.joined {
+        .EventBatch { events: core.client.fetch_events(config.base_url, desk.sync.last_seq)? }
+    } else {
+        core.client.fetch_snapshot(config.base_url)?
+    }
+    desk.hear(missed, turns, signals)
+    if !desk.joined {
+        desk.joined = true
+        std.Log.info("core.runner.joined", [.Str("server", config.base_url)])
+        if !desk.sync.snapshot.devices.contains(config.device_id) {
+            std.Log.warn("core.runner.not_enrolled", [.Str("device", config.device_id.as_str())])
+        }
+    }
+    let link = core.client.connect_ws(config.base_url)?
+    link.send(subscribe(config.device_id, desk.sync.last_seq)) catch {
+        e => {
+            link.close()
+            fail e
+        },
+    }
+    link
+}
+
+priv fn subscribe(device: core.domain.DeviceId, after_seq: u64) -> core.wire.ClientMsg {
+    .Subscribe { after_seq, person_id: .None, device_id: .Some(device.clone()) }
+}
+
+/// Passes events, reports and commands along until the runner is done or the connection ends.
+priv fn talk(
+    mut desk: Desk,
+    mut link: core.client.Link,
+    turns: std.sync.Channel<Turn>,
+    signals: Signals,
+    reports: std.sync.Channel<(core.domain.SessionId, Report)>,
+    stopping: std.sync.Atomic<bool>,
+)
+    needs { tls.Tls, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { core.client.LinkError }
+{
+    let heard_ns = std.sys.Clock.now()
+    let pinged_ns = heard_ns
+    while true {
+        desk.catch_up_with_workers(turns, signals, reports, stopping)
+        while desk.outbox.next() is .Some(msg) { link.send(msg)? }
+        if desk.is_done() { return }
+        let was_ready = desk.sync.action() == .Ready
+        let heard = link.poll(LISTEN_MS)?
+        let now = std.sys.Clock.now()
+        if heard is .Some(msg) {
+            heard_ns = now
+            desk.hear(msg, turns, signals)
+            if was_ready && desk.sync.action() is .NeedResync { after_seq } {
+                link.send(subscribe(desk.coordinator.device_id, after_seq))?
+            }
+        }
+        if now > heard_ns + SILENT_NS { fail core.client.LinkError.Closed }
+        if now > pinged_ns + PING_NS {
+            pinged_ns = now
+            link.send(.Ping { ts: now / 1_000_000 })?
+        }
+    }
+}
+
+/// A stopping runner is done once its agents have stopped and the server knows, or can't be told.
+priv fn Desk.is_done(d: Desk) -> bool needs { std.sys.Clock } {
+    let .Some(since) = d.stopping_since else { return false }
+    d.coordinator.is_idle() && (d.outbox.is_empty() || std.sys.Clock.now() >= since + GOODBYE_NS)
+}
+
+priv fn Desk.hear(mut d: Desk, msg: core.wire.ServerMsg, turns: std.sync.Channel<Turn>, signals: Signals) needs { std.Log } {
+    let _ = d.sync.receive(msg)
+    match msg {
+        .Snapshot { .. } => {
+            let actions = d.coordinator.synced(d.sync.snapshot, d.sync.last_seq)
+            d.carry_out(actions, turns, signals)
+        },
+        .EventBatch { events } | .CommandOk { events, .. } => {
+            let actions = d.coordinator.observe(d.sync.snapshot, d.sync.last_seq, events)
+            d.carry_out(actions, turns, signals)
+        },
+        .CommandErr { message, .. } | .ProtocolError { message } => std.Log.warn("core.runner.refused", [.Str("why", message)]),
+        .PresenceUpdate { .. } | .Pong { .. } => {},
+    }
+    if msg is .CommandOk { req_id, .. } | .CommandErr { req_id, .. } { d.outbox.answered(req_id) }
+}
+
+/// Takes in what the workers report, and stops them when the runner has to stop.
+priv fn Desk.catch_up_with_workers(
+    mut d: Desk,
+    turns: std.sync.Channel<Turn>,
+    signals: Signals,
+    reports: std.sync.Channel<(core.domain.SessionId, Report)>,
+    stopping: std.sync.Atomic<bool>,
+) needs { std.sys.Clock } {
+    if d.stopping_since.is_none() && stopping.load(.Acquire) { d.stopping_since = .Some(std.sys.Clock.now()) }
+    let news: Vec<(core.domain.SessionId, Report)> = []
+    let _ = reports.drain(mut news)
+    for (session, report) in move news {
+        let actions = d.coordinator.report(d.sync.snapshot, session, report)
+        d.carry_out(actions, turns, signals)
+    }
+    // Every time, because something may have been said since.
+    if d.stopping_since.is_some() {
+        let actions = d.coordinator.stop_all()
+        d.carry_out(actions, turns, signals)
+    }
+}
+
+priv fn Desk.carry_out(mut d: Desk, move actions: Vec<Action>, turns: std.sync.Channel<Turn>, signals: Signals) {
+    for action in move actions {
+        match move action {
+            .Post(cmd) => d.outbox.push(cmd),
+            .Start(turn) => {
+                signals.open(turn.id)
+                let _ = turns.send(turn)
+            },
+            .Cancel { turn_id } => signals.cancel(turn_id),
+            .Answer { turn_id, option_id } => signals.answer(turn_id, option_id),
+        }
+    }
+}

@@ -119,7 +119,7 @@ test "ACP v1 wire format, partial tool_call_update merge, non-model configId, an
     assert perm == AcpFrame.PermissionRequest {
         id: jsonrpc.Id.int(99i64),
         summary: "Run git push",
-        option_ids: ["allow_once"],
+        options: [PermissionOption { id: "allow_once", name: "Allow once", kind: "allow_once" }],
     }
 
     assert (try decode_frame("{not-json")) is .Err(HarnessError.MalformedFrame(_))
@@ -236,7 +236,7 @@ while True:
                 streamed.push(ev.clone())
                 true
             },
-            { _summary, opts => if opts.len() > 0 { .Some(opts[0].clone()) } else { .None } },
+            { _summary, opts => if opts.len() > 0 { .Some(opts[0].id.clone()) } else { .None } },
             { => false },
         )?
         assert perm_res.exit_code == .Some(0i32)

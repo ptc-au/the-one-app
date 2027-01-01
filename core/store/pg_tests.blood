@@ -69,6 +69,9 @@ test "postgres concurrent migrate and concurrent writers serialize cleanly and r
                 device_id: .Some(dev.clone()),
                 title: "Race",
             })?
+            let _ = apply(core.domain.Command.SetSessionStatus { session_id: sess.clone(), status: core.domain.SessionStatus.Working })?
+            let cancelled = apply(core.domain.Command.CancelSession { session_id: sess.clone() })?
+            assert cancelled.events[0].event == core.domain.Event.SessionCancelRequested { session_id: sess.clone() }
 
             let (ok1, ok2) = scope {
                 let t1 = fork {

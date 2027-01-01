@@ -222,9 +222,9 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
             }
         },
 
-        Event.MessageAppended { .. } => {
-            // Messages live outside the structural Snapshot; persisted and queried per session.
-        },
+        // Nothing in the structural Snapshot changes. Messages are queried per session, and a cancelled
+        // session gets its next status from the device that ran it.
+        Event.MessageAppended { .. } | Event.SessionCancelRequested { .. } => {},
 
         Event.SessionArchived { id } => {
             if snap.sessions.get_cloned(id) is .Some(s) {

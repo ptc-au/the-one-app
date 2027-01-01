@@ -1,0 +1,268 @@
+namespace core.runner
+
+priv const LAPTOP: str = "laptop"
+
+priv fn chat() -> core.domain.SessionId { core.domain.SessionId.new("s-1") }
+
+priv fn ada() -> core.domain.PersonId { core.domain.PersonId.new("ada") }
+
+/// A server's log and its replica, without the server.
+priv struct World { snapshot: core.domain.Snapshot, seq: u64, c: Coordinator }
+
+priv fn World.new() -> World fails { core.domain.DomainError } {
+    let w = World { snapshot: core.domain.Snapshot.empty(), seq: 0, c: Coordinator.new(core.domain.DeviceId.new(LAPTOP)) }
+    let _ = w.run(.CreatePerson { id: ada(), name: "Ada", email: "ada@example.com" })?
+    for name in [LAPTOP, "desktop"] {
+        let id = core.domain.DeviceId.new(name)
+        let _ = w.run(.EnrollDevice {
+            id: id.clone(), owner_id: .Some(ada()), workspace_id: .None, thing_id: .None, name: name.clone(),
+            platform: .Linux, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "ep-$name",
+        })?
+        let _ = w.run(.SetDeviceOnline { id, online: true })?
+    }
+    let _ = w.run(.CreateSession {
+        id: chat(), workspace_id: core.domain.WorkspaceId.global(), actor_id: ada(), device_id: .Some(core.domain.DeviceId.new(LAPTOP)), title: "Plan",
+    })?
+    w
+}
+
+/// Commits a command, and returns what the coordinator makes of its events.
+priv fn World.run(mut w: World, move cmd: core.domain.Command) -> Vec<Action> fails { core.domain.DomainError } {
+    let place = core.domain.MessageContext { message_exists: false, next_seq: w.seq + 1 }
+    let decision = match core.domain.decide_with_message_context(w.snapshot, cmd, .Some(place)) {
+        .Ok(done) => done,
+        .Err(e) => fail e,
+    }
+    let events: Vec<core.domain.SequencedEvent> = []
+    for event in decision.events {
+        w.seq += 1
+        core.domain.apply_event(mut w.snapshot, event)
+        events.push(core.domain.SequencedEvent { seq: w.seq, event: event.clone() })
+    }
+    let out = w.c.observe(w.snapshot, w.seq, events)
+    // Seeing the same events again changes nothing.
+    assert w.c.observe(w.snapshot, w.seq, events).len() == 0
+    out
+}
+
+priv fn World.say(mut w: World, id: str, role: str, text: str) -> Vec<Action> fails { core.domain.DomainError } {
+    w.run(.AppendMessage {
+        id: core.domain.MessageId.new(id), session_id: chat(), author_id: .Some(ada()), role: role.clone(), content: text.clone(), parts: [],
+    })?
+}
+
+/// Does what the coordinator wants posted, as its runner would, and returns the rest.
+priv fn World.serve(mut w: World, move actions: Vec<Action>) -> Vec<Action> fails { core.domain.DomainError } {
+    let out: Vec<Action> = []
+    for action in move actions {
+        match move action {
+            .Post(cmd) => { assert w.run(cmd)?.len() == 0 },
+            rest => out.push(rest),
+        }
+    }
+    out
+}
+
+priv fn World.report(mut w: World, move report: Report) -> Vec<Action> { w.c.report(w.snapshot, chat(), report) }
+
+priv fn World.status(w: World) -> core.domain.SessionStatus {
+    match w.snapshot.sessions.get_view(chat()) { .Some(s) => s.status.clone(), .None => .Idle }
+}
+
+/// The state of the chat's turn. Nothing when it has none.
+priv fn World.turn(w: World) -> Option<TurnState> {
+    for work in w.c.work { if work.session_id == chat() { return .Some(work.state.clone()) } }
+    .None
+}
+
+priv fn turn_id(id: str) -> core.domain.MessageId { core.domain.MessageId.new(id) }
+
+priv fn starts(actions: [Action], id: str, text: str) -> bool {
+    actions.len() == 1 && actions[0] is .Start(turn) && turn.id == turn_id(id) && turn.text == text
+}
+
+priv fn choices() -> Vec<core.harness.PermissionOption> {
+    [
+        core.harness.PermissionOption { id: "yes-1", name: "Allow once", kind: "allow_once" },
+        core.harness.PermissionOption { id: "no-1", name: "Reject", kind: "reject_once" },
+    ]
+}
+
+priv fn ended(move outcome: Outcome) -> Report { .Ended { outcome, checkpoint: .None } }
+
+priv fn step(status: str, summary: str, payload: str) -> Report {
+    .Step { part: .ToolCall { call_id: "c-1", name: "execute", status: status.clone(), summary: summary.clone(), payload_json: payload.clone() } }
+}
+
+test "a person's message starts a turn with the session's settings, and nothing else does" {
+    let w = World.new()?
+    assert w.say("m-1", "assistant", "Hello")?.len() == 0 && w.c.is_idle()
+    assert w.run(.ConfigureSession { session_id: chat(), actor_id: .Some(ada()), device_id: .None, harness: .Some("codex"), model: .Some("big") })?.len() == 0
+
+    let first = w.say("m-2", "user", " Ship it ")?
+    assert first[0] == Action.Post(.SetSessionStatus { session_id: chat(), status: .Working })
+    let rest = w.serve(first)?
+    assert rest == [Action.Start(Turn {
+        id: turn_id("m-2"), session_id: chat(), actor_id: .Some(ada()), text: "Ship it", harness: .Some("codex"), model: .Some("big"),
+    })]
+    assert w.turn() is .Some(.Running { cancel_requested: false })
+    assert w.serve(w.report(ended(.Completed)))?.len() == 0
+    assert w.status() == .Idle && w.c.is_idle() && w.turn().is_none()
+
+    // A session on another device is that device's to run.
+    let _ = w.run(.ConfigureSession { session_id: chat(), actor_id: .Some(ada()), device_id: .Some(core.domain.DeviceId.new("desktop")), harness: .None, model: .None })?
+    assert w.say("m-3", "user", "Again")?.len() == 0 && w.c.is_idle()
+}
+
+test "text is posted in one piece between steps, and a repeated step only once" {
+    let w = World.new()?
+    let _ = w.serve(w.say("m-1", "user", "Look")?)?
+    for word in ["Let me", " look."] { assert w.report(.Said { text: word.clone() }).len() == 0 }
+    let posted = w.report(step("in_progress", "ls", "{}"))
+    assert posted.len() == 2
+    assert posted[0] is .Post(.AppendMessage { id, role: "assistant", content: "Let me look.", .. }) && id == turn_id("m-1-1")
+    assert posted[1] is .Post(.AppendMessage { id, parts, .. }) && id == turn_id("m-1-2") && parts[0] is .ToolCall { summary: "ls", .. }
+    // More output of a running step is no news, but its result is.
+    assert w.report(step("in_progress", "ls", "\"a\"")).len() == 0
+    assert w.report(step("completed", "ls", "\"a b\"")).len() == 1
+    assert w.report(step("completed", "ls", "\"a b\"")).len() == 0
+
+    let long = w.report(step("completed", "ls", std.json.encode("x".repeat(MAX_TEXT_BYTES * 2))))
+    assert long[0] is .Post(.AppendMessage { parts, .. }) && parts[0] is .ToolCall { payload_json, .. }
+        && payload_json.len() < MAX_TEXT_BYTES * 2 && (try std.json.Value.parse(payload_json)) is .Ok(.Str { .. })
+
+    let _ = w.report(.Said { text: "Done." })
+    let checkpoint = core.domain.MessagePart.Checkpoint { checkpoint_id: "cp", label: "Changes", added: 1, removed: 0 }
+    let last = w.report(.Ended { outcome: .Completed, checkpoint: .Some(checkpoint.clone()) })
+    assert last.len() == 3
+    assert last[0] is .Post(.AppendMessage { content: "Done.", .. })
+    assert last[1] is .Post(.AppendMessage { parts, .. }) && parts == [checkpoint]
+    assert last[2] == Action.Post(.SetSessionStatus { session_id: chat(), status: .Idle })
+}
+
+test "an answer goes to the waiting agent, and anything else turns it down and comes next" {
+    for (reply, option) in [("allow once", "yes-1"), ("yes-1", "yes-1"), ("Reject", "no-1")] {
+        let w = World.new()?
+        let _ = w.serve(w.say("m-1", "user", "Deploy")?)?
+        assert w.serve(w.report(.Asked { summary: "Run deploy", options: choices() }))?.len() == 0
+        assert w.status() == .NeedsYou { summary: "Run deploy" }
+        assert w.turn() is .Some(.WaitingPermission { options }) && options == choices()
+        assert w.say("m-2", "assistant", "Allow once")?.len() == 0
+        assert w.serve(w.say("m-3", "user", reply)?)? == [Action.Answer { turn_id: turn_id("m-1"), option_id: .Some(option.clone()) }]
+        assert w.status() == .Working && w.turn() is .Some(.Running { cancel_requested: false })
+        assert w.serve(w.report(ended(.Completed)))?.len() == 0 && w.c.is_idle()
+    }
+
+    let w = World.new()?
+    let _ = w.serve(w.say("m-1", "user", "Deploy")?)?
+    let _ = w.serve(w.report(.Asked { summary: "Run deploy", options: choices() }))?
+    assert w.serve(w.say("m-2", "user", "Run the tests first")?)? == [Action.Answer { turn_id: turn_id("m-1"), option_id: .Some("no-1") }]
+    assert starts(w.serve(w.report(ended(.Completed)))?, "m-2", "Run the tests first")
+    assert w.status() == .Working
+
+    // Nobody can answer a question without answers.
+    assert w.report(.Asked { summary: "Well?", options: [] }) == [Action.Answer { turn_id: turn_id("m-2"), option_id: .None }]
+}
+
+test "stop ends the turn and what was waiting, and the session goes idle once the agent is gone" {
+    let w = World.new()?
+    let _ = w.serve(w.say("m-1", "user", "Long job")?)?
+    assert w.say("m-2", "user", "And then this")?.len() == 0
+    assert w.run(.CancelSession { session_id: chat() })? == [Action.Cancel { turn_id: turn_id("m-1") }]
+    assert w.status() == .Working && w.turn() is .Some(.Running { cancel_requested: true })
+    // A question from an agent that is being stopped reaches nobody.
+    assert w.report(.Asked { summary: "Run deploy", options: choices() }) == [Action.Answer { turn_id: turn_id("m-1"), option_id: .None }]
+    // What is said after the stop runs next, and an agent that dies of it didn't fail.
+    assert w.say("m-3", "user", "Do that instead")?.len() == 0
+    let after = w.report(ended(.Failed { reason: "killed" }))
+    assert after[0] == Action.Post(.SetSessionStatus { session_id: chat(), status: .Idle })
+    assert starts(w.serve(after)?, "m-3", "Do that instead")
+    let _ = w.serve(w.report(.Asked { summary: "Run deploy", options: choices() }))?
+    assert w.run(.CancelSession { session_id: chat() })? == [Action.Cancel { turn_id: turn_id("m-3") }]
+    assert w.serve(w.report(ended(.Cancelled)))?.len() == 0 && w.status() == .Idle
+
+    // A busy session that nothing runs for is settled at once.
+    let _ = w.run(.SetSessionStatus { session_id: chat(), status: .Working })?
+    assert w.serve(w.run(.CancelSession { session_id: chat() })?)?.len() == 0 && w.status() == .Idle
+}
+
+test "archiving a session or moving it to another device stops its turn" {
+    for archive in [true, false] {
+        let w = World.new()?
+        let _ = w.serve(w.say("m-1", "user", "Long job")?)?
+        let cmd: core.domain.Command = if archive {
+            .ArchiveSession { id: chat() }
+        } else {
+            .ConfigureSession { session_id: chat(), actor_id: .Some(ada()), device_id: .Some(core.domain.DeviceId.new("desktop")), harness: .None, model: .None }
+        }
+        assert w.run(cmd)? == [Action.Cancel { turn_id: turn_id("m-1") }]
+        let _ = w.report(ended(.Cancelled))
+        assert w.c.is_idle()
+    }
+}
+
+test "a failure says why, and trying again starts a new turn" {
+    let w = World.new()?
+    let _ = w.serve(w.say("m-1", "user", "Ship it")?)?
+    assert w.serve(w.report(ended(.Failed { reason: "Signed out" })))?.len() == 0
+    assert w.status() == .Failed { reason: "Signed out" }
+    // The app sets the status before it says the same thing again.
+    assert w.run(.SetSessionStatus { session_id: chat(), status: .Working })?.len() == 0
+    assert starts(w.serve(w.say("m-2", "user", "Ship it")?)?, "m-2", "Ship it")
+}
+
+test "a whole snapshot settles cut-off sessions, leaves running ones, and brings the device online" {
+    let w = World.new()?
+    let _ = w.run(.SetSessionStatus { session_id: chat(), status: .NeedsYou { summary: "Deploy?" } })?
+    let fresh = Coordinator.new(core.domain.DeviceId.new(LAPTOP))
+    let actions = fresh.synced(w.snapshot, w.seq)
+    assert actions.len() == 1 && actions[0] is .Post(.SetSessionStatus { status: .Failed { .. }, .. })
+    let elsewhere = Coordinator.new(core.domain.DeviceId.new("desktop"))
+    assert elsewhere.synced(w.snapshot, w.seq).len() == 0
+
+    let _ = w.serve(w.say("m-1", "user", "Go")?)?
+    assert w.c.synced(w.snapshot, w.seq).len() == 0 && !w.c.is_idle()
+
+    // An older runner that says goodbye late doesn't take the device offline.
+    let goodbye = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: false })?
+    assert goodbye == [Action.Post(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: true })]
+    assert w.c.stop_all() == [Action.Cancel { turn_id: turn_id("m-1") }]
+}
+
+test "the outbox keeps a command until it is answered, and sends it again after a lost connection" {
+    let o = Outbox.new()
+    o.push(.SetSessionStatus { session_id: chat(), status: .Working })
+    o.push(.SetSessionStatus { session_id: chat(), status: .Idle })
+    assert o.next() is .Some(.Command { req_id: "r-1", .. })
+    assert o.next() is .Some(.Command { req_id: "r-2", .. })
+    assert o.next().is_none() && !o.is_empty()
+    o.answered("r-1")
+    o.send_again()
+    assert o.next() is .Some(.Command { req_id: "r-2", .. }) && o.next().is_none()
+    o.answered("r-2")
+    assert o.is_empty()
+}
+
+test "the command line names each network once, with its device and the agents to use" {
+    let args = cli.parse_versioned<RunnerArgs>("one-runner", "0.1.0", [
+        "--server", "https://one.example.com/join?token=t", "--device", "laptop",
+        "--server", "http://127.0.0.1:8080", "--device", "box",
+        "--driver-override", "codex=/opt/codex-acp --fast",
+    ])?
+    let configs = configs_from(args, "/work")?
+    assert [c.base_url.clone() for c in configs] == ["https://one.example.com", "http://127.0.0.1:8080"]
+    assert [c.device_id.as_str().to_owned() for c in configs] == ["laptop", "box"]
+    assert configs[1].workdir == "/work" && configs[1].drivers[0].name == "Codex"
+    assert configs[1].drivers[0].command == "/opt/codex-acp" && configs[1].drivers[0].args == ["--fast"]
+
+    assert is_bad(["http://a"], ["x", "y"], "a=b")
+    assert is_bad(["http://a", "http://a"], ["x", "y"], "a=b")
+    assert is_bad(["nonsense"], ["x"], "a=b")
+    assert is_bad(["http://a"], [" "], "a=b")
+    assert is_bad(["http://a"], ["x"], "claude-code")
+    assert is_bad(["http://a"], ["x"], "claude-code= ")
+}
+
+priv fn is_bad(move server: Vec<str>, move device: Vec<str>, agent: str) -> bool {
+    (try configs_from(RunnerArgs { server, device, workdir: ".", driver_override: [agent.clone()] }, "/work")) is .Err(_)
+}

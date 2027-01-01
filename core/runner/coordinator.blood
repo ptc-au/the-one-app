@@ -1,0 +1,338 @@
+namespace core.runner
+
+// The server refuses a message over 1 MiB, and JSON can make text a few times longer.
+priv const MAX_TEXT_BYTES: u64 = 65_536
+priv const MAX_SUMMARY_BYTES: u64 = 1_024
+
+/// One prompt for an agent, with the settings its session had when the turn started.
+@derive(Eq, Show)
+pub struct Turn {
+    /// The message that asked for it.
+    pub id: core.domain.MessageId,
+    pub session_id: core.domain.SessionId,
+    pub actor_id: Option<core.domain.PersonId>,
+    pub text: str,
+    pub harness: Option<str>,
+    pub model: Option<str>,
+}
+
+@derive(Eq, Show)
+pub enum Outcome { Completed, Cancelled, Failed { reason: str } }
+
+/// What a turn's worker tells the coordinator.
+@derive(Eq, Show)
+pub enum Report {
+    Said { text: str },
+    Step { part: core.domain.MessagePart },
+    /// The agent waits for a person to choose.
+    Asked { summary: str, options: Vec<core.harness.PermissionOption> },
+    Ended { outcome: Outcome, checkpoint: Option<core.domain.MessagePart> },
+}
+
+/// What the coordinator wants done.
+@derive(Eq, Show)
+pub enum Action {
+    Post(core.domain.Command),
+    Start(Turn),
+    Cancel { turn_id: core.domain.MessageId },
+    /// Without an option, the agent's request is turned down.
+    Answer { turn_id: core.domain.MessageId, option_id: Option<str> },
+}
+
+@derive(Eq, Show)
+pub enum TurnState {
+    Running { cancel_requested: bool },
+    WaitingPermission { options: Vec<core.harness.PermissionOption> },
+}
+
+priv struct Prompt { id: core.domain.MessageId, actor_id: Option<core.domain.PersonId>, text: str }
+
+/// A session that is running a turn.
+priv struct Work {
+    session_id: core.domain.SessionId,
+    turn_id: core.domain.MessageId,
+    state: TurnState,
+    // Said by people while this turn was running.
+    queue: Vec<Prompt>,
+    // What the agent said since the last message that was posted.
+    text: str,
+    // The last posted version of each step.
+    steps: Map<str, core.domain.MessagePart>,
+    posted: u64,
+}
+
+/// Decides which turns one network's device starts, stops and answers, and what people see of them. Performs no I/O:
+/// give it the network's events and the workers' reports, and do what it returns.
+pub struct Coordinator {
+    priv device_id: core.domain.DeviceId,
+    // Every event up to this one was dealt with, so a repeat starts nothing.
+    priv seen_seq: u64,
+    priv work: Vec<Work>,
+}
+
+pub fn Coordinator.new(device_id: core.domain.DeviceId) -> Coordinator {
+    Coordinator { device_id: device_id.clone(), seen_seq: 0, work: [] }
+}
+
+pub fn Coordinator.is_idle(c: Coordinator) -> bool { c.work.len() == 0 }
+
+/// Starts over from a whole snapshot. A session that looks busy though nothing runs here was cut off when an earlier
+/// runner died.
+pub fn Coordinator.synced(mut c: Coordinator, snapshot: core.domain.Snapshot, seq: u64) -> Vec<Action> {
+    let out: Vec<Action> = []
+    c.seen_seq = seq
+    c.come_online(snapshot, mut out)
+    for session in snapshot.sessions.values_view() {
+        let busy = session.status is .Working | .NeedsYou { .. }
+        if !busy || !c.runs(snapshot, session.id) || c.index_of(session.id).is_some() { continue }
+        out.push(set_status(session.id, .Failed { reason: "The computer restarted before this was finished" }))
+    }
+    for i in 0..c.work.len() {
+        if !c.runs(snapshot, c.work[i].session_id) { c.cancel(i, mut out) }
+    }
+    out
+}
+
+/// Takes in the events that `snapshot`, which reflects the log up to `seq`, has and the coordinator hasn't.
+pub fn Coordinator.observe(
+    mut c: Coordinator,
+    snapshot: core.domain.Snapshot,
+    seq: u64,
+    events: [core.domain.SequencedEvent],
+) -> Vec<Action> {
+    let out: Vec<Action> = []
+    for item in events {
+        if item.seq <= c.seen_seq || item.seq > seq { continue }
+        c.seen_seq = item.seq
+        match item.event {
+            .MessageAppended { id, session_id, author_id, role, content, parts, .. } => {
+                if role != "user" || !c.runs(snapshot, session_id) { continue }
+                let text = prompt_text(content, parts)
+                if text.is_empty() { continue }
+                c.hear(snapshot, session_id, Prompt { id: id.clone(), actor_id: author_id.clone(), text }, mut out)
+            },
+            .SessionCancelRequested { session_id } => {
+                if c.index_of(session_id) is .Some(i) {
+                    c.cancel(i, mut out)
+                } else if c.runs(snapshot, session_id) {
+                    out.push(set_status(session_id, .Idle))
+                }
+            },
+            .SessionArchived { id: session_id } | .SessionConfigured { session_id, .. } => {
+                if c.index_of(session_id) is .Some(i) && !c.runs(snapshot, session_id) { c.cancel(i, mut out) }
+            },
+            // Only this runner knows whether the device is online, so an older one's goodbye doesn't count.
+            .DeviceEnrolled { id, .. } | .DeviceOnlineChanged { id, .. } => {
+                if id == c.device_id { c.come_online(snapshot, mut out) }
+            },
+            _ => {},
+        }
+    }
+    out
+}
+
+/// Takes in what a session's worker reports.
+pub fn Coordinator.report(
+    mut c: Coordinator,
+    snapshot: core.domain.Snapshot,
+    session: core.domain.SessionId,
+    move report: Report,
+) -> Vec<Action> {
+    let out: Vec<Action> = []
+    let .Some(i) = c.index_of(session) else { return out }
+    match move report {
+        .Said { text } => {
+            c.work[i].text.push(text)
+            if c.work[i].text.len() > MAX_TEXT_BYTES { c.work[i].post_text(mut out) }
+        },
+        .Step { part } => c.work[i].post_step(part, mut out),
+        .Asked { summary, options } => {
+            if options.len() == 0 || c.work[i].state is .Running { cancel_requested: true } {
+                out.push(.Answer { turn_id: c.work[i].turn_id.clone(), option_id: .None })
+                return out
+            }
+            let prompt = clip(summary, MAX_SUMMARY_BYTES)
+            c.work[i].post_text(mut out)
+            c.work[i].post([.Question { prompt: prompt.clone(), options: [o.name.clone() for o in options] }], mut out)
+            out.push(set_status(session, .NeedsYou { summary: prompt }))
+            c.work[i].state = .WaitingPermission { options }
+        },
+        .Ended { outcome, checkpoint } => {
+            c.work[i].post_text(mut out)
+            if checkpoint is .Some(part) { c.work[i].post([part.clone()], mut out) }
+            let status: core.domain.SessionStatus = match outcome {
+                .Failed { reason } => if c.work[i].state is .Running { cancel_requested: true } { .Idle } else { .Failed { reason: reason.clone() } },
+                .Completed | .Cancelled => .Idle,
+            }
+            out.push(set_status(session, status))
+            let queue = std.mem.replace(mut c.work[i].queue, [])
+            c.work.retain { w => w.session_id != session }
+            if c.runs(snapshot, session) {
+                for prompt in move queue { c.hear(snapshot, session, prompt, mut out) }
+            }
+        },
+    }
+    out
+}
+
+/// Stops every turn, because the runner is about to quit.
+pub fn Coordinator.stop_all(mut c: Coordinator) -> Vec<Action> {
+    let out: Vec<Action> = []
+    for i in 0..c.work.len() { c.cancel(i, mut out) }
+    out
+}
+
+priv fn Coordinator.index_of(c: Coordinator, session: core.domain.SessionId) -> Option<u64> {
+    c.work.find_index { w => w.session_id == session }
+}
+
+/// Whether this device runs the session.
+priv fn Coordinator.runs(c: Coordinator, snapshot: core.domain.Snapshot, session: core.domain.SessionId) -> bool {
+    snapshot.sessions.get_view(session) is .Some(s) && !s.archived && s.device_id == .Some(c.device_id.clone())
+}
+
+priv fn Coordinator.come_online(c: Coordinator, snapshot: core.domain.Snapshot, mut out: Vec<Action>) {
+    if snapshot.devices.get_view(c.device_id) is .Some(device) && !device.online {
+        out.push(.Post(.SetDeviceOnline { id: c.device_id.clone(), online: true }))
+    }
+}
+
+priv fn Coordinator.cancel(mut c: Coordinator, i: u64, mut out: Vec<Action>) {
+    // What was said before the stop is stopped too.
+    c.work[i].queue.clear()
+    c.work[i].state = .Running { cancel_requested: true }
+    out.push(.Cancel { turn_id: c.work[i].turn_id.clone() })
+}
+
+/// Starts a turn for what a person said, or takes it as the answer a turn waits for, or keeps it for the next turn.
+priv fn Coordinator.hear(
+    mut c: Coordinator,
+    snapshot: core.domain.Snapshot,
+    session: core.domain.SessionId,
+    move prompt: Prompt,
+    mut out: Vec<Action>,
+) {
+    let .Some(i) = c.index_of(session) else {
+        c.start(snapshot, session, prompt, mut out)
+        return
+    }
+    if c.work[i].state is .WaitingPermission { options } {
+        let chosen = option_named(options, prompt.text)
+        out.push(.Answer {
+            turn_id: c.work[i].turn_id.clone(),
+            option_id: if chosen.is_some() { chosen.clone() } else { refusal(options) },
+        })
+        out.push(set_status(session, .Working))
+        c.work[i].state = .Running { cancel_requested: false }
+        if chosen.is_some() { return }
+        // Anything but an option means "no, do this instead".
+    }
+    c.work[i].queue.push(prompt)
+}
+
+priv fn Coordinator.start(
+    mut c: Coordinator,
+    snapshot: core.domain.Snapshot,
+    session: core.domain.SessionId,
+    move prompt: Prompt,
+    mut out: Vec<Action>,
+) {
+    let .Some(s) = snapshot.sessions.get_view(session) else { return }
+    c.work.push(Work {
+        session_id: session.clone(),
+        turn_id: prompt.id.clone(),
+        state: .Running { cancel_requested: false },
+        queue: [],
+        text: "",
+        steps: Map.new(),
+        posted: 0,
+    })
+    out.push(set_status(session, .Working))
+    out.push(.Start(Turn {
+        id: prompt.id.clone(),
+        session_id: session.clone(),
+        actor_id: prompt.actor_id.clone(),
+        text: prompt.text.clone(),
+        harness: s.harness.clone(),
+        model: s.model.clone(),
+    }))
+}
+
+priv fn Work.post_text(mut w: Work, mut out: Vec<Action>) {
+    let text = std.mem.replace(mut w.text, "")
+    let rest = text.trim()
+    while rest.len() > 0 {
+        let end = if rest.len() > MAX_TEXT_BYTES { rest.floor_char_boundary(MAX_TEXT_BYTES) } else { rest.len() }
+        w.post([.Text { text: rest[0..end].clone() }], mut out)
+        rest = rest[end..rest.len()].clone()
+    }
+}
+
+/// Posts a step when people would see a difference. An agent repeats a running step for every line of its output.
+priv fn Work.post_step(mut w: Work, part: core.domain.MessagePart, mut out: Vec<Action>) {
+    let .ToolCall { call_id, name, status, summary, payload_json } = part else { return }
+    let step = core.domain.MessagePart.ToolCall {
+        call_id: call_id.clone(),
+        name: clip(name, MAX_SUMMARY_BYTES),
+        status: status.clone(),
+        summary: clip(summary, MAX_SUMMARY_BYTES),
+        // Cut JSON isn't JSON, so an output that is too long becomes a string.
+        payload_json: if payload_json.len() > MAX_TEXT_BYTES { std.json.encode(clip(payload_json, MAX_TEXT_BYTES)) } else { payload_json.clone() },
+    }
+    if w.steps.get_view(call_id) is .Some(last) && !is_news(last, step) { return }
+    w.post_text(mut out)
+    w.steps.insert(call_id.clone(), step.clone())
+    w.post([step], mut out)
+}
+
+priv fn is_news(last: core.domain.MessagePart, next: core.domain.MessagePart) -> bool {
+    let (.ToolCall { name, status, summary, .. }, .ToolCall { name: new_name, status: new_status, summary: new_summary, .. }) = (last.clone(), next.clone()) else {
+        return true
+    }
+    let ended = new_status == "completed" || new_status == "failed"
+    name != new_name || status != new_status || summary != new_summary || (ended && last != next)
+}
+
+priv fn Work.post(mut w: Work, move parts: Vec<core.domain.MessagePart>, mut out: Vec<Action>) {
+    w.posted += 1
+    out.push(.Post(.AppendMessage {
+        id: core.domain.MessageId.new("${w.turn_id.as_str()}-${w.posted}"),
+        session_id: w.session_id.clone(),
+        author_id: .None,
+        role: "assistant",
+        content: if parts[0] is .Text { text } { text.clone() } else { "" },
+        parts,
+    }))
+}
+
+priv fn set_status(session: core.domain.SessionId, move status: core.domain.SessionStatus) -> Action {
+    .Post(.SetSessionStatus { session_id: session.clone(), status })
+}
+
+priv fn prompt_text(content: str, parts: [core.domain.MessagePart]) -> str {
+    if !content.trim().is_empty() { return content.trim().clone() }
+    let texts: Vec<str> = []
+    for part in parts {
+        if part is .Text { text } { texts.push(text.clone()) }
+    }
+    std.text.join(texts, "\n").trim().clone()
+}
+
+priv fn option_named(options: [core.harness.PermissionOption], answer: str) -> Option<str> {
+    for option in options {
+        if option.id == answer || std.text.eq_ignore_ascii_case(option.name.trim(), answer) { return .Some(option.id.clone()) }
+    }
+    .None
+}
+
+priv fn refusal(options: [core.harness.PermissionOption]) -> Option<str> {
+    for option in options {
+        if option.kind == "reject_once" { return .Some(option.id.clone()) }
+    }
+    .None
+}
+
+priv fn clip(text: str, max: u64) -> str {
+    if text.len() <= max { return text.clone() }
+    "${text[0..text.floor_char_boundary(max)]}…"
+}

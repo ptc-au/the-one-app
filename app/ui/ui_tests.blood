@@ -540,8 +540,8 @@ test "NeedsYou shows options, dismisses once answered, preserves draft on option
         assert s.app.draft() == "Keep this note"
         let commands = s.serve()?
         assert commands.len() == 2
-        assert commands[0] is .AppendMessage { session_id, content, .. } && session_id == chat("s1") && content == "21 March"
-        assert commands[1] is .SetSessionStatus { session_id, status: .Working } && session_id == chat("s1")
+        assert commands[0] is .SetSessionStatus { session_id, status: .Working } && session_id == chat("s1")
+        assert commands[1] is .AppendMessage { session_id, content, .. } && session_id == chat("s1") && content == "21 March"
         assert s.says("21 March")
         assert s.says("Stop")
         assert !s.says("14 March") && !s.says("Hold until mobile ships")
@@ -559,8 +559,8 @@ test "NeedsYou shows options, dismisses once answered, preserves draft on option
         assert s.click("Send")
         let custom = s.serve()?
         assert custom.len() == 2
-        assert custom[0] is .AppendMessage { session_id, content, .. } && session_id == chat("s1") && content == "End of March"
-        assert custom[1] is .SetSessionStatus { session_id, status: .Working } && session_id == chat("s1")
+        assert custom[0] is .SetSessionStatus { session_id, status: .Working } && session_id == chat("s1")
+        assert custom[1] is .AppendMessage { session_id, content, .. } && session_id == chat("s1") && content == "End of March"
         assert s.says("Stop") && !s.says("14 March") && !s.says(hint)
     }
 
@@ -586,7 +586,7 @@ test "NeedsYou shows options, dismisses once answered, preserves draft on option
     assert s.type_in("Write your answer...", "Fast and simple")
     assert s.click("Send")
     let sent = s.serve()?
-    assert sent.len() == 2 && sent[0] is .AppendMessage { content: "Fast and simple", .. }
+    assert sent.len() == 2 && sent[1] is .AppendMessage { content: "Fast and simple", .. }
 }
 
 test "Working session Stop routes through App.run online and reports error offline" {
@@ -598,7 +598,13 @@ test "Working session Stop routes through App.run online and reports error offli
     assert s.says("Stop") && !s.says("Send")
     assert s.click("Stop")
     let cmds = s.serve()?
-    assert cmds == [core.domain.Command.SetSessionStatus { session_id: chat("s2"), status: .Idle }]
+    assert cmds == [core.domain.Command.CancelSession { session_id: chat("s2") }]
+    // It is still working until its device says that it stopped.
+    assert s.says("Stop")
+    let seq = s.app.state.networks[0].sync.last_seq + 1
+    let stopped = core.domain.Event.SessionStatusChanged { session_id: chat("s2"), status: .Idle }
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [core.domain.SequencedEvent { seq, event: stopped }] })
+    s.redraw()
     assert !s.says("Stop")
 
     // Offline stop surfaces an explicit error instead of silently dropping.
@@ -655,11 +661,11 @@ test "Failed session Try again checks online device, preserves ThingRef parts, p
 
     let commands = s.serve()?
     assert commands.len() == 2
-    assert commands[0] is .AppendMessage { session_id, parts, .. }
+    assert commands[0] is .SetSessionStatus { session_id, status: .Working } && session_id == chat("s5")
+    assert commands[1] is .AppendMessage { session_id, parts, .. }
         && session_id == chat("s5")
         && parts.len() == 2
         && parts[1] is .ThingRef { name: "Roadmap", .. }
-    assert commands[1] is .SetSessionStatus { session_id, status: .Working } && session_id == chat("s5")
     assert !s.says("Try again")
 }
 
@@ -739,6 +745,34 @@ test "Share from a session toggles Private and adds people, double-click answer 
     dup.redraw()
     assert dup.says("Edit: Updated pricing table")
     assert !dup.says("Edit: Updating tier comparison table")
+}
+
+test "trouble on one network, or with another request, doesn't let an answer or a retry be sent twice" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Show(.Session { network: acme_id(), id: chat("s1") }))
+    s.app.update(.AnswerOption("21 March"))
+    let answer = s.requests()
+    s.app.update(.Show(.Session { network: acme_id(), id: chat("s5") }))
+    s.app.update(.RetrySession)
+    let retry = s.requests()
+    assert answer.len() == 2 && retry.len() == 2
+
+    let error = core.domain.DomainError.WorkspaceNotFound { id: ws("product") }
+    let _ = s.app.receive(garden_id(), .CommandErr { req_id: answer[0].clone(), error, message: "No" })
+    s.refuse("someone-else", "No")
+    s.app.disconnected(garden_id(), .None)
+    s.app.update(.RetrySession)
+    assert s.app.is_answering(acme_id(), chat("s1")) && !s.app.is_answering(garden_id(), chat("s1"))
+    assert s.requests().len() == 0
+
+    // Its own refusal lets the person try again, and leaves the other one waiting.
+    s.refuse(retry[1], "No")
+    s.app.update(.RetrySession)
+    assert s.requests().len() == 2
+    assert s.app.is_answering(acme_id(), chat("s1"))
+    s.app.disconnected(acme_id(), .None)
+    assert !s.app.is_answering(acme_id(), chat("s1"))
 }
 
 test "No device online checks the session's own device without substituting another online device" {

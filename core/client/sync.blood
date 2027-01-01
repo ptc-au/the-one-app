@@ -38,27 +38,47 @@ pub fn join_network(
 }
 
 priv fn take_snapshot(mut net: NetworkSession) needs { http.Client } fails { LinkError } {
-    let reply = get_json<SnapshotReply>("${net.base_url}/api/snapshot")?
-    let _ = net.receive(.Snapshot { seq: reply.seq, snapshot: reply.snapshot.clone() })
+    let _ = net.receive(fetch_snapshot(net.base_url)?)
+}
+
+/// The server's whole state, as the message that a replica takes.
+pub fn fetch_snapshot(base_url: str) -> core.wire.ServerMsg needs { http.Client } fails { LinkError } {
+    let reply = get_json<SnapshotReply>("$base_url/api/snapshot")?
+    .Snapshot { seq: reply.seq, snapshot: reply.snapshot }
+}
+
+pub fn fetch_events(base_url: str, after_seq: u64) -> Vec<core.domain.SequencedEvent> needs { http.Client } fails { LinkError } {
+    get_json<Vec<core.domain.SequencedEvent>>("$base_url/api/events?after=$after_seq")?
 }
 
 /// Runs a command over HTTP and applies what it changed. The server's own "no" comes back as
 /// `Refused`, and events that are still missing are fetched.
 pub fn send_command(mut net: NetworkSession, cmd: core.domain.Command) needs { http.Client } fails { LinkError } {
-    let request = http.ClientRequest.post("${net.base_url}/api/commands").with_json(cmd)
+    let (status, reply) = request_command(net.base_url, cmd)?
+    let action = net.receive(reply)
+    if reply is .CommandErr { message, .. } { fail LinkError.Refused { status, why: message.clone() } }
+    if action is .NeedResync { after_seq } { catch_up(mut net, after_seq)? }
+}
+
+/// Runs a command for a caller that keeps no replica.
+pub fn post_command(base_url: str, cmd: core.domain.Command) needs { http.Client } fails { LinkError } {
+    let (status, reply) = request_command(base_url, cmd)?
+    if reply is .CommandErr { message, .. } { fail LinkError.Refused { status, why: message.clone() } }
+}
+
+priv fn request_command(base_url: str, cmd: core.domain.Command) -> (u16, core.wire.ServerMsg) needs { http.Client } fails { LinkError } {
+    let request = http.ClientRequest.post("$base_url/api/commands").with_json(cmd)
     let response = http.Client.execute(request) catch { e => fail unreachable(e) }
     let reply = response.json<core.wire.ServerMsg>() catch {
         _ => fail LinkError.BadReply { why: "HTTP ${response.status} for a command" },
     }
-    let action = net.receive(reply)
-    if reply is .CommandErr { message, .. } { fail LinkError.Refused { status: response.status, why: message.clone() } }
-    if action is .NeedResync { after_seq } { catch_up(mut net, after_seq)? }
+    (response.status, reply)
 }
 
 /// Applies the events after `after_seq`, for a network that has no live connection. When they don't
 /// lead on from what this device has, the whole snapshot is taken instead.
 pub fn catch_up(mut net: NetworkSession, after_seq: u64) needs { http.Client } fails { LinkError } {
-    let events = get_json<Vec<core.domain.SequencedEvent>>("${net.base_url}/api/events?after=$after_seq")?
+    let events = fetch_events(net.base_url, after_seq)?
     if net.receive(.EventBatch { events }) is .NeedResync { .. } { take_snapshot(mut net)? }
 }
 

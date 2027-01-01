@@ -40,12 +40,20 @@ pub struct ToolCallState {
     pub payload_json: str,
 }
 
+/// An answer the agent accepts to a permission request. `kind` is ACP's hint, such as `allow_once` or `reject_once`.
+@derive(Eq, Show)
+pub struct PermissionOption {
+    pub id: str,
+    pub name: str,
+    pub kind: str,
+}
+
 @derive(Eq, Show)
 pub enum AcpFrame {
     Response { id: jsonrpc.Id, result_json: Option<str>, error: Option<jsonrpc.RpcError> },
     Event { event: HarnessEvent },
     ToolCallUpdate { delta: ToolCallDelta },
-    PermissionRequest { id: jsonrpc.Id, summary: str, option_ids: Vec<str> },
+    PermissionRequest { id: jsonrpc.Id, summary: str, options: Vec<PermissionOption> },
     UnknownRequest { id: jsonrpc.Id, method: str },
     IgnoredNotification { method: str },
 }
@@ -326,7 +334,7 @@ priv fn decode_permission_request(
     params_raw: Option<str>,
 ) -> AcpFrame fails { HarnessError } {
     let summary = "Agent requested permission"
-    let option_ids: Vec<str> = []
+    let options: Vec<PermissionOption> = []
     if params_raw is .Some(raw) {
         let val = std.json.Value.parse(raw) catch {
             bad => fail HarnessError.MalformedFrame("session/request_permission params: ${bad.format()}"),
@@ -339,12 +347,13 @@ priv fn decode_permission_request(
         if obj_get(val, "options") is .Some(std.json.Value.List { items }) {
             for i in 0..items.len() {
                 if obj_str(items[i], "optionId") is .Some(oid) {
-                    option_ids.push(move oid)
+                    let name = obj_str(items[i], "name") ?? oid
+                    options.push(PermissionOption { id: oid, name, kind: obj_str(items[i], "kind") ?? "" })
                 }
             }
         }
     }
-    AcpFrame.PermissionRequest { id: id.clone(), summary, option_ids }
+    AcpFrame.PermissionRequest { id: id.clone(), summary, options }
 }
 
 /// Decodes one newline-delimited ACP v1 JSON-RPC frame from an agent's stdout.
@@ -544,7 +553,7 @@ priv fn wait_for_response(
     mut tool_calls: Map<str, ToolCallState>,
     mut events: Vec<HarnessEvent>,
     on_event: HarnessEvent -> bool,
-    on_permission: (str, [str]) -> Option<str>,
+    on_permission: (str, [PermissionOption]) -> Option<str>,
     should_cancel: || -> bool,
 ) -> Option<(Option<str>, Option<jsonrpc.RpcError>)> fails { HarnessError } {
     while true {
@@ -574,10 +583,10 @@ priv fn wait_for_response(
                     trigger_cancel(mut child, acp_sid, mut cancel)?
                 }
             },
-            AcpFrame.PermissionRequest { id, summary, option_ids } => {
+            AcpFrame.PermissionRequest { id, summary, options } => {
                 let keep_going = emit_event(HarnessEvent.NeedsYou { summary: summary.clone() }, mut events, on_event)
                 let choice: Option<str> = if keep_going && !cancel.sent {
-                    on_permission(summary, option_ids.view_of())
+                    on_permission(summary, options.view_of())
                 } else {
                     .None
                 }
@@ -610,7 +619,7 @@ pub fn run_acp_prompt_stream(
     config: AcpSessionConfig,
     prompt: str,
     on_event: HarnessEvent -> bool,
-    on_permission: (str, [str]) -> Option<str>,
+    on_permission: (str, [PermissionOption]) -> Option<str>,
     should_cancel: || -> bool,
 ) -> AcpTurnResult needs { std.sys.Process, std.sys.Env } fails { HarnessError } {
     if driver.protocol != ProtocolKind.AcpStdio {

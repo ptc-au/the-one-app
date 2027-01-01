@@ -1,0 +1,35 @@
+namespace core.runner
+
+priv struct Letter { req_id: str, cmd: core.domain.Command, sent: bool }
+
+/// Commands for one server, in order, each kept until the server answers it. Sending one again is harmless: a message
+/// keeps its ID, and a status is the same status.
+pub struct Outbox {
+    priv letters: Vec<Letter>,
+    priv count: u64,
+}
+
+pub fn Outbox.new() -> Outbox { Outbox { letters: [], count: 0 } }
+
+pub fn Outbox.is_empty(o: Outbox) -> bool { o.letters.len() == 0 }
+
+pub fn Outbox.push(mut o: Outbox, move cmd: core.domain.Command) {
+    o.count += 1
+    o.letters.push(Letter { req_id: "r-${o.count}", cmd, sent: false })
+}
+
+/// The next command to send, which then counts as sent.
+pub fn Outbox.next(mut o: Outbox) -> Option<core.wire.ClientMsg> {
+    let .Some(i) = o.letters.find_index { one => !one.sent } else { return .None }
+    o.letters[i].sent = true
+    .Some(.Command { req_id: o.letters[i].req_id.clone(), cmd: o.letters[i].cmd.clone() })
+}
+
+pub fn Outbox.answered(mut o: Outbox, req_id: str) {
+    o.letters.retain { one => one.req_id != req_id }
+}
+
+/// The connection was lost, and with it any answers on their way.
+pub fn Outbox.send_again(mut o: Outbox) {
+    for one in mut o.letters { one.sent = false }
+}

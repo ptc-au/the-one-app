@@ -1,0 +1,129 @@
+namespace core.runner
+
+// The agent that a session without one gets.
+priv const DEFAULT_HARNESS: str = "claude-code"
+priv const MAX_REASON_BYTES: u64 = 500
+
+/// Runs one turn after the other until `turns` closes.
+priv fn work(
+    config: RunnerConfig,
+    turns: std.sync.Channel<Turn>,
+    signals: Signals,
+    reports: std.sync.Channel<(core.domain.SessionId, Report)>,
+) needs { std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env } {
+    loop {
+        let turn = turns.recv() catch { std.sync.ChannelClosed {} => return }
+        let ended = run_turn(config, turn, signals, reports)
+        signals.close(turn.id)
+        tell(reports, turn, ended)
+    }
+}
+
+priv fn tell(reports: std.sync.Channel<(core.domain.SessionId, Report)>, turn: Turn, move report: Report) {
+    let _ = reports.send((turn.session_id.clone(), report))
+}
+
+/// Runs the agent for one turn, and returns how it ended.
+priv fn run_turn(config: RunnerConfig, turn: Turn, signals: Signals, reports: std.sync.Channel<(core.domain.SessionId, Report)>) -> Report
+    needs { std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env }
+{
+    let harness = turn.harness ?? DEFAULT_HARNESS
+    let driver = match find_driver(config.drivers, harness) {
+        .Some(found) => found,
+        .None => return .Ended { outcome: .Failed { reason: "This computer doesn't know the agent \"$harness\"" }, checkpoint: .None },
+    }
+    let before = checkpoint(config.workdir, turn, "${turn.id.as_str()}-before", .None)
+    let session = core.harness.AcpSessionConfig {
+        cwd: config.workdir.clone(),
+        mcp_url: .Some("${config.base_url}/mcp"),
+        session_id: .Some(turn.session_id.as_str().to_owned()),
+        actor_id: match turn.actor_id { .Some(id) => .Some(id.as_str().to_owned()), .None => .None },
+        model: turn.model.clone(),
+        extra_env: [],
+    }
+    let result = try core.harness.run_acp_prompt_stream(
+        driver,
+        session,
+        turn.text,
+        { event =>
+            match event {
+                .TextDelta { text } => tell(reports, turn, .Said { text: text.clone() }),
+                .Part { part } => tell(reports, turn, .Step { part: part.clone() }),
+                // The rest shows in the result, and the permission callback asks for itself.
+                .TurnStarted | .NeedsYou { .. } | .TurnCompleted | .TurnCancelled { .. } | .TurnFailed { .. } => {},
+            }
+            true
+        },
+        { summary, options =>
+            tell(reports, turn, .Asked { summary: summary.clone(), options: options.to_vec() })
+            signals.wait_for_answer(turn.id)
+        },
+        { => signals.is_cancelled(turn.id) },
+    )
+    let outcome: Outcome = match result {
+        .Ok(done) => outcome_of(done),
+        .Err(e) => .Failed { reason: clip(why_not(driver, e), MAX_REASON_BYTES) },
+    }
+    .Ended { outcome, checkpoint: changes_since(config.workdir, turn, before) }
+}
+
+priv fn find_driver(own: [core.harness.DriverSpec], id: str) -> Option<core.harness.DriverSpec> {
+    for driver in own {
+        if driver.id == id { return .Some(driver.clone()) }
+    }
+    match core.harness.lookup_driver(id) { .Ok(known) => .Some(known), .Err(_) => .None }
+}
+
+priv fn outcome_of(result: core.harness.AcpTurnResult) -> Outcome {
+    let i = result.events.len()
+    while i > 0 {
+        i -= 1
+        match result.events[i] {
+            .TurnCompleted => return .Completed,
+            .TurnCancelled { .. } => return .Cancelled,
+            .TurnFailed { reason } => return .Failed { reason: clip(with_last_line(reason, result.stderr), MAX_REASON_BYTES) },
+            .TurnStarted | .TextDelta { .. } | .Part { .. } | .NeedsYou { .. } => {},
+        }
+    }
+    .Failed { reason: "The agent stopped without saying why" }
+}
+
+/// An agent that crashes says why on its error output.
+priv fn with_last_line(reason: str, stderr: str) -> str {
+    let lines = stderr.trim().lines()
+    if lines.len() == 0 { return reason.clone() }
+    "$reason: ${lines[lines.len() - 1].trim()}"
+}
+
+priv fn why_not(driver: core.harness.DriverSpec, e: core.harness.HarnessError) -> str {
+    match e {
+        .Process(why) => "Couldn't run ${driver.name} on this computer: $why",
+        .UnsupportedProtocol { .. } => "${driver.name} can't run sessions yet",
+        .UnknownDriver { .. } | .Protocol(_) | .MalformedFrame(_) | .Git(_) => "${driver.name} failed: $e",
+    }
+}
+
+/// Saves the files as they are now, when they are in a Git repository. A turn goes on without it.
+priv fn checkpoint(workdir: str, turn: Turn, name: str, since: Option<str>) -> Option<core.harness.CheckpointInfo>
+    needs { std.Log, std.sys.Process, std.sys.Env }
+{
+    if !core.harness.is_git_worktree(workdir) { return .None }
+    let spec = core.harness.CheckpointSpec { session_id: turn.session_id.as_str().to_owned(), turn_id: name.clone(), label: name.clone(), prev_ref: since.clone() }
+    match try core.harness.capture_checkpoint(workdir, spec) {
+        .Ok(saved) => .Some(saved),
+        .Err(e) => {
+            let why = "$e"
+            std.Log.warn("core.runner.checkpoint_failed", [.Str("turn", name), .Str("error", why)])
+            .None
+        },
+    }
+}
+
+priv fn changes_since(workdir: str, turn: Turn, before: Option<core.harness.CheckpointInfo>) -> Option<core.domain.MessagePart>
+    needs { std.Log, std.sys.Process, std.sys.Env }
+{
+    let .Some(start) = before else { return .None }
+    let .Some(now) = checkpoint(workdir, turn, turn.id.as_str().to_owned(), .Some(start.ref_name.clone())) else { return .None }
+    if now.tree_oid == start.tree_oid { return .None }
+    .Some(now.to_message_part("Changes"))
+}
