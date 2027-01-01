@@ -49,7 +49,6 @@ priv fn shots() -> Vec<Shot> {
         Shot { name: "desktop-dark-search", theme: .Dark, phone: false, msgs: [.Search] },
         Shot { name: "desktop-dark-search-found", theme: .Dark, phone: false, msgs: [.Search, .SearchText("re")] },
         Shot { name: "desktop-light-search", theme: .Light, phone: false, msgs: [.Search] },
-        Shot { name: "desktop-dark-networks", theme: .Dark, phone: false, msgs: [menu(.Network, 104.0, 42.0)] },
         Shot { name: "desktop-dark-all-things", theme: .Dark, phone: false, msgs: [.AllThings, .FoldInherited { network: on(app.ui.ACME_URL), id: core.domain.WorkspaceId.new("website") }] },
         Shot { name: "desktop-dark-folded", theme: .Dark, phone: false, msgs: [.Fold { network: on(app.ui.ACME_URL), id: core.domain.WorkspaceId.new("product") }] },
         Shot { name: "desktop-dark-admin-menu", theme: .Dark, phone: false, msgs: [.AdminMenu { network: on(app.ui.ACME_URL), at: app.ui.Spot { x: 52.0, y: 158.0 } }] },
@@ -236,6 +235,43 @@ priv fn shots() -> Vec<Shot> {
             ],
             w: 320.0,
             h: 568.0,
+        },
+        Shot {
+            name: "desktop-840-split-settings-people",
+            theme: .Dark,
+            phone: false,
+            msgs: [
+                .Resized { w: 840.0, h: 760.0 },
+                thread("s3"),
+                .OpenSplit(.Settings),
+                .SettingsSection(.People),
+            ],
+            w: 840.0,
+            h: 760.0,
+        },
+        Shot {
+            name: "desktop-840-split-settings-things",
+            theme: .Dark,
+            phone: false,
+            msgs: [
+                .Resized { w: 840.0, h: 760.0 },
+                thread("s3"),
+                .OpenSplit(.Settings),
+                .SettingsSection(.Things),
+            ],
+            w: 840.0,
+            h: 760.0,
+        },
+        Shot {
+            name: "phone-320-settings-general",
+            theme: .Dark,
+            phone: true,
+            msgs: [
+                .Resized { w: 320.0, h: 680.0 },
+                .OpenSettings(.General),
+            ],
+            w: 320.0,
+            h: 680.0,
         },
     ]
 }

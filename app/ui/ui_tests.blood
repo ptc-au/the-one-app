@@ -2861,12 +2861,12 @@ test "Design sync 0f73485: minimal title bar, User menu with Join a network, Off
     assert s.app.settings.section == .Profile
     assert s.app.nav.tabs.len() == 2
     assert s.find("Settings tab").is_some() && s.find("Close Settings").is_some()
-    assert s.says("Ada Lin") && s.says("Your identity across networks")
+    assert s.says("Ada Lin") && !s.says("Your identity across networks")
 
-    // Settings -> General also keeps Join a network... accessible when networks are connected.
+    // Settings -> General also keeps Join a network... accessible when networks are connected, with no filler copy.
     s.app.update(.SettingsSection(.General))
     s.redraw()
-    assert s.says("Join a network...")
+    assert s.says("Join a network...") && !s.says("Connect to another network with an invite link")
 
     // Closing Settings tab via × returns cleanly to the previous tab.
     assert s.click("Close Settings")
@@ -2910,6 +2910,58 @@ test "Design sync 0f73485: minimal title bar, User menu with Join a network, Off
     assert s.click("Work on Mobile app in Acme")
     assert s.app.state.view == .Thread { network: acme_id(), id: chat("s3") }
     assert s.app.split == .Some(page(acme_id(), "mobile"))
+}
+
+test "Design sync 0f73485 review fixes: same-workspace split picker, Garden Settings network, Phone User menu Settings, and step tool summary" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+
+    // 1. Both main and split show the SAME workspace (Acme Product): split picker moves ONLY split!
+    let prod = page(acme_id(), "product")
+    s.app.update(.Show(prod.clone()))
+    s.app.update(.OpenSplit(prod.clone()))
+    s.redraw()
+    let found_pickers: u64 = 0u64
+    for one in s.spoken() {
+        if one.text == "Switch workspace: Product" { found_pickers += 1u64 }
+    }
+    assert found_pickers == 2u64
+    // `s.click` picks the last matching node (the split pane's picker).
+    assert s.click("Switch workspace: Product")
+    assert s.app.picker == .Some(.Workspace) && s.app.workspace_picker_in_split
+    s.redraw()
+    assert s.click("Work on Seeds in Garden")
+    assert s.app.state.view == prod
+    assert s.app.split == .Some(page(garden_id(), "product"))
+
+    // 2. Opening Profile/Settings from a Garden page preserves Garden as the active Settings network!
+    s.app.update(.CloseSplit)
+    s.app.update(.Show(page(garden_id(), "product")))
+    s.app.update(.OpenSettings(.Profile))
+    s.redraw()
+    assert s.app.settings.network == .Some(garden_id())
+    assert s.says("Garden")
+
+    // 3. Phone User menu -> "Settings" opens the Settings section list (not the last sub-section).
+    let p = screen(.Dark, .Phone)?
+    defer p.scene.close()
+    p.app.update(.OpenSettings(.Profile))
+    assert p.app.settings.phone_detail
+    p.app.update(.OpenPicker { picker: .User, at: Spot { x: 0.0, y: 0.0 } })
+    p.redraw()
+    assert p.click("Settings")
+    assert p.app.state.view == .Settings && !p.app.settings.phone_detail
+
+    // 4. Collapsed step summary omits raw "other" and maps "execute" cleanly to "Commands".
+    let s1 = [
+        StepEntry { call_id: "c1", tool: "other", label: "x", raw_label: "x", failed: false },
+        StepEntry { call_id: "c2", tool: "execute", label: "y", raw_label: "y", failed: false },
+    ]
+    assert steps_label(s1) == "Commands · 2 steps"
+    let s2 = [
+        StepEntry { call_id: "c3", tool: "other", label: "z", raw_label: "z", failed: false },
+    ]
+    assert steps_label(s2) == "1 step"
 }
 
 test "Copy buttons emit Effect.CopyText for assistant reply, code block, user bubble, error banner, and channel message" {
@@ -3375,8 +3427,8 @@ test "Tool steps sanitize multi-line commands to 1 line, cap live view to 3 step
         events: [core.domain.SequencedEvent { seq: seq2, event: .ThreadStatusChanged { thread_id: t, status: .Idle, at_ms: 8_024_000i64 } }],
     })
     s.redraw()
-    assert s.says("execute · 5 steps") && !s.says("execute: echo step-five")
+    assert s.says("Commands · 5 steps") && !s.says("execute: echo step-five")
     // Expanding the finished summary reveals all steps + Copy buttons for full raw commands.
-    assert s.click("execute · 5 steps")
+    assert s.click("Commands · 5 steps")
     assert s.says("execute: echo step-one echo line-two")
 }

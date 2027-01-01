@@ -87,7 +87,7 @@ priv fn draw_split_panes(mut v: ui.View<Msg>, app: App, p: Palette, side_page: c
             }
             rule(mut v, "side-rule", p.border)
             v.col("side-body", ui.Box { h: .Fill }) { mut v =>
-                draw_specific_page(mut v, app, p, side_page)
+                draw_specific_page(mut v, app, p, side_page, true)
             }
         }
     }
@@ -99,10 +99,10 @@ priv fn draw_page(mut v: ui.View<Msg>, app: App, p: Palette) {
         .Archive => { draw_archive(mut v, app, p); return },
         .None => {},
     }
-    draw_specific_page(mut v, app, p, app.state.view)
+    draw_specific_page(mut v, app, p, app.state.view, false)
 }
 
-priv fn draw_specific_page(mut v: ui.View<Msg>, app: App, p: Palette, page: core.client.ActiveView) {
+priv fn draw_specific_page(mut v: ui.View<Msg>, app: App, p: Palette, page: core.client.ActiveView, in_split: bool = false) {
     if !app.exists(page) {
         bare_page(mut v, p, .CircleAlert, "Not available", "It was removed, or is no longer shared with you")
         return
@@ -111,7 +111,7 @@ priv fn draw_specific_page(mut v: ui.View<Msg>, app: App, p: Palette, page: core
         .Home => {},
         .JoinNetwork => draw_join(mut v, app, p),
         .Settings => draw_settings(mut v, app, p),
-        .Workspace { network, id } => if app.state.network(network) is .Some(net) { draw_workspace(mut v, app, p, net, id) },
+        .Workspace { network, id } => if app.state.network(network) is .Some(net) { draw_workspace(mut v, app, p, net, id, in_split) },
         .Thread { network, id } => if app.state.network(network) is .Some(net) && net.snapshot().threads.get_cloned(id) is .Some(thread) {
             draw_thread(mut v, app, p, net, thread)
         },

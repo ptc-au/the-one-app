@@ -929,3 +929,27 @@ test "Design sync 0f73485: Cmd+, opens Settings tab and Cmd+W closes it without 
     assert s.click("Join a network...")
     assert s.app.state.view == .JoinNetwork
 }
+
+test "Design sync 0f73485: leaving a network from Settings keeps nav.front on Settings so Cmd+W closes Settings" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    // Build tabs: [Acme thread, Settings, Garden workspace], then focus Settings.
+    s.app.update(.Show(thread_page("s3")))
+    s.app.update(.Open(.Settings))
+    s.app.update(.Open(page(garden_id(), "product")))
+    s.app.update(.Show(.Settings))
+    assert s.app.nav.tabs == [thread_page("s3"), .Settings, page(garden_id(), "product")]
+    assert s.app.nav.front == 1
+
+    // Leave Acme -> tabs become [Settings, Garden workspace], front must be 0 (Settings)!
+    s.app.update(.SettingsLeaveConfirm(acme_id()))
+    assert s.app.state.view == .Settings
+    assert s.app.nav.tabs == [.Settings, page(garden_id(), "product")]
+    assert s.app.nav.front == 0
+
+    // Cmd+W must close Settings (not Garden) and land on Garden!
+    s.redraw()
+    s.point(.Key { key: .Char { ch: 'w' }, mods: ui.Mods { cmd: true } }, .Left)
+    assert s.app.state.view == page(garden_id(), "product")
+    assert s.app.nav.tabs == [page(garden_id(), "product")]
+}

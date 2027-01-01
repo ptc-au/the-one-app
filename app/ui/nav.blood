@@ -35,6 +35,11 @@ fn Nav.arrive(mut nav: Nav, page: core.client.ActiveView, beside: bool) -> Optio
 }
 
 fn App.go(mut app: App, page: core.client.ActiveView, beside: bool = false) {
+    if page == .Settings {
+        if app.state.view.network() is .Some(net_id) {
+            app.settings.network = .Some(net_id)
+        }
+    }
     app.state.show(page.clone())
     app.arrived(beside)
 }

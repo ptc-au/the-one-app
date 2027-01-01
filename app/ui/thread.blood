@@ -257,12 +257,34 @@ pub fn format_duration(seconds: u64) -> str {
     if rem == 0 { "${mins}m" } else { "${mins}m ${rem}s" }
 }
 
+priv fn step_tool_display(raw: str) -> Option<str> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return .None }
+    let low = std.text.lower(trimmed)
+    if low == "other" { return .None }
+    if low == "execute" || low == "bash" || low == "shell" { return .Some("Commands") }
+    if low == "read" { return .Some("Read") }
+    if low == "edit" || low == "write" { return .Some("Edit") }
+    if low == "search" || low == "grep" || low == "glob" { return .Some("Search") }
+    if low == "fetch" || low == "web" { return .Some("Web") }
+    if low == "think" { return .Some("Thinking") }
+    if low == "delete" { return .Some("Delete") }
+    if low == "move" { return .Some("Move") }
+    .Some(trimmed.clone())
+}
+
 /// What a folded group of steps did: its tools, and how many steps it took.
 priv fn steps_label(steps: [StepEntry]) -> str {
     let tools: Vec<str> = []
-    for step in steps { if !tools.contains(step.tool) { tools.push(step.tool.clone()) } }
+    for step in steps {
+        if step_tool_display(step.tool) is .Some(name) && !tools.contains(name) {
+            tools.push(name)
+        }
+    }
+    let count = if steps.len() == 1 { "1 step" } else { "${steps.len()} steps" }
+    if tools.len() == 0 { return count }
     let names = std.text.join(tools, ", ")
-    if steps.len() == 1 { "$names · 1 step" } else { "$names · ${steps.len()} steps" }
+    "$names · $count"
 }
 
 /// Formats a thread's worktree/branch chip label (`wt: <branch>` or `wt: <dir>`), if either is set.

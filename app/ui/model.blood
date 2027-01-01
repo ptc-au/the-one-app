@@ -12,7 +12,7 @@ pub enum ScrollRequest { None, Force, IfNearBottom }
 pub enum AuxScroll { None, VaultRotate, DocComments }
 
 @derive(Copy, Eq, Show)
-pub enum Picker { Harness, Device, AgentHarness, AgentDevice, Network, User, Workspace, New, Add }
+pub enum Picker { Harness, Device, AgentHarness, AgentDevice, User, Workspace, New, Add }
 
 @derive(Copy, Eq, Show)
 pub enum SpecialPage { None, Inbox, Archive }
@@ -98,6 +98,7 @@ pub enum Msg {
 
     SettingsSection(SettingsSection),
     OpenSettings(SettingsSection),
+    OpenSettingsHome,
     SettingsNetwork(core.client.NetworkId),
     SettingsBack,
     SettingsTheme(core.client.ThemeMode),
@@ -1375,6 +1376,10 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .SettingsSection(section) => app.select_settings_section(section),
         .OpenSettings(section) => {
             app.select_settings_section(section)
+            app.go(.Settings, true)
+        },
+        .OpenSettingsHome => {
+            app.settings.phone_detail = false
             app.go(.Settings, true)
         },
         .SettingsNetwork(id) => app.select_settings_network(id),

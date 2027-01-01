@@ -104,6 +104,8 @@ fn App.leave_network(mut app: App, id: core.client.NetworkId) {
     app.nav.tabs.retain { one => one.network() != .Some(id.clone()) }
     if app.nav.tabs.len() == 0 {
         app.nav.front = 0
+    } else if app.nav.tabs.find_index({ one => one == app.state.view }) is .Some(idx) {
+        app.nav.front = idx
     } else if app.nav.front >= app.nav.tabs.len() {
         app.nav.front = app.nav.tabs.len() - 1
     }
@@ -144,30 +146,32 @@ priv const SETTINGS_BODY_MAX: f32 = 720.0
 
 priv fn draw_settings(mut v: ui.View<Msg>, app: App, p: Palette) {
     let total_w = v.vp().w - effective_rail_w(app)
-    let avail_w = if app.has_active_split() { total_w / 2.0 } else { total_w }
+    let avail_w = if app.has_active_split() { (total_w - 1.0) / 2.0 } else { total_w }
     let narrow = app.state.viewport == .Phone || avail_w < 560.0
     if narrow {
         if app.settings.phone_detail {
-            draw_settings_phone_detail(mut v, app, p)
+            let detail_w = std.num.max(200.0, avail_w - 32.0)
+            draw_settings_phone_detail(mut v, app, p, detail_w)
         } else {
             draw_settings_index(mut v, app, p, avail_w)
         }
         return
     }
+    let detail_w = std.num.min(SETTINGS_BODY_MAX, std.num.max(240.0, avail_w - SETTINGS_INDEX_W - 1.0 - 64.0))
     v.row("settings", ui.Box { h: .Fill }) { mut v =>
         draw_settings_index(mut v, app, p, SETTINGS_INDEX_W)
         upright(mut v, "edge", 1.0, p.border)
         v.scroll("detail", ui.Box { h: .Fill }) { mut v =>
             v.col("outer", ui.Box { align: .Center, pad: ui.Insets.xy(32.0, 28.0) }) { mut v =>
                 v.col("body", ui.Box { max_w: SETTINGS_BODY_MAX, gap: 20.0 }) { mut v =>
-                    draw_settings_detail(mut v, app, p)
+                    draw_settings_detail(mut v, app, p, detail_w)
                 }
             }
         }
     }
 }
 
-priv fn draw_settings_phone_detail(mut v: ui.View<Msg>, app: App, p: Palette) {
+priv fn draw_settings_phone_detail(mut v: ui.View<Msg>, app: App, p: Palette, pane_w: f32) {
     v.col("settings-phone", ui.Box { h: .Fill }) { mut v =>
         v.row("subbar", ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
             text_button(mut v, p, "back", "Settings", .Ghost, .SettingsBack, .Some(.ArrowLeft))
@@ -177,7 +181,7 @@ priv fn draw_settings_phone_detail(mut v: ui.View<Msg>, app: App, p: Palette) {
         rule(mut v, "rule", p.border)
         v.scroll("detail", ui.Box { h: .Fill }) { mut v =>
             v.col("body", ui.Box { gap: 16.0, pad: ui.Insets.xy(16.0, 20.0) }) { mut v =>
-                draw_settings_detail(mut v, app, p)
+                draw_settings_detail(mut v, app, p, pane_w)
             }
         }
     }
@@ -227,21 +231,26 @@ priv fn settings_nav_row(mut v: ui.View<Msg>, app: App, p: Palette, section: Set
     }
 }
 
-priv fn draw_settings_detail(mut v: ui.View<Msg>, app: App, p: Palette) {
+priv fn draw_settings_detail(mut v: ui.View<Msg>, app: App, p: Palette, pane_w: f32) {
     match app.settings.section {
-        .Profile => draw_settings_profile(mut v, app, p),
-        .Preferences => draw_settings_preferences(mut v, app, p),
+        .Profile => draw_settings_profile(mut v, app, p, pane_w),
+        .Preferences => draw_settings_preferences(mut v, app, p, pane_w),
         .Shortcuts => draw_settings_shortcuts(mut v, app, p),
-        .General => draw_settings_general(mut v, app, p),
-        .People => draw_settings_people(mut v, app, p),
-        .Plugins => draw_settings_plugins(mut v, app, p),
+        .General => draw_settings_general(mut v, app, p, pane_w),
+        .People => draw_settings_people(mut v, app, p, pane_w),
+        .Plugins => draw_settings_plugins(mut v, app, p, pane_w),
         .Devices => draw_settings_devices(mut v, app, p),
-        .Things => draw_settings_things(mut v, app, p),
+        .Things => draw_settings_things(mut v, app, p, pane_w),
     }
 }
 
-priv fn draw_settings_profile(mut v: ui.View<Msg>, app: App, p: Palette) {
-    settings_header(mut v, p, "Profile", "Your identity across networks")
+priv fn avatar_circle_style(mut v: ui.View<Msg>, app: App, p: Palette, radius: f32) -> ui.StyleId {
+    let bg = if app.state.theme == .Dark { p.background } else { p.accent }
+    v.style(ui.Style { bg: .Some(bg), border: .Some(p.border), border_w: 1.0, radius })
+}
+
+priv fn draw_settings_profile(mut v: ui.View<Msg>, app: App, p: Palette, pane_w: f32) {
+    settings_header(mut v, p, "Profile", "")
     let .Some(net) = app.settings_network() else {
         settings_card(mut v, p, "empty-profile") { mut v =>
             say(mut v, "empty", "Join a network to view your profile", TEXT_SM, REGULAR, p.muted_foreground)
@@ -259,22 +268,23 @@ priv fn draw_settings_profile(mut v: ui.View<Msg>, app: App, p: Palette) {
         .Some(d) => d.name.clone(),
         .None => "${net.device_id.as_str()}",
     }
+    let email_room = std.num.max(100.0, pane_w - 100.0)
     settings_card(mut v, p, "identity") { mut v =>
         v.row("who", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-            v.row("av", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(p.accent), radius: 20.0 }) }) { mut v =>
+            v.row("av", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center, style: avatar_circle_style(mut v, app, p, 20.0) }) { mut v =>
                 say(mut v, "init", initials_of(name), TEXT_SM, SEMIBOLD, p.foreground)
             }
             v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
-                say(mut v, "name", name, TEXT_BASE, SEMIBOLD, p.foreground)
-                if !email.is_empty() { say(mut v, "email", email, TEXT_XS, REGULAR, p.muted_foreground) }
+                say_within(mut v, "name", name, email_room, TEXT_BASE, SEMIBOLD, p.foreground)
+                if !email.is_empty() { say_within(mut v, "email", email, email_room, TEXT_XS, REGULAR, p.muted_foreground) }
             }
         }
         rule(mut v, "r1", p.border)
-        kv_row(mut v, p, "net", "Network", net.info.name)
+        kv_row(mut v, p, "net", "Network", net.info.name, pane_w)
         rule(mut v, "r2", p.border)
-        kv_row(mut v, p, "role", "Role", role)
+        kv_row(mut v, p, "role", "Role", role, pane_w)
         rule(mut v, "r3", p.border)
-        kv_row(mut v, p, "dev", "This device", dev_name)
+        kv_row(mut v, p, "dev", "This device", dev_name, pane_w)
     }
 }
 
@@ -313,15 +323,54 @@ priv fn settings_card(mut v: ui.View<Msg>, p: Palette, key: str, body: |mut ui.V
     v.col(key, ui.Box { style, pad: ui.Insets.xy(16.0, 12.0), gap: 10.0 }, body)
 }
 
-priv fn kv_row(mut v: ui.View<Msg>, p: Palette, key: str, label: str, value: str) {
+priv fn kv_row(mut v: ui.View<Msg>, p: Palette, key: str, label: str, value: str, pane_w: f32 = 570.0) {
+    let val_room = std.num.max(96.0, pane_w - 150.0)
     v.row(key, ui.Box { gap: 12.0, align: .Center }) { mut v =>
         say(mut v, "k", label, TEXT_SM, REGULAR, p.muted_foreground)
         v.space()
-        say_within(mut v, "v", value, 420.0, TEXT_SM, MEDIUM, p.foreground)
+        say_within(mut v, "v", value, val_room, TEXT_SM, MEDIUM, p.foreground)
     }
 }
 
-priv fn draw_settings_general(mut v: ui.View<Msg>, app: App, p: Palette) {
+/// Packs filter pills onto multiple rows so no pill label ever clips or truncates at narrow pane widths.
+priv fn draw_wrapped_filter_pills(
+    mut v: ui.View<Msg>,
+    key: str,
+    pane_w: f32,
+    items: [(str, str)],
+    draw_one: |mut ui.View<Msg>, u64, str, str| -> (),
+) {
+    let rows: Vec<Vec<u64>> = []
+    let cur: Vec<u64> = []
+    let cur_w: f32 = 0.0
+    let font = font_for(TEXT_XS, MEDIUM)
+    for i in 0..items.len() {
+        let pill_w = std.f32.ceil(v.measure_text(items[i].1, font)) + 24.0
+        let gap: f32 = if cur.len() == 0 { 0.0 } else { 6.0 }
+        if cur.len() > 0 && cur_w + gap + pill_w > pane_w {
+            rows.push(cur)
+            cur = [i]
+            cur_w = pill_w
+        } else {
+            cur.push(i)
+            cur_w += gap + pill_w
+        }
+    }
+    if cur.len() > 0 { rows.push(cur) }
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        for r in 0..rows.len() {
+            let line = rows[r]
+            v.row_at("row", r, ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                for j in 0..line.len() {
+                    let ix = line[j]
+                    draw_one(mut v, ix, items[ix].0, items[ix].1)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_settings_general(mut v: ui.View<Msg>, app: App, p: Palette, pane_w: f32) {
     let .Some(net) = app.settings_network() else {
         settings_header(mut v, p, "General", "No network connected")
         text_button(mut v, p, "join", "Join a network", .Solid, .Show(.JoinNetwork))
@@ -332,9 +381,9 @@ priv fn draw_settings_general(mut v: ui.View<Msg>, app: App, p: Palette) {
     if net.last_error.is_some() { problem(mut v, p, net.last_error) }
 
     settings_card(mut v, p, "info") { mut v =>
-        kv_row(mut v, p, "name", "Network name", net.info.name)
+        kv_row(mut v, p, "name", "Network name", net.info.name, pane_w)
         rule(mut v, "r1", p.border)
-        kv_row(mut v, p, "url", "Server URL", net.base_url)
+        kv_row(mut v, p, "url", "Server URL", net.base_url, pane_w)
         rule(mut v, "r2", p.border)
         v.row("status", ui.Box { gap: 12.0, align: .Center }) { mut v =>
             say(mut v, "k", "Status", TEXT_SM, REGULAR, p.muted_foreground)
@@ -355,37 +404,57 @@ priv fn draw_settings_general(mut v: ui.View<Msg>, app: App, p: Palette) {
     }
 
     settings_card(mut v, p, "join-card") { mut v =>
-        v.row("join-row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-            v.col("txt", ui.Box { gap: 2.0 }) { mut v =>
+        if pane_w < 380.0 {
+            v.col("join-col", ui.Box { gap: 10.0 }) { mut v =>
                 say(mut v, "t", "Networks", TEXT_SM, MEDIUM, p.foreground)
-                say(mut v, "d", "Connect to another network with an invite link", TEXT_XS, REGULAR, p.muted_foreground)
+                text_button(mut v, p, "join", "Join a network...", .Outline, .Show(.JoinNetwork), .Some(.Plus))
             }
-            v.space()
-            text_button(mut v, p, "join", "Join a network...", .Outline, .Show(.JoinNetwork), .Some(.Plus))
+        } else {
+            v.row("join-row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                say(mut v, "t", "Networks", TEXT_SM, MEDIUM, p.foreground)
+                v.space()
+                text_button(mut v, p, "join", "Join a network...", .Outline, .Show(.JoinNetwork), .Some(.Plus))
+            }
         }
     }
 
     settings_card(mut v, p, "danger") { mut v =>
-        v.row("leave-row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-            v.col("txt", ui.Box { gap: 2.0 }) { mut v =>
-                say(mut v, "t", "Leave network", TEXT_SM, MEDIUM, p.foreground)
-                say(mut v, "d", "Removes ${net.info.name} and its local cache from this device", TEXT_XS, REGULAR, p.muted_foreground)
-            }
-            v.space()
-            if app.settings.confirm_leave == .Some(net.id.clone()) {
-                text_button(mut v, p, "cancel", "Cancel", .Ghost, .SettingsLeaveCancel)
-                v.row("confirm", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, style: v.style(ui.Style { bg: .Some(p.destructive), radius: RADIUS_SM }), pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-                    v.on_click(.SettingsLeaveConfirm(net.id.clone()))
-                    v.describe_label("Confirm leave ${net.info.name}")
-                    say(mut v, "lbl", "Confirm leave", TEXT_SM, MEDIUM, p.primary_foreground)
+        if pane_w < 440.0 {
+            v.col("leave-col", ui.Box { gap: 10.0 }) { mut v =>
+                v.col("txt", ui.Box { gap: 2.0 }) { mut v =>
+                    say(mut v, "t", "Leave network", TEXT_SM, MEDIUM, p.foreground)
+                    say(mut v, "d", "Removes ${net.info.name} and its local cache from this device", TEXT_XS, REGULAR, p.muted_foreground)
                 }
-            } else {
-                v.row("leave", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, style: v.style(ui.Style { border: .Some(p.destructive), border_w: 1.0, radius: RADIUS_SM }), pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-                    v.on_click(.SettingsLeaveStart(net.id.clone()))
-                    v.describe_label("Leave ${net.info.name}")
-                    say(mut v, "lbl", "Leave network", TEXT_SM, MEDIUM, p.destructive)
-                }
+                draw_leave_actions(mut v, app, p, net)
             }
+        } else {
+            v.row("leave-row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                v.col("txt", ui.Box { gap: 2.0 }) { mut v =>
+                    say(mut v, "t", "Leave network", TEXT_SM, MEDIUM, p.foreground)
+                    say(mut v, "d", "Removes ${net.info.name} and its local cache from this device", TEXT_XS, REGULAR, p.muted_foreground)
+                }
+                v.space()
+                draw_leave_actions(mut v, app, p, net)
+            }
+        }
+    }
+}
+
+priv fn draw_leave_actions(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork) {
+    if app.settings.confirm_leave == .Some(net.id.clone()) {
+        v.row("confirm-grp", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            text_button(mut v, p, "cancel", "Cancel", .Ghost, .SettingsLeaveCancel)
+            v.row("confirm", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, style: v.style(ui.Style { bg: .Some(p.destructive), radius: RADIUS_SM }), pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                v.on_click(.SettingsLeaveConfirm(net.id.clone()))
+                v.describe_label("Confirm leave ${net.info.name}")
+                say(mut v, "lbl", "Confirm leave", TEXT_SM, MEDIUM, p.primary_foreground)
+            }
+        }
+    } else {
+        v.row("leave", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, style: v.style(ui.Style { border: .Some(p.destructive), border_w: 1.0, radius: RADIUS_SM }), pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            v.on_click(.SettingsLeaveStart(net.id.clone()))
+            v.describe_label("Leave ${net.info.name}")
+            say(mut v, "lbl", "Leave network", TEXT_SM, MEDIUM, p.destructive)
         }
     }
 }
@@ -409,7 +478,7 @@ priv fn role_label(role: core.domain.Role) -> str {
     }
 }
 
-priv fn draw_settings_people(mut v: ui.View<Msg>, app: App, p: Palette) {
+priv fn draw_settings_people(mut v: ui.View<Msg>, app: App, p: Palette, pane_w: f32) {
     let .Some(net) = app.settings_network() else {
         settings_header(mut v, p, "People and groups", "No network connected")
         return
@@ -437,20 +506,8 @@ priv fn draw_settings_people(mut v: ui.View<Msg>, app: App, p: Palette) {
         ("viewer", "Viewers"),
         ("member", "Members"),
     ]
-    let narrow_pills = app.state.viewport == .Phone || (v.vp().w - effective_rail_w(app)) < 680.0
-    if narrow_pills {
-        v.col("pfilters", ui.Box { gap: 6.0 }) { mut v =>
-            v.row("pfilters-1", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                for i in 0..3 { draw_people_filter_pill(mut v, app, p, i, pfilters[i].0, pfilters[i].1) }
-            }
-            v.row("pfilters-2", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                for i in 3..6 { draw_people_filter_pill(mut v, app, p, i, pfilters[i].0, pfilters[i].1) }
-            }
-        }
-    } else {
-        v.row("pfilters", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            for i in 0..pfilters.len() { draw_people_filter_pill(mut v, app, p, i, pfilters[i].0, pfilters[i].1) }
-        }
+    draw_wrapped_filter_pills(mut v, "pfilters", pane_w, pfilters) { mut v, ix, code, label =>
+        draw_people_filter_pill(mut v, app, p, ix, code, label)
     }
 
     let q = app.settings.people_query.trim().lower()
@@ -482,14 +539,14 @@ priv fn draw_settings_people(mut v: ui.View<Msg>, app: App, p: Palette) {
                 if i > 0 { rule(mut v, "r$i", p.border) }
                 v.col_at("person", i, ui.Box { gap: 8.0 }) { mut v =>
                     v.row("row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                        v.row("av", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(p.accent), radius: 14.0 }) }) { mut v =>
+                        v.row("av", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: avatar_circle_style(mut v, app, p, 14.0) }) { mut v =>
                             let init = ""
                             if first_letter(person.name) is .Some(c) { init.push_char(c) }
                             say(mut v, "ch", init, TEXT_XS, SEMIBOLD, p.foreground)
                         }
-                        let email_room: f32 = if app.state.viewport == .Phone { std.num.max(80.0, v.vp().w - 190.0) } else { 360.0 }
+                        let email_room: f32 = std.num.max(60.0, pane_w - 200.0)
                         v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
-                            say(mut v, "name", person.name, TEXT_SM, MEDIUM, p.foreground)
+                            say_within(mut v, "name", person.name, email_room, TEXT_SM, MEDIUM, p.foreground)
                             if !person.email.is_empty() { say_within(mut v, "email", person.email, email_room, TEXT_XS, REGULAR, p.muted_foreground) }
                         }
                         v.space()
@@ -546,7 +603,7 @@ priv fn draw_settings_people(mut v: ui.View<Msg>, app: App, p: Palette) {
                 if i > 0 { rule(mut v, "gr$i", p.border) }
                 let count = g.member_ids.len()
                 let count_label = if count == 1 { "1 person" } else { "$count people" }
-                kv_row(mut v, p, "grp$i", g.name, count_label)
+                kv_row(mut v, p, "grp$i", g.name, count_label, pane_w)
             }
         }
     }
@@ -596,7 +653,7 @@ priv fn plugin_category_label(cat: str) -> str {
     else { "Plugin" }
 }
 
-priv fn draw_settings_plugins(mut v: ui.View<Msg>, app: App, p: Palette) {
+priv fn draw_settings_plugins(mut v: ui.View<Msg>, app: App, p: Palette, pane_w: f32) {
     let .Some(net) = app.settings_network() else {
         settings_header(mut v, p, "Plugins", "No network connected")
         return
@@ -619,20 +676,8 @@ priv fn draw_settings_plugins(mut v: ui.View<Msg>, app: App, p: Palette) {
         ("mcp", "MCP Servers"),
         ("system", "System"),
     ]
-    let narrow_cats = app.state.viewport == .Phone && v.vp().w < 360.0
-    if narrow_cats {
-        v.col("cfilters", ui.Box { gap: 6.0 }) { mut v =>
-            v.row("cfilters-1", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                for i in 0..2 { draw_plugin_filter_pill(mut v, app, p, i, cats[i].0, cats[i].1) }
-            }
-            v.row("cfilters-2", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                for i in 2..4 { draw_plugin_filter_pill(mut v, app, p, i, cats[i].0, cats[i].1) }
-            }
-        }
-    } else {
-        v.row("cfilters", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            for i in 0..cats.len() { draw_plugin_filter_pill(mut v, app, p, i, cats[i].0, cats[i].1) }
-        }
+    draw_wrapped_filter_pills(mut v, "cfilters", pane_w, cats) { mut v, ix, code, label =>
+        draw_plugin_filter_pill(mut v, app, p, ix, code, label)
     }
 
     let q = app.settings.plugins_query.trim().lower()
@@ -655,17 +700,34 @@ priv fn draw_settings_plugins(mut v: ui.View<Msg>, app: App, p: Palette) {
             let t = plugins[i]
             if i > 0 { rule(mut v, "pr$i", p.border) }
             let cat_lbl = plugin_category_label(plugin_category_of(t.kind))
-            v.row_at("plug", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                draw_icon(mut v, "ic", thing_icon(t.kind), 16.0, p.muted_foreground)
-                v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
-                    say(mut v, "name", t.name, TEXT_SM, MEDIUM, if t.disabled { p.muted_foreground } else { p.foreground })
-                    let ws_name = core.client.workspace_name(net, t.workspace_id)
-                    let state = if t.disabled { "Disabled" } else { "Enabled" }
-                    say(mut v, "sub", "$cat_lbl · $ws_name · $state", TEXT_XS, REGULAR, p.muted_foreground)
+            let ws_name = core.client.workspace_name(net, t.workspace_id)
+            let state = if t.disabled { "Disabled" } else { "Enabled" }
+            if pane_w < 380.0 {
+                let text_room = std.num.max(100.0, pane_w - 64.0)
+                v.col_at("plug", i, ui.Box { gap: 8.0 }) { mut v =>
+                    v.row("head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                        draw_icon(mut v, "ic", thing_icon(t.kind), 16.0, p.muted_foreground)
+                        v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
+                            say_within(mut v, "name", t.name, text_room, TEXT_SM, MEDIUM, if t.disabled { p.muted_foreground } else { p.foreground })
+                            say_within(mut v, "sub", "$cat_lbl · $ws_name · $state", text_room, TEXT_XS, REGULAR, p.muted_foreground)
+                        }
+                    }
+                    v.row("acts", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 26.0 } }) { mut v =>
+                        text_button(mut v, p, "open", "Open", .Ghost, .Open(.Thing { network: net.id.clone(), id: t.id.clone() }))
+                        text_button(mut v, p, "tog", if t.disabled { "Enable" } else { "Disable" }, .Outline, .SettingsToggleThing { network: net.id.clone(), id: t.id.clone() })
+                    }
                 }
-                v.space()
-                text_button(mut v, p, "open", "Open", .Ghost, .Open(.Thing { network: net.id.clone(), id: t.id.clone() }))
-                text_button(mut v, p, "tog", if t.disabled { "Enable" } else { "Disable" }, .Outline, .SettingsToggleThing { network: net.id.clone(), id: t.id.clone() })
+            } else {
+                v.row_at("plug", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    draw_icon(mut v, "ic", thing_icon(t.kind), 16.0, p.muted_foreground)
+                    v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
+                        say(mut v, "name", t.name, TEXT_SM, MEDIUM, if t.disabled { p.muted_foreground } else { p.foreground })
+                        say(mut v, "sub", "$cat_lbl · $ws_name · $state", TEXT_XS, REGULAR, p.muted_foreground)
+                    }
+                    v.space()
+                    text_button(mut v, p, "open", "Open", .Ghost, .Open(.Thing { network: net.id.clone(), id: t.id.clone() }))
+                    text_button(mut v, p, "tog", if t.disabled { "Enable" } else { "Disable" }, .Outline, .SettingsToggleThing { network: net.id.clone(), id: t.id.clone() })
+                }
             }
         }
     }
@@ -743,7 +805,7 @@ priv fn draw_settings_devices(mut v: ui.View<Msg>, app: App, p: Palette) {
     }
 }
 
-priv fn draw_settings_things(mut v: ui.View<Msg>, app: App, p: Palette) {
+priv fn draw_settings_things(mut v: ui.View<Msg>, app: App, p: Palette, pane_w: f32) {
     let .Some(net) = app.settings_network() else {
         settings_header(mut v, p, "Things", "No network connected")
         return
@@ -759,21 +821,18 @@ priv fn draw_settings_things(mut v: ui.View<Msg>, app: App, p: Palette) {
         ("app", "App"),
         ("device", "Device"),
     ]
-    v.row("filters", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-        for i in 0..filters.len() {
-            let (code, label) = filters[i]
-            let on = app.settings.things_filter == code
-            let style = v.style(ui.Style {
-                bg: .Some(if on { p.primary } else { p.card }),
-                border: .Some(p.border),
-                border_w: 1.0,
-                radius: RADIUS_SM,
-            })
-            v.row_at("f", i, ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, style, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-                v.on_click(.SettingsThingsFilter(code.clone()))
-                v.describe_label("Filter Things: $label")
-                say(mut v, "l", label, TEXT_XS, MEDIUM, if on { p.primary_foreground } else { p.foreground })
-            }
+    draw_wrapped_filter_pills(mut v, "filters", pane_w, filters) { mut v, ix, code, label =>
+        let on = app.settings.things_filter == code
+        let style = v.style(ui.Style {
+            bg: .Some(if on { p.primary } else { p.card }),
+            border: .Some(p.border),
+            border_w: 1.0,
+            radius: RADIUS_SM,
+        })
+        v.row_at("f", ix, ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, style, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.on_click(.SettingsThingsFilter(code.clone()))
+            v.describe_label("Filter Things: $label")
+            say(mut v, "l", label, TEXT_XS, MEDIUM, if on { p.primary_foreground } else { p.foreground })
         }
     }
 
@@ -792,25 +851,44 @@ priv fn draw_settings_things(mut v: ui.View<Msg>, app: App, p: Palette) {
         for i in 0..things.len() {
             let t = things[i]
             if i > 0 { rule(mut v, "tr$i", p.border) }
-            v.row_at("th", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                draw_icon(mut v, "ic", thing_icon(t.kind), 16.0, p.muted_foreground)
-                v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
-                    say(mut v, "name", t.name, TEXT_SM, MEDIUM, if t.disabled { p.muted_foreground } else { p.foreground })
-                    let ws_name = core.client.workspace_name(net, t.workspace_id)
-                    let suffix = if t.disabled { " · Disabled" } else { "" }
-                    say(mut v, "sub", "${kind_name(t.kind)} · $ws_name$suffix", TEXT_XS, REGULAR, p.muted_foreground)
+            let ws_name = core.client.workspace_name(net, t.workspace_id)
+            let suffix = if t.disabled { " · Disabled" } else { "" }
+            if pane_w < 380.0 {
+                let text_room = std.num.max(100.0, pane_w - 64.0)
+                v.col_at("th", i, ui.Box { gap: 8.0 }) { mut v =>
+                    v.row("head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                        draw_icon(mut v, "ic", thing_icon(t.kind), 16.0, p.muted_foreground)
+                        v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
+                            say_within(mut v, "name", t.name, text_room, TEXT_SM, MEDIUM, if t.disabled { p.muted_foreground } else { p.foreground })
+                            say_within(mut v, "sub", "${kind_name(t.kind)} · $ws_name$suffix", text_room, TEXT_XS, REGULAR, p.muted_foreground)
+                        }
+                    }
+                    v.row("acts", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 26.0 } }) { mut v =>
+                        text_button(mut v, p, "open", "Open", .Ghost, .Open(.Thing { network: net.id.clone(), id: t.id.clone() }))
+                        if t.kind != "device" {
+                            text_button(mut v, p, "tog", if t.disabled { "Enable" } else { "Disable" }, .Outline, .SettingsToggleThing { network: net.id.clone(), id: t.id.clone() })
+                        }
+                    }
                 }
-                v.space()
-                text_button(mut v, p, "open", "Open", .Ghost, .Open(.Thing { network: net.id.clone(), id: t.id.clone() }))
-                if t.kind != "device" {
-                    text_button(mut v, p, "tog", if t.disabled { "Enable" } else { "Disable" }, .Outline, .SettingsToggleThing { network: net.id.clone(), id: t.id.clone() })
+            } else {
+                v.row_at("th", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    draw_icon(mut v, "ic", thing_icon(t.kind), 16.0, p.muted_foreground)
+                    v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
+                        say(mut v, "name", t.name, TEXT_SM, MEDIUM, if t.disabled { p.muted_foreground } else { p.foreground })
+                        say(mut v, "sub", "${kind_name(t.kind)} · $ws_name$suffix", TEXT_XS, REGULAR, p.muted_foreground)
+                    }
+                    v.space()
+                    text_button(mut v, p, "open", "Open", .Ghost, .Open(.Thing { network: net.id.clone(), id: t.id.clone() }))
+                    if t.kind != "device" {
+                        text_button(mut v, p, "tog", if t.disabled { "Enable" } else { "Disable" }, .Outline, .SettingsToggleThing { network: net.id.clone(), id: t.id.clone() })
+                    }
                 }
             }
         }
     }
 }
 
-priv fn draw_settings_preferences(mut v: ui.View<Msg>, app: App, p: Palette) {
+priv fn draw_settings_preferences(mut v: ui.View<Msg>, app: App, p: Palette, pane_w: f32) {
     settings_header(mut v, p, "Preferences", "Appearance and account")
     settings_card(mut v, p, "appearance") { mut v =>
         say(mut v, "h", "Appearance", TEXT_SM, SEMIBOLD, p.muted_foreground)
@@ -826,11 +904,11 @@ priv fn draw_settings_preferences(mut v: ui.View<Msg>, app: App, p: Palette) {
         let role = role_label(global_role_for(net, net.person_id))
         settings_card(mut v, p, "account") { mut v =>
             say(mut v, "h", "Account", TEXT_SM, SEMIBOLD, p.muted_foreground)
-            kv_row(mut v, p, "who", "Signed in as", name)
+            kv_row(mut v, p, "who", "Signed in as", name, pane_w)
             rule(mut v, "r1", p.border)
-            kv_row(mut v, p, "net", "Active network", net.info.name)
+            kv_row(mut v, p, "net", "Active network", net.info.name, pane_w)
             rule(mut v, "r2", p.border)
-            kv_row(mut v, p, "role", "Role", role)
+            kv_row(mut v, p, "role", "Role", role, pane_w)
         }
     }
 }

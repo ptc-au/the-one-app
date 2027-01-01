@@ -11,7 +11,6 @@ priv fn draw_menu(mut v: ui.View<Msg>, app: App, p: Palette) {
         .Device => ("Device", 264.0),
         .AgentHarness => ("AI Provider & Model", 352.0),
         .AgentDevice => ("Device", 264.0),
-        .Network => ("Networks", 224.0),
         .User => {
             let who = person_name(app)
             (if who.is_empty() { "Account" } else { who }, 224.0)
@@ -33,7 +32,6 @@ priv fn menu_body(mut v: ui.View<Msg>, app: App, p: Palette, picker: Picker) {
         .Device => device_rows(mut v, app, p),
         .AgentHarness => agent_harness_rows(mut v, app, p),
         .AgentDevice => agent_device_rows(mut v, app, p),
-        .Network => network_rows(mut v, app, p),
         .User => user_menu_rows(mut v, app, p),
         .Workspace => workspace_picker_rows(mut v, app, p),
         .New => {
@@ -549,19 +547,6 @@ priv fn device_group(
     }
 }
 
-priv fn network_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
-    for i in 0..app.state.networks.len() {
-        let net = app.state.networks[i]
-        let page = core.client.ActiveView.Workspace { network: net.id.clone(), id: core.domain.WorkspaceId.global() }
-        menu_row(mut v, app, p, i, net.info.name, if net.connected { "" } else { "Offline" }, app.state.view.network() == .Some(net.id.clone()), .Show(page)) { mut v =>
-            v.row("mark", ui.Box { w: .Fixed(16.0), justify: .Center }) { mut v => dot(mut v, "online", if net.connected { p.success } else { p.muted_foreground }) }
-        }
-    }
-    v.spacer("nsp", .Fill, .Fixed(4.0))
-    rule(mut v, "nsep", p.border)
-    action_row(mut v, app, p, app.state.networks.len(), .Plus, "Join a network...", .Show(.JoinNetwork))
-}
-
 priv fn user_menu_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
     action_row(mut v, app, p, 0, .Users, "Profile", .OpenSettings(.Profile))
     action_row(mut v, app, p, 1, .Monitor, "Preferences", .OpenSettings(.Preferences))
@@ -570,7 +555,7 @@ priv fn user_menu_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
     rule(mut v, "usep", p.border)
     v.spacer("usp2", .Fill, .Fixed(4.0))
     action_row(mut v, app, p, 3, .Plus, "Join a network...", .Show(.JoinNetwork))
-    action_row(mut v, app, p, 4, .Settings, "Settings", .Open(.Settings))
+    action_row(mut v, app, p, 4, .Settings, "Settings", .OpenSettingsHome)
 }
 
 priv struct WorkspacePickItem {
