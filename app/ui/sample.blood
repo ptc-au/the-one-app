@@ -73,10 +73,10 @@ priv fn grant(id: str, subject: str, role: core.domain.Role) -> core.domain.Comm
     .SetRoleGrant { target: .Workspace(ws(id)), subject: .Person(who(subject)), role }
 }
 
-priv fn thing(id: str, workspace: core.domain.WorkspaceId, kind: str, name: str) -> core.domain.Command {
+priv fn thing(id: str, workspace: core.domain.WorkspaceId, kind: str, name: str, payload_json: str = "{}") -> core.domain.Command {
     .CreateThing {
         id: core.domain.ThingId.new(id), workspace_id: workspace.clone(), kind: kind.clone(), name: name.clone(),
-        payload_json: "{}", override_of: .None, disabled: false,
+        payload_json: payload_json.clone(), override_of: .None, disabled: false,
     }
 }
 
@@ -142,9 +142,19 @@ priv fn acme() -> core.client.NetworkSession fails { core.domain.DomainError } {
         device("studio", "Studio Mac mini", .None, .Some(ws("product"))),
         online("ada-laptop", true),
         online("studio", true),
-        thing("voice", ws("global"), "instructions", "Writing style"),
+        thing("voice", ws("global"), "instructions", "Writing style", std.json.encode(DocPayload {
+            content: "## Tone and clarity\n\nWrite in short, direct sentences.\n\n- Use active voice\n- Keep technical terms consistent across workspaces\n- Avoid filler words in release notes",
+        })),
         thing("tracker", ws("global"), "app", "Tracker"),
-        thing("roadmap", ws("product"), "document", "Roadmap"),
+        thing("roadmap", ws("product"), "document", "Roadmap", std.json.encode(DocPayload {
+            content: "## Spring release goals\n\nThree priorities for the quarter:\n\n1. **Fast sync** across desktop and mobile\n2. **Local coding tools** for files, git changes, and terminal\n3. **Clear permissions** for every workspace and device\n\n> Keep the shell fast, calm, and legible in both dark and light themes.",
+        })),
+        thing("github-mcp", ws("website"), "mcp", "GitHub MCP", std.json.encode(McpPayload {
+            url: "https://mcp.acme.example/github",
+            command: "",
+            args: [],
+            headers: Map.new(),
+        })),
     ])?
     start(mut net, chat("s1"), ws("product"), "Plan the spring release", "claude-code", .NeedsYou { summary: "Pick a date" })?
     start(mut net, chat("s2"), ws("website"), "Rebuild the pricing page", "codex", .Working)?

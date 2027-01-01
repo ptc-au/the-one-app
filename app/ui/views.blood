@@ -5,6 +5,10 @@ pub fn draw(app: App, mut v: ui.View<Msg>) {
     let p = palette(app.state.theme)
     let ground = v.style(ui.Style { bg: .Some(p.background), color: .Some(p.foreground), font: font_for(body_size(app.state.viewport), REGULAR) })
     v.stack("root", ui.Box { h: .Fill, style: ground }) { mut v =>
+        v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .Search)
+        v.key(.Char { ch: 'n' }, ui.Mods { cmd: true }, .NewSession)
+        v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Show(.Settings))
+        if app.nav.tabs.len() > 1 { v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .CloseTab(app.nav.front)) }
         if app.state.viewport == .Phone { draw_phone(mut v, app, p) } else { draw_desktop(mut v, app, p) }
         draw_share(mut v, app, p)
         draw_menu(mut v, app, p)
@@ -41,11 +45,11 @@ priv fn draw_page(mut v: ui.View<Msg>, app: App, p: Palette) {
     match app.state.view {
         .Home => {},
         .JoinNetwork => draw_join(mut v, app, p),
-        .Settings => bare_page(mut v, p, .Settings, "Settings", "Nothing here yet"),
+        .Settings => draw_settings(mut v, app, p),
         .Workspace { .. } => if app.open_workspace() is .Some((net, id)) { draw_workspace(mut v, app, p, net, id) },
         .Session { .. } => if app.open_session() is .Some((net, session)) { draw_session(mut v, app, p, net, session) },
         .Thing { .. } => if app.open_page_thing() is .Some((net, thing)) { draw_thing(mut v, app, p, net, thing) },
-        .Tool { tool, .. } => bare_page(mut v, p, tool_icon(tool), tool_name(tool), "Nothing here yet"),
+        .Tool { workspace, tool, .. } => draw_tool(mut v, app, p, workspace, tool),
     }
 }
 
@@ -92,7 +96,7 @@ priv fn history_button(mut v: ui.View<Msg>, app: App, p: Palette, key: str, icon
 }
 
 /// The network of the page, or else the first one.
-priv fn App.near_network(app: App) -> Option<view core.client.NetworkSession> {
+fn App.near_network(app: App) -> Option<view core.client.NetworkSession> {
     let i = match app.state.view.network() { .Some(id) => app.state.index_of(id) ?? 0u64, .None => 0u64 }
     app.state.networks.get_view(i)
 }

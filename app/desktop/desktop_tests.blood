@@ -60,3 +60,67 @@ test "invite as_person joins as that person unless --person was explicitly given
     let cli = Identity { person: "person-custom", device: "desktop-34ef56" }
     assert resolve_join_person(cli, true, .Some(admin.clone()), .Some(admin)) == core.domain.PersonId.new("person-custom")
 }
+
+
+test "local file listing and reading skips binary files and rejects path traversal" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/src")?
+        std.sys.Fs.make_dir_all("/repo/.git")?
+        std.sys.Fs.write("/repo/README.md", std.bytes.of_str("# Repo\n"))?
+        std.sys.Fs.write("/repo/src/main.blood", std.bytes.of_str("pub fn main() {}\n"))?
+        std.sys.Fs.write("/repo/bin.dat", [0x89u8, 0x50u8, 0x00u8, 0x47u8])?
+
+        let .Ok(entries) = list_local_files("/repo", "") else { assert false; return }
+        // Directories first, .git filtered out
+        assert entries.len() == 3 && entries[0].name == "src" && entries[0].is_dir
+        assert entries[1].name == "README.md" && entries[2].name == "bin.dat"
+
+        assert read_local_file("/repo", "src/main.blood") is .Text { lang: "blood", .. }
+        assert read_local_file("/repo", "bin.dat") is .Skipped { .. }
+        assert read_local_file("/repo", "../etc/passwd") is .Error { .. }
+    }
+}
+
+test "unified diff parser extracts files, stats, and line-numbered hunks" {
+    let sample = """
+diff --git a/src/gst.ts b/src/gst.ts
+index 111..222 100644
+--- a/src/gst.ts
++++ b/src/gst.ts
+@@ -6,4 +6,5 @@ export function gstOf() {
+ const SHARE = 11;
+-return old();
++const paid = sum();
++return Math.round(paid / SHARE);
+ }
+"""
+    let files = parse_unified_diff(sample)
+    assert files.len() == 1
+    assert files[0].path == "src/gst.ts" && files[0].added == 2u64 && files[0].removed == 1u64
+    assert files[0].hunks.len() == 1 && files[0].hunks[0].lines.len() == 5
+}
+
+test "PTY and VT terminal snapshot captures shell output and closes cleanly" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys } {
+        let p = pty.Pty.spawn("/bin/sh", ["-c", "printf 'hello-10b'"], pty.SpawnOptions {
+            cwd: "/tmp",
+            size: pty.WinSize.new(24u16, 80u16),
+            env: .Inherit,
+        })?
+        let term = vt.Terminal.new(24u64, 80u64)
+        let buf = std.bytes.Bytes.with_capacity(1024u64)
+        for _ in 0..20 {
+            buf.clear()
+            let n = p.read_within(mut buf, std.time.millis(50)) catch { std.sys.IoError { .. } => 0u64 }
+            if n > 0u64 { term.feed(buf.view_of()) }
+            if p.try_wait().is_some() && n == 0u64 { break }
+        }
+        let _ = p.kill_and_close()
+        let snap = snapshot_vt(term, "/tmp")
+        let joined = ""
+        for row in snap.lines {
+            for run in row.runs { joined.push(run.text) }
+        }
+        assert joined.contains("hello-10b")
+    }
+}

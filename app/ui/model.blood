@@ -48,9 +48,48 @@ pub enum Msg {
     NewSession,
     NewWorkspace,
     NewThing,
+    NewThingOf(str),
     NewName(str),
     NewKind(str),
     Create,
+
+    SettingsSection(SettingsSection),
+    SettingsNetwork(core.client.NetworkId),
+    SettingsBack,
+    SettingsTheme(core.client.ThemeMode),
+    SettingsLeaveStart(core.client.NetworkId),
+    SettingsLeaveConfirm(core.client.NetworkId),
+    SettingsLeaveCancel,
+    SettingsEditPerson(core.domain.PersonId),
+    SettingsSetPersonRole { person: core.domain.PersonId, role: core.domain.Role },
+    SettingsThingsFilter(str),
+    SettingsToggleThing { network: core.client.NetworkId, id: core.domain.ThingId },
+    SettingsShortcutsQuery(str),
+
+    ThingEdit,
+    ThingCancel,
+    ThingSave,
+    ThingName(str),
+    ThingBody(str),
+    ThingMcpUrl(str),
+    ThingMcpCommand(str),
+    ThingMcpArgs(str),
+    ThingMcpHeaders(str),
+    ThingRawJson(str),
+    ThingToggleDisabled,
+    ThingArchiveStart,
+    ThingArchiveConfirm,
+    ThingArchiveCancel,
+
+    FilesRefresh,
+    FilesToggleDir(str),
+    FilesOpen(str),
+    ChangesRefresh,
+    ChangesSelect(str),
+    TermRestart,
+    TermInput(str),
+    TermKey { key: ui.KeyIn, mods: ui.Mods },
+    TermResize { rows: u16, cols: u16 },
 
     Draft(str),
     Send,
@@ -98,6 +137,22 @@ pub enum Effect {
     SaveMessages { network: core.client.NetworkId, messages: Vec<core.domain.Message> },
     /// Keep the session's messages in place of the ones kept before.
     SaveLog { network: core.client.NetworkId, session: core.domain.SessionId },
+    /// Remove a network from local cache and disconnect its worker.
+    ForgetNetwork { network: core.client.NetworkId },
+    /// Desktop-only: list directory entries in the workspace's local checkout.
+    LoadFiles { workspace: core.domain.WorkspaceId, path: str },
+    /// Desktop-only: read a local file in the workspace checkout.
+    ReadFile { workspace: core.domain.WorkspaceId, path: str },
+    /// Desktop-only: run git status and diff in the workspace checkout.
+    LoadChanges { workspace: core.domain.WorkspaceId },
+    /// Desktop-only: start a PTY shell in the workspace checkout.
+    TerminalOpen { workspace: core.domain.WorkspaceId, rows: u16, cols: u16 },
+    /// Desktop-only: send input bytes to the workspace's PTY.
+    TerminalInput { workspace: core.domain.WorkspaceId, data: str },
+    /// Desktop-only: resize the workspace's PTY.
+    TerminalResize { workspace: core.domain.WorkspaceId, rows: u16, cols: u16 },
+    /// Desktop-only: close the workspace's PTY.
+    TerminalClose { workspace: core.domain.WorkspaceId },
 }
 
 /// Text on its way to a session, kept until the server has it.
@@ -159,6 +214,11 @@ pub struct App {
     pub drawer: bool,
     pub search: Option<SearchForm>,
     pub form: Option<NewForm>,
+    pub settings: SettingsState,
+    pub thing_editor: Option<ThingEditor>,
+    pub coding: CodingState,
+    /// True on desktop shells that have a local workspace checkout and PTY.
+    pub local_coding: bool,
     priv mention: MentionList,
     priv focus: Option<Focus>,
     priv retrying: Vec<Waiting>,
@@ -193,6 +253,10 @@ pub fn App.new(theme: core.client.ThemeMode, viewport: core.client.Viewport, id_
         drawer: false,
         search: .None,
         form: .None,
+        settings: SettingsState.new(),
+        thing_editor: .None,
+        coding: CodingState.new(),
+        local_coding: false,
         mention: MentionList { at: 0, hidden: false },
         focus: .None,
         retrying: [],
@@ -404,9 +468,14 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
         },
         .PresenceUpdate { .. } | .Pong { .. } | .ProtocolError { .. } => {},
     }
+    if app.state.networks.len() == 0 {
+        app.settings.confirm_leave = .None
+        app.settings.editing_person = .None
+    }
     if !(msg is .PresenceUpdate { .. }) && !(msg is .Pong { .. }) { app.effects.push(.Save { network: network.clone() }) }
     if app.form is .Some(form) && form.waiting is .Some((_, page)) && app.exists(page) {
-        app.go(page.clone())
+        let open_beside = page is .Thing { .. }
+        app.go(page.clone(), open_beside)
     } else if app.awaited.clone() is .Some(page) && app.exists(page) {
         app.awaited = .None
         app.go(page)
@@ -477,9 +546,50 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .NewSession => app.new_session(),
         .NewWorkspace => app.open_form(.None),
         .NewThing => app.open_form(.Some(KINDS[0].clone())),
+        .NewThingOf(kind) => app.open_form(.Some(kind)),
         .NewName(name) => if app.form.clone() is .Some(form) { app.form = .Some(NewForm { name, error: .None, ..form }) },
         .NewKind(kind) => if app.form.clone() is .Some(form) { app.form = .Some(NewForm { kind: .Some(kind), ..form }) },
         .Create => app.create(),
+
+        .SettingsSection(section) => app.select_settings_section(section),
+        .SettingsNetwork(id) => app.select_settings_network(id),
+        .SettingsBack => { app.settings.phone_detail = false },
+        .SettingsTheme(mode) => { app.state.theme = mode },
+        .SettingsLeaveStart(id) => { app.settings.confirm_leave = .Some(id) },
+        .SettingsLeaveConfirm(id) => app.leave_network(id),
+        .SettingsLeaveCancel => { app.settings.confirm_leave = .None },
+        .SettingsEditPerson(id) => {
+            app.settings.editing_person = if app.settings.editing_person == .Some(id.clone()) { .None } else { .Some(id) }
+        },
+        .SettingsSetPersonRole { person, role } => app.settings_set_person_role(person, role),
+        .SettingsThingsFilter(kind) => { app.settings.things_filter = kind },
+        .SettingsToggleThing { network, id } => app.settings_toggle_thing(network, id),
+        .SettingsShortcutsQuery(query) => { app.settings.shortcuts_query = query },
+
+        .ThingEdit => app.start_thing_edit(),
+        .ThingCancel => { app.thing_editor = .None },
+        .ThingSave => app.save_thing_edit(),
+        .ThingName(name) => if app.thing_editor.clone() is .Some(ed) { app.thing_editor = .Some(ThingEditor { name, error: .None, ..ed }) },
+        .ThingBody(body) => if app.thing_editor.clone() is .Some(ed) { app.thing_editor = .Some(ThingEditor { body, error: .None, ..ed }) },
+        .ThingMcpUrl(url) => if app.thing_editor.clone() is .Some(ed) { app.thing_editor = .Some(ThingEditor { mcp_url: url, error: .None, ..ed }) },
+        .ThingMcpCommand(cmd) => if app.thing_editor.clone() is .Some(ed) { app.thing_editor = .Some(ThingEditor { mcp_command: cmd, error: .None, ..ed }) },
+        .ThingMcpArgs(args) => if app.thing_editor.clone() is .Some(ed) { app.thing_editor = .Some(ThingEditor { mcp_args: args, error: .None, ..ed }) },
+        .ThingMcpHeaders(headers) => if app.thing_editor.clone() is .Some(ed) { app.thing_editor = .Some(ThingEditor { mcp_headers: headers, error: .None, ..ed }) },
+        .ThingRawJson(raw) => if app.thing_editor.clone() is .Some(ed) { app.thing_editor = .Some(ThingEditor { raw_json: raw, error: .None, ..ed }) },
+        .ThingToggleDisabled => app.toggle_open_thing_disabled(),
+        .ThingArchiveStart => app.start_thing_archive(),
+        .ThingArchiveConfirm => app.confirm_thing_archive(),
+        .ThingArchiveCancel => app.cancel_thing_archive(),
+
+        .FilesRefresh => app.refresh_files(),
+        .FilesToggleDir(path) => app.toggle_files_dir(path),
+        .FilesOpen(path) => app.open_local_file(path),
+        .ChangesRefresh => app.refresh_changes(),
+        .ChangesSelect(path) => app.select_changed_file(path),
+        .TermRestart => app.restart_terminal(),
+        .TermInput(data) => app.send_terminal_input(data),
+        .TermKey { key, mods } => app.send_terminal_key(key, mods),
+        .TermResize { rows, cols } => app.resize_terminal(rows, cols),
 
         .Draft(text) => {
             app.mention = MentionList { at: 0, hidden: false }
@@ -595,6 +705,8 @@ fn App.arrived(mut app: App, beside: bool = false) {
     app.nav.arrive(app.state.view, beside)
     app.close_floating()
     app.tell_presence()
+    app.sync_thing_editor()
+    app.ensure_coding_loaded()
     if app.state.view.clone() is .Session { network, id } && app.state.network(network) is .Some(net) && net.needs_messages(id) {
         app.effects.push(.FetchMessages { network, session: id })
     }

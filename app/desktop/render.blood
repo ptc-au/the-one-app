@@ -48,8 +48,18 @@ priv fn shots() -> Vec<Shot> {
         Shot { name: "desktop-dark-private-shown", theme: .Dark, phone: false, msgs: [.TogglePrivate(on(app.ui.ACME_URL)), workspace("hiring")] },
         Shot { name: "desktop-dark-tabs", theme: .Dark, phone: false, msgs: [session("s3"), thing("roadmap"), tool(.Files), session("s3"), menu(.Add, 660.0, 88.0)] },
         Shot { name: "desktop-dark-thing", theme: .Dark, phone: false, msgs: [session("s3"), thing("roadmap")] },
+        Shot { name: "desktop-light-thing", theme: .Light, phone: false, msgs: [session("s3"), thing("roadmap")] },
+        Shot { name: "desktop-dark-thing-mcp", theme: .Dark, phone: false, msgs: [session("s3"), thing("github-mcp")] },
+        Shot { name: "desktop-dark-files", theme: .Dark, phone: false, msgs: [session("s3"), tool(.Files)] },
+        Shot { name: "desktop-dark-changes", theme: .Dark, phone: false, msgs: [session("s3"), tool(.Changes)] },
+        Shot { name: "desktop-dark-terminal", theme: .Dark, phone: false, msgs: [session("s3"), tool(.Terminal)] },
         Shot { name: "desktop-dark-tool", theme: .Dark, phone: false, msgs: [session("s3"), tool(.Terminal)] },
         Shot { name: "desktop-dark-settings", theme: .Dark, phone: false, msgs: [.Show(.Settings)] },
+        Shot { name: "desktop-light-settings", theme: .Light, phone: false, msgs: [.Show(.Settings)] },
+        Shot { name: "desktop-dark-settings-people", theme: .Dark, phone: false, msgs: [.Show(.Settings), .SettingsSection(.People)] },
+        Shot { name: "desktop-dark-settings-devices", theme: .Dark, phone: false, msgs: [.Show(.Settings), .SettingsSection(.Devices)] },
+        Shot { name: "desktop-dark-settings-preferences", theme: .Dark, phone: false, msgs: [.Show(.Settings), .SettingsSection(.Preferences)] },
+        Shot { name: "desktop-dark-settings-shortcuts", theme: .Dark, phone: false, msgs: [.Show(.Settings), .SettingsSection(.Shortcuts)] },
         Shot { name: "desktop-dark-share", theme: .Dark, phone: false, msgs: [.Share] },
         Shot { name: "desktop-light-share", theme: .Light, phone: false, msgs: [.Share] },
         Shot { name: "desktop-dark-harness", theme: .Dark, phone: false, msgs: [.Draft("Write the release notes"), menu(.Harness, 400.0, 488.0)] },
@@ -84,6 +94,9 @@ priv fn shots() -> Vec<Shot> {
         Shot { name: "iphone-dark-session-offline", theme: .Dark, phone: true, msgs: [garden_session("s5")] },
         Shot { name: "iphone-dark-mention", theme: .Dark, phone: true, msgs: [session("s3"), .Draft("Add this to @")] },
         Shot { name: "iphone-dark-tabs", theme: .Dark, phone: true, msgs: [session("s3"), thing("roadmap"), tool(.Files)] },
+        Shot { name: "iphone-dark-settings", theme: .Dark, phone: true, msgs: [.Show(.Settings)] },
+        Shot { name: "iphone-dark-settings-detail", theme: .Dark, phone: true, msgs: [.Show(.Settings), .SettingsSection(.Preferences)] },
+        Shot { name: "iphone-dark-thing", theme: .Dark, phone: true, msgs: [session("s3"), thing("roadmap")] },
         Shot { name: "iphone-dark-join", theme: .Dark, phone: true, msgs: [.Show(.JoinNetwork)] },
     ]
 }
@@ -111,6 +124,10 @@ priv fn render(shot: Shot, path: str)
     let model = app.ui.sample_app(shot.theme, if shot.phone { .Phone } else { .Desktop }) catch {
         e => fail BadRender { why: "the sample data is wrong: $e" },
     }
+    if !shot.phone {
+        model.local_coding = true
+        seed_sample_coding(mut model)
+    }
     for msg in shot.msgs { model.update(msg.clone()) }
     let window = ui.Window.open(w, h, "the One App", ui_theme(shot.theme), .Headless { scale: .Retina2x })
     if !window.is_open() { fail BadRender { why: "this computer can't draw off screen (wgpu-native and a graphics driver are needed)" } }
@@ -126,4 +143,56 @@ priv fn render(shot: Shot, path: str)
         let _ = window.present_offscreen(mut scene, kind, true)
     }
     if !window.screenshot(path) { fail BadRender { why: "couldn't write $path" } }
+}
+
+
+priv fn seed_sample_coding(mut model: app.ui.App) {
+    let ws = core.domain.WorkspaceId.new("mobile")
+    model.files_loaded(ws, "", "acme-mobile", .Ok([
+        app.ui.FileEntry { path: "src", name: "src", is_dir: true },
+        app.ui.FileEntry { path: "AGENTS.md", name: "AGENTS.md", is_dir: false },
+        app.ui.FileEntry { path: "README.md", name: "README.md", is_dir: false },
+        app.ui.FileEntry { path: "package.blood", name: "package.blood", is_dir: false },
+    ]))
+    model.files_loaded(ws, "src", "acme-mobile", .Ok([
+        app.ui.FileEntry { path: "src/session_store.blood", name: "session_store.blood", is_dir: false },
+        app.ui.FileEntry { path: "src/sync.blood", name: "sync.blood", is_dir: false },
+    ]))
+    if model.coding.files.get_cloned(ws) is .Some(st) {
+        let _ = st.expanded.insert("src")
+        model.coding.files.insert(ws.clone(), st)
+    }
+    model.file_read(ws, .Text {
+        path: "src/session_store.blood",
+        lang: "blood",
+        content: """
+namespace mobile.auth
+
+/// Hands out a token that is still good.
+pub fn Store.token(mut s: Store) -> str fails { SignedOut } {
+    if s.expires_ms <= now_ms() + 30_000 {
+        s.refresh()?
+    }
+    s.token.clone()
+}
+""",
+    })
+    let diff = """
+diff --git a/src/session_store.blood b/src/session_store.blood
+--- a/src/session_store.blood
++++ b/src/session_store.blood
+@@ -3,6 +3,8 @@ namespace mobile.auth
+ /// Hands out a token that is still good.
+ pub fn Store.token(mut s: Store) -> str fails { SignedOut } {
+-    s.token.clone()
++    if s.expires_ms <= now_ms() + 30_000 {
++        s.refresh()?
++    }
++    s.token.clone()
+ }
+"""
+    model.changes_loaded(ws, "fix/login-refresh", false, .Ok(parse_unified_diff(diff)))
+    let term = vt.Terminal.new(24u64, 80u64)
+    term.feed_str("~/acme-mobile $ blood test\r\n\u{001b}[32mok\u{001b}[0m: 42 tests passed in 0.4s\r\n~/acme-mobile $ ")
+    model.terminal_snapshot(ws, snapshot_vt(term, "~/acme-mobile"))
 }

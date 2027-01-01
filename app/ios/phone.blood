@@ -225,6 +225,12 @@ priv fn Phone.carry_out(mut phone: Phone) {
                     phone.ask(.SaveLog { net: for_cache(net, messages), session: session.clone() })
                 }
             },
+            .ForgetNetwork { network } => {
+                phone.connected.retain { id => id != network }
+                phone.ask(.ForgetNetwork(network.clone()))
+            },
+            .LoadFiles { .. } | .ReadFile { .. } | .LoadChanges { .. }
+            | .TerminalOpen { .. } | .TerminalInput { .. } | .TerminalResize { .. } | .TerminalClose { .. } => {},
         }
     }
     for id in changed {

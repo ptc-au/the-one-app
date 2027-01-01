@@ -32,6 +32,8 @@ pub fn App.field_text(app: App) -> str {
     if app.state.share_open { return app.share.text.clone() }
     if app.search is .Some(search) { return search.text.clone() }
     if app.form is .Some(form) { return form.name.clone() }
+    if app.state.view == .Settings && app.settings.section == .Shortcuts { return app.settings.shortcuts_query.clone() }
+    if app.thing_editor is .Some(ed) && !ed.confirm_archive { return ed.body.clone() }
     if app.state.networks.is_empty() || app.state.view == .JoinNetwork { return app.join.text.clone() }
     app.draft()
 }
@@ -40,6 +42,8 @@ pub fn App.type_field(mut app: App, text: str) {
     app.update(if app.state.share_open { .ShareText(text.clone()) }
         else if app.search.is_some() { .SearchText(text.clone()) }
         else if app.form.is_some() { .NewName(text.clone()) }
+        else if app.state.view == .Settings && app.settings.section == .Shortcuts { .SettingsShortcutsQuery(text.clone()) }
+        else if app.thing_editor is .Some(ed) && !ed.confirm_archive { .ThingBody(text.clone()) }
         else if app.state.networks.is_empty() || app.state.view == .JoinNetwork { .JoinText(text.clone()) }
         else { .Draft(text.clone()) })
 }

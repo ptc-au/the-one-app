@@ -50,16 +50,165 @@ test "a page takes the front tab, a Thing in a reply gets its own, and drafts ou
     assert s.app.draft() == "Not sent yet"
 }
 
+test "Settings navigation, live Dark/Light theme toggle, roles, and Leave network work" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Show(.Settings))
+    s.redraw()
+    assert s.says("General") && s.says("Acme") && s.says("https://acme.example")
+
+    // Live theme switch
+    s.app.update(.SettingsSection(.Preferences))
+    s.redraw()
+    assert s.app.state.theme == .Dark
+    assert s.click("Switch to Light theme")
+    assert s.app.state.theme == .Light
+    assert s.click("Switch to Dark theme")
+    assert s.app.state.theme == .Dark
+
+    // People and groups -> SetRoleGrant
+    s.app.update(.SettingsSection(.People))
+    s.redraw()
+    assert s.says("Ada Lin") && s.says("Designers")
+    s.app.update(.SettingsSetPersonRole { person: core.domain.PersonId.new("dev"), role: .Editor })
+    let cmds = s.serve()?
+    assert cmds.len() == 1 && cmds[0] is .SetRoleGrant { role: .Editor, .. }
+
+    // Devices & Things & Shortcuts
+    s.app.update(.SettingsSection(.Devices))
+    s.redraw()
+    assert s.says("Ada's laptop") && s.says("Usable")
+    s.app.update(.SettingsSection(.Things))
+    s.redraw()
+    assert s.says("Roadmap") && s.says("Writing style")
+    s.app.update(.SettingsSection(.Shortcuts))
+    s.redraw()
+    assert s.says("Keyboard shortcuts") && s.says("Cmd + K")
+
+    // Leave network emits ForgetNetwork and removes it from state
+    s.app.update(.SettingsSection(.General))
+    s.app.update(.SettingsLeaveStart(acme_id()))
+    s.app.update(.SettingsLeaveConfirm(acme_id()))
+    let effects = s.app.take_effects()
+    let forgot = false
+    for e in effects {
+        if e is .ForgetNetwork { network } && network == acme_id() { forgot = true }
+    }
+    assert forgot && s.app.state.network(acme_id()).is_none()
+
+    // Phone stacked index -> detail -> back
+    let p = screen(.Dark, .Phone)?
+    defer p.scene.close()
+    p.app.update(.Show(.Settings))
+    p.redraw()
+    assert !p.app.settings.phone_detail
+    p.app.update(.SettingsSection(.Preferences))
+    assert p.app.settings.phone_detail
+    p.app.update(.SettingsBack)
+    assert !p.app.settings.phone_detail
+}
+
+test "Thing views and editors submit UpdateThing and ArchiveThing for Document, Instructions, and MCP Server" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    // Document view & edit
+    s.app.update(.Open(thing_page("roadmap")))
+    s.redraw()
+    assert s.says("Roadmap") && s.says("Spring release goals")
+    s.app.update(.ThingEdit)
+    s.app.update(.ThingName("Q2 Roadmap"))
+    s.app.update(.ThingBody("## Updated\n\nShip Slice 10B."))
+    s.app.update(.ThingSave)
+    let saved = s.serve()?
+    assert saved.len() == 1 && saved[0] is .UpdateThing { name: "Q2 Roadmap", .. }
+    assert s.app.thing_editor.is_none()
+
+    // MCP Server structured edit
+    s.app.update(.Open(thing_page("github-mcp")))
+    s.redraw()
+    assert s.says("GitHub MCP") && s.says("https://mcp.acme.example/github")
+    s.app.update(.ThingEdit)
+    s.app.update(.ThingMcpUrl("https://mcp.acme.example/v2"))
+    s.app.update(.ThingSave)
+    let mcp_saved = s.serve()?
+    assert mcp_saved.len() == 1 && mcp_saved[0] is .UpdateThing { payload_json, .. } && payload_json.contains("https://mcp.acme.example/v2")
+
+    // + New menu direct kind creation
+    s.app.update(.NewThingOf("mcp"))
+    s.app.update(.NewName("Linear MCP"))
+    s.app.update(.Create)
+    let created = s.serve()?
+    assert created.len() == 1 && created[0] is .CreateThing { kind: "mcp", name: "Linear MCP", .. }
+}
+
+test "Coding tabs emit desktop-only effects when local_coding is enabled and encode terminal keys" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.local_coding = true
+    let fpage = core.client.ActiveView.Tool { network: acme_id(), workspace: ws("mobile"), session: .Some(chat("s3")), tool: .Files }
+    s.app.update(.Open(fpage))
+    let feff = s.app.take_effects()
+    let asked_files = false
+    for e in feff { if e is .LoadFiles { .. } { asked_files = true } }
+    assert asked_files
+
+    s.app.files_loaded(ws("mobile"), "", "repo", .Ok([
+        FileEntry { path: "src", name: "src", is_dir: true },
+        FileEntry { path: "README.md", name: "README.md", is_dir: false },
+    ]))
+    s.app.update(.FilesOpen("README.md"))
+    let reff = s.app.take_effects()
+    let asked_read = false
+    for e in reff { if e is .ReadFile { path: "README.md", .. } { asked_read = true } }
+    assert asked_read
+    s.app.file_read(ws("mobile"), .Text { path: "README.md", lang: "markdown", content: "# Hello\n" })
+    s.redraw()
+    assert s.says("README.md")
+
+    let cpage = core.client.ActiveView.Tool { network: acme_id(), workspace: ws("mobile"), session: .Some(chat("s3")), tool: .Changes }
+    s.app.update(.Open(cpage))
+    let ceff = s.app.take_effects()
+    let asked_changes = false
+    for e in ceff { if e is .LoadChanges { .. } { asked_changes = true } }
+    assert asked_changes
+    s.app.changes_loaded(ws("mobile"), "main", false, .Ok([]))
+    s.redraw()
+    assert s.says("Working tree is clean")
+
+    let tpage = core.client.ActiveView.Tool { network: acme_id(), workspace: ws("mobile"), session: .Some(chat("s3")), tool: .Terminal }
+    s.app.update(.Open(tpage))
+    let teff = s.app.take_effects()
+    let asked_term = false
+    for e in teff { if e is .TerminalOpen { .. } { asked_term = true } }
+    assert asked_term
+    assert encode_terminal_key(.Enter, ui.Mods {}) == "\r"
+    assert encode_terminal_key(.Up, ui.Mods {}) == "\u{001b}[A"
+    assert encode_terminal_key(.Char { ch: 'c' }, ui.Mods { ctrl: true }) == "\u{0003}"
+
+    // Closing Terminal tab emits TerminalClose
+    let term_ix = s.app.nav.front
+    s.app.update(.CloseTab(term_ix))
+    let close_eff = s.app.take_effects()
+    let closed_term = false
+    for e in close_eff { if e is .TerminalClose { .. } { closed_term = true } }
+    assert closed_term
+}
+
 test "the + menu opens a new session and the session's tools, each in a tab" {
+
     for viewport in [core.client.Viewport.Desktop, core.client.Viewport.Phone] {
         let s = screen(.Dark, viewport)?
         defer s.scene.close()
         s.app.update(.Show(session_page("s3")))
         s.redraw()
-        for name in ["Files", "Changes", "Terminal"] {
+        for (name, note) in [
+            ("Files", "Open on a desktop device to browse local files"),
+            ("Changes", "Open on a desktop device to view local changes"),
+            ("Terminal", "Open on a desktop device to use a local terminal"),
+        ] {
             assert s.click("Add a tab") && s.click(name)
             assert s.app.state.view is .Tool { session, workspace, .. } && session == .Some(chat("s3")) && workspace == ws("mobile")
-            assert s.says("Nothing here yet")
+            assert s.says(note)
         }
         assert s.click("Add a tab") && s.click("New session")
         assert s.app.state.view == page(acme_id(), "mobile") && s.app.nav.tabs.len() == 5

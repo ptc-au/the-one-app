@@ -1,0 +1,660 @@
+namespace app.ui
+
+@derive(Copy, Eq, Show)
+pub enum SettingsSection {
+    General,
+    People,
+    Plugins,
+    Devices,
+    Things,
+    Preferences,
+    Shortcuts,
+}
+
+@derive(Eq, Show)
+pub struct SettingsState {
+    pub section: SettingsSection,
+    pub network: Option<core.client.NetworkId>,
+    /// On a phone, whether the detail page for `section` is open over the index list.
+    pub phone_detail: bool,
+    pub confirm_leave: Option<core.client.NetworkId>,
+    pub editing_person: Option<core.domain.PersonId>,
+    /// Kind filter for the Things overview, or empty for all kinds.
+    pub things_filter: str,
+    pub shortcuts_query: str,
+}
+
+pub fn SettingsState.new() -> SettingsState {
+    SettingsState {
+        section: .General,
+        network: .None,
+        phone_detail: false,
+        confirm_leave: .None,
+        editing_person: .None,
+        things_filter: "",
+        shortcuts_query: "",
+    }
+}
+
+priv fn settings_section_name(section: SettingsSection) -> str {
+    match section {
+        .General => "General",
+        .People => "People and groups",
+        .Plugins => "Plugins",
+        .Devices => "Devices",
+        .Things => "Things",
+        .Preferences => "Preferences",
+        .Shortcuts => "Keyboard shortcuts",
+    }
+}
+
+priv fn settings_section_icon(section: SettingsSection) -> Icon {
+    match section {
+        .General => .Settings,
+        .People => .UserPlus,
+        .Plugins => .LayoutGrid,
+        .Devices => .Laptop,
+        .Things => .Layers,
+        .Preferences => .Monitor,
+        .Shortcuts => .Terminal,
+    }
+}
+
+fn App.select_settings_section(mut app: App, section: SettingsSection) {
+    app.settings.section = section
+    app.settings.phone_detail = true
+    app.settings.confirm_leave = .None
+    app.settings.editing_person = .None
+}
+
+fn App.select_settings_network(mut app: App, id: core.client.NetworkId) {
+    app.settings.network = .Some(id.clone())
+    app.settings.confirm_leave = .None
+    app.settings.editing_person = .None
+}
+
+priv fn App.settings_network(app: App) -> Option<view core.client.NetworkSession> {
+    if app.settings.network is .Some(id) && app.state.network(id) is .Some(net) { return .Some(net) }
+    app.near_network()
+}
+
+fn App.leave_network(mut app: App, id: core.client.NetworkId) {
+    app.settings.confirm_leave = .None
+    app.settings.editing_person = .None
+    if app.settings.network == .Some(id.clone()) { app.settings.network = .None }
+    app.state.remove_network(id)
+    app.nav.tabs.retain { one => one.network() != .Some(id.clone()) }
+    if app.nav.tabs.len() == 0 {
+        app.nav.front = 0
+    } else if app.nav.front >= app.nav.tabs.len() {
+        app.nav.front = app.nav.tabs.len() - 1
+    }
+    app.effects.push(.ForgetNetwork { network: id.clone() })
+}
+
+fn App.settings_set_person_role(mut app: App, person: core.domain.PersonId, role: core.domain.Role) {
+    let .Some(net) = app.settings_network() else { return }
+    let network = net.id.clone()
+    let _ = app.run(network, .SetRoleGrant {
+        target: .Workspace(core.domain.WorkspaceId.global()),
+        subject: .Person(person.clone()),
+        role,
+    })
+    app.settings.editing_person = .None
+}
+
+fn App.settings_toggle_thing(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId) {
+    let .Some(net) = app.state.network(network) else { return }
+    let .Some(thing) = net.snapshot().things.get_cloned(id) else { return }
+    let _ = app.run(network, .UpdateThing {
+        id: thing.id,
+        name: thing.name,
+        payload_json: thing.payload_json,
+        disabled: .Some(!thing.disabled),
+    })
+}
+
+priv const SETTINGS_INDEX_W: f32 = 232.0
+priv const SETTINGS_BODY_MAX: f32 = 720.0
+
+priv fn draw_settings(mut v: ui.View<Msg>, app: App, p: Palette) {
+    if app.state.viewport == .Phone {
+        if app.settings.phone_detail {
+            draw_settings_phone_detail(mut v, app, p)
+        } else {
+            draw_settings_index(mut v, app, p, v.vp().w)
+        }
+        return
+    }
+    v.row("settings", ui.Box { h: .Fill }) { mut v =>
+        draw_settings_index(mut v, app, p, SETTINGS_INDEX_W)
+        upright(mut v, "edge", 1.0, p.border)
+        v.scroll("detail", ui.Box { h: .Fill }) { mut v =>
+            v.col("outer", ui.Box { align: .Center, pad: ui.Insets.xy(32.0, 28.0) }) { mut v =>
+                v.col("body", ui.Box { max_w: SETTINGS_BODY_MAX, gap: 20.0 }) { mut v =>
+                    draw_settings_detail(mut v, app, p)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_settings_phone_detail(mut v: ui.View<Msg>, app: App, p: Palette) {
+    v.col("settings-phone", ui.Box { h: .Fill }) { mut v =>
+        v.row("subbar", ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            text_button(mut v, p, "back", "Settings", .Ghost, .SettingsBack, .Some(.ArrowLeft))
+            v.space()
+            say(mut v, "sec", settings_section_name(app.settings.section), TEXT_SM, MEDIUM, p.muted_foreground)
+        }
+        rule(mut v, "rule", p.border)
+        v.scroll("detail", ui.Box { h: .Fill }) { mut v =>
+            v.col("body", ui.Box { gap: 16.0, pad: ui.Insets.xy(16.0, 20.0) }) { mut v =>
+                draw_settings_detail(mut v, app, p)
+            }
+        }
+    }
+}
+
+priv fn draw_settings_index(mut v: ui.View<Msg>, app: App, p: Palette, w: f32) {
+    let phone = app.state.viewport == .Phone
+    v.scroll("index", ui.Box { w: .Fixed(w), h: .Fill, style: v.style(ui.Style { bg: .Some(p.sidebar) }) }) { mut v =>
+        v.col("list", ui.Box { gap: 4.0, pad: ui.Insets.xy(12.0, 16.0) }) { mut v =>
+            say(mut v, "heading", "Settings", TEXT_XL, SEMIBOLD, p.sidebar_foreground)
+            v.describe_heading()
+            v.spacer("gap0", .Fill, .Fixed(8.0))
+            settings_group_label(mut v, p, "Network")
+            settings_nav_row(mut v, app, p, .General, phone)
+            settings_nav_row(mut v, app, p, .People, phone)
+            settings_nav_row(mut v, app, p, .Plugins, phone)
+            v.spacer("gap1", .Fill, .Fixed(8.0))
+            settings_group_label(mut v, p, "Workspace")
+            settings_nav_row(mut v, app, p, .Devices, phone)
+            settings_nav_row(mut v, app, p, .Things, phone)
+            v.spacer("gap2", .Fill, .Fixed(8.0))
+            settings_group_label(mut v, p, "You")
+            settings_nav_row(mut v, app, p, .Preferences, phone)
+            settings_nav_row(mut v, app, p, .Shortcuts, phone)
+        }
+    }
+}
+
+priv fn settings_group_label(mut v: ui.View<Msg>, p: Palette, title: str) {
+    v.row("grp-$title", ui.Box { pad: ui.Insets { left: 8.0, top: 6.0, bottom: 4.0 } }) { mut v =>
+        say(mut v, "text", title, TEXT_XS, SEMIBOLD, p.muted_foreground)
+    }
+}
+
+priv fn settings_nav_row(mut v: ui.View<Msg>, app: App, p: Palette, section: SettingsSection, phone: bool) {
+    let on = !phone && app.settings.section == section
+    let name = settings_section_name(section)
+    let row_h: f32 = if phone { 44.0 } else { 32.0 }
+    v.row("nav-$name", ui.Box { h: .Fixed(row_h), gap: 10.0, align: .Center, style: row_style(mut v, p, on), pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        v.on_click(.SettingsSection(section))
+        v.describe_label(name)
+        draw_icon(mut v, "icon", settings_section_icon(section), 16.0, if on { p.sidebar_foreground } else { p.muted_foreground })
+        say(mut v, "label", name, if phone { TEXT_BASE } else { TEXT_SM }, if on { MEDIUM } else { REGULAR }, if on { p.sidebar_foreground } else { p.muted_foreground })
+        v.space()
+        if phone { draw_icon(mut v, "chev", .ChevronRight, 14.0, p.muted_foreground) }
+    }
+}
+
+priv fn draw_settings_detail(mut v: ui.View<Msg>, app: App, p: Palette) {
+    match app.settings.section {
+        .General => draw_settings_general(mut v, app, p),
+        .People => draw_settings_people(mut v, app, p),
+        .Plugins => draw_settings_plugins(mut v, app, p),
+        .Devices => draw_settings_devices(mut v, app, p),
+        .Things => draw_settings_things(mut v, app, p),
+        .Preferences => draw_settings_preferences(mut v, app, p),
+        .Shortcuts => draw_settings_shortcuts(mut v, app, p),
+    }
+}
+
+priv fn settings_header(mut v: ui.View<Msg>, p: Palette, title: str, subtitle: str) {
+    v.col("head", ui.Box { gap: 4.0 }) { mut v =>
+        say(mut v, "title", title, TEXT_2XL, SEMIBOLD, p.foreground)
+        v.describe_heading()
+        if !subtitle.is_empty() { say(mut v, "sub", subtitle, TEXT_SM, REGULAR, p.muted_foreground) }
+    }
+}
+
+priv fn settings_network_bar(mut v: ui.View<Msg>, app: App, p: Palette, active: core.client.NetworkId) {
+    if app.state.networks.len() <= 1 { return }
+    v.row("nets", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        for i in 0..app.state.networks.len() {
+            let net = app.state.networks[i]
+            let on = net.id == active
+            let style = v.style(ui.Style {
+                bg: .Some(if on { p.primary } else { p.card }),
+                border: .Some(p.border),
+                border_w: 1.0,
+                radius: RADIUS_SM,
+            })
+            v.row_at("net", i, ui.Box { w: .Hug, h: .Fixed(30.0), gap: 6.0, align: .Center, style, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                v.on_click(.SettingsNetwork(net.id.clone()))
+                v.describe_label("Switch settings to ${net.info.name}")
+                dot(mut v, "dot", if net.connected { p.success } else { p.muted_foreground })
+                say(mut v, "name", net.info.name, TEXT_SM, MEDIUM, if on { p.primary_foreground } else { p.foreground })
+            }
+        }
+    }
+}
+
+priv fn settings_card(mut v: ui.View<Msg>, p: Palette, key: str, body: |mut ui.View<Msg>| -> ()) {
+    let style = v.style(ui.Style { bg: .Some(p.card), border: .Some(p.border), border_w: 1.0, radius: RADIUS_MD })
+    v.col(key, ui.Box { style, pad: ui.Insets.xy(16.0, 12.0), gap: 10.0 }, body)
+}
+
+priv fn kv_row(mut v: ui.View<Msg>, p: Palette, key: str, label: str, value: str) {
+    v.row(key, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        say(mut v, "k", label, TEXT_SM, REGULAR, p.muted_foreground)
+        v.space()
+        say_within(mut v, "v", value, 420.0, TEXT_SM, MEDIUM, p.foreground)
+    }
+}
+
+priv fn draw_settings_general(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let .Some(net) = app.settings_network() else {
+        settings_header(mut v, p, "General", "No network connected")
+        text_button(mut v, p, "join", "Join a network", .Solid, .Show(.JoinNetwork))
+        return
+    }
+    settings_header(mut v, p, "General", net.info.name)
+    settings_network_bar(mut v, app, p, net.id)
+    if net.last_error.is_some() { problem(mut v, p, net.last_error) }
+
+    settings_card(mut v, p, "info") { mut v =>
+        kv_row(mut v, p, "name", "Network name", net.info.name)
+        rule(mut v, "r1", p.border)
+        kv_row(mut v, p, "url", "Server URL", net.base_url)
+        rule(mut v, "r2", p.border)
+        v.row("status", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            say(mut v, "k", "Status", TEXT_SM, REGULAR, p.muted_foreground)
+            v.space()
+            dot(mut v, "dot", if net.connected { p.success } else { p.muted_foreground })
+            say(mut v, "v", if net.connected { "Connected" } else { "Offline" }, TEXT_SM, MEDIUM, p.foreground)
+        }
+        if !net.invite_token.is_empty() {
+            rule(mut v, "r3", p.border)
+            let invite_link = "${net.base_url}/join?token=${net.invite_token}"
+            v.col("invite", ui.Box { gap: 6.0 }) { mut v =>
+                say(mut v, "k", "Invite link", TEXT_SM, REGULAR, p.muted_foreground)
+                v.row("box", ui.Box { style: v.style(ui.Style { bg: .Some(p.background), border: .Some(p.border), border_w: 1.0, radius: RADIUS_SM }), pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
+                    v.text_box("val", invite_link, .Fill, .Hug, ink(mut v, TEXT_XS, MONO_REGULAR, p.foreground))
+                }
+            }
+        }
+    }
+
+    settings_card(mut v, p, "danger") { mut v =>
+        v.row("leave-row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.col("txt", ui.Box { gap: 2.0 }) { mut v =>
+                say(mut v, "t", "Leave network", TEXT_SM, MEDIUM, p.foreground)
+                say(mut v, "d", "Removes ${net.info.name} and its local cache from this device", TEXT_XS, REGULAR, p.muted_foreground)
+            }
+            v.space()
+            if app.settings.confirm_leave == .Some(net.id.clone()) {
+                text_button(mut v, p, "cancel", "Cancel", .Ghost, .SettingsLeaveCancel)
+                v.row("confirm", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, style: v.style(ui.Style { bg: .Some(p.destructive), radius: RADIUS_SM }), pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                    v.on_click(.SettingsLeaveConfirm(net.id.clone()))
+                    v.describe_label("Confirm leave ${net.info.name}")
+                    say(mut v, "lbl", "Confirm leave", TEXT_SM, MEDIUM, p.primary_foreground)
+                }
+            } else {
+                v.row("leave", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, style: v.style(ui.Style { border: .Some(p.destructive), border_w: 1.0, radius: RADIUS_SM }), pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                    v.on_click(.SettingsLeaveStart(net.id.clone()))
+                    v.describe_label("Leave ${net.info.name}")
+                    say(mut v, "lbl", "Leave network", TEXT_SM, MEDIUM, p.destructive)
+                }
+            }
+        }
+    }
+}
+
+priv fn global_role_for(net: core.client.NetworkSession, person: core.domain.PersonId) -> core.domain.Role {
+    let target = core.domain.GrantTarget.Workspace(core.domain.WorkspaceId.global())
+    let subj = core.domain.GrantSubject.Person(person.clone())
+    for g in net.snapshot().grants {
+        if g.target == target && g.subject == subj { return g.role }
+    }
+    .None
+}
+
+priv fn role_label(role: core.domain.Role) -> str {
+    match role {
+        .Admin => "Admin",
+        .Editor => "Editor",
+        .Participant => "Participant",
+        .Viewer => "Viewer",
+        .None => "Member",
+    }
+}
+
+priv fn draw_settings_people(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let .Some(net) = app.settings_network() else {
+        settings_header(mut v, p, "People and groups", "No network connected")
+        return
+    }
+    let can_edit = core.client.is_network_admin(net)
+    settings_header(mut v, p, "People and groups", net.info.name)
+    settings_network_bar(mut v, app, p, net.id)
+    if net.last_error.is_some() { problem(mut v, p, net.last_error) }
+
+    let people: Vec<core.domain.Person> = []
+    for person in net.snapshot().people.values_view() { people.push(person.clone()) }
+    people.sort_by { a, b => a.name.cmp(b.name) }
+
+    say(mut v, "phead", "People (${people.len()})", TEXT_SM, SEMIBOLD, p.muted_foreground)
+    settings_card(mut v, p, "people") { mut v =>
+        if people.len() == 0 {
+            say(mut v, "empty", "No people in this network yet", TEXT_SM, REGULAR, p.muted_foreground)
+        }
+        for i in 0..people.len() {
+            let person = people[i]
+            let role = global_role_for(net, person.id)
+            let editing = app.settings.editing_person == .Some(person.id.clone())
+            if i > 0 { rule(mut v, "r$i", p.border) }
+            v.col_at("person", i, ui.Box { gap: 8.0 }) { mut v =>
+                v.row("row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    v.row("av", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(p.accent), radius: 14.0 }) }) { mut v =>
+                        let init = ""
+                        if first_letter(person.name) is .Some(c) { init.push_char(c) }
+                        say(mut v, "ch", init, TEXT_XS, SEMIBOLD, p.foreground)
+                    }
+                    v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
+                        say(mut v, "name", person.name, TEXT_SM, MEDIUM, p.foreground)
+                        if !person.email.is_empty() { say(mut v, "email", person.email, TEXT_XS, REGULAR, p.muted_foreground) }
+                    }
+                    v.space()
+                    if can_edit {
+                        v.row("role", ui.Box { w: .Hug, h: .Fixed(28.0), gap: 4.0, align: .Center, style: v.style(ui.Style { border: .Some(p.border), border_w: 1.0, radius: RADIUS_SM, hover_bg: .Some(p.accent) }), pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                            v.on_click(.SettingsEditPerson(person.id.clone()))
+                            v.describe_label("Change role for ${person.name}")
+                            say(mut v, "lbl", role_label(role), TEXT_XS, MEDIUM, p.foreground)
+                            draw_icon(mut v, "ch", .ChevronDown, 12.0, p.muted_foreground)
+                        }
+                    } else {
+                        say(mut v, "role", role_label(role), TEXT_XS, MEDIUM, p.muted_foreground)
+                    }
+                }
+                if editing && can_edit {
+                    let choices: [core.domain.Role; 4] = [.Admin, .Editor, .Participant, .Viewer]
+                    v.row("roles", ui.Box { gap: 6.0, pad: ui.Insets { left: 38.0 } }) { mut v =>
+                        for c in 0..choices.len() {
+                            let r = choices[c]
+                            let selected = r == role
+                            let style = v.style(ui.Style {
+                                bg: .Some(if selected { p.primary } else { p.background }),
+                                border: .Some(p.border),
+                                border_w: 1.0,
+                                radius: RADIUS_SM,
+                            })
+                            v.row_at("opt", c, ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, style, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                                v.on_click(.SettingsSetPersonRole { person: person.id.clone(), role: r })
+                                v.describe_label("Set ${person.name} to ${role_label(r)}")
+                                say(mut v, "t", role_label(r), TEXT_XS, MEDIUM, if selected { p.primary_foreground } else { p.foreground })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let groups: Vec<core.domain.Group> = []
+    for g in net.snapshot().groups.values_view() { groups.push(g.clone()) }
+    groups.sort_by { a, b => a.name.cmp(b.name) }
+
+    say(mut v, "ghead", "Groups (${groups.len()})", TEXT_SM, SEMIBOLD, p.muted_foreground)
+    settings_card(mut v, p, "groups") { mut v =>
+        if groups.len() == 0 {
+            say(mut v, "empty", "No groups in this network", TEXT_SM, REGULAR, p.muted_foreground)
+        }
+        for i in 0..groups.len() {
+            let g = groups[i]
+            if i > 0 { rule(mut v, "gr$i", p.border) }
+            let count = g.member_ids.len()
+            let count_label = if count == 1 { "1 person" } else { "$count people" }
+            kv_row(mut v, p, "grp$i", g.name, count_label)
+        }
+    }
+}
+
+priv fn draw_settings_plugins(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let .Some(net) = app.settings_network() else {
+        settings_header(mut v, p, "Plugins", "No network connected")
+        return
+    }
+    settings_header(mut v, p, "Plugins", net.info.name)
+    settings_network_bar(mut v, app, p, net.id)
+    if net.last_error.is_some() { problem(mut v, p, net.last_error) }
+
+    let plugins: Vec<core.domain.Thing> = []
+    for t in net.snapshot().things.values_view() {
+        if !t.archived && (t.kind == "app" || t.kind == "plugin") { plugins.push(t.clone()) }
+    }
+    plugins.sort_by { a, b => a.name.cmp(b.name) }
+
+    settings_card(mut v, p, "plugins") { mut v =>
+        if plugins.len() == 0 {
+            say(mut v, "empty", "No plugins installed in ${net.info.name}", TEXT_SM, REGULAR, p.muted_foreground)
+        }
+        for i in 0..plugins.len() {
+            let t = plugins[i]
+            if i > 0 { rule(mut v, "pr$i", p.border) }
+            v.row_at("plug", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                draw_icon(mut v, "ic", .LayoutGrid, 16.0, p.muted_foreground)
+                v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
+                    say(mut v, "name", t.name, TEXT_SM, MEDIUM, if t.disabled { p.muted_foreground } else { p.foreground })
+                    let ws_name = core.client.workspace_name(net, t.workspace_id)
+                    let state = if t.disabled { "Disabled" } else { "Enabled" }
+                    say(mut v, "sub", "$ws_name · $state", TEXT_XS, REGULAR, p.muted_foreground)
+                }
+                v.space()
+                text_button(mut v, p, "open", "Open", .Ghost, .Open(.Thing { network: net.id.clone(), id: t.id.clone() }))
+                text_button(mut v, p, "tog", if t.disabled { "Enable" } else { "Disable" }, .Outline, .SettingsToggleThing { network: net.id.clone(), id: t.id.clone() })
+            }
+        }
+    }
+}
+
+priv fn platform_label(plat: core.domain.DevicePlatform) -> str {
+    match plat {
+        .MacOS => "macOS",
+        .Windows => "Windows",
+        .Linux => "Linux",
+        .IOS => "iOS",
+        .Android => "Android",
+    }
+}
+
+priv fn draw_settings_devices(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let .Some(net) = app.settings_network() else {
+        settings_header(mut v, p, "Devices", "No network connected")
+        return
+    }
+    settings_header(mut v, p, "Devices", net.info.name)
+    settings_network_bar(mut v, app, p, net.id)
+
+    let devices: Vec<core.domain.Device> = []
+    for d in net.snapshot().devices.values_view() { devices.push(d.clone()) }
+    devices.sort_by { a, b => a.name.cmp(b.name) }
+
+    settings_card(mut v, p, "devices") { mut v =>
+        if devices.len() == 0 {
+            say(mut v, "empty", "No devices enrolled in ${net.info.name}", TEXT_SM, REGULAR, p.muted_foreground)
+        }
+        for i in 0..devices.len() {
+            let d = devices[i]
+            if i > 0 { rule(mut v, "dr$i", p.border) }
+            v.row_at("dev", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                dot(mut v, "dot", if d.online { p.success } else { p.muted_foreground })
+                draw_icon(mut v, "ic", .Laptop, 16.0, p.muted_foreground)
+                v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
+                    say(mut v, "name", d.name, TEXT_SM, MEDIUM, p.foreground)
+                    let owner = match d.owner_id {
+                        .Some(pid) => core.client.subject_name(net, .Person(pid.clone())),
+                        .None => match d.workspace_id {
+                            .Some(wid) => "Shared in ${core.client.workspace_name(net, wid)}",
+                            .None => "Shared",
+                        },
+                    }
+                    let runner = if d.capabilities.run_harness { "Runner" } else { "Client only" }
+                    say(mut v, "sub", "${platform_label(d.platform)} · $runner · $owner", TEXT_XS, REGULAR, p.muted_foreground)
+                }
+                v.space()
+                let status = if d.online && d.capabilities.run_harness { "Usable" } else if d.online { "Online" } else { "Offline" }
+                say(mut v, "st", status, TEXT_XS, MEDIUM, if d.online { p.success } else { p.muted_foreground })
+            }
+        }
+    }
+}
+
+priv fn draw_settings_things(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let .Some(net) = app.settings_network() else {
+        settings_header(mut v, p, "Things", "No network connected")
+        return
+    }
+    settings_header(mut v, p, "Things", net.info.name)
+    settings_network_bar(mut v, app, p, net.id)
+
+    let filters: [(str, str); 6] = [
+        ("", "All"),
+        ("document", "Document"),
+        ("instructions", "Agents Instructions"),
+        ("mcp", "MCP Server"),
+        ("app", "App"),
+        ("device", "Device"),
+    ]
+    v.row("filters", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        for i in 0..filters.len() {
+            let (code, label) = filters[i]
+            let on = app.settings.things_filter == code
+            let style = v.style(ui.Style {
+                bg: .Some(if on { p.primary } else { p.card }),
+                border: .Some(p.border),
+                border_w: 1.0,
+                radius: RADIUS_SM,
+            })
+            v.row_at("f", i, ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, style, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                v.on_click(.SettingsThingsFilter(code.clone()))
+                v.describe_label("Filter Things: $label")
+                say(mut v, "l", label, TEXT_XS, MEDIUM, if on { p.primary_foreground } else { p.foreground })
+            }
+        }
+    }
+
+    let things: Vec<core.domain.Thing> = []
+    for t in net.snapshot().things.values_view() {
+        if t.archived { continue }
+        if !app.settings.things_filter.is_empty() && t.kind != app.settings.things_filter { continue }
+        things.push(t.clone())
+    }
+    things.sort_by { a, b => a.name.cmp(b.name) }
+
+    settings_card(mut v, p, "things") { mut v =>
+        if things.len() == 0 {
+            say(mut v, "empty", "No matching Things", TEXT_SM, REGULAR, p.muted_foreground)
+        }
+        for i in 0..things.len() {
+            let t = things[i]
+            if i > 0 { rule(mut v, "tr$i", p.border) }
+            v.row_at("th", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                draw_icon(mut v, "ic", thing_icon(t.kind), 16.0, p.muted_foreground)
+                v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
+                    say(mut v, "name", t.name, TEXT_SM, MEDIUM, if t.disabled { p.muted_foreground } else { p.foreground })
+                    let ws_name = core.client.workspace_name(net, t.workspace_id)
+                    let suffix = if t.disabled { " · Disabled" } else { "" }
+                    say(mut v, "sub", "${kind_name(t.kind)} · $ws_name$suffix", TEXT_XS, REGULAR, p.muted_foreground)
+                }
+                v.space()
+                text_button(mut v, p, "open", "Open", .Ghost, .Open(.Thing { network: net.id.clone(), id: t.id.clone() }))
+                if t.kind != "device" {
+                    text_button(mut v, p, "tog", if t.disabled { "Enable" } else { "Disable" }, .Outline, .SettingsToggleThing { network: net.id.clone(), id: t.id.clone() })
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_settings_preferences(mut v: ui.View<Msg>, app: App, p: Palette) {
+    settings_header(mut v, p, "Preferences", "Appearance and account")
+    settings_card(mut v, p, "appearance") { mut v =>
+        say(mut v, "h", "Appearance", TEXT_SM, SEMIBOLD, p.muted_foreground)
+        v.row("theme", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            say(mut v, "lbl", "Theme", TEXT_SM, REGULAR, p.foreground)
+            v.space()
+            theme_choice(mut v, p, "dark", "Dark", .Dark, app.state.theme == .Dark)
+            theme_choice(mut v, p, "light", "Light", .Light, app.state.theme == .Light)
+        }
+    }
+    if app.settings_network() is .Some(net) {
+        let name = core.client.subject_name(net, .Person(net.person_id.clone()))
+        let role = role_label(global_role_for(net, net.person_id))
+        settings_card(mut v, p, "account") { mut v =>
+            say(mut v, "h", "Account", TEXT_SM, SEMIBOLD, p.muted_foreground)
+            kv_row(mut v, p, "who", "Signed in as", name)
+            rule(mut v, "r1", p.border)
+            kv_row(mut v, p, "net", "Active network", net.info.name)
+            rule(mut v, "r2", p.border)
+            kv_row(mut v, p, "role", "Role", role)
+        }
+    }
+}
+
+priv fn theme_choice(mut v: ui.View<Msg>, p: Palette, key: str, label: str, mode: core.client.ThemeMode, on: bool) {
+    let style = v.style(ui.Style {
+        bg: .Some(if on { p.primary } else { p.background }),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: RADIUS_SM,
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(30.0), align: .Center, style, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+        v.on_click(.SettingsTheme(mode))
+        v.describe_label("Switch to $label theme")
+        say(mut v, "t", label, TEXT_SM, MEDIUM, if on { p.primary_foreground } else { p.foreground })
+    }
+}
+
+priv struct ShortcutItem { group: str, label: str, keys: str }
+
+priv const SHORTCUTS: [ShortcutItem; 8] = [
+    ShortcutItem { group: "General", label: "Search", keys: "Cmd + K" },
+    ShortcutItem { group: "General", label: "New session", keys: "Cmd + N" },
+    ShortcutItem { group: "General", label: "Settings", keys: "Cmd + ," },
+    ShortcutItem { group: "General", label: "Close popover", keys: "Esc" },
+    ShortcutItem { group: "Tabs", label: "Close tab", keys: "Cmd + W" },
+    ShortcutItem { group: "Coding", label: "Files", keys: "Cmd + Shift + E" },
+    ShortcutItem { group: "Coding", label: "Changes", keys: "Cmd + Shift + G" },
+    ShortcutItem { group: "Coding", label: "Terminal", keys: "Ctrl + `" },
+]
+
+priv fn draw_settings_shortcuts(mut v: ui.View<Msg>, app: App, p: Palette) {
+    settings_header(mut v, p, "Keyboard shortcuts", "Quick actions in the One App")
+    typed(mut v, p, "filter", "Search shortcuts", app.settings.shortcuts_query, FieldLook { h: 36.0, size: TEXT_SM }) { move text => .SettingsShortcutsQuery(text) }
+    let q = app.settings.shortcuts_query.trim().lower()
+    settings_card(mut v, p, "table") { mut v =>
+        let shown: u64 = 0
+        for i in 0..SHORTCUTS.len() {
+            let item = SHORTCUTS[i]
+            if !q.is_empty() && !item.label.lower().contains(q) && !item.group.lower().contains(q) && !item.keys.lower().contains(q) {
+                continue
+            }
+            if shown > 0 { rule(mut v, "sr$i", p.border) }
+            shown += 1
+            v.row_at("sc", i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                v.col("left", ui.Box { gap: 2.0 }) { mut v =>
+                    say(mut v, "l", item.label, TEXT_SM, MEDIUM, p.foreground)
+                    say(mut v, "g", item.group, TEXT_XS, REGULAR, p.muted_foreground)
+                }
+                v.space()
+                v.row("kbd", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, style: v.style(ui.Style { bg: .Some(p.background), border: .Some(p.border), border_w: 1.0, radius: 4.0 }), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                    say(mut v, "k", item.keys, TEXT_XS, MONO_MEDIUM, p.foreground)
+                }
+            }
+        }
+        if shown == 0 {
+            say(mut v, "none", "No shortcuts match \"${app.settings.shortcuts_query}\"", TEXT_SM, REGULAR, p.muted_foreground)
+        }
+    }
+}

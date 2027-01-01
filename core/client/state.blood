@@ -64,6 +64,17 @@ pub fn MultiNetworkState.join(mut state: MultiNetworkState, move net: NetworkSes
     state.show(.Workspace { network: id, id: core.domain.WorkspaceId.global() })
 }
 
+/// Removes a network from this device's active list.
+pub fn MultiNetworkState.remove_network(mut state: MultiNetworkState, id: NetworkId) {
+    state.networks.retain { net => net.id != id }
+    if state.admin_menu == .Some(id.clone()) { state.admin_menu = .None }
+    if state.networks.len() == 0 {
+        state.show(.JoinNetwork)
+    } else if state.view.network() == .Some(id.clone()) {
+        state.show_first()
+    }
+}
+
 pub fn MultiNetworkState.index_of(state: MultiNetworkState, id: NetworkId) -> Option<u64> {
     for i in 0..state.networks.len() {
         if state.networks[i].id == id { return .Some(i) }

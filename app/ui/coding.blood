@@ -1,0 +1,775 @@
+namespace app.ui
+
+// --- Pure Coding Tab Models (Files, Changes, Terminal) ---
+
+@derive(Eq, Show)
+pub struct FileEntry {
+    pub path: str,
+    pub name: str,
+    pub is_dir: bool,
+    pub size: u64 = 0u64,
+}
+
+@derive(Eq, Show)
+pub enum FileContent {
+    Text { path: str, lang: str, content: str },
+    Skipped { path: str, reason: str },
+    Error { path: str, why: str },
+}
+
+@derive(Eq, Show)
+pub struct FilesState {
+    pub root_label: str,
+    pub loaded: bool,
+    pub loading: bool,
+    pub entries: Map<str, Vec<FileEntry>>,
+    pub expanded: Set<str>,
+    pub selected: Option<str>,
+    pub content: Option<FileContent>,
+    pub error: Option<str>,
+}
+
+pub fn FilesState.new() -> FilesState {
+    FilesState {
+        root_label: "",
+        loaded: false,
+        loading: false,
+        entries: Map.new(),
+        expanded: Set.new(),
+        selected: .None,
+        content: .None,
+        error: .None,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum DiffLineKind { Context, Add, Del }
+
+@derive(Eq, Show)
+pub struct DiffLine {
+    pub kind: DiffLineKind,
+    pub old_no: Option<u64>,
+    pub new_no: Option<u64>,
+    pub text: str,
+}
+
+@derive(Eq, Show)
+pub struct DiffHunk {
+    pub header: str,
+    pub lines: Vec<DiffLine>,
+}
+
+@derive(Eq, Show)
+pub struct ChangedFile {
+    pub path: str,
+    pub status: str,
+    pub added: u64,
+    pub removed: u64,
+    pub hunks: Vec<DiffHunk>,
+}
+
+@derive(Eq, Show)
+pub struct ChangesState {
+    pub loaded: bool,
+    pub loading: bool,
+    pub branch: str,
+    pub not_git: bool,
+    pub files: Vec<ChangedFile>,
+    pub selected: Option<str>,
+    pub error: Option<str>,
+}
+
+pub fn ChangesState.new() -> ChangesState {
+    ChangesState {
+        loaded: false,
+        loading: false,
+        branch: "",
+        not_git: false,
+        files: [],
+        selected: .None,
+        error: .None,
+    }
+}
+
+@derive(Eq, Show)
+pub struct TermRun {
+    pub start_col: u64,
+    pub end_col: u64,
+    pub text: str,
+    pub fg: Option<u32> = .None,
+    pub bg: Option<u32> = .None,
+    pub bold: bool = false,
+}
+
+@derive(Eq, Show)
+pub struct TermRow {
+    pub runs: Vec<TermRun>,
+}
+
+@derive(Eq, Show)
+pub struct TermSnapshot {
+    pub rows: u64,
+    pub cols: u64,
+    pub lines: Vec<TermRow>,
+    pub cursor_row: u64,
+    pub cursor_col: u64,
+    pub cursor_visible: bool,
+    pub title: str = "",
+    pub cwd: str = "",
+}
+
+@derive(Eq, Show)
+pub struct TermState {
+    pub open: bool,
+    pub running: bool,
+    pub title: str,
+    pub cwd: str,
+    pub rows: u64,
+    pub cols: u64,
+    pub lines: Vec<TermRow>,
+    pub cursor_row: u64,
+    pub cursor_col: u64,
+    pub cursor_visible: bool,
+    pub error: Option<str>,
+}
+
+pub fn TermState.new() -> TermState {
+    TermState {
+        open: false,
+        running: false,
+        title: "Terminal",
+        cwd: "",
+        rows: 24u64,
+        cols: 80u64,
+        lines: [],
+        cursor_row: 0u64,
+        cursor_col: 0u64,
+        cursor_visible: true,
+        error: .None,
+    }
+}
+
+pub struct CodingState {
+    pub files: Map<core.domain.WorkspaceId, FilesState>,
+    pub changes: Map<core.domain.WorkspaceId, ChangesState>,
+    pub terms: Map<core.domain.WorkspaceId, TermState>,
+}
+
+pub fn CodingState.new() -> CodingState {
+    CodingState {
+        files: Map.new(),
+        changes: Map.new(),
+        terms: Map.new(),
+    }
+}
+
+fn CodingState.mark_terminal_closed(mut c: CodingState, ws: core.domain.WorkspaceId) {
+    let _ = c.terms.remove(ws)
+}
+
+// --- Shell Callbacks into App ---
+
+pub fn App.files_loaded(
+    mut app: App,
+    workspace: core.domain.WorkspaceId,
+    path: str,
+    root_label: str,
+    move result: Result<Vec<FileEntry>, str>,
+) {
+    let st = app.coding.files.get_cloned(workspace) ?? FilesState.new()
+    st.loading = false
+    st.loaded = true
+    if !root_label.is_empty() { st.root_label = root_label.clone() }
+    match move result {
+        .Ok(list) => {
+            st.error = .None
+            st.entries.insert(path.clone(), move list)
+        },
+        .Err(why) => { st.error = .Some(why) },
+    }
+    app.coding.files.insert(workspace.clone(), st)
+}
+
+pub fn App.file_read(mut app: App, workspace: core.domain.WorkspaceId, move content: FileContent) {
+    let st = app.coding.files.get_cloned(workspace) ?? FilesState.new()
+    let path = match content {
+        .Text { path, .. } | .Skipped { path, .. } | .Error { path, .. } => path.clone(),
+    }
+    st.selected = .Some(path)
+    st.content = .Some(move content)
+    app.coding.files.insert(workspace.clone(), st)
+}
+
+pub fn App.changes_loaded(
+    mut app: App,
+    workspace: core.domain.WorkspaceId,
+    branch: str,
+    not_git: bool,
+    move result: Result<Vec<ChangedFile>, str>,
+) {
+    let st = app.coding.changes.get_cloned(workspace) ?? ChangesState.new()
+    st.loaded = true
+    st.loading = false
+    st.branch = branch.clone()
+    st.not_git = not_git
+    match move result {
+        .Ok(files) => {
+            st.error = .None
+            let keep = false
+            if st.selected is .Some(sel) {
+                for f in files {
+                    if f.path == sel { keep = true }
+                }
+            }
+            if !keep {
+                st.selected = if files.len() > 0 { .Some(files[0].path.clone()) } else { .None }
+            }
+            st.files = move files
+        },
+        .Err(why) => { st.error = .Some(why) },
+    }
+    app.coding.changes.insert(workspace.clone(), st)
+}
+
+pub fn App.terminal_snapshot(mut app: App, workspace: core.domain.WorkspaceId, move snap: TermSnapshot) {
+    let st = app.coding.terms.get_cloned(workspace) ?? TermState.new()
+    st.open = true
+    st.running = true
+    st.error = .None
+    st.rows = snap.rows
+    st.cols = snap.cols
+    st.lines = snap.lines
+    st.cursor_row = snap.cursor_row
+    st.cursor_col = snap.cursor_col
+    st.cursor_visible = snap.cursor_visible
+    if !snap.title.is_empty() { st.title = snap.title }
+    if !snap.cwd.is_empty() { st.cwd = snap.cwd }
+    app.coding.terms.insert(workspace.clone(), st)
+}
+
+pub fn App.terminal_exited(mut app: App, workspace: core.domain.WorkspaceId, code: Option<u32>) {
+    let st = app.coding.terms.get_cloned(workspace) ?? TermState.new()
+    st.open = true
+    st.running = false
+    if code is .Some(c) && c != 0u32 {
+        st.error = .Some("Process exited with code $c")
+    }
+    app.coding.terms.insert(workspace.clone(), st)
+}
+
+pub fn App.terminal_error(mut app: App, workspace: core.domain.WorkspaceId, why: str) {
+    let st = app.coding.terms.get_cloned(workspace) ?? TermState.new()
+    st.open = true
+    st.running = false
+    st.error = .Some(why.clone())
+    app.coding.terms.insert(workspace.clone(), st)
+}
+
+// --- App State Machine Helpers ---
+
+fn App.ensure_coding_loaded(mut app: App) {
+    if !app.local_coding { return }
+    let .Tool { workspace, tool, .. } = app.state.view else { return }
+    let ws = workspace.clone()
+    match tool {
+        .Files => {
+            let st = app.coding.files.get_cloned(ws) ?? FilesState.new()
+            if !st.loaded && !st.loading {
+                st.loading = true
+                app.coding.files.insert(ws.clone(), st)
+                app.effects.push(.LoadFiles { workspace: ws, path: "" })
+            }
+        },
+        .Changes => {
+            let st = app.coding.changes.get_cloned(ws) ?? ChangesState.new()
+            if !st.loaded && !st.loading {
+                st.loading = true
+                app.coding.changes.insert(ws.clone(), st)
+                app.effects.push(.LoadChanges { workspace: ws })
+            }
+        },
+        .Terminal => {
+            let st = app.coding.terms.get_cloned(ws) ?? TermState.new()
+            if !st.open {
+                st.open = true
+                st.running = true
+                app.coding.terms.insert(ws.clone(), st)
+                app.effects.push(.TerminalOpen { workspace: ws, rows: 24u16, cols: 80u16 })
+            }
+        },
+    }
+}
+
+priv fn App.active_tool_workspace(app: App) -> Option<core.domain.WorkspaceId> {
+    if app.state.view is .Tool { workspace, .. } { .Some(workspace.clone()) } else { .None }
+}
+
+fn App.refresh_files(mut app: App) {
+    if !app.local_coding { return }
+    let .Some(ws) = app.active_tool_workspace() else { return }
+    let st = app.coding.files.get_cloned(ws) ?? FilesState.new()
+    st.loading = true
+    app.coding.files.insert(ws.clone(), st)
+    app.effects.push(.LoadFiles { workspace: ws, path: "" })
+}
+
+fn App.toggle_files_dir(mut app: App, path: str) {
+    if !app.local_coding { return }
+    let .Some(ws) = app.active_tool_workspace() else { return }
+    let st = app.coding.files.get_cloned(ws) ?? FilesState.new()
+    if !st.expanded.remove(path) {
+        let _ = st.expanded.insert(path.clone())
+        if !st.entries.contains(path) {
+            app.effects.push(.LoadFiles { workspace: ws.clone(), path: path.clone() })
+        }
+    }
+    app.coding.files.insert(ws, st)
+}
+
+fn App.open_local_file(mut app: App, path: str) {
+    if !app.local_coding { return }
+    let .Some(ws) = app.active_tool_workspace() else { return }
+    let st = app.coding.files.get_cloned(ws) ?? FilesState.new()
+    st.selected = .Some(path.clone())
+    app.coding.files.insert(ws.clone(), st)
+    app.effects.push(.ReadFile { workspace: ws, path: path.clone() })
+}
+
+fn App.refresh_changes(mut app: App) {
+    if !app.local_coding { return }
+    let .Some(ws) = app.active_tool_workspace() else { return }
+    let st = app.coding.changes.get_cloned(ws) ?? ChangesState.new()
+    st.loading = true
+    app.coding.changes.insert(ws.clone(), st)
+    app.effects.push(.LoadChanges { workspace: ws })
+}
+
+fn App.select_changed_file(mut app: App, path: str) {
+    let .Some(ws) = app.active_tool_workspace() else { return }
+    let st = app.coding.changes.get_cloned(ws) ?? ChangesState.new()
+    st.selected = .Some(path.clone())
+    app.coding.changes.insert(ws, st)
+}
+
+fn App.restart_terminal(mut app: App) {
+    if !app.local_coding { return }
+    let .Some(ws) = app.active_tool_workspace() else { return }
+    let st = TermState.new()
+    st.open = true
+    st.running = true
+    app.coding.terms.insert(ws.clone(), st)
+    app.effects.push(.TerminalClose { workspace: ws.clone() })
+    app.effects.push(.TerminalOpen { workspace: ws, rows: 24u16, cols: 80u16 })
+}
+
+fn App.send_terminal_input(mut app: App, data: str) {
+    if !app.local_coding || data.is_empty() { return }
+    let .Some(ws) = app.active_tool_workspace() else { return }
+    app.effects.push(.TerminalInput { workspace: ws, data: data.clone() })
+}
+
+fn App.send_terminal_key(mut app: App, key: ui.KeyIn, mods: ui.Mods) {
+    let seq = encode_terminal_key(key, mods)
+    if !seq.is_empty() { app.send_terminal_input(seq) }
+}
+
+fn App.resize_terminal(mut app: App, rows: u16, cols: u16) {
+    if !app.local_coding { return }
+    let .Some(ws) = app.active_tool_workspace() else { return }
+    app.effects.push(.TerminalResize { workspace: ws, rows, cols })
+}
+
+pub fn encode_terminal_key(key: ui.KeyIn, mods: ui.Mods) -> str {
+    match key {
+        .Enter => "\r",
+        .Backspace => "\u{007f}",
+        .Tab => "\t",
+        .Escape => "\u{001b}",
+        .Space => " ",
+        .Up => "\u{001b}[A",
+        .Down => "\u{001b}[B",
+        .Right => "\u{001b}[C",
+        .Left => "\u{001b}[D",
+        .Home => "\u{001b}[H",
+        .End => "\u{001b}[F",
+        .Delete => "\u{001b}[3~",
+        .Char { ch } if mods.ctrl => {
+            if ch >= 'a' && ch <= 'z' {
+                let code = ch - 'a' + 1u32
+                let s = ""
+                if std.text.Char.check(code) is .Some(c) { s.push_char(c) }
+                s
+            } else if ch >= 'A' && ch <= 'Z' {
+                let code = ch - 'A' + 1u32
+                let s = ""
+                if std.text.Char.check(code) is .Some(c) { s.push_char(c) }
+                s
+            } else { "" }
+        },
+        _ => "",
+    }
+}
+
+pub fn lang_for_path(path: str) -> str {
+    let lower = path.lower()
+    if lower.ends_with(".blood") { "blood" }
+    else if lower.ends_with(".rs") { "rust" }
+    else if lower.ends_with(".ts") || lower.ends_with(".tsx") { "typescript" }
+    else if lower.ends_with(".js") || lower.ends_with(".jsx") { "javascript" }
+    else if lower.ends_with(".json") || lower.ends_with(".jsonl") { "json" }
+    else if lower.ends_with(".md") { "markdown" }
+    else if lower.ends_with(".py") { "python" }
+    else if lower.ends_with(".sh") || lower.ends_with(".bash") || lower.ends_with(".zsh") { "bash" }
+    else if lower.ends_with(".toml") { "toml" }
+    else if lower.ends_with(".yaml") || lower.ends_with(".yml") { "yaml" }
+    else if lower.ends_with(".html") { "html" }
+    else if lower.ends_with(".css") { "css" }
+    else if lower.ends_with(".sql") { "sql" }
+    else if lower.ends_with(".go") { "go" }
+    else if lower.ends_with(".c") || lower.ends_with(".h") { "c" }
+    else { "" }
+}
+
+// --- Views ---
+
+priv fn draw_tool(mut v: ui.View<Msg>, app: App, p: Palette, workspace: core.domain.WorkspaceId, tool: core.client.Tool) {
+    if !app.local_coding {
+        let note = match tool {
+            .Files => "Open on a desktop device to browse local files",
+            .Changes => "Open on a desktop device to view local changes",
+            .Terminal => "Open on a desktop device to use a local terminal",
+        }
+        bare_page(mut v, p, tool_icon(tool), tool_name(tool), note)
+        return
+    }
+    match tool {
+        .Files => draw_files_tab(mut v, app, p, workspace),
+        .Changes => draw_changes_tab(mut v, app, p, workspace),
+        .Terminal => draw_terminal_tab(mut v, app, p, workspace),
+    }
+}
+
+// --- Files Tab ---
+
+priv const TREE_W: f32 = 240.0
+
+priv fn draw_files_tab(mut v: ui.View<Msg>, app: App, p: Palette, workspace: core.domain.WorkspaceId) {
+    let st = app.coding.files.get_cloned(workspace) ?? FilesState.new()
+    let phone = app.state.viewport == .Phone
+    v.col("files-tab", ui.Box { h: .Fill }) { mut v =>
+        v.row("bar", ui.Box { h: .Fixed(40.0), gap: 10.0, align: .Center, style: v.style(ui.Style { bg: .Some(p.sidebar) }), pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            draw_icon(mut v, "ic", .Folder, 16.0, p.muted_foreground)
+            let root = if st.root_label.is_empty() { "Files" } else { st.root_label }
+            say(mut v, "root", root, TEXT_SM, MEDIUM, p.foreground)
+            if st.selected is .Some(sel) {
+                say(mut v, "sep", "/", TEXT_SM, REGULAR, p.muted_foreground)
+                say_within(mut v, "sel", sel, 360.0, TEXT_SM, REGULAR, p.foreground)
+            }
+            v.space()
+            icon_button(mut v, p, "refresh", .RotateCw, "Refresh files", p.muted_foreground, false, .FilesRefresh)
+        }
+        rule(mut v, "r0", p.border)
+        if st.error is .Some(why) {
+            v.row("err", ui.Box { pad: ui.Insets.all(16.0) }) { mut v => problem(mut v, p, .Some(why.clone())) }
+            return
+        }
+        if phone {
+            draw_files_content(mut v, p, st, v.vp().w - 32.0)
+        } else {
+            let content_w = std.num.max(240.0, v.vp().w - RAIL_W - TREE_W - 1.0)
+            v.row("split", ui.Box { h: .Fill }) { mut v =>
+                v.scroll("tree-scroll", ui.Box { w: .Fixed(TREE_W), h: .Fill, style: v.style(ui.Style { bg: .Some(p.sidebar) }) }) { mut v =>
+                    v.col("tree", ui.Box { pad: ui.Insets.xy(8.0, 8.0), gap: 2.0 }) { mut v =>
+                        let flat: Vec<(u64, FileEntry)> = []
+                        collect_file_rows(st, "", 0u64, mut flat)
+                        if flat.len() == 0 {
+                            say(mut v, "empty", if st.loading { "Loading files..." } else { "No files found" }, TEXT_SM, REGULAR, p.muted_foreground)
+                        }
+                        for i in 0..flat.len() {
+                            let (depth, entry) = flat[i]
+                            let on = st.selected == .Some(entry.path.clone())
+                            let pad_left = 8.0 + std.num.min(depth, 5u64).to_f32() * 14.0
+                            let msg: Msg = if entry.is_dir { .FilesToggleDir(entry.path.clone()) } else { .FilesOpen(entry.path.clone()) }
+                            v.row_ix(i, ui.Box { h: .Fixed(28.0), gap: 6.0, align: .Center, style: row_style(mut v, p, on), pad: ui.Insets { left: pad_left, right: 8.0 } }) { mut v =>
+                                v.on_click(msg)
+                                v.describe_label(entry.name)
+                                if entry.is_dir {
+                                    let open = st.expanded.contains(entry.path)
+                                    draw_icon(mut v, "ch", if open { .ChevronDown } else { .ChevronRight }, 12.0, p.muted_foreground)
+                                    draw_icon(mut v, "ic", if open { .FolderOpen } else { .Folder }, 14.0, p.muted_foreground)
+                                } else {
+                                    draw_icon(mut v, "ic", .FileText, 14.0, if on { p.foreground } else { p.muted_foreground })
+                                }
+                                say_within(mut v, "n", entry.name, TREE_W - pad_left - 44.0, TEXT_SM, if on { MEDIUM } else { REGULAR }, if on { p.foreground } else { p.muted_foreground })
+                            }
+                        }
+                    }
+                }
+                upright(mut v, "sep", 1.0, p.border)
+                draw_files_content(mut v, p, st, content_w)
+            }
+        }
+    }
+}
+
+priv fn collect_file_rows(st: FilesState, dir: str, depth: u64, mut out: Vec<(u64, FileEntry)>) {
+    let list = st.entries.get_cloned(dir) ?? []
+    for entry in list {
+        out.push((depth, entry.clone()))
+        if entry.is_dir && st.expanded.contains(entry.path) {
+            collect_file_rows(st, entry.path, depth + 1u64, mut out)
+        }
+    }
+}
+
+priv fn draw_files_content(mut v: ui.View<Msg>, p: Palette, st: FilesState, room: f32) {
+    let .Some(content) = st.content else {
+        bare_page(mut v, p, .FileText, "Files", "Select a file from the tree to preview it")
+        return
+    }
+    match content {
+        .Skipped { path, reason } => bare_page(mut v, p, .FileText, path, reason),
+        .Error { path, why } => bare_page(mut v, p, .CircleAlert, path, why),
+        .Text { lang, content, .. } => {
+            v.scroll("source", ui.Box { h: .Fill }) { mut v =>
+                draw_numbered_code(mut v, p, room - 24.0, lang, content)
+            }
+        },
+    }
+}
+
+priv fn draw_numbered_code(mut v: ui.View<Msg>, p: Palette, room: f32, lang: str, code: str) {
+    let col_w = width_of(mut v, "0", TEXT_XS, MONO_REGULAR)
+    let gutter_w: f32 = 44.0
+    let max_cols = std.num.max(((room - gutter_w - 24.0) / col_w).to_u64(), 16u64)
+    let lexer = syntax.start(lang)
+    let found: Vec<syntax.Span> = []
+    let raw_lines = code.replace("\r", "").replace("\t", "    ").split("\n")
+    v.col("src", ui.Box { pad: ui.Insets.xy(12.0, 12.0) }) { mut v =>
+        for i in 0..raw_lines.len() {
+            let raw = raw_lines[i]
+            syntax.lex_line(mut lexer, raw, mut found)
+            let tokens: Vec<Token> = []
+            let col: u64 = 0
+            for span in found {
+                for c in raw[span.start..span.end].chars() {
+                    if col >= max_cols { break }
+                    let wide: u64 = if is_wide(c) { 2 } else { 1 }
+                    if c != ' ' { put_letter(mut tokens, col, c, wide, span.tone) }
+                    col += wide
+                }
+            }
+            v.row_ix(i, ui.Box { h: .Fixed(CODE_LINE_H), align: .Center }) { mut v =>
+                v.row("num", ui.Box { w: .Fixed(gutter_w), justify: .End, pad: ui.Insets { right: 12.0 } }) { mut v =>
+                    say(mut v, "n", "${i + 1}", TEXT_XS, MONO_REGULAR, p.muted_foreground)
+                }
+                let at: u64 = 0
+                for t in 0..tokens.len() {
+                    let tok = tokens[t]
+                    if tok.col > at { v.spacer("g$t", .Fixed((tok.col - at).to_f32() * col_w), .Fixed(1.0)) }
+                    v.text_box("t$t", tok.text, .Fixed(tok.cols.to_f32() * col_w), .Fixed(CODE_LINE_H), ink(mut v, TEXT_XS, MONO_REGULAR, tone_color(p, tok.tone)))
+                    v.decorative()
+                    at = tok.col + tok.cols
+                }
+            }
+        }
+    }
+}
+
+// --- Changes Tab ---
+
+priv fn draw_changes_tab(mut v: ui.View<Msg>, app: App, p: Palette, workspace: core.domain.WorkspaceId) {
+    let st = app.coding.changes.get_cloned(workspace) ?? ChangesState.new()
+    let phone = app.state.viewport == .Phone
+    let total_add: u64 = 0
+    let total_del: u64 = 0
+    for f in st.files {
+        total_add += f.added
+        total_del += f.removed
+    }
+    v.col("changes-tab", ui.Box { h: .Fill }) { mut v =>
+        v.row("bar", ui.Box { h: .Fixed(40.0), gap: 10.0, align: .Center, style: v.style(ui.Style { bg: .Some(p.sidebar) }), pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            draw_icon(mut v, "ic", .GitCompare, 16.0, p.muted_foreground)
+            say(mut v, "lbl", "Uncommitted", TEXT_SM, MEDIUM, p.foreground)
+            if !st.branch.is_empty() {
+                say(mut v, "br", st.branch, TEXT_XS, MONO_REGULAR, p.muted_foreground)
+            }
+            v.space()
+            if st.files.len() > 0 {
+                let count_txt = if st.files.len() == 1 { "1 file changed" } else { "${st.files.len()} files changed" }
+                say(mut v, "cnt", count_txt, TEXT_XS, REGULAR, p.muted_foreground)
+                say(mut v, "add", "+$total_add", TEXT_XS, MONO_MEDIUM, p.success)
+                say(mut v, "del", "-$total_del", TEXT_XS, MONO_MEDIUM, p.destructive)
+            }
+            icon_button(mut v, p, "refresh", .RotateCw, "Refresh changes", p.muted_foreground, false, .ChangesRefresh)
+        }
+        rule(mut v, "r0", p.border)
+        if st.error is .Some(why) {
+            bare_page(mut v, p, .CircleAlert, "Changes", why)
+            return
+        }
+        if st.not_git {
+            bare_page(mut v, p, .GitCompare, "Not a Git repository", "This workspace directory is not inside a Git repository")
+            return
+        }
+        if st.files.len() == 0 {
+            bare_page(mut v, p, .GitCompare, "Working tree is clean", if st.loading { "Checking Git status..." } else { "No uncommitted changes" })
+            return
+        }
+        let active: Option<ChangedFile> = .None
+        for f in st.files {
+            if st.selected == .Some(f.path.clone()) { active = .Some(f.clone()) }
+        }
+        if active.is_none() { active = st.files.get_cloned(0) }
+        if phone {
+            if active is .Some(file) { draw_diff_pane(mut v, p, file) }
+        } else {
+            v.row("split", ui.Box { h: .Fill }) { mut v =>
+                v.scroll("list", ui.Box { w: .Fixed(TREE_W), h: .Fill, style: v.style(ui.Style { bg: .Some(p.sidebar) }) }) { mut v =>
+                    v.col("files", ui.Box { pad: ui.Insets.xy(8.0, 8.0), gap: 2.0 }) { mut v =>
+                        for i in 0..st.files.len() {
+                            let f = st.files[i]
+                            let on = st.selected == .Some(f.path.clone())
+                            let st_color = if f.status == "A" || f.status == "?" { p.success } else if f.status == "D" { p.destructive } else { p.muted_foreground }
+                            v.row_ix(i, ui.Box { h: .Fixed(30.0), gap: 6.0, align: .Center, style: row_style(mut v, p, on), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                                v.on_click(.ChangesSelect(f.path.clone()))
+                                v.describe_label(f.path)
+                                say(mut v, "st", f.status, TEXT_XS, MONO_MEDIUM, st_color)
+                                say_within(mut v, "p", f.path, TREE_W - 108.0, TEXT_XS, if on { MEDIUM } else { REGULAR }, if on { p.foreground } else { p.muted_foreground })
+                                v.space()
+                                if f.added > 0 { say(mut v, "a", "+${f.added}", TEXT_2XS, MONO_REGULAR, p.success) }
+                                if f.removed > 0 { say(mut v, "d", "-${f.removed}", TEXT_2XS, MONO_REGULAR, p.destructive) }
+                            }
+                        }
+                    }
+                }
+                upright(mut v, "sep", 1.0, p.border)
+                if active is .Some(file) { draw_diff_pane(mut v, p, file) }
+            }
+        }
+    }
+}
+
+priv fn draw_diff_pane(mut v: ui.View<Msg>, p: Palette, file: ChangedFile) {
+    let add_bg = p.success.with_alpha(0.14)
+    let del_bg = p.destructive.with_alpha(0.14)
+    v.scroll("diff", ui.Box { h: .Fill }) { mut v =>
+        v.col("body", ui.Box { pad: ui.Insets.all(16.0), gap: 12.0 }) { mut v =>
+            v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                say(mut v, "st", file.status, TEXT_XS, MONO_MEDIUM, p.muted_foreground)
+                say(mut v, "path", file.path, TEXT_SM, MEDIUM, p.foreground)
+                v.space()
+                if file.added > 0 { say(mut v, "a", "+${file.added}", TEXT_XS, MONO_MEDIUM, p.success) }
+                if file.removed > 0 { say(mut v, "d", "-${file.removed}", TEXT_XS, MONO_MEDIUM, p.destructive) }
+            }
+            if file.hunks.len() == 0 {
+                settings_card(mut v, p, "nohunk") { mut v =>
+                    say(mut v, "t", "No textual diff hunks to display.", TEXT_SM, REGULAR, p.muted_foreground)
+                }
+                return
+            }
+            for h in 0..file.hunks.len() {
+                let hunk = file.hunks[h]
+                v.col_at("hunk", h, ui.Box { style: v.style(ui.Style { bg: .Some(p.code), border: .Some(p.border), border_w: 1.0, radius: RADIUS_MD }) }) { mut v =>
+                    if !hunk.header.is_empty() {
+                        v.row("hdr", ui.Box { h: .Fixed(26.0), align: .Center, style: v.style(ui.Style { bg: .Some(p.muted) }), pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                            say(mut v, "h", hunk.header, TEXT_XS, MONO_REGULAR, p.muted_foreground)
+                        }
+                        rule(mut v, "hr", p.border)
+                    }
+                    for l in 0..hunk.lines.len() {
+                        let line = hunk.lines[l]
+                        let row_bg: Option<ui.Color> = match line.kind {
+                            .Add => .Some(add_bg),
+                            .Del => .Some(del_bg),
+                            .Context => .None,
+                        }
+                        let sign = match line.kind { .Add => "+", .Del => "-", .Context => " " }
+                        let sign_col = match line.kind { .Add => p.success, .Del => p.destructive, .Context => p.muted_foreground }
+                        let old_s = match line.old_no { .Some(n) => "$n", .None => "" }
+                        let new_s = match line.new_no { .Some(n) => "$n", .None => "" }
+                        let line_style = match row_bg { .Some(c) => v.style(ui.Style { bg: .Some(c) }), .None => v.style(ui.Style {}) }
+                        v.row_ix(l, ui.Box { h: .Fixed(CODE_LINE_H), align: .Center, style: line_style, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                            v.row("o", ui.Box { w: .Fixed(36.0), justify: .End, pad: ui.Insets { right: 6.0 } }) { mut v =>
+                                say(mut v, "t", old_s, TEXT_2XS, MONO_REGULAR, p.muted_foreground)
+                            }
+                            v.row("n", ui.Box { w: .Fixed(36.0), justify: .End, pad: ui.Insets { right: 8.0 } }) { mut v =>
+                                say(mut v, "t", new_s, TEXT_2XS, MONO_REGULAR, p.muted_foreground)
+                            }
+                            v.row("s", ui.Box { w: .Fixed(14.0) }) { mut v =>
+                                say(mut v, "t", sign, TEXT_XS, MONO_MEDIUM, sign_col)
+                            }
+                            say(mut v, "code", line.text, TEXT_XS, MONO_REGULAR, p.foreground)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// --- Terminal Tab ---
+
+priv fn draw_terminal_tab(mut v: ui.View<Msg>, app: App, p: Palette, workspace: core.domain.WorkspaceId) {
+    let st = app.coding.terms.get_cloned(workspace) ?? TermState.new()
+    let col_w = width_of(mut v, "0", TEXT_XS, MONO_REGULAR)
+    v.col("term-tab", ui.Box { h: .Fill }) { mut v =>
+        v.row("bar", ui.Box { h: .Fixed(40.0), gap: 10.0, align: .Center, style: v.style(ui.Style { bg: .Some(p.sidebar) }), pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            draw_icon(mut v, "ic", .Terminal, 16.0, p.muted_foreground)
+            say(mut v, "t", if st.title.is_empty() { "Terminal" } else { st.title }, TEXT_SM, MEDIUM, p.foreground)
+            if !st.cwd.is_empty() { say_within(mut v, "cwd", st.cwd, 320.0, TEXT_XS, MONO_REGULAR, p.muted_foreground) }
+            v.space()
+            dot(mut v, "dot", if st.running { p.success } else { p.muted_foreground })
+            say(mut v, "st", if st.running { "Running" } else { "Exited" }, TEXT_XS, MEDIUM, p.muted_foreground)
+            text_button(mut v, p, "restart", "Restart", .Ghost, .TermRestart)
+        }
+        rule(mut v, "r0", p.border)
+        if st.error is .Some(why) {
+            v.row("err", ui.Box { pad: ui.Insets.xy(16.0, 8.0) }) { mut v => problem(mut v, p, .Some(why.clone())) }
+        }
+        v.col("viewport", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(p.background) }), pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+            v.on_input_masked(ui.InputMask.of(.Key).with(.Text)) { move e =>
+                match e.kind {
+                    .Text { text } => .Send(.TermInput(text)),
+                    .Key { key, .. } => {
+                        let seq = encode_terminal_key(key, e.mods)
+                        if !seq.is_empty() { .Send(.TermKey { key, mods: e.mods }) } else { .Pass }
+                    },
+                    _ => .Pass,
+                }
+            }
+            if st.lines.len() == 0 {
+                say(mut v, "wait", "Starting shell...", TEXT_XS, MONO_REGULAR, p.muted_foreground)
+            }
+            for r in 0..st.lines.len() {
+                let row = st.lines[r]
+                let cursor_here = st.cursor_visible && st.running && r == st.cursor_row
+                v.row_ix(r, ui.Box { h: .Fixed(CODE_LINE_H), align: .Center }) { mut v =>
+                    let at: u64 = 0
+                    for k in 0..row.runs.len() {
+                        let run = row.runs[k]
+                        if run.start_col > at {
+                            v.spacer("sp$k", .Fixed((run.start_col - at).to_f32() * col_w), .Fixed(1.0))
+                        }
+                        let fg = match run.fg { .Some(hex) => ui.Color.from_rgb(hex, 1.0), .None => p.foreground }
+                        let face = if run.bold { MONO_MEDIUM } else { MONO_REGULAR }
+                        let style = match run.bg {
+                            .Some(bg_hex) => v.style(ui.Style { font: font_for(TEXT_XS, face), color: .Some(fg), bg: .Some(ui.Color.from_rgb(bg_hex, 1.0)) }),
+                            .None => ink(mut v, TEXT_XS, face, fg),
+                        }
+                        let w_cols = std.num.max(1u64, run.end_col.saturating_sub(run.start_col))
+                        v.text_box("r$k", run.text, .Fixed(w_cols.to_f32() * col_w), .Fixed(CODE_LINE_H), style)
+                        v.decorative()
+                        at = run.end_col
+                    }
+                    if cursor_here {
+                        if st.cursor_col > at {
+                            v.spacer("csp", .Fixed((st.cursor_col - at).to_f32() * col_w), .Fixed(1.0))
+                        }
+                        v.rect("cursor", ui.Box { w: .Fixed(col_w), h: .Fixed(CODE_LINE_H - 2.0), style: v.style(ui.Style { bg: .Some(p.foreground.with_alpha(0.75)) }) })
+                    }
+                }
+            }
+        }
+    }
+}

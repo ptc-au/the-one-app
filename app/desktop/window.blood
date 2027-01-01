@@ -12,7 +12,7 @@ priv linear struct Worker {
 
 priv fn run(args: Args, dir: str, workdir: str)
     needs {
-        ui.WindowHost, sql.Db, http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.os.Libc, std.sys.Env,
+        ui.WindowHost, pty.PtySys, sql.Db, http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.os.Libc, std.sys.Env,
         std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
     }
     fails { BadStart, BadRender, app.ui.BadArt, core.client.CacheError, std.sys.IoError }
@@ -21,6 +21,7 @@ priv fn run(args: Args, dir: str, workdir: str)
     let who = identity(args, dir)?
     let explicit_person = args.person is .Some(p) && !p.is_empty()
     let model = app.ui.App.new(if args.light { .Light } else { .Dark }, .Desktop, id_seed()?)
+    model.local_coding = true
     model.restore(core.client.load_networks()?)
     if args.server is .Some(url) { join_from_args(mut model, url) }
 
@@ -36,11 +37,22 @@ priv fn run(args: Args, dir: str, workdir: str)
     defer std.sync.Channel.release(move said)
     let mouth = said.sink()
     defer std.sync.Sink.release(move mouth)
+    let coding_events = std.sync.Channel.unbounded<CodingEvent>()
+    defer std.sync.Channel.release(move coding_events)
+    let coding_sink = coding_events.sink()
+    defer std.sync.Sink.release(move coding_sink)
+    let coding_asks = std.sync.Channel.unbounded<CodingAsk>()
+    defer std.sync.Channel.release(move coding_asks)
+    let coding_ask_sink = coding_asks.sink()
+    defer std.sync.Sink.release(move coding_ask_sink)
     provide { app.links.BellWake(rope) } {
         scope {
             let joiner = fork { app.links.join_loop(joins, mouth) }
+            let coder = fork { coding_loop(coding_asks, coding_sink) }
             let workers = Vec.new_linear<Worker>()
             defer {
+                coding_asks.close()
+                std.tasks.Task.cancel(move coder)
                 joins.close()
                 std.tasks.Task.cancel(move joiner)
                 Vec.drain_with(move workers) { move worker =>
@@ -83,6 +95,9 @@ priv fn run(args: Args, dir: str, workdir: str)
                 for news in heard {
                     if app.links.hear(mut model, news) is .Some((network, next)) { ask(workers.view_linear(), network, next) }
                 }
+                let cevs: Vec<CodingEvent> = []
+                if coding_events.drain(mut cevs) > 0 { runner.invalidate(.Main) }
+                Vec.drain_with(move cevs) { move ev => apply_coding_event(mut model, move ev) }
                 for i in 0..model.state.networks.len() {
                     let net = model.state.networks[i]
                     if worker_of(workers.view_linear(), net.id).is_some() { continue }
@@ -103,7 +118,7 @@ priv fn run(args: Args, dir: str, workdir: str)
                         runners.push_linear(LocalRunner { job, task })
                     }
                 }
-                carry_out(mut model, workers.view_linear(), joins, who, explicit_person)?
+                carry_out(mut model, workers.view_linear(), joins, coding_ask_sink, workdir, who, explicit_person)?
             }
         }
     }
@@ -182,8 +197,16 @@ priv fn ask(workers: [Worker], network: core.client.NetworkId, move what: app.li
 }
 
 /// Does what the app asked for: the workers talk to the servers, and the cache is written here.
-priv fn carry_out(mut model: app.ui.App, workers: [Worker], joins: std.sync.Channel<app.links.JoinAsk>, who: Identity, explicit_person: bool)
-    needs { sql.Db }
+priv fn carry_out(
+    mut model: app.ui.App,
+    workers: [Worker],
+    joins: std.sync.Channel<app.links.JoinAsk>,
+    coding_asks: std.sync.Sink<CodingAsk>,
+    workdir: str,
+    who: Identity,
+    explicit_person: bool,
+)
+    needs { sql.Db, std.sys.Fs }
     fails { core.client.CacheError }
 {
     let changed: Vec<core.client.NetworkId> = []
@@ -221,6 +244,32 @@ priv fn carry_out(mut model: app.ui.App, workers: [Worker], joins: std.sync.Chan
             .SaveMessages { network, messages } => core.client.save_messages(network, messages)?,
             .SaveLog { network, session } => {
                 if model.state.network(network) is .Some(net) { core.client.save_log(net, session)? }
+            },
+            .ForgetNetwork { network } => {
+                core.client.forget_network(network)?
+            },
+            .LoadFiles { workspace, path } => {
+                let res = list_local_files(workdir, path)
+                model.files_loaded(workspace, path, base_name(workdir), move res)
+            },
+            .ReadFile { workspace, path } => {
+                let content = read_local_file(workdir, path)
+                model.file_read(workspace, move content)
+            },
+            .LoadChanges { workspace } => {
+                let _ = coding_asks.send(.LoadChanges { workspace: workspace.clone(), workdir: workdir.clone() })
+            },
+            .TerminalOpen { workspace, rows, cols } => {
+                let _ = coding_asks.send(.TermOpen { workspace: workspace.clone(), workdir: workdir.clone(), rows, cols })
+            },
+            .TerminalInput { workspace, data } => {
+                let _ = coding_asks.send(.TermInput { workspace: workspace.clone(), data: data.clone() })
+            },
+            .TerminalResize { workspace, rows, cols } => {
+                let _ = coding_asks.send(.TermResize { workspace: workspace.clone(), rows, cols })
+            },
+            .TerminalClose { workspace } => {
+                let _ = coding_asks.send(.TermClose { workspace: workspace.clone() })
             },
         }
     }

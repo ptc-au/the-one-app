@@ -1,0 +1,470 @@
+namespace app.desktop
+
+priv const MAX_PREVIEW_BYTES: u64 = 262_144u64
+
+/// Commands from the desktop window loop to the background coding worker.
+priv enum CodingAsk {
+    LoadChanges { workspace: core.domain.WorkspaceId, workdir: str },
+    TermOpen { workspace: core.domain.WorkspaceId, workdir: str, rows: u16, cols: u16 },
+    TermInput { workspace: core.domain.WorkspaceId, data: str },
+    TermResize { workspace: core.domain.WorkspaceId, rows: u16, cols: u16 },
+    TermClose { workspace: core.domain.WorkspaceId },
+}
+
+/// Events sent from desktop background coding workers (git diff, PTY/VT) back to the window loop.
+priv enum CodingEvent {
+    Changes {
+        workspace: core.domain.WorkspaceId,
+        branch: str,
+        not_git: bool,
+        result: Result<Vec<app.ui.ChangedFile>, str>,
+    },
+    TermSnap {
+        workspace: core.domain.WorkspaceId,
+        snap: app.ui.TermSnapshot,
+    },
+    TermExited {
+        workspace: core.domain.WorkspaceId,
+        code: Option<u32>,
+    },
+    TermError {
+        workspace: core.domain.WorkspaceId,
+        why: str,
+    },
+}
+
+priv enum TermCmd {
+    Input(str),
+    Resize { rows: u16, cols: u16 },
+    Close,
+}
+
+priv linear struct TermWorker {
+    workspace: core.domain.WorkspaceId,
+    cmds: std.sync.Sink<TermCmd>,
+    task: std.tasks.Task<(), std.tasks.NoError>,
+}
+
+priv fn apply_coding_event(mut model: app.ui.App, move ev: CodingEvent) {
+    match move ev {
+        .Changes { workspace, branch, not_git, result } => model.changes_loaded(workspace, branch, not_git, move result),
+        .TermSnap { workspace, snap } => model.terminal_snapshot(workspace, move snap),
+        .TermExited { workspace, code } => model.terminal_exited(workspace, code),
+        .TermError { workspace, why } => model.terminal_error(workspace, why),
+    }
+}
+
+priv fn stop_terms(move terms: Vec<TermWorker>) needs { std.tasks.Tasks } {
+    Vec.drain_with(move terms) { move term =>
+        let TermWorker { cmds, task, .. } = move term
+        let _ = cmds.send(.Close)
+        cmds.close()
+        std.sync.Sink.release(move cmds)
+        std.tasks.Task.cancel(move task)
+    }
+}
+
+priv fn send_term_cmd(terms: [TermWorker], workspace: core.domain.WorkspaceId, move cmd: TermCmd) {
+    for t in terms {
+        if t.workspace == workspace {
+            let _ = t.cmds.send(move cmd)
+            return
+        }
+    }
+}
+
+priv linear struct TermStart {
+    workspace: core.domain.WorkspaceId,
+    workdir: str,
+    rows: u16,
+    cols: u16,
+    cmds: std.sync.Channel<TermCmd>,
+}
+
+priv fn drop_term_start(move s: TermStart) {
+    let TermStart { cmds, .. } = move s
+    std.sync.Channel.release(move cmds)
+}
+
+/// Runs off the render thread to fulfill git diff and PTY terminal requests.
+priv fn coding_loop(asks: std.sync.Channel<CodingAsk>, out: std.sync.Sink<CodingEvent>)
+    needs { std.tasks.Tasks, std.sys.Process, std.sys.Env, std.os.Libc, pty.PtySys, app.links.Wake }
+{
+    let term_starts = std.sync.Channel.unbounded<TermStart>()
+    defer std.sync.Channel.close_drain(move term_starts) { move s => drop_term_start(move s) }
+    scope {
+        let terms = Vec.new_linear<TermWorker>()
+        defer stop_terms(move terms)
+        while (try asks.recv()) is .Ok(ask) {
+            match ask {
+                .LoadChanges { workspace, workdir } => {
+                    let (branch, not_git, result) = collect_local_changes(workdir)
+                    let _ = out.send(.Changes { workspace: workspace.clone(), branch, not_git, result: move result })
+                    app.links.Wake.wake()
+                },
+                .TermOpen { workspace, workdir, rows, cols } => {
+                    send_term_cmd(terms.view_linear(), workspace, .Close)
+                    let cmd_ch = std.sync.Channel.unbounded<TermCmd>()
+                    let cmd_sink = cmd_ch.sink()
+                    let start = TermStart { workspace: workspace.clone(), workdir: workdir.clone(), rows, cols, cmds: move cmd_ch }
+                    match term_starts.try_send(move start) {
+                        .Ok(_) => {},
+                        .Err(.Full { item } | .Closed { item }) => drop_term_start(move item),
+                    }
+                    let task = fork { run_terminal_worker(term_starts, out) }
+                    terms.push_linear(TermWorker { workspace: workspace.clone(), cmds: move cmd_sink, task })
+                },
+                .TermInput { workspace, data } => send_term_cmd(terms.view_linear(), workspace, .Input(data.clone())),
+                .TermResize { workspace, rows, cols } => send_term_cmd(terms.view_linear(), workspace, .Resize { rows, cols }),
+                .TermClose { workspace } => send_term_cmd(terms.view_linear(), workspace, .Close),
+            }
+        }
+    }
+}
+
+// --- Local Files ---
+
+priv fn safe_join(workdir: str, rel: str) -> Option<str> {
+    if rel.is_empty() { return .Some(workdir.clone()) }
+    if rel.starts_with("/") || rel.starts_with("\\") { return .None }
+    for part in rel.split("/") {
+        if part == ".." || part == "." || part.is_empty() { return .None }
+    }
+    if workdir.ends_with("/") { .Some("$workdir$rel") } else { .Some("$workdir/$rel") }
+}
+
+priv fn base_name(path: str) -> str {
+    let trimmed = path.trim().clone()
+    while trimmed.len() > 1 && trimmed.ends_with("/") { trimmed = trimmed[0..trimmed.len() - 1].clone() }
+    let parts = trimmed.split("/")
+    if parts.len() == 0 { return trimmed }
+    parts[parts.len() - 1].clone()
+}
+
+priv fn skip_dir_name(name: str) -> bool {
+    name == ".git" || name == "node_modules" || name == "target" || name == ".blood" || name == ".DS_Store"
+}
+
+priv fn list_local_files(workdir: str, rel: str) -> Result<Vec<app.ui.FileEntry>, str> needs { std.sys.Fs } {
+    let .Some(full) = safe_join(workdir, rel) else { return .Err("Invalid path") }
+    let raw = std.sys.Fs.list(full) catch { e => return .Err("Couldn't read directory: ${e.kind.message()}") }
+    let dirs: Vec<app.ui.FileEntry> = []
+    let files: Vec<app.ui.FileEntry> = []
+    for entry in raw {
+        if skip_dir_name(entry.name) { continue }
+        let path = if rel.is_empty() { entry.name.clone() } else { "$rel/${entry.name}" }
+        let is_dir = entry.kind == .Dir
+        let item = app.ui.FileEntry { path, name: entry.name.clone(), is_dir, size: 0u64 }
+        if is_dir { dirs.push(item) } else { files.push(item) }
+    }
+    dirs.sort_by { a, b => a.name.cmp(b.name) }
+    files.sort_by { a, b => a.name.cmp(b.name) }
+    for f in files { dirs.push(f.clone()) }
+    .Ok(dirs)
+}
+
+priv fn read_local_file(workdir: str, rel: str) -> app.ui.FileContent needs { std.sys.Fs } {
+    let .Some(full) = safe_join(workdir, rel) else {
+        return .Error { path: rel.clone(), why: "Invalid path" }
+    }
+    let st = std.sys.Fs.stat(full) catch { e =>
+        return .Error { path: rel.clone(), why: "Couldn't inspect file: ${e.kind.message()}" }
+    }
+    if st.len > MAX_PREVIEW_BYTES {
+        let kb = (st.len + 1023u64) / 1024u64
+        return .Skipped { path: rel.clone(), reason: "File too large to preview ($kb KB)" }
+    }
+    let bytes = std.sys.Fs.read(full) catch { e =>
+        return .Error { path: rel.clone(), why: "Couldn't read file: ${e.kind.message()}" }
+    }
+    let check_len = std.num.min(bytes.len(), 4096u64)
+    for i in 0..check_len {
+        if bytes[i] == 0u8 {
+            let kb = std.num.max(1u64, (bytes.len() + 1023u64) / 1024u64)
+            return .Skipped { path: rel.clone(), reason: "Binary file ($kb KB)" }
+        }
+    }
+    let text = std.text.from_utf8_lossy(bytes.view_of())
+    .Text { path: rel.clone(), lang: app.ui.lang_for_path(rel), content: text }
+}
+
+// --- Local Git Changes ---
+
+priv fn run_git_capture(workdir: str, args: [str]) -> Result<str, str> needs { std.sys.Process } {
+    let cmd = std.sys.command("git")
+    std.sys.in_dir(mut cmd, workdir)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { kind, .. } => return .Err(kind.message()),
+        std.sys.Nonzero { output, .. } => return .Err(output.stderr.trim().clone()),
+    }
+    .Ok(out.stdout)
+}
+
+priv fn collect_local_changes(workdir: str) -> (str, bool, Result<Vec<app.ui.ChangedFile>, str>) needs { std.sys.Process } {
+    if run_git_capture(workdir, ["rev-parse", "--is-inside-work-tree"]) is .Err(_) {
+        return ("", true, .Ok([]))
+    }
+    let branch = match run_git_capture(workdir, ["rev-parse", "--abbrev-ref", "HEAD"]) {
+        .Ok(b) => b.trim().clone(),
+        .Err(_) => "",
+    }
+    let status_out = match run_git_capture(workdir, ["status", "--porcelain"]) {
+        .Ok(s) => s,
+        .Err(why) => return (branch, false, .Err(why)),
+    }
+    let status_map: Map<str, str> = Map.new()
+    let order: Vec<str> = []
+    for raw in status_out.split("\n") {
+        if raw.len() < 4 { continue }
+        let code = raw[0..2].trim().clone()
+        let path = raw[3..raw.len()].trim().clone()
+        if path.contains(" -> ") {
+            let parts = path.split(" -> ")
+            path = parts[parts.len() - 1].clone()
+        }
+        let badge = if code.contains("?") { "?" }
+            else if code.contains("A") { "A" }
+            else if code.contains("D") { "D" }
+            else { "M" }
+        if !status_map.contains(path) { order.push(path.clone()) }
+        status_map.insert(path, badge)
+    }
+    let diff_text = match run_git_capture(workdir, ["diff", "--no-color", "-U3", "HEAD"]) {
+        .Ok(d) => d,
+        .Err(_) => match run_git_capture(workdir, ["diff", "--no-color", "-U3"]) {
+            .Ok(d) => d,
+            .Err(_) => "",
+        },
+    }
+    let parsed = parse_unified_diff(diff_text)
+    let by_path: Map<str, app.ui.ChangedFile> = Map.new()
+    for f in parsed { by_path.insert(f.path.clone(), f.clone()) }
+    let out: Vec<app.ui.ChangedFile> = []
+    for path in order {
+        let badge = status_map.get_cloned(path) ?? "M"
+        match by_path.get_cloned(path) {
+            .Some(existing) => out.push(app.ui.ChangedFile { status: badge, ..existing }),
+            .None => out.push(app.ui.ChangedFile { path: path.clone(), status: badge, added: 0u64, removed: 0u64, hunks: [] }),
+        }
+    }
+    (branch, false, .Ok(out))
+}
+
+priv fn parse_hunk_start(token: str) -> u64 {
+    let s = token.clone()
+    if s.starts_with("-") || s.starts_with("+") { s = s[1..s.len()].clone() }
+    let num_str = s.split(",")[0]
+    let acc: u64 = 0
+    for c in num_str.chars() {
+        if c >= '0' && c <= '9' { acc = acc * 10u64 + (c - '0').to_u64() } else { break }
+    }
+    acc
+}
+
+priv fn parse_unified_diff(diff_text: str) -> Vec<app.ui.ChangedFile> {
+    let files: Vec<app.ui.ChangedFile> = []
+    let has_file = false
+    let cur_path = ""
+    let cur_added: u64 = 0
+    let cur_removed: u64 = 0
+    let cur_hunks: Vec<app.ui.DiffHunk> = []
+    let has_hunk = false
+    let hunk_header = ""
+    let hunk_lines: Vec<app.ui.DiffLine> = []
+    let old_line: u64 = 0
+    let new_line: u64 = 0
+
+    for raw in diff_text.replace("\r", "").split("\n") {
+        if raw.starts_with("diff --git ") {
+            if has_hunk {
+                cur_hunks.push(app.ui.DiffHunk { header: hunk_header.clone(), lines: std.mem.replace(mut hunk_lines, []) })
+                has_hunk = false
+            }
+            if has_file {
+                files.push(app.ui.ChangedFile {
+                    path: cur_path.clone(),
+                    status: "M",
+                    added: cur_added,
+                    removed: cur_removed,
+                    hunks: std.mem.replace(mut cur_hunks, []),
+                })
+            }
+            let parts = raw.split(" ")
+            cur_path = if parts.len() >= 4 {
+                let b = parts[parts.len() - 1]
+                if b.starts_with("b/") { b[2..b.len()].clone() } else { b.clone() }
+            } else { "" }
+            cur_added = 0
+            cur_removed = 0
+            has_file = true
+        } else if raw.starts_with("@@ ") && has_file {
+            if has_hunk {
+                cur_hunks.push(app.ui.DiffHunk { header: hunk_header.clone(), lines: std.mem.replace(mut hunk_lines, []) })
+            }
+            let parts = raw.split(" ")
+            old_line = if parts.len() >= 2 { parse_hunk_start(parts[1]) } else { 1u64 }
+            new_line = if parts.len() >= 3 { parse_hunk_start(parts[2]) } else { 1u64 }
+            hunk_header = raw.clone()
+            has_hunk = true
+        } else if has_hunk && has_file {
+            if raw.starts_with("+") && !raw.starts_with("+++") {
+                cur_added += 1u64
+                hunk_lines.push(app.ui.DiffLine { kind: .Add, old_no: .None, new_no: .Some(new_line), text: raw[1..raw.len()].clone() })
+                new_line += 1u64
+            } else if raw.starts_with("-") && !raw.starts_with("---") {
+                cur_removed += 1u64
+                hunk_lines.push(app.ui.DiffLine { kind: .Del, old_no: .Some(old_line), new_no: .None, text: raw[1..raw.len()].clone() })
+                old_line += 1u64
+            } else if raw.starts_with(" ") {
+                hunk_lines.push(app.ui.DiffLine { kind: .Context, old_no: .Some(old_line), new_no: .Some(new_line), text: raw[1..raw.len()].clone() })
+                old_line += 1u64
+                new_line += 1u64
+            }
+        }
+    }
+    if has_hunk {
+        cur_hunks.push(app.ui.DiffHunk { header: hunk_header, lines: move hunk_lines })
+    }
+    if has_file {
+        files.push(app.ui.ChangedFile {
+            path: cur_path,
+            status: "M",
+            added: cur_added,
+            removed: cur_removed,
+            hunks: move cur_hunks,
+        })
+    }
+    files
+}
+
+// --- Local PTY + VT Terminal Worker ---
+
+priv fn resolve_vt_color(term: vt.Terminal, color: vt.Color) -> Option<u32> {
+    match color {
+        .Default => .None,
+        .Indexed(idx) => {
+            let rgb = term.palette_color(.Palette(idx))
+            .Some((rgb.r.to_u32() << 16u32) | (rgb.g.to_u32() << 8u32) | rgb.b.to_u32())
+        },
+        .Rgb { r, g, b } => .Some((r.to_u32() << 16u32) | (g.to_u32() << 8u32) | b.to_u32()),
+    }
+}
+
+priv fn snapshot_vt(term: vt.Terminal, workdir: str) -> app.ui.TermSnapshot {
+    let snap = term.snapshot()
+    let lines: Vec<app.ui.TermRow> = []
+    for row in snap.rows {
+        let runs: Vec<app.ui.TermRun> = []
+        for run in row.runs {
+            let fg = resolve_vt_color(term, run.style.fg())
+            let bg = resolve_vt_color(term, run.style.bg())
+            let bold = (run.style.attrs & 1u16) != 0u16
+            runs.push(app.ui.TermRun {
+                start_col: run.start_col,
+                end_col: run.end_col,
+                text: run.text.clone(),
+                fg,
+                bg,
+                bold,
+            })
+        }
+        lines.push(app.ui.TermRow { runs })
+    }
+    let (cursor_row, cursor_col, cursor_visible): (u64, u64, bool) = match snap.cursor {
+        .Visible { row, col, .. } => (row, col, true),
+        .Hidden | .ScrolledAway => (0u64, 0u64, false),
+    }
+    let cwd = term.cwd()
+    app.ui.TermSnapshot {
+        rows: snap.size.rows,
+        cols: snap.size.cols,
+        lines,
+        cursor_row,
+        cursor_col,
+        cursor_visible,
+        title: term.title(),
+        cwd: if cwd.is_empty() { workdir.clone() } else { cwd },
+    }
+}
+
+priv fn run_terminal_worker(
+    starts: std.sync.Channel<TermStart>,
+    out: std.sync.Sink<CodingEvent>,
+) needs { pty.PtySys, std.os.Libc, std.sys.Env, app.links.Wake } {
+    let .Ok(start) = try starts.recv() else { return }
+    let TermStart { workspace, workdir, rows, cols, cmds } = move start
+    defer std.sync.Channel.release(move cmds)
+    let shell = std.sys.Env.var_non_empty("SHELL") ?? "/bin/sh"
+    let opts = pty.SpawnOptions {
+        cwd: workdir.clone(),
+        size: pty.WinSize.new(rows, cols),
+        env: .Overlay { set: [("TERM", "xterm-256color")], unset: [] },
+    }
+    let p = pty.Pty.spawn(shell, [], opts) catch { e => {
+        let _ = out.send(.TermError { workspace: workspace.clone(), why: "Couldn't start shell ($shell): ${e.kind.message()}" })
+        app.links.Wake.wake()
+        return
+    } }
+    let term = vt.Terminal.new(rows.to_u64(), cols.to_u64())
+    let _ = out.send(.TermSnap { workspace: workspace.clone(), snap: snapshot_vt(term, workdir) })
+    app.links.Wake.wake()
+
+    let buf = std.bytes.Bytes.with_capacity(4096u64)
+    let replies: Vec<vt.Event> = []
+    let keep_going = true
+    while keep_going {
+        let pending: Vec<TermCmd> = []
+        let _ = cmds.drain(mut pending)
+        for cmd in pending {
+            match cmd {
+                .Input(data) => {
+                    p.write_all(std.bytes.of_str(data).view_of()) catch {
+                        std.sys.IoError { kind, .. } => {
+                            let _ = out.send(.TermError { workspace: workspace.clone(), why: "Terminal write failed: ${kind.message()}" })
+                            app.links.Wake.wake()
+                            keep_going = false
+                        },
+                    }
+                },
+                .Resize { rows: r, cols: c } => {
+                    p.resize(pty.WinSize.new(r, c)) catch {
+                        std.sys.IoError { kind, .. } => {
+                            let _ = out.send(.TermError { workspace: workspace.clone(), why: "Terminal resize failed: ${kind.message()}" })
+                            app.links.Wake.wake()
+                        },
+                    }
+                    term.resize(r.to_u64(), c.to_u64())
+                    let _ = out.send(.TermSnap { workspace: workspace.clone(), snap: snapshot_vt(term, workdir) })
+                    app.links.Wake.wake()
+                },
+                .Close => { keep_going = false },
+            }
+        }
+        if !keep_going { break }
+        buf.clear()
+        let n = p.read_within(mut buf, std.time.millis(30)) catch {
+            std.sys.IoError { .. } => 0u64,
+        }
+        if n > 0u64 {
+            term.feed(buf.view_of())
+            replies.clear()
+            term.drain_events(mut replies)
+            for ev in replies {
+                if ev is .Reply(reply_bytes) {
+                    p.write_all(reply_bytes.view_of()) catch {
+                        std.sys.IoError { .. } => { keep_going = false },
+                    }
+                }
+            }
+            let _ = out.send(.TermSnap { workspace: workspace.clone(), snap: snapshot_vt(term, workdir) })
+            app.links.Wake.wake()
+        }
+        if p.try_wait() is .Some(status) {
+            let _ = out.send(.TermExited { workspace: workspace.clone(), code: status.code() })
+            app.links.Wake.wake()
+            break
+        }
+    }
+    let _ = p.kill_and_close()
+}

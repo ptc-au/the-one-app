@@ -9,6 +9,7 @@ priv enum NetCmd {
     SaveNetwork(core.client.NetworkSession),
     SaveMessages { network: core.client.NetworkId, messages: Vec<core.domain.Message> },
     SaveLog { network: core.client.NetworkSession, session: core.domain.SessionId },
+    ForgetNetwork(core.client.NetworkId),
 }
 
 /// What background worker threads report back to the UI thread.
@@ -514,6 +515,13 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
                     match try core.client.save_log(network, session) {
                         .Ok(_) => { dirty = true },
                         .Err(e) => log_warn("save_log failed: $e"),
+                    }
+                },
+                .Ok(.ForgetNetwork(network)) => {
+                    got_any = true
+                    match try core.client.forget_network(network) {
+                        .Ok(_) => { dirty = true },
+                        .Err(e) => log_warn("forget_network failed: $e"),
                     }
                 },
                 .Err(.Empty) => break,

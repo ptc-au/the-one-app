@@ -11,6 +11,7 @@ priv enum Job {
     SaveNetwork(core.client.NetworkSession),
     SaveMessages { network: core.client.NetworkId, messages: Vec<core.domain.Message> },
     SaveLog { net: core.client.NetworkSession, session: core.domain.SessionId },
+    ForgetNetwork(core.client.NetworkId),
 }
 
 /// The networks joined before, or why they can't be read.
@@ -107,6 +108,7 @@ priv fn save(job: Job) needs { sql.Db } fails { core.client.CacheError } {
         .SaveNetwork(net) => core.client.save_network(net)?,
         .SaveMessages { network, messages } => core.client.save_messages(network, messages)?,
         .SaveLog { net, session } => core.client.save_log(net, session)?,
+        .ForgetNetwork(id) => core.client.forget_network(id)?,
         .Connect { .. } | .Ask { .. } | .Reconnect | .Join(_) => {},
     }
 }
@@ -159,7 +161,7 @@ priv fn serve(jobs: std.sync.Channel<Job>, said: std.sync.Sink<app.links.Said>)
                 },
                 .Reconnect => for worker in workers.view_linear() { let _ = worker.asks.send(.Reconnect) },
                 .Join(ask) => { let _ = joins.send(ask.clone()) },
-                .SaveNetwork(_) | .SaveMessages { .. } | .SaveLog { .. } => {
+                .SaveNetwork(_) | .SaveMessages { .. } | .SaveLog { .. } | .ForgetNetwork(_) => {
                     save(job) catch { core.client.CacheError.Sql(e) => std.sys.Stdio.eprintln("one: couldn't save to the cache: $e") }
                 },
             }

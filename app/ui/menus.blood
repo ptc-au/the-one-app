@@ -25,7 +25,9 @@ priv fn menu_body(mut v: ui.View<Msg>, app: App, p: Palette, picker: Picker) {
         .New => {
             action_row(mut v, app, p, 0, .Plus, "New session", .NewSession)
             action_row(mut v, app, p, 1, .Folder, "New workspace...", .NewWorkspace)
-            action_row(mut v, app, p, 2, .Layers, "New thing...", .NewThing)
+            action_row(mut v, app, p, 2, .FileText, "Document", .NewThingOf("document"))
+            action_row(mut v, app, p, 3, .ScrollText, "Agents Instructions", .NewThingOf("instructions"))
+            action_row(mut v, app, p, 4, .Plug, "MCP Server", .NewThingOf("mcp"))
         },
         .Add => {
             action_row(mut v, app, p, 0, .Plus, "New session", .NewSession)

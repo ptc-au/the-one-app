@@ -49,8 +49,9 @@ fn App.create(mut app: App) {
         },
         .Some(kind) => {
             let id = core.domain.ThingId.new(app.fresh_id("t"))
+            let payload_json = default_payload_for_kind(kind)
             (.Thing { network, id: id.clone() }, .CreateThing {
-                id, workspace_id: form.parent.clone(), kind: kind.clone(), name, payload_json: "{}", override_of: .None, disabled: false,
+                id, workspace_id: form.parent.clone(), kind: kind.clone(), name, payload_json, override_of: .None, disabled: false,
             })
         },
     }

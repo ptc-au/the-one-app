@@ -1,26 +1,505 @@
 namespace app.ui
 
+@derive(Eq, Show)
+pub struct ThingEditor {
+    pub network: core.client.NetworkId,
+    pub thing_id: core.domain.ThingId,
+    pub kind: str,
+    pub name: str,
+    pub body: str,
+    pub mcp_url: str,
+    pub mcp_command: str,
+    pub mcp_args: str,
+    pub mcp_headers: str,
+    pub raw_json: str,
+    pub error: Option<str>,
+    pub confirm_archive: bool,
+}
+
+@derive(Eq, Show, std.Json)
+priv struct DocPayload {
+    content: str = "",
+}
+
+@derive(Eq, Show, std.Json)
+priv struct DocPayloadCompat {
+    content: str = "",
+    body: str = "",
+    markdown: str = "",
+    text: str = "",
+}
+
+@derive(Eq, Show, std.Json)
+priv struct McpPayload {
+    url: str = "",
+    command: str = "",
+    args: Vec<str> = [],
+    headers: Map<str, str> = Map.new(),
+}
+
+priv fn default_payload_for_kind(kind: str) -> str {
+    if kind == "document" || kind == "instructions" {
+        std.json.encode(DocPayload { content: "" })
+    } else if kind == "mcp" {
+        std.json.encode(McpPayload {})
+    } else {
+        "{}"
+    }
+}
+
+priv fn doc_content_of(payload_json: str) -> str {
+    if (try std.json.decode<DocPayloadCompat>(payload_json)) is .Ok(doc) {
+        if !doc.content.is_empty() { return doc.content }
+        if !doc.body.is_empty() { return doc.body }
+        if !doc.markdown.is_empty() { return doc.markdown }
+        if !doc.text.is_empty() { return doc.text }
+    }
+    ""
+}
+
+priv fn mcp_payload_of(payload_json: str) -> McpPayload {
+    if (try std.json.decode<McpPayload>(payload_json)) is .Ok(mcp) { return mcp }
+    McpPayload {}
+}
+
+priv fn join_args(args: [str]) -> str {
+    let out = ""
+    for i in 0..args.len() {
+        if i > 0 { out.push(" ") }
+        out.push(args[i])
+    }
+    out
+}
+
+priv fn split_args(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split(" ") {
+        let trimmed = part.trim()
+        if !trimmed.is_empty() { out.push(trimmed.clone()) }
+    }
+    out
+}
+
+priv fn format_headers_text(headers: Map<str, str>) -> str {
+    if headers.len() == 0 { return "" }
+    let keys: Vec<str> = []
+    for k in headers.keys() { keys.push(k.clone()) }
+    keys.sort_by { a, b => a.cmp(b) }
+    let out = ""
+    for i in 0..keys.len() {
+        if i > 0 { out.push("; ") }
+        let k = keys[i]
+        let v = headers.get_cloned(k) ?? ""
+        out.push("$k: $v")
+    }
+    out
+}
+
+priv fn parse_headers_text(text: str) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for entry in text.replace("\n", ";").split(";") {
+        let trimmed = entry.trim()
+        if trimmed.is_empty() { continue }
+        let parts = trimmed.split(":")
+        if parts.len() >= 2 {
+            let k = parts[0].trim().clone()
+            let val = ""
+            for i in 1..parts.len() {
+                if i > 1 { val.push(":") }
+                val.push(parts[i])
+            }
+            if !k.is_empty() { out.insert(k, val.trim().clone()) }
+        }
+    }
+    out
+}
+
+fn App.sync_thing_editor(mut app: App) {
+    let .Some(ed) = app.thing_editor else { return }
+    if app.state.view != (.Thing { network: ed.network.clone(), id: ed.thing_id.clone() }) {
+        app.thing_editor = .None
+    }
+}
+
+fn App.start_thing_edit(mut app: App) {
+    let .Some((net, thing)) = app.open_page_thing() else { return }
+    if thing.kind == "device" { return }
+    let body = doc_content_of(thing.payload_json)
+    let mcp = mcp_payload_of(thing.payload_json)
+    app.thing_editor = .Some(ThingEditor {
+        network: net.id.clone(),
+        thing_id: thing.id.clone(),
+        kind: thing.kind.clone(),
+        name: thing.name.clone(),
+        body,
+        mcp_url: mcp.url,
+        mcp_command: mcp.command,
+        mcp_args: join_args(mcp.args),
+        mcp_headers: format_headers_text(mcp.headers),
+        raw_json: thing.payload_json.clone(),
+        error: .None,
+        confirm_archive: false,
+    })
+}
+
+fn App.save_thing_edit(mut app: App) {
+    let .Some(ed) = app.thing_editor.clone() else { return }
+    let name = ed.name.trim().clone()
+    if name.is_empty() {
+        app.thing_editor = .Some(ThingEditor { error: .Some("Name can't be empty"), ..ed })
+        return
+    }
+    let payload_json = if ed.kind == "document" || ed.kind == "instructions" {
+        std.json.encode(DocPayload { content: ed.body.clone() })
+    } else if ed.kind == "mcp" {
+        std.json.encode(McpPayload {
+            url: ed.mcp_url.trim().clone(),
+            command: ed.mcp_command.trim().clone(),
+            args: split_args(ed.mcp_args),
+            headers: parse_headers_text(ed.mcp_headers),
+        })
+    } else {
+        let raw = ed.raw_json.trim().clone()
+        let check = if raw.is_empty() { "{}" } else { raw }
+        if (try std.json.Value.parse(check)) is .Err(_) {
+            app.thing_editor = .Some(ThingEditor { error: .Some("Payload must be valid JSON"), ..ed })
+            return
+        }
+        check
+    }
+    let _ = app.run(ed.network, .UpdateThing {
+        id: ed.thing_id,
+        name,
+        payload_json,
+        disabled: .None,
+    })
+    app.thing_editor = .None
+}
+
+fn App.toggle_open_thing_disabled(mut app: App) {
+    let .Some((net, thing)) = app.open_page_thing() else { return }
+    if thing.kind == "device" { return }
+    let network = net.id.clone()
+    let _ = app.run(network, .UpdateThing {
+        id: thing.id,
+        name: thing.name,
+        payload_json: thing.payload_json,
+        disabled: .Some(!thing.disabled),
+    })
+}
+
+fn App.start_thing_archive(mut app: App) {
+    let .Some((net, thing)) = app.open_page_thing() else { return }
+    if thing.kind == "device" { return }
+    let ed = match app.thing_editor.clone() {
+        .Some(existing) => ThingEditor { confirm_archive: true, ..existing },
+        .None => ThingEditor {
+            network: net.id.clone(),
+            thing_id: thing.id.clone(),
+            kind: thing.kind.clone(),
+            name: thing.name.clone(),
+            body: doc_content_of(thing.payload_json),
+            mcp_url: "",
+            mcp_command: "",
+            mcp_args: "",
+            mcp_headers: "",
+            raw_json: thing.payload_json.clone(),
+            error: .None,
+            confirm_archive: true,
+        },
+    }
+    app.thing_editor = .Some(ed)
+}
+
+fn App.cancel_thing_archive(mut app: App) {
+    if app.thing_editor.clone() is .Some(ed) {
+        app.thing_editor = .None
+    }
+}
+
+fn App.confirm_thing_archive(mut app: App) {
+    let .Some((net, thing)) = app.open_page_thing() else { return }
+    if thing.kind == "device" { return }
+    let network = net.id.clone()
+    let _ = app.run(network, .ArchiveThing { id: thing.id })
+    app.thing_editor = .None
+}
+
 priv fn draw_thing(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.NetworkSession, thing: core.domain.Thing) {
     let phone = app.state.viewport == .Phone
     let side: f32 = if phone { 16.0 } else { 32.0 }
     let page_w = if phone { v.vp().w } else { v.vp().w - RAIL_W }
     let room = std.num.min(page_w - side * 2.0, TEXT_W)
+    let editing = match app.thing_editor {
+        .Some(ed) => ed.network == net.id && ed.thing_id == thing.id && !ed.confirm_archive,
+        .None => false,
+    }
+    let confirming_archive = match app.thing_editor {
+        .Some(ed) => ed.network == net.id && ed.thing_id == thing.id && ed.confirm_archive,
+        .None => false,
+    }
+    let ws_name = core.client.workspace_name(net, thing.workspace_id)
     v.scroll("thing", ui.Box { h: .Fill }) { mut v =>
-        v.col("outer", ui.Box { align: .Center, pad: ui.Insets.xy(side, if phone { 24.0 } else { 56.0 }) }) { mut v =>
-            v.col("column", ui.Box { max_w: TEXT_W, gap: 8.0 }) { mut v =>
+        v.col("outer", ui.Box { align: .Center, pad: ui.Insets.xy(side, if phone { 20.0 } else { 40.0 }) }) { mut v =>
+            v.col("column", ui.Box { max_w: TEXT_W, gap: 16.0 }) { mut v =>
+                draw_thing_header(mut v, app, p, net, thing, ws_name, editing, confirming_archive)
+                if net.last_error.is_some() { problem(mut v, p, net.last_error) }
+                if editing {
+                    if app.thing_editor is .Some(ed) { draw_thing_editor(mut v, app, p, ed) }
+                } else {
+                    draw_thing_body(mut v, app, p, net, thing, ws_name, room)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_thing_header(
+    mut v: ui.View<Msg>,
+    app: App,
+    p: Palette,
+    net: core.client.NetworkSession,
+    thing: core.domain.Thing,
+    ws_name: str,
+    editing: bool,
+    confirming_archive: bool,
+) {
+    let phone = app.state.viewport == .Phone
+    v.col("head", ui.Box { gap: 10.0 }) { mut v =>
+        if phone {
+            v.col("titles", ui.Box { gap: 4.0 }) { mut v =>
                 v.text_box("name", thing.name, .Fill, .Hug, ink(mut v, TEXT_2XL, SEMIBOLD, p.foreground))
                 v.describe_heading()
                 v.row("about", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                     draw_icon(mut v, "icon", thing_icon(thing.kind), 16.0, p.muted_foreground)
-                    say(mut v, "kind", kind_name(thing.kind), TEXT_SM, REGULAR, p.muted_foreground)
+                    let state = if thing.disabled { " · Disabled" } else { "" }
+                    say(mut v, "kind", "${kind_name(thing.kind)} in $ws_name$state", TEXT_SM, REGULAR, p.muted_foreground)
                     if device_is_online(net, thing) { dot(mut v, "online", p.success) }
                 }
-                if net.last_error.is_some() { problem(mut v, p, net.last_error) }
-                if thing.payload_json != "{}" {
-                    v.spacer("gap", .Fill, .Fixed(8.0))
-                    draw_code(mut v, p, room, "json", thing.payload_json)
+            }
+            if thing.kind != "device" {
+                v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    draw_thing_actions(mut v, p, thing, editing, confirming_archive)
+                }
+            }
+        } else {
+            v.row("top", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                v.col("titles", ui.Box { gap: 4.0 }) { mut v =>
+                    v.text_box("name", thing.name, .Fill, .Hug, ink(mut v, TEXT_2XL, SEMIBOLD, p.foreground))
+                    v.describe_heading()
+                    v.row("about", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        draw_icon(mut v, "icon", thing_icon(thing.kind), 16.0, p.muted_foreground)
+                        let state = if thing.disabled { " · Disabled" } else { "" }
+                        say(mut v, "kind", "${kind_name(thing.kind)} in $ws_name$state", TEXT_SM, REGULAR, p.muted_foreground)
+                        if device_is_online(net, thing) { dot(mut v, "online", p.success) }
+                    }
+                }
+                v.space()
+                if thing.kind != "device" {
+                    draw_thing_actions(mut v, p, thing, editing, confirming_archive)
                 }
             }
         }
+        rule(mut v, "rule", p.border)
+    }
+}
+
+priv fn draw_thing_actions(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    thing: core.domain.Thing,
+    editing: bool,
+    confirming_archive: bool,
+) {
+    if editing {
+        text_button(mut v, p, "cancel", "Cancel", .Ghost, .ThingCancel)
+        text_button(mut v, p, "save", "Save", .Solid, .ThingSave)
+    } else if confirming_archive {
+        text_button(mut v, p, "keep", "Cancel", .Ghost, .ThingArchiveCancel)
+        v.row("archive-ok", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, style: v.style(ui.Style { bg: .Some(p.destructive), radius: RADIUS_SM }), pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            v.on_click(.ThingArchiveConfirm)
+            v.describe_label("Confirm archive ${thing.name}")
+            say(mut v, "lbl", "Archive", TEXT_SM, MEDIUM, p.primary_foreground)
+        }
+    } else {
+        text_button(mut v, p, "edit", "Edit", .Outline, .ThingEdit)
+        text_button(mut v, p, "toggle", if thing.disabled { "Enable" } else { "Disable" }, .Ghost, .ThingToggleDisabled)
+        quiet_button(mut v, "archive", "Archive", TEXT_SM, p.muted_foreground, p.destructive, .ThingArchiveStart)
+    }
+}
+
+priv fn draw_thing_body(
+    mut v: ui.View<Msg>,
+    app: App,
+    p: Palette,
+    net: core.client.NetworkSession,
+    thing: core.domain.Thing,
+    ws_name: str,
+    room: f32,
+) {
+    if thing.kind == "document" {
+        draw_document_view(mut v, app, p, thing, room)
+    } else if thing.kind == "instructions" {
+        draw_instructions_view(mut v, app, p, thing, ws_name, room)
+    } else if thing.kind == "mcp" {
+        draw_mcp_view(mut v, p, thing, room)
+    } else if thing.kind == "device" {
+        draw_device_thing_view(mut v, p, net, thing)
+    } else {
+        draw_generic_thing_view(mut v, p, thing, ws_name, room)
+    }
+}
+
+priv fn draw_document_view(mut v: ui.View<Msg>, app: App, p: Palette, thing: core.domain.Thing, room: f32) {
+    let content = doc_content_of(thing.payload_json)
+    if content.trim().is_empty() {
+        settings_card(mut v, p, "empty") { mut v =>
+            say(mut v, "note", "Empty document. Click Edit to write content in Markdown.", TEXT_SM, REGULAR, p.muted_foreground)
+        }
+        return
+    }
+    draw_markdown(mut v, p, body_size(app.state.viewport), room, content)
+}
+
+priv fn draw_instructions_view(mut v: ui.View<Msg>, app: App, p: Palette, thing: core.domain.Thing, ws_name: str, room: f32) {
+    settings_card(mut v, p, "scope") { mut v =>
+        kv_row(mut v, p, "ws", "Applies to", "$ws_name and its sub-workspaces")
+        rule(mut v, "r1", p.border)
+        kv_row(mut v, p, "st", "Status", if thing.disabled { "Disabled" } else { "Active" })
+    }
+    let content = doc_content_of(thing.payload_json)
+    if content.trim().is_empty() {
+        settings_card(mut v, p, "empty") { mut v =>
+            say(mut v, "note", "No instructions written yet. Click Edit to add Markdown instructions for agents.", TEXT_SM, REGULAR, p.muted_foreground)
+        }
+        return
+    }
+    draw_markdown(mut v, p, body_size(app.state.viewport), room, content)
+}
+
+priv fn draw_mcp_view(mut v: ui.View<Msg>, p: Palette, thing: core.domain.Thing, room: f32) {
+    let mcp = mcp_payload_of(thing.payload_json)
+    let transport = if !mcp.url.is_empty() { "HTTP / SSE" } else if !mcp.command.is_empty() { "Stdio" } else { "Unconfigured" }
+    settings_card(mut v, p, "mcp") { mut v =>
+        kv_row(mut v, p, "tr", "Transport", transport)
+        if !mcp.url.is_empty() {
+            rule(mut v, "r1", p.border)
+            kv_row(mut v, p, "url", "Endpoint", mcp.url)
+        }
+        if !mcp.command.is_empty() {
+            rule(mut v, "r2", p.border)
+            kv_row(mut v, p, "cmd", "Command", mcp.command)
+        }
+        if mcp.args.len() > 0 {
+            rule(mut v, "r3", p.border)
+            kv_row(mut v, p, "args", "Arguments", join_args(mcp.args))
+        }
+        if mcp.headers.len() > 0 {
+            rule(mut v, "r4", p.border)
+            kv_row(mut v, p, "hdr", "Headers", format_headers_text(mcp.headers))
+        }
+    }
+    if mcp.url.is_empty() && mcp.command.is_empty() && thing.payload_json != "{}" {
+        draw_code(mut v, p, room, "json", thing.payload_json)
+    }
+}
+
+priv fn draw_device_thing_view(mut v: ui.View<Msg>, p: Palette, net: core.client.NetworkSession, thing: core.domain.Thing) {
+    let found: Option<core.domain.Device> = .None
+    for d in net.snapshot().devices.values_view() {
+        if d.thing_id == .Some(thing.id.clone()) || d.name == thing.name {
+            found = .Some(d.clone())
+            break
+        }
+    }
+    let .Some(dev) = found else {
+        settings_card(mut v, p, "missing") { mut v =>
+            say(mut v, "note", "Device details are not available in this snapshot.", TEXT_SM, REGULAR, p.muted_foreground)
+        }
+        return
+    }
+    let owner = match dev.owner_id {
+        .Some(pid) => core.client.subject_name(net, .Person(pid.clone())),
+        .None => match dev.workspace_id {
+            .Some(wid) => "Shared in ${core.client.workspace_name(net, wid)}",
+            .None => "Shared device",
+        },
+    }
+    settings_card(mut v, p, "dev") { mut v =>
+        v.row("status", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            say(mut v, "k", "Status", TEXT_SM, REGULAR, p.muted_foreground)
+            v.space()
+            dot(mut v, "dot", if dev.online { p.success } else { p.muted_foreground })
+            say(mut v, "v", if dev.online { "Online" } else { "Offline" }, TEXT_SM, MEDIUM, p.foreground)
+        }
+        rule(mut v, "r1", p.border)
+        kv_row(mut v, p, "plat", "Platform", platform_label(dev.platform))
+        rule(mut v, "r2", p.border)
+        kv_row(mut v, p, "runner", "Agent runner", if dev.capabilities.run_harness { "Enabled" } else { "Disabled" })
+        rule(mut v, "r3", p.border)
+        kv_row(mut v, p, "owner", "Owner", owner)
+    }
+
+    let sessions: Vec<core.domain.Session> = []
+    for s in net.snapshot().sessions.values_view() {
+        if !s.archived && s.device_id == .Some(dev.id.clone()) { sessions.push(s.clone()) }
+    }
+    sessions.sort_by { a, b => a.title.cmp(b.title) }
+    say(mut v, "shead", "Sessions on this device (${sessions.len()})", TEXT_SM, SEMIBOLD, p.muted_foreground)
+    settings_card(mut v, p, "sessions") { mut v =>
+        if sessions.len() == 0 {
+            say(mut v, "none", "No sessions assigned to this device", TEXT_SM, REGULAR, p.muted_foreground)
+        }
+        for i in 0..sessions.len() {
+            let s = sessions[i]
+            if i > 0 { rule(mut v, "sr$i", p.border) }
+            v.row_at("s", i, ui.Box { h: .Fixed(36.0), gap: 10.0, align: .Center, style: row_style(mut v, p, false), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.on_click(.Open(.Session { network: net.id.clone(), id: s.id.clone() }))
+                v.describe_label("Open ${s.title}")
+                draw_icon(mut v, "ic", .MessageSquare, 16.0, p.muted_foreground)
+                say(mut v, "t", s.title, TEXT_SM, MEDIUM, p.foreground)
+                v.space()
+                let st = status_word(s.status)
+                if !st.is_empty() { say(mut v, "st", st, TEXT_XS, REGULAR, p.muted_foreground) }
+            }
+        }
+    }
+}
+
+priv fn draw_generic_thing_view(mut v: ui.View<Msg>, p: Palette, thing: core.domain.Thing, ws_name: str, room: f32) {
+    settings_card(mut v, p, "meta") { mut v =>
+        kv_row(mut v, p, "kind", "Kind", kind_name(thing.kind))
+        rule(mut v, "r1", p.border)
+        kv_row(mut v, p, "ws", "Workspace", ws_name)
+        rule(mut v, "r2", p.border)
+        kv_row(mut v, p, "st", "Status", if thing.disabled { "Disabled" } else { "Enabled" })
+    }
+    if thing.payload_json != "{}" {
+        draw_code(mut v, p, room, "json", thing.payload_json)
+    }
+}
+
+priv fn draw_thing_editor(mut v: ui.View<Msg>, app: App, p: Palette, ed: ThingEditor) {
+    let size = body_size(app.state.viewport)
+    v.col("editor", ui.Box { gap: 12.0 }) { mut v =>
+        say(mut v, "nlbl", "Name", TEXT_XS, MEDIUM, p.muted_foreground)
+        typed(mut v, p, "name", "Name", ed.name, FieldLook { h: 40.0, size }) { move text => .ThingName(text) }
+        if ed.kind == "document" || ed.kind == "instructions" {
+            say(mut v, "blbl", "Markdown content", TEXT_XS, MEDIUM, p.muted_foreground)
+            typed(mut v, p, "body", "Write Markdown...", ed.body, FieldLook { h: 220.0, size }) { move text => .ThingBody(text) }
+        } else if ed.kind == "mcp" {
+            say(mut v, "ulbl", "Endpoint URL", TEXT_XS, MEDIUM, p.muted_foreground)
+            typed(mut v, p, "url", "https://...", ed.mcp_url, FieldLook { h: 38.0, size }) { move text => .ThingMcpUrl(text) }
+            say(mut v, "clbl", "Command (for stdio servers)", TEXT_XS, MEDIUM, p.muted_foreground)
+            typed(mut v, p, "cmd", "npx", ed.mcp_command, FieldLook { h: 38.0, size }) { move text => .ThingMcpCommand(text) }
+            say(mut v, "albl", "Arguments (space-separated)", TEXT_XS, MEDIUM, p.muted_foreground)
+            typed(mut v, p, "args", "-y @modelcontextprotocol/server", ed.mcp_args, FieldLook { h: 38.0, size }) { move text => .ThingMcpArgs(text) }
+            say(mut v, "hlbl", "Headers (Key: Value; ...)", TEXT_XS, MEDIUM, p.muted_foreground)
+            typed(mut v, p, "hdr", "Authorization: Bearer ...", ed.mcp_headers, FieldLook { h: 38.0, size }) { move text => .ThingMcpHeaders(text) }
+        } else {
+            say(mut v, "jlbl", "Payload JSON", TEXT_XS, MEDIUM, p.muted_foreground)
+            typed(mut v, p, "raw", "{}", ed.raw_json, FieldLook { h: 160.0, size: TEXT_SM }) { move text => .ThingRawJson(text) }
+        }
+        if ed.error.is_some() { problem(mut v, p, ed.error) }
     }
 }

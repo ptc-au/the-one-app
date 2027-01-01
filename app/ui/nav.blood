@@ -57,6 +57,16 @@ fn App.close_tab(mut app: App, i: u64) {
     let closed = app.nav.tabs[i].clone()
     app.nav.tabs.retain { one => one != closed }
     if app.nav.front > i || app.nav.front == app.nav.tabs.len() { app.nav.front -= 1 }
+    if closed is .Tool { workspace, tool: .Terminal, .. } {
+        let still_open = false
+        for one in app.nav.tabs {
+            if one is .Tool { workspace: ws, tool: .Terminal, .. } && ws == workspace { still_open = true }
+        }
+        if !still_open {
+            app.coding.mark_terminal_closed(workspace)
+            if app.local_coding { app.effects.push(.TerminalClose { workspace }) }
+        }
+    }
     if shown { app.go(app.nav.tabs[app.nav.front].clone()) }
 }
 
