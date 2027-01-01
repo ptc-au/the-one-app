@@ -7,13 +7,13 @@ priv const START_MS: u64 = 2_000
 /// drives the network for everyone, and the next one takes over when it is done.
 priv struct Driver {
     net: std.sync.Mutex<Net>,
-    /// One per link, to interrupt the caller that waits on the network with `net` locked.
+    /// One per open link, to interrupt the caller that waits on the network with `net` locked.
     wakers: std.sync.Mutex<Vec<std.sys.Waker>>,
     /// Whose turn it is to use `net` next. Without it, the interrupted caller could lock `net` again first.
     turn: std.sync.Semaphore,
 }
 
-priv fn Driver.new() -> Driver {
+fn Driver.new() -> Driver {
     Driver {
         net: std.sync.Mutex.new(Net.new()),
         wakers: std.sync.Mutex.new(Vec.new_linear<std.sys.Waker>()),
@@ -21,18 +21,27 @@ priv fn Driver.new() -> Driver {
     }
 }
 
-priv fn Driver.close(move d: Driver)
+fn Driver.close(move d: Driver)
     needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
 {
     let Driver { net, wakers, .. } = move d
     std.sync.Mutex.into_inner(move net).close()
-    std.sync.Mutex.into_inner(move wakers).drain_with { move w => w.release() }
+    release_all(std.sync.Mutex.into_inner(move wakers))
 }
 
 /// Makes this caller the next to use `net`. Release `turn` after.
 priv fn Driver.take_turn(d: view Driver) {
     d.turn.acquire(1)
-    d.wakers.with { mut wakers => for i in 0..wakers.len_linear() { wakers[i].wake() } }
+    // Waking or releasing one with a mutex held can deadlock.
+    let wakers = d.wakers.with { mut own => share_all(own) }
+    for i in 0..wakers.len_linear() { wakers[i].wake() }
+    release_all(move wakers)
+}
+
+priv fn share_all(own: Vec<std.sys.Waker>) -> Vec<std.sys.Waker> {
+    let wakers = Vec.new_linear<std.sys.Waker>()
+    for i in 0..own.len_linear() { wakers.push_linear(own[i].share()) }
+    wakers
 }
 
 /// Runs `body` with the network to itself.
@@ -42,24 +51,20 @@ priv fn Driver.lock<T: ?Discard>(d: view Driver, body: (mut Net) -> T) -> T {
     d.net.with(body)
 }
 
-/// Lets the next caller interrupt a wait on this link, and interrupts one that began before.
-priv fn Driver.watch_link(d: view Driver, link: u64) {
-    let waker: Option<std.sys.Waker> = d.lock { mut net =>
-        let .Some(i) = net.find_index(link) else { return .None }
-        net.links[i].run { mut ep =>
-            match move p2p_endpoint.me_waker(mut ep) {
-                .Ok(waker) => .Some(move waker),
-                .Err(_) => .None,
-            }
-        }
-    }
-    match move waker {
-        .Some(w) => {
-            w.wake()
-            d.wakers.with { mut wakers => wakers.push_linear(move w) }
-        },
-        .None => {},
-    }
+/// Runs `body`, which may open or close links, and keeps one waker for each that is open after it.
+fn Driver.lock_links<T: ?Discard>(d: view Driver, body: (mut Net) -> T) -> T {
+    d.take_turn()
+    defer d.turn.release(1)
+    let result = d.net.with(body)
+    // Nobody can begin another wait between these two, because this caller has the turn.
+    let wakers = d.net.with { mut net => net.make_wakers() }
+    d.wakers.with { mut own => std.mem.swap(mut own, mut wakers) }
+    release_all(move wakers)
+    result
+}
+
+priv fn release_all(move wakers: Vec<std.sys.Waker>) {
+    wakers.drain_with { move w => w.release() }
 }
 
 priv fn deadline_after(timeout_ms: u64) -> u64 needs { std.sys.Clock } {
@@ -102,7 +107,7 @@ priv fn Driver.drive(d: view Driver, max_ms: u64)
     }
 }
 
-priv fn Driver.start(d: view Driver, config: EndpointConfig) -> u64
+fn Driver.start(d: view Driver, config: EndpointConfig) -> u64
     needs {
         crypto.Crypto, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots,
     }
@@ -113,15 +118,14 @@ priv fn Driver.start(d: view Driver, config: EndpointConfig) -> u64
         .None => p2p_endpoint.me_rand_bytes_32() catch { e => fail endpoint_error(e) },
     }
     defer p2p_core.mc_wipe(mut seed)
-    let key = d.lock { mut net =>
+    let key = d.lock_links { mut net =>
         try {
             let link = open_home(net.next_key(), config, seed)?
             net.add_link(move link)
         }
     }?
-    d.watch_link(key)
     if config.relay == .Direct {
-        errdefer d.lock { mut net => net.stop(key) }
+        errdefer d.lock_links { mut net => net.stop(key) }
         d.wait_online(key)?
     }
     key
@@ -141,7 +145,7 @@ priv fn Driver.wait_online(d: view Driver, ep: u64)
     }
 }
 
-priv fn Driver.connect(d: view Driver, home: u64, addr: str, alpn: str, timeout_ms: u64) -> u64
+fn Driver.connect(d: view Driver, home: u64, addr: str, alpn: str, timeout_ms: u64) -> u64
     needs {
         crypto.Crypto, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots,
     }
@@ -149,7 +153,7 @@ priv fn Driver.connect(d: view Driver, home: u64, addr: str, alpn: str, timeout_
 {
     let (peer, peer_key) = parse_addr(addr)?
     // Held for as long as the link is opened, so two callers can't open the same one.
-    let link = d.lock { mut net =>
+    let link = d.lock_links { mut net =>
         try {
             let i = net.link_index(home)?
             if (net.links[i].run { mut ep => p2p_endpoint.me_public_key(ep) }) == peer_key {
@@ -167,9 +171,8 @@ priv fn Driver.connect(d: view Driver, home: u64, addr: str, alpn: str, timeout_
             key
         }
     }?
-    d.watch_link(link)
     let dial = Dial { peer: peer_key, alpn: alpn.clone(), conn: .None }
-    defer d.lock { mut net => net.end_dial(link, dial) }
+    defer d.lock_links { mut net => net.end_dial(link, dial) }
     let deadline = deadline_after(timeout_ms)
     loop {
         d.look()
@@ -206,7 +209,7 @@ priv fn Driver.secret_hex(d: view Driver, ep: u64) -> str fails { MeshError } {
     d.lock { mut net => try { net.secret_hex(ep)? } }?
 }
 
-priv fn Driver.addr(d: view Driver, ep: u64) -> str fails { MeshError } {
+fn Driver.addr(d: view Driver, ep: u64) -> str fails { MeshError } {
     d.lock { mut net => try { net.addr(ep)? } }?
 }
 
@@ -292,7 +295,7 @@ pub layer Mesh.Live: Mesh
 
     fn stop(move ep: Endpoint) {
         let Endpoint { raw } = move ep
-        driver.lock { mut net => net.stop(raw) }
+        driver.lock_links { mut net => net.stop(raw) }
     }
 
     fn endpoint_id(ep: Endpoint) -> str fails { MeshError } {
@@ -325,7 +328,7 @@ pub layer Mesh.Live: Mesh
 
     fn close_connection(move conn: Connection) {
         let Connection { raw } = move conn
-        driver.lock { mut net => net.close_connection(raw) }
+        driver.lock_links { mut net => net.close_connection(raw) }
     }
 
     fn open_bi(conn: Connection, timeout_ms: u64) -> BiStream fails { MeshError } {

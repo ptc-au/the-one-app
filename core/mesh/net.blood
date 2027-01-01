@@ -73,7 +73,18 @@ fn Net.next_key(mut net: Net) -> u64 {
 }
 
 fn Net.live_handles(net: Net) -> u64 {
-    net.links.len_linear() + net.connections.len() + net.streams.len()
+    // The caller has already closed an abandoned stream.
+    let abandoned = net.streams.keys_view().count { key => net.streams.get_view(key) is .Some(s) && s.abandoned }
+    net.links.len_linear() + net.connections.len() + net.streams.len() - abandoned
+}
+
+/// One for each link. A link that can't have one only makes other callers wait longer.
+fn Net.make_wakers(mut net: Net) -> Vec<std.sys.Waker> {
+    let wakers = Vec.new_linear<std.sys.Waker>()
+    for i in 0..net.links.len_linear() {
+        if move (net.links[i].run { mut ep => p2p_endpoint.me_waker(mut ep) }) is .Ok(waker) { wakers.push_linear(move waker) }
+    }
+    wakers
 }
 
 fn Net.wake_waiting(mut net: Net) {

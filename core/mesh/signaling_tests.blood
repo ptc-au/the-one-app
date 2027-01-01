@@ -1,0 +1,80 @@
+namespace core.mesh
+
+priv const UPGRADE: str =
+    "GET /ws HTTP/1.1\r\nHost: localhost\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+
+priv fn dial(port: u16, hello: [u8]) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let localhost = std.sys.Ipv4Addr.from_octets([127u8, 0, 0, 1])
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(localhost, port), .None)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    if hello.len() > 0 { std.sys.Net.send(fd, hello)? }
+    fd
+}
+
+priv fn hang_up(move clients: Vec<std.os.Fd>) needs { std.sys.Net } {
+    clients.drain_with { move fd => std.sys.Net.close_quiet(move fd) }
+}
+
+priv fn exercise_clients()
+    needs {
+        crypto.Crypto, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Net, std.sys.Poll, std.test.Asserts,
+    }
+    fails { std.sys.IoError }
+{
+    let s = Signaling.open([7u8; 32])?
+    defer s.close()
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller) catch { _ => assert false }
+    let clients = Vec.new_linear<std.os.Fd>()
+    defer hang_up(move clients)
+
+    // Silent ones fill every place, and one more is turned away.
+    for _ in 0..=MAX_CLIENTS {
+        clients.push_linear(dial(s.port, b"")?)
+        let _ = s.step(mut poller)
+    }
+    assert s.clients.len_linear() == MAX_CLIENTS
+    let got = std.bytes.Bytes.new()
+    assert std.sys.Net.recv_upto(clients[MAX_CLIENTS], mut got, 1)? == 0
+
+    std.sys.Clock.Test.advance(std.time.seconds(9))
+    let _ = s.step(mut poller)
+    assert s.clients.len_linear() == MAX_CLIENTS
+    std.sys.Clock.Test.advance(std.time.seconds(2))
+    let _ = s.step(mut poller)
+    assert s.clients.len_linear() == 0
+
+    // Bytes that aren't UTF-8 are longer once decoded.
+    clients.push_linear(dial(s.port, b"\xff\xff\xff\xff\r\n\r\n")?)
+    let _ = s.step(mut poller)
+    assert s.clients.len_linear() == 0
+
+    let hello = std.bytes.of_str(UPGRADE)
+    hello.push_bytes(b"X-Name: \xff\xff\xff\xff\r\n\r\n")
+    clients.push_linear(dial(s.port, hello.view_of())?)
+    let _ = s.step(mut poller)
+    assert s.clients.len_linear() == 1
+    assert s.clients[0].peer is .Some(_)
+
+    let client = clients.len_linear() - 1
+    let frame = std.bytes.Bytes.new()
+    http.ws_encode_frame_into(mut frame, true, OP_PING, b"hi", .Some([1u8, 2, 3, 4]))
+    std.sys.Net.send(clients[client], frame.view_of())?
+    let _ = s.step(mut poller)
+    assert s.clients.len_linear() == 1
+    let _ = std.sys.Net.recv_upto(clients[client], mut got, MAX_HEAD_BYTES)?
+
+    // Closed at once, without an answer to what the fragment says.
+    frame.clear()
+    http.ws_encode_frame_into(mut frame, false, OP_TEXT, b"{}", .Some([1u8, 2, 3, 4]))
+    std.sys.Net.send(clients[client], frame.view_of())?
+    let _ = s.step(mut poller)
+    assert s.clients.len_linear() == 0
+    assert std.sys.Net.recv_upto(clients[client], mut got, MAX_HEAD_BYTES)? == 0
+}
+
+test "signaling drops clients that stall, flood or send bad bytes" {
+    provide { std.sys.Host, crypto.Unaudited } {
+        provide { std.sys.Clock.Test } { exercise_clients()? }
+    }
+}

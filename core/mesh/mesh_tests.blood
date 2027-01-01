@@ -157,6 +157,7 @@ priv fn exercise_mesh() needs { Mesh, std.test.Asserts } fails { MeshError } {
     close_unfinished(a_conn, b_conn)?
     open_without_writing(a_conn, b_conn)?
     interleave_streams(a_conn, b_conn)?
+    close_before_peer_finishes(a_conn, b_conn)?
 }
 
 priv fn exchange_frames(
@@ -268,6 +269,28 @@ priv fn interleave_streams(
         assert recv_frame(asking[i], mut decoder, WAIT_MS)? == .Some(.Pong { nonce: count + i })
         assert recv_frame(asking[i], mut decoder, WAIT_MS)? == .None
     }
+}
+
+/// A stream that was finished and closed no longer counts, even while the peer still has it open.
+priv fn close_before_peer_finishes(
+    a_conn: Connection,
+    b_conn: Connection,
+) needs { Mesh, std.test.Asserts } fails { MeshError } {
+    let before = Mesh.live_handles()
+    let b_stream = send_and_close(a_conn, b_conn)?
+    defer Mesh.close_stream(move b_stream)
+    assert Mesh.live_handles() == before + 1
+}
+
+/// Returns the peer's side.
+priv fn send_and_close(a_conn: Connection, b_conn: Connection) -> BiStream needs { Mesh } fails { MeshError } {
+    let a_stream = Mesh.open_bi(a_conn, WAIT_MS)?
+    defer Mesh.close_stream(move a_stream)
+    send_frame(a_stream, MeshFrame.Ping { nonce: 1 }, WAIT_MS)?
+    let b_stream = Mesh.accept_bi(b_conn, WAIT_MS)?
+    errdefer Mesh.close_stream(move b_stream)
+    Mesh.finish(a_stream)?
+    b_stream
 }
 
 /// Stops an endpoint that has a live connection, and returns its ID and key.
@@ -457,6 +480,8 @@ priv fn send_pings(addrs: std.sync.Channel<str>, pings: u64) -> Result<(), MeshE
             Mesh.finish(stream)?
             let decoder = FrameDecoder.new()
             if recv_frame(stream, mut decoder, WAIT_MS)? != .Some(.Pong { nonce }) { fail malformed("expected a pong") }
+            // The server may still have to finish, so don't close before it has.
+            if recv_frame(stream, mut decoder, WAIT_MS)? is .Some(_) { fail malformed("expected the end") }
         }
     }
 }
@@ -496,4 +521,55 @@ test "tasks share one mesh" {
         use_from_many_tasks()?
         assert Mesh.live_handles() == 0
     }
+}
+
+priv fn survive_bad_bytes()
+    needs { Mesh, std.sys.Net, std.test.Asserts }
+    fails { MeshError, std.sys.IoError }
+{
+    let b = start()?
+    defer Mesh.stop(move b)
+    let .Ok(url) = p2p_endpoint.me_parse_relay_url(wait_for_relay(b)?) else { fail malformed("expected a relay URL") }
+    let stranger = dial(url.port, b"\xff\xff\xff\xff\r\n\r\n")?
+    defer std.sys.Net.close_quiet(move stranger)
+    assert accept_error(b) is .Some(.Timeout)
+
+    let a = start()?
+    defer Mesh.stop(move a)
+    let a_conn = Mesh.connect(a, Mesh.addr(b)?, ALPN, WAIT_MS)?
+    defer Mesh.close_connection(move a_conn)
+    let b_conn = Mesh.accept(b, WAIT_MS)?
+    defer Mesh.close_connection(move b_conn)
+}
+
+test "an endpoint survives a stranger that sends bad bytes" {
+    provide { std.sys.Host, crypto.Unaudited, Mesh.Live } { survive_bad_bytes()? }
+}
+
+test "every open link has one waker" {
+    provide { std.sys.Host, std.os.Libc, crypto.Unaudited } {
+        let d = Driver.new()
+        defer d.close()
+        let config = EndpointConfig { alpn: ALPN, relay: .Direct }
+        let a = d.start(config)?
+        let b = d.start(config)?
+        assert count_wakers(d) == 2
+        let addr = d.addr(b)?
+        let conn = d.connect(a, addr, ALPN, WAIT_MS)?
+        assert count_wakers(d) == 3
+        for _ in 0..5 {
+            let again = try { d.connect(a, addr, ALPN, WAIT_MS)? }
+            assert again is .Err(.Native { .. })
+        }
+        assert count_wakers(d) == 3
+        d.lock_links { mut net => net.close_connection(conn) }
+        assert count_wakers(d) == 2
+        d.lock_links { mut net => net.stop(a) }
+        d.lock_links { mut net => net.stop(b) }
+        assert count_wakers(d) == 0
+    }
+}
+
+priv fn count_wakers(d: view Driver) -> u64 {
+    d.wakers.with { mut wakers => wakers.len_linear() }
 }
