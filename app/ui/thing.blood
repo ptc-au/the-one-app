@@ -45,6 +45,18 @@ priv struct McpPayload {
     headers: Map<str, str> = Map.new(),
 }
 
+@derive(Eq, Show)
+pub struct CommentDraft {
+    pub quote: str = "",
+    pub body: str = "",
+    pub error: Option<str> = .None,
+    pub pending_req: Option<str> = .None,
+}
+
+pub fn is_commentable_doc(kind: str) -> bool {
+    kind == "document" || kind == "instructions" || kind == "agents_md"
+}
+
 priv fn thing_draft_key(network: core.client.NetworkId, id: core.domain.ThingId) -> str {
     "${network.as_str()}\u{0000}${id.as_str()}"
 }
@@ -379,6 +391,9 @@ fn App.save_thing_edit(mut app: App, network: core.client.NetworkId, id: core.do
             ..base_cfg
         }
         encode_agent_payload(orig_json, updated_cfg)
+    } else if ed.kind == core.domain.SECRET_KIND {
+        // Never alter a secret's payload during a name edit; raw values are set exclusively via PUT /api/things/{id}/secret.
+        ed.original_payload_json.clone()
     } else if ed.kind == "document" || ed.kind == "instructions" {
         merge_json_object(ed.original_payload_json, [("content", .Str { value: ed.body.clone() })])
     } else if ed.kind == "mcp" {
@@ -519,6 +534,128 @@ fn App.clear_thing_drafts_for_network(mut app: App, network: core.client.Network
         let _ = app.thing_docs.remove(k)
     }
     if app.thing_editor is .Some(ed) && ed.network == network { app.thing_editor = .None }
+    app.clear_comments_for_network(network)
+}
+
+fn App.toggle_doc_comments(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId) {
+    let key = thing_draft_key(network, id)
+    if !app.open_comments.remove(key) {
+        let _ = app.open_comments.insert(key)
+    }
+}
+
+pub fn App.doc_comments_open(app: App, network: core.client.NetworkId, id: core.domain.ThingId) -> bool {
+    app.open_comments.contains(thing_draft_key(network, id))
+}
+
+pub fn App.comment_draft_for(app: App, network: core.client.NetworkId, id: core.domain.ThingId) -> CommentDraft {
+    app.comment_drafts.get_cloned(thing_draft_key(network, id)) ?? CommentDraft {}
+}
+
+fn App.set_comment_quote(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId, quote: str) {
+    let key = thing_draft_key(network, id)
+    let cur = app.comment_drafts.get_cloned(key) ?? CommentDraft {}
+    app.comment_drafts.insert(key, CommentDraft { quote: quote.clone(), error: .None, ..cur })
+}
+
+fn App.set_comment_body(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId, body: str) {
+    let key = thing_draft_key(network, id)
+    let cur = app.comment_drafts.get_cloned(key) ?? CommentDraft {}
+    app.comment_drafts.insert(key, CommentDraft { body: body.clone(), error: .None, ..cur })
+}
+
+fn App.submit_doc_comment(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId) {
+    let key = thing_draft_key(network, id)
+    let cur = app.comment_drafts.get_cloned(key) ?? CommentDraft {}
+    if cur.pending_req.is_some() { return }
+    let body = cur.body.trim().clone()
+    if body.is_empty() {
+        app.comment_drafts.insert(key, CommentDraft { error: .Some("Comment can't be empty"), ..cur })
+        return
+    }
+    let .Some((net, _)) = app.lookup_thing(network, id) else { return }
+    if !net.connected {
+        app.comment_drafts.insert(key, CommentDraft { error: .Some("Can't reach the server"), ..cur })
+        return
+    }
+    let actor_id = net.person_id.clone()
+    let quote_trimmed = cur.quote.trim().clone()
+    let quote: Option<str> = if quote_trimmed.is_empty() { .None } else { .Some(quote_trimmed) }
+    let cid = core.domain.ThingCommentId.new(app.fresh_id("cm"))
+    match app.run(network, .AddThingComment {
+        id: cid,
+        thing_id: id.clone(),
+        actor_id,
+        quote,
+        body,
+    }) {
+        .Some(req_id) => {
+            app.comment_drafts.insert(key, CommentDraft { error: .None, pending_req: .Some(req_id), ..cur })
+        },
+        .None => {
+            app.comment_drafts.insert(key, CommentDraft { error: .Some("Can't reach the server"), pending_req: .None, ..cur })
+        },
+    }
+}
+
+fn App.resolve_doc_comment(
+    mut app: App,
+    network: core.client.NetworkId,
+    comment_id: core.domain.ThingCommentId,
+    resolved: bool,
+) {
+    let .Some(net) = app.state.network(network) else { return }
+    let actor_id = net.person_id.clone()
+    let _ = app.run(network, .ResolveThingComment { comment_id: comment_id.clone(), actor_id, resolved })
+}
+
+fn App.comment_save_ok(mut app: App, network: core.client.NetworkId, req_id: str) {
+    let prefix = "${network.as_str()}\u{0000}"
+    let keys: Vec<str> = [k.clone() for k in app.comment_drafts.keys()]
+    for k in keys {
+        if k.starts_with(prefix) && app.comment_drafts.get_view(k) is .Some(d) && d.pending_req == .Some(req_id.clone()) {
+            let _ = app.comment_drafts.remove(k)
+        }
+    }
+}
+
+fn App.comment_save_refused(mut app: App, network: core.client.NetworkId, req_id: str, msg: core.wire.ServerMsg) -> bool {
+    let prefix = "${network.as_str()}\u{0000}"
+    let why = match msg {
+        .CommandErr { message, .. } => if message.is_empty() { "Could not add comment" } else { message.clone() },
+        _ => "Could not add comment",
+    }
+    let handled = false
+    let keys: Vec<str> = [k.clone() for k in app.comment_drafts.keys()]
+    for k in keys {
+        if k.starts_with(prefix) && app.comment_drafts.get_cloned(k) is .Some(d) && d.pending_req == .Some(req_id.clone()) {
+            app.comment_drafts.insert(k.clone(), CommentDraft { pending_req: .None, error: .Some(why.clone()), ..d })
+            handled = true
+        }
+    }
+    handled
+}
+
+fn App.comment_save_lost(mut app: App, network: core.client.NetworkId, why: Option<str>) {
+    let prefix = "${network.as_str()}\u{0000}"
+    let note = match why { .Some(w) => w.clone(), .None => "Connection lost before comment was saved" }
+    let keys: Vec<str> = [k.clone() for k in app.comment_drafts.keys()]
+    for k in keys {
+        if k.starts_with(prefix) && app.comment_drafts.get_cloned(k) is .Some(d) && d.pending_req.is_some() {
+            app.comment_drafts.insert(k.clone(), CommentDraft { pending_req: .None, error: .Some(note.clone()), ..d })
+        }
+    }
+}
+
+fn App.clear_comments_for_network(mut app: App, network: core.client.NetworkId) {
+    let prefix = "${network.as_str()}\u{0000}"
+    let keys: Vec<str> = [k.clone() for k in app.comment_drafts.keys() if k.starts_with(prefix)]
+    for k in keys { let _ = app.comment_drafts.remove(k) }
+    let opens: Vec<str> = []
+    for k in app.open_comments.items_view() {
+        if k.starts_with(prefix) { opens.push(k.clone()) }
+    }
+    for k in opens { let _ = app.open_comments.remove(k) }
 }
 
 fn App.toggle_thing_disabled(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId) {
@@ -653,6 +790,10 @@ priv fn draw_thing(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.J
         draw_agent_thing(mut v, app, p, net, thing, ws_name, editing, saving, confirming_archive)
         return
     }
+    if thing.kind == core.domain.SECRET_KIND {
+        draw_vault_thing(mut v, app, p, net, thing, ws_name, editing, saving, confirming_archive)
+        return
+    }
     v.scroll("thing", ui.Box { h: .Fill }) { mut v =>
         v.col("outer", ui.Box { align: .Center, pad: ui.Insets.xy(side, if phone { 20.0 } else { 40.0 }) }) { mut v =>
             v.col("column", ui.Box { max_w: TEXT_W, gap: 16.0 }) { mut v =>
@@ -662,6 +803,9 @@ priv fn draw_thing(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.J
                     if app.thing_editor is .Some(ed) { draw_thing_editor(mut v, app, p, ed) }
                 } else {
                     draw_thing_body(mut v, app, p, net, thing, ws_name, room)
+                    if is_commentable_doc(thing.kind) && app.doc_comments_open(net.id, thing.id) {
+                        draw_doc_comments(mut v, app, p, net, thing)
+                    }
                 }
             }
         }
@@ -694,6 +838,9 @@ priv fn draw_thing_header(
             }
             if thing.kind != "device" {
                 v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    if is_commentable_doc(thing.kind) && !editing && !confirming_archive {
+                        draw_comments_toggle_button(mut v, app, p, net, thing)
+                    }
                     draw_thing_actions(mut v, p, net.id, thing, editing, saving, confirming_archive)
                 }
             }
@@ -711,6 +858,9 @@ priv fn draw_thing_header(
                 }
                 v.space()
                 if thing.kind != "device" {
+                    if is_commentable_doc(thing.kind) && !editing && !confirming_archive {
+                        draw_comments_toggle_button(mut v, app, p, net, thing)
+                    }
                     draw_thing_actions(mut v, p, net.id, thing, editing, saving, confirming_archive)
                 }
             }
@@ -742,6 +892,125 @@ priv fn draw_thing_actions(
         text_button(mut v, p, "edit", "Edit", .Outline, .ThingEdit { network: network.clone(), id: thing.id.clone() })
         text_button(mut v, p, "toggle", if thing.disabled { "Enable" } else { "Disable" }, .Ghost, .ThingToggleDisabled { network: network.clone(), id: thing.id.clone() })
         quiet_button(mut v, "archive", "Archive", TEXT_SM, p.muted_foreground, p.destructive, .ThingArchiveStart { network: network.clone(), id: thing.id.clone() })
+    }
+}
+
+priv fn draw_comments_toggle_button(
+    mut v: ui.View<Msg>,
+    app: App,
+    p: Palette,
+    net: core.client.JoinedNetwork,
+    thing: core.domain.Thing,
+) {
+    let unresolved = core.client.unresolved_comment_count(net.snapshot(), thing.id)
+    let open = app.doc_comments_open(net.id, thing.id)
+    let label = if unresolved > 0 { "Comments ($unresolved)" } else { "Comments" }
+    let style = v.style(ui.Style {
+        bg: .Some(if open { p.accent } else { p.background }),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: RADIUS_SM,
+        hover_bg: .Some(p.accent),
+    })
+    v.row("comments-btn", ui.Box { w: .Hug, h: .Fixed(32.0), gap: 6.0, align: .Center, style, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        v.on_click(.DocCommentsToggle { network: net.id.clone(), id: thing.id.clone() })
+        v.describe_label(label)
+        draw_icon(mut v, "ic", .MessageSquare, 14.0, if open || unresolved > 0 { p.foreground } else { p.muted_foreground })
+        say(mut v, "lbl", label, TEXT_SM, MEDIUM, if open || unresolved > 0 { p.foreground } else { p.muted_foreground })
+    }
+}
+
+priv fn draw_doc_comments(
+    mut v: ui.View<Msg>,
+    app: App,
+    p: Palette,
+    net: core.client.JoinedNetwork,
+    thing: core.domain.Thing,
+) {
+    let comments = core.client.thing_comments(net.snapshot(), thing.id)
+    let unresolved = core.client.unresolved_comment_count(net.snapshot(), thing.id)
+    let draft = app.comment_draft_for(net.id, thing.id)
+    let tight = app.visible_h(v.vp().h) <= 260.0
+    let field_h: f32 = if tight { 34.0 } else { 38.0 }
+    let size = body_size(app.state.viewport)
+    let net_id = net.id.clone()
+    let tid = thing.id.clone()
+
+    v.col("comments", ui.Box { gap: 12.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
+        rule(mut v, "sep", p.border)
+        v.row("chead", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            draw_icon(mut v, "ic", .MessageSquare, 15.0, p.foreground)
+            say(mut v, "t", "Comments", TEXT_BASE, SEMIBOLD, p.foreground)
+            let count_lbl = if unresolved == 1 { "1 open" } else { "$unresolved open" }
+            say(mut v, "cnt", count_lbl, TEXT_XS, REGULAR, p.muted_foreground)
+            v.space()
+            icon_button(mut v, p, "close", .X, "Close comments", p.muted_foreground, false, .DocCommentsToggle {
+                network: net_id.clone(),
+                id: tid.clone(),
+            })
+        }
+
+        // Compact Add comment composer (scoped to `(net.id, thing.id)`)
+        settings_card(mut v, p, "composer") { mut v =>
+            typed(mut v, p, "comment-quote", "Quoted text (optional)", draft.quote, FieldLook { h: field_h, size: TEXT_SM }) { move text =>
+                .DocCommentQuote { network: net_id.clone(), id: tid.clone(), text }
+            }
+            typed(mut v, p, "comment-body", "Add a comment...", draft.body, FieldLook { h: field_h, size }) { move text =>
+                .DocCommentBody { network: net_id.clone(), id: tid.clone(), text }
+            }
+            v.key(.Enter, ui.Mods {}, .DocCommentAdd { network: net_id.clone(), id: tid.clone() })
+            if draft.error.is_some() { problem(mut v, p, draft.error) }
+            v.row("c-actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.space()
+                let btn = if draft.pending_req.is_some() { "Posting..." } else { "Comment" }
+                text_button(mut v, p, "post", btn, .Solid, .DocCommentAdd { network: net_id.clone(), id: tid.clone() })
+            }
+        }
+
+        if comments.len() == 0 {
+            settings_card(mut v, p, "empty") { mut v =>
+                say(mut v, "none", "No comments yet. Add one above to leave feedback on this document.", TEXT_SM, REGULAR, p.muted_foreground)
+            }
+        } else {
+            settings_card(mut v, p, "list") { mut v =>
+                for i in 0..comments.len() {
+                    let c = comments[i]
+                    if i > 0 { rule(mut v, "cr$i", p.border) }
+                    let author = core.client.subject_name(net, .Person(c.author_id.clone()))
+                    let age = core.client.format_relative_age(app.now_ms, c.created_at_ms)
+                    v.col_at("c", i, ui.Box { gap: 6.0 }) { mut v =>
+                        v.row("meta", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            v.row("av", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(p.accent), radius: 11.0 }) }) { mut v =>
+                                let init = ""
+                                if first_letter(author) is .Some(ch) { init.push_char(ch) }
+                                say(mut v, "ch", init, TEXT_2XS, SEMIBOLD, p.foreground)
+                            }
+                            say(mut v, "author", author, TEXT_SM, MEDIUM, if c.resolved { p.muted_foreground } else { p.foreground })
+                            if !age.is_empty() { say(mut v, "age", age, TEXT_XS, REGULAR, p.muted_foreground) }
+                            if c.resolved {
+                                v.row("res-tag", ui.Box { w: .Hug, h: .Fixed(20.0), align: .Center, style: v.style(ui.Style { bg: .Some(p.accent), radius: 5.0 }), pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                                    say(mut v, "rt", "Resolved", TEXT_2XS, MEDIUM, p.muted_foreground)
+                                }
+                            }
+                            v.space()
+                            let res_lbl = if c.resolved { "Reopen" } else { "Resolve" }
+                            quiet_button(mut v, "res", res_lbl, TEXT_XS, p.muted_foreground, p.foreground, .DocCommentResolve {
+                                network: net_id.clone(),
+                                comment_id: c.id.clone(),
+                                resolved: !c.resolved,
+                            })
+                        }
+                        if c.quote is .Some(q) && !q.trim().is_empty() {
+                            let qstyle = v.style(ui.Style { bg: .Some(p.accent), border: .Some(p.border), border_w: 1.0, radius: 6.0 })
+                            v.row("quote", ui.Box { w: .Hug, style: qstyle, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+                                v.text_box("qt", "\"${q.trim()}\"", .Fill, .Hug, ink(mut v, TEXT_XS, ITALIC, p.muted_foreground))
+                            }
+                        }
+                        v.text_box("body", c.body, .Fill, .Hug, ink(mut v, TEXT_SM, REGULAR, if c.resolved { p.muted_foreground } else { p.foreground }))
+                    }
+                }
+            }
+        }
     }
 }
 

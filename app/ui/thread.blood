@@ -363,6 +363,24 @@ priv fn draw_thread_header_schedule(
     }
 }
 
+priv fn draw_thread_header_pin(
+    mut v: ui.View<Msg>,
+    app: App,
+    p: Palette,
+    net: core.client.JoinedNetwork,
+    thread: core.domain.Thread,
+) {
+    let phone = app.state.viewport == .Phone
+    let pinned = app.is_thread_pinned(net.id, thread.id)
+    let box = ui.Box { w: .Hug, h: .Fixed(26.0), gap: 5.0, align: .Center, style: row_style(mut v, p, pinned), pad: ui.Insets.xy(8.0, 0.0) }
+    v.row("pin-btn", box) { mut v =>
+        v.on_click(.TogglePinThread { network: net.id.clone(), thread: thread.id.clone() })
+        v.describe_label(if pinned { "Unpin AI thread" } else { "Pin AI thread" })
+        draw_icon(mut v, "ic", .Pin, 13.0, if pinned { p.foreground } else { p.muted_foreground })
+        if !phone { say(mut v, "lbl", if pinned { "Pinned" } else { "Pin" }, TEXT_XS, MEDIUM, if pinned { p.foreground } else { p.muted_foreground }) }
+    }
+}
+
 priv fn draw_thread_header(
     mut v: ui.View<Msg>,
     app: App,
@@ -379,10 +397,10 @@ priv fn draw_thread_header(
     let has_left = has_parent || wt_label.is_some()
     let has_sched = thread.schedule_cron.is_some()
     let inner_w = std.num.max(160.0, page_w - pad_l - pad_r)
-    // Wrap onto two compact rows whenever left metadata + schedule pill would crowd each other on narrow phones or split panes.
+    // Wrap onto two compact rows whenever left metadata + right controls would crowd each other on narrow phones or split panes.
     let wrap_header = has_left && (
-        (has_sched && inner_w < 540.0)
-        || (has_parent && wt_label.is_some() && inner_w < 460.0)
+        (has_sched && inner_w < 580.0)
+        || (has_parent && wt_label.is_some() && inner_w < 480.0)
     )
     if wrap_header {
         v.col("thread-header", ui.Box { gap: 6.0, pad: ui.Insets { left: pad_l, top: 6.0, right: pad_r, bottom: 6.0 } }) { mut v =>
@@ -391,21 +409,24 @@ priv fn draw_thread_header(
             }
             v.row("hdr-right", ui.Box { h: .Fixed(26.0), gap: 6.0, align: .Center }) { mut v =>
                 v.space()
-                draw_thread_header_schedule(mut v, app, p, net, thread, inner_w)
+                draw_thread_header_pin(mut v, app, p, net, thread)
+                draw_thread_header_schedule(mut v, app, p, net, thread, std.num.max(120.0, inner_w - 84.0))
             }
         }
     } else {
+        let pin_w: f32 = if phone { 34.0 } else { 72.0 }
         let sched_reserve: f32 = if !has_left {
-            inner_w
+            std.num.max(120.0, inner_w - pin_w - 8.0)
         } else if has_sched {
             if phone { 190.0 } else { 260.0 }
         } else {
             if phone { 38.0 } else { 96.0 }
         }
-        let left_budget = std.num.max(80.0, inner_w - sched_reserve - 12.0)
+        let left_budget = std.num.max(80.0, inner_w - sched_reserve - pin_w - 16.0)
         v.row("thread-header", ui.Box { h: .Fixed(38.0), gap: 8.0, align: .Center, pad: ui.Insets { left: pad_l, right: pad_r } }) { mut v =>
             draw_thread_header_left(mut v, p, net, thread, wt_label, left_budget)
             v.space()
+            draw_thread_header_pin(mut v, app, p, net, thread)
             draw_thread_header_schedule(mut v, app, p, net, thread, sched_reserve)
         }
     }

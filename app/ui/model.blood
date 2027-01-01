@@ -105,6 +105,27 @@ pub enum Msg {
     SettingsThingsFilter(str),
     SettingsToggleThing { network: core.client.NetworkId, id: core.domain.ThingId },
     SettingsShortcutsQuery(str),
+    SettingsPeopleQuery(str),
+    SettingsPeopleFilter(str),
+    SettingsPluginsQuery(str),
+    SettingsPluginsFilter(str),
+
+    SecretReveal { network: core.client.NetworkId, id: core.domain.ThingId },
+    SecretHide,
+    SecretRotateOpen { network: core.client.NetworkId, id: core.domain.ThingId },
+    SecretRotateClose,
+    SecretRotateValue(str),
+    SecretRotateUsedBy(str),
+    SecretRotateNotes(str),
+    SecretRotateSubmit,
+
+    DocCommentsToggle { network: core.client.NetworkId, id: core.domain.ThingId },
+    DocCommentQuote { network: core.client.NetworkId, id: core.domain.ThingId, text: str },
+    DocCommentBody { network: core.client.NetworkId, id: core.domain.ThingId, text: str },
+    DocCommentAdd { network: core.client.NetworkId, id: core.domain.ThingId },
+    DocCommentResolve { network: core.client.NetworkId, comment_id: core.domain.ThingCommentId, resolved: bool },
+
+    TogglePinThread { network: core.client.NetworkId, thread: core.domain.ThreadId },
 
     ThingEdit { network: core.client.NetworkId, id: core.domain.ThingId },
     ThingCancel { network: core.client.NetworkId, id: core.domain.ThingId },
@@ -247,6 +268,18 @@ pub enum Effect {
     ForgetNetwork { network: core.client.NetworkId },
     /// Persist the user's chosen theme locally.
     SaveTheme { mode: core.client.ThemeMode },
+    /// Read a secret Thing's raw value via `GET /api/things/{id}/secret`. Never persisted to disk.
+    ReadSecret { network: core.client.NetworkId, thing_id: core.domain.ThingId },
+    /// Set or rotate a secret Thing's value via `PUT /api/things/{id}/secret`.
+    SetSecret {
+        network: core.client.NetworkId,
+        thing_id: core.domain.ThingId,
+        value: str,
+        used_by: Option<Vec<str>>,
+        notes: Option<str>,
+    },
+    /// Persist a pinned/unpinned AI Thread locally in the cache DB.
+    SetThreadPin { network: core.client.NetworkId, thread_id: core.domain.ThreadId, pinned: bool, pinned_at_ms: i64 },
     /// Desktop-only: list directory entries in the workspace's local checkout.
     LoadFiles { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, path: str },
     /// Desktop-only: read a local file in the workspace checkout.
@@ -384,6 +417,14 @@ pub struct App {
     pub channel_react_picker: Option<core.domain.ChannelMessageId> = .None,
     pub agent_schedule_form: Option<AgentScheduleForm> = .None,
     pub thread_schedule_form: Option<ThreadScheduleForm> = .None,
+    /// Revealed secret held strictly in transient memory; cleared on navigation, hide, split close, or network switch.
+    pub revealed_secret: Option<(core.client.NetworkId, core.domain.ThingId, str)> = .None,
+    pub secret_reading: Option<(core.client.NetworkId, core.domain.ThingId)> = .None,
+    pub secret_error: Option<(core.client.NetworkId, core.domain.ThingId, str)> = .None,
+    pub secret_rotate_form: Option<SecretRotateForm> = .None,
+    pub open_comments: Set<str> = Set.new(),
+    pub comment_drafts: Map<str, CommentDraft> = Map.new(),
+    pub pinned_threads: Map<core.client.NetworkId, Vec<core.domain.ThreadId>> = Map.new(),
     priv thing_pending: Map<str, PendingThing> = Map.new(),
     priv thread_config_pending: Map<str, PendingThreadConfig> = Map.new(),
     pub folded_threads: Set<str> = Set.new(),
@@ -714,6 +755,12 @@ pub fn App.disconnected(mut app: App, network: core.client.NetworkId, why: Optio
     }
     app.form_lost(network)
     app.thing_save_lost(network, why)
+    app.comment_save_lost(network, why)
+    if app.revealed_secret is .Some((rn, _, _)) && rn == network { app.revealed_secret = .None }
+    if app.secret_reading is .Some((rn, _)) && rn == network { app.secret_reading = .None }
+    if app.secret_rotate_form.clone() is .Some(rf) && rf.network == network && rf.busy {
+        app.secret_rotate_form = .Some(SecretRotateForm { busy: false, error: .Some("Connection lost — try again"), ..rf })
+    }
     let k = app.sent.len()
     while k > 0 {
         k -= 1
@@ -897,6 +944,7 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
             }
             if app.form_refused(network, req_id, msg) { app.state.networks[i].last_error = error_before.clone() }
             if app.thing_save_refused(network, req_id, msg) { app.state.networks[i].last_error = error_before.clone() }
+            if app.comment_save_refused(network, req_id, msg) { app.state.networks[i].last_error = error_before.clone() }
             app.refused(network, req_id, error_before)
             app.refused_channel(network, req_id)
         },
@@ -909,6 +957,7 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                 app.thread_schedule_form = .None
             }
             app.thing_save_ok(network, req_id)
+            app.comment_save_ok(network, req_id)
             let messages = app.state.networks[i].messages_in(events)
             if messages.len() > 0 { app.effects.push(.SaveMessages { network: network.clone(), messages }) }
             let ch_messages = app.state.networks[i].channel_messages_in(events)
@@ -954,6 +1003,8 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                 }
                 if item.event is .ThingArchived { id } {
                     let _ = app.thing_pending.remove(thing_draft_key(network, id))
+                    if app.revealed_secret is .Some((rn, rt, _)) && rn == network && rt == id { app.clear_revealed_secret() }
+                    if app.secret_rotate_form is .Some(rf) && rf.network == network && rf.thing_id == id { app.secret_rotate_form = .None }
                     app.handle_thing_archived(network, id)
                 }
                 if item.event is .ChannelArchived { id, .. } { app.handle_channel_archived(network, id) }
@@ -1014,6 +1065,8 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                 if item.event is .ThingUpdated { id, .. } { app.thing_save_updated(network, id) }
                 if item.event is .ThingArchived { id } {
                     let _ = app.thing_pending.remove(thing_draft_key(network, id))
+                    if app.revealed_secret is .Some((rn, rt, _)) && rn == network && rt == id { app.clear_revealed_secret() }
+                    if app.secret_rotate_form is .Some(rf) && rf.network == network && rf.thing_id == id { app.secret_rotate_form = .None }
                     app.handle_thing_archived(network, id)
                 }
                 if item.event is .ChannelArchived { id, .. } { app.handle_channel_archived(network, id) }
@@ -1086,6 +1139,7 @@ pub fn App.update(mut app: App, move msg: Msg) {
         },
         .ShowInbox => {
             app.close_floating()
+            app.clear_revealed_secret()
             app.clear_terminal_focus()
             app.special_page = if app.special_page == .Inbox { .None } else { .Inbox }
             if app.special_page == .Inbox { app.fetch_inbox_messages() }
@@ -1093,6 +1147,7 @@ pub fn App.update(mut app: App, move msg: Msg) {
         },
         .ShowArchive => {
             app.close_floating()
+            app.clear_revealed_secret()
             app.clear_terminal_focus()
             app.special_page = if app.special_page == .Archive { .None } else { .Archive }
             if app.special_page == .None { app.mark_visible_channels_read() }
@@ -1229,6 +1284,42 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .SettingsThingsFilter(kind) => { app.settings.things_filter = kind },
         .SettingsToggleThing { network, id } => app.settings_toggle_thing(network, id),
         .SettingsShortcutsQuery(query) => { app.settings.shortcuts_query = query },
+        .SettingsPeopleQuery(text) => { app.settings.people_query = text },
+        .SettingsPeopleFilter(filter) => { app.settings.people_filter = filter },
+        .SettingsPluginsQuery(text) => { app.settings.plugins_query = text },
+        .SettingsPluginsFilter(filter) => { app.settings.plugins_filter = filter },
+
+        .SecretReveal { network, id } => app.request_secret_reveal(network, id),
+        .SecretHide => app.clear_revealed_secret(),
+        .SecretRotateOpen { network, id } => app.open_secret_rotate(network, id),
+        .SecretRotateClose => app.close_secret_rotate(),
+        .SecretRotateValue(text) => {
+            if app.secret_rotate_form.clone() is .Some(f) {
+                app.secret_rotate_form = .Some(SecretRotateForm { value: text, error: .None, ..f })
+            }
+        },
+        .SecretRotateUsedBy(text) => {
+            if app.secret_rotate_form.clone() is .Some(f) {
+                app.secret_rotate_form = .Some(SecretRotateForm { used_by: text, error: .None, ..f })
+            }
+        },
+        .SecretRotateNotes(text) => {
+            if app.secret_rotate_form.clone() is .Some(f) {
+                app.secret_rotate_form = .Some(SecretRotateForm { notes: text, error: .None, ..f })
+            }
+        },
+        .SecretRotateSubmit => app.submit_secret_rotate(),
+
+        .DocCommentsToggle { network, id } => app.toggle_doc_comments(network, id),
+        .DocCommentQuote { network, id, text } => app.set_comment_quote(network, id, text),
+        .DocCommentBody { network, id, text } => app.set_comment_body(network, id, text),
+        .DocCommentAdd { network, id } => app.submit_doc_comment(network, id),
+        .DocCommentResolve { network, comment_id, resolved } => app.resolve_doc_comment(network, comment_id, resolved),
+
+        .TogglePinThread { network, thread } => {
+            app.close_floating()
+            app.toggle_pin_thread(network, thread)
+        },
 
         .ThingEdit { network, id } => {
             app.clear_terminal_focus()
@@ -1588,6 +1679,7 @@ pub fn App.can_go_back(app: App) -> bool {
 priv fn App.is_covered(app: App) -> bool {
     app.state.share_open || app.channel_members_open || app.channel_react_picker.is_some() || app.picker.is_some() || app.context_menu.is_some() || app.state.admin_menu.is_some() || app.search.is_some() || app.form.is_some()
         || app.thread_schedule_form.is_some()
+        || app.secret_rotate_form.is_some()
         || (app.state.viewport == .Phone && app.drawer) || app.mentions().len() > 0
 }
 
@@ -1647,6 +1739,7 @@ fn App.close_floating(mut app: App) {
     app.picker_target = .None
     app.agent_picker_target = .None
     app.thread_schedule_form = .None
+    app.secret_rotate_form = .None
     app.context_menu = .None
     app.channel_members_open = false
     app.channel_react_picker = .None
@@ -1714,6 +1807,7 @@ fn App.arrived(mut app: App, beside: bool = false) {
         app.close_terminal_if_unused(network, workspace)
     }
     app.close_floating()
+    app.clear_revealed_secret()
     app.tell_presence()
     app.sync_thing_editor()
     app.ensure_coding_loaded()
@@ -1752,6 +1846,12 @@ fn App.open_split(mut app: App, page: core.client.ActiveView) {
     let prev = app.split.clone()
     app.split = .Some(page.clone())
     app.split_focused = true
+    if app.revealed_secret is .Some((rn, rt, _)) {
+        let target = core.client.ActiveView.Thing { network: rn.clone(), id: rt.clone() }
+        if app.state.view != target && app.split != .Some(target) {
+            app.clear_revealed_secret()
+        }
+    }
     match page {
         .Tool { network, workspace, tool: .Terminal, .. } => {
             app.terminal_focused = true
@@ -1795,6 +1895,7 @@ fn App.open_split(mut app: App, page: core.client.ActiveView) {
 fn App.close_split(mut app: App) {
     let prev = std.mem.replace(mut app.split, .None)
     app.split_focused = false
+    app.clear_revealed_secret()
     match app.state.view {
         .Tool { network, workspace, tool: .Terminal, .. } => {
             app.terminal_focused = true
@@ -1948,6 +2049,35 @@ fn thread_scope_key(network: core.client.NetworkId, thread_id: core.domain.Threa
 
 pub fn App.is_thread_folded(app: App, network: core.client.NetworkId, thread_id: core.domain.ThreadId) -> bool {
     app.folded_threads.contains(thread_scope_key(network, thread_id))
+}
+
+pub fn App.is_thread_pinned(app: App, network: core.client.NetworkId, thread_id: core.domain.ThreadId) -> bool {
+    match app.pinned_threads.get_view(network) {
+        .Some(list) => list.contains(thread_id),
+        .None => false,
+    }
+}
+
+pub fn App.restore_pinned_threads(mut app: App, network: core.client.NetworkId, move threads: Vec<core.domain.ThreadId>) {
+    app.pinned_threads.insert(network.clone(), move threads)
+}
+
+fn App.toggle_pin_thread(mut app: App, network: core.client.NetworkId, thread_id: core.domain.ThreadId) {
+    let list = app.pinned_threads.remove(network) ?? []
+    let now_pinned = if list.contains(thread_id) {
+        list.retain { one => one != thread_id }
+        false
+    } else {
+        list.push(thread_id.clone())
+        true
+    }
+    app.pinned_threads.insert(network.clone(), move list)
+    app.effects.push(.SetThreadPin {
+        network: network.clone(),
+        thread_id: thread_id.clone(),
+        pinned: now_pinned,
+        pinned_at_ms: app.now_ms,
+    })
 }
 
 pub fn App.is_subagents_card_collapsed(app: App, network: core.client.NetworkId, thread_id: core.domain.ThreadId) -> bool {

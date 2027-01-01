@@ -16,12 +16,38 @@ priv enum NetCmd {
     SaveChannelRead { network: core.client.JoinedNetwork, channel: core.domain.ChannelId },
     ForgetNetwork(core.client.NetworkId),
     SaveTheme(core.client.ThemeMode),
+    ReadSecret {
+        network: core.client.NetworkId,
+        base_url: str,
+        token: str,
+        person_id: core.domain.PersonId,
+        device_id: core.domain.DeviceId,
+        thing_id: core.domain.ThingId,
+    },
+    SetSecret {
+        network: core.client.NetworkId,
+        base_url: str,
+        token: str,
+        person_id: core.domain.PersonId,
+        device_id: core.domain.DeviceId,
+        thing_id: core.domain.ThingId,
+        value: str,
+        used_by: Option<Vec<str>>,
+        notes: Option<str>,
+    },
+    SetThreadPin {
+        network: core.client.NetworkId,
+        thread_id: core.domain.ThreadId,
+        pinned: bool,
+        pinned_at_ms: i64,
+    },
 }
 
 /// What background worker threads report back to the UI thread.
 priv enum Said {
     Restored(Vec<core.client.JoinedNetwork>),
     RestoredTheme(core.client.ThemeMode),
+    RestoredPinned { network: core.client.NetworkId, threads: Vec<core.domain.ThreadId> },
     Joined(Result<core.client.JoinedNetwork, str>),
     Up(core.client.NetworkId),
     Down { network: core.client.NetworkId, why: Option<str> },
@@ -30,6 +56,8 @@ priv enum Said {
     FetchFailed { network: core.client.NetworkId, thread: core.domain.ThreadId, why: str },
     ChannelMessages { network: core.client.NetworkId, channel: core.domain.ChannelId, messages: Vec<core.domain.ChannelMessage> },
     ChannelFetchFailed { network: core.client.NetworkId, channel: core.domain.ChannelId, why: str },
+    SecretRead { network: core.client.NetworkId, thing_id: core.domain.ThingId, result: Result<str, str> },
+    SecretSet { network: core.client.NetworkId, thing_id: core.domain.ThingId, result: Result<Option<core.domain.Thing>, str> },
 }
 
 /// What one network's link is asked for.
@@ -63,6 +91,29 @@ priv linear enum Job {
         token: str,
         network: core.client.NetworkId,
         channel: core.domain.ChannelId,
+    },
+    ReadSecret {
+        owner: u64,
+        ca_path: str,
+        base_url: str,
+        token: str,
+        network: core.client.NetworkId,
+        person_id: core.domain.PersonId,
+        device_id: core.domain.DeviceId,
+        thing_id: core.domain.ThingId,
+    },
+    SetSecret {
+        owner: u64,
+        ca_path: str,
+        base_url: str,
+        token: str,
+        network: core.client.NetworkId,
+        person_id: core.domain.PersonId,
+        device_id: core.domain.DeviceId,
+        thing_id: core.domain.ThingId,
+        value: str,
+        used_by: Option<Vec<str>>,
+        notes: Option<str>,
     },
     NetLink {
         owner: u64,
@@ -108,7 +159,7 @@ priv fn drop_hub(move hub: NetHub) {
 
 priv fn drop_job(move job: Job) {
     match move job {
-        .Join { .. } | .Fetch { .. } | .FetchChannel { .. } => {},
+        .Join { .. } | .Fetch { .. } | .FetchChannel { .. } | .ReadSecret { .. } | .SetSecret { .. } => {},
         .NetLink { asks, .. } => std.sync.Channel.release(move asks),
     }
 }
@@ -271,6 +322,8 @@ priv fn job_ca_path(job: Job) -> str {
         .Join { ca_path, .. } => ca_path.clone(),
         .Fetch { ca_path, .. } => ca_path.clone(),
         .FetchChannel { ca_path, .. } => ca_path.clone(),
+        .ReadSecret { ca_path, .. } => ca_path.clone(),
+        .SetSecret { ca_path, .. } => ca_path.clone(),
         .NetLink { ca_path, .. } => ca_path.clone(),
     }
 }
@@ -321,6 +374,40 @@ priv fn execute_job(move job: Job)
                         },
                     }
                     tell(owner, news)
+                },
+                .ReadSecret { owner, base_url, token, network, person_id, device_id, thing_id, .. } => {
+                    let tmp = core.client.JoinedNetwork.new(
+                        base_url,
+                        token,
+                        core.store.NetworkInfo { name: "", icon: "", iroh_relay_url: "" },
+                        person_id,
+                        device_id,
+                    )
+                    let result: Result<str, str> = match try core.client.read_secret(tmp, thing_id) {
+                        .Ok(val) => .Ok(val),
+                        .Err(e) => {
+                            log_link_error("read_secret", base_url, e)
+                            .Err(e.describe())
+                        },
+                    }
+                    tell(owner, .SecretRead { network: network.clone(), thing_id: thing_id.clone(), result })
+                },
+                .SetSecret { owner, base_url, token, network, person_id, device_id, thing_id, value, used_by, notes, .. } => {
+                    let tmp = core.client.JoinedNetwork.new(
+                        base_url,
+                        token,
+                        core.store.NetworkInfo { name: "", icon: "", iroh_relay_url: "" },
+                        person_id,
+                        device_id,
+                    )
+                    let result: Result<Option<core.domain.Thing>, str> = match try core.client.set_secret(mut tmp, thing_id, value, used_by, notes) {
+                        .Ok(_) => .Ok(tmp.snapshot().things.get_cloned(thing_id)),
+                        .Err(e) => {
+                            log_link_error("set_secret", base_url, e)
+                            .Err(e.describe())
+                        },
+                    }
+                    tell(owner, .SecretSet { network: network.clone(), thing_id: thing_id.clone(), result })
                 },
                 .NetLink { owner, base_url, token, network, asks, .. } => {
                     defer std.sync.Channel.release(move asks)
@@ -508,6 +595,11 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
                 tell(owner, .RestoredTheme(mode))
             }
             if (try core.client.load_networks()) is .Ok(saved) && !saved.is_empty() {
+                for net in saved {
+                    if (try core.client.load_pinned_threads(net.id)) is .Ok(pins) && !pins.is_empty() {
+                        tell(owner, .RestoredPinned { network: net.id.clone(), threads: move pins })
+                    }
+                }
                 tell(owner, .Restored(saved))
             }
         },
@@ -638,6 +730,47 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
                     match try core.client.save_theme(mode) {
                         .Ok(_) => { dirty = true },
                         .Err(e) => log_warn("save_theme failed: $e"),
+                    }
+                },
+                .Ok(.ReadSecret { network, base_url, token, person_id, device_id, thing_id }) => {
+                    got_any = true
+                    spawn_detached(owner, .ReadSecret {
+                        owner,
+                        ca_path: ca_path.clone(),
+                        base_url: base_url.clone(),
+                        token: token.clone(),
+                        network: network.clone(),
+                        person_id: person_id.clone(),
+                        device_id: device_id.clone(),
+                        thing_id: thing_id.clone(),
+                    })
+                },
+                .Ok(.SetSecret { network, base_url, token, person_id, device_id, thing_id, value, used_by, notes }) => {
+                    got_any = true
+                    spawn_detached(owner, .SetSecret {
+                        owner,
+                        ca_path: ca_path.clone(),
+                        base_url: base_url.clone(),
+                        token: token.clone(),
+                        network: network.clone(),
+                        person_id: person_id.clone(),
+                        device_id: device_id.clone(),
+                        thing_id: thing_id.clone(),
+                        value: value.clone(),
+                        used_by: used_by.clone(),
+                        notes: notes.clone(),
+                    })
+                },
+                .Ok(.SetThreadPin { network, thread_id, pinned, pinned_at_ms }) => {
+                    got_any = true
+                    let res = if pinned {
+                        try core.client.pin_thread(network, thread_id, pinned_at_ms)
+                    } else {
+                        try core.client.unpin_thread(network, thread_id)
+                    }
+                    match res {
+                        .Ok(_) => { dirty = true },
+                        .Err(e) => log_warn("set_thread_pin failed: $e"),
                     }
                 },
                 .Err(.Empty) => break,

@@ -77,6 +77,23 @@ fn Screen.point(mut s: Screen, move event: ui.Input, button: ui.Button) {
 /// Presses what says `text` for `held_ns`. Returns false when nothing says it.
 fn Screen.press(mut s: Screen, text: str, button: ui.Button, held_ns: u64) -> bool {
     let .Some(at) = s.find(text) else { return false }
+    let limit_y: f32 = if s.app.state.viewport == .Phone { 790.0 } else { 748.0 }
+    if at.y > limit_y && at.x < 300.0 {
+        let rail_scroll = if s.app.state.viewport == .Phone {
+            if s.app.drawer {
+                ui.Id.root().child("root").child("float").child("drawer").child("rail").child("scroll")
+            } else {
+                ui.Id.root().child("root").child("window").child("rail").child("scroll")
+            }
+        } else {
+            ui.Id.root().child("root").child("window").child("body").child("rail").child("scroll")
+        }
+        let target_y = std.num.max(0.0, at.y - 240.0)
+        if s.scene.set_host_scroll(rail_scroll, target_y, .Settled, s.clock_ns) {
+            s.redraw()
+            if s.find(text) is .Some(moved) { at = moved }
+        }
+    }
     s.point(.Down { x: at.x, y: at.y }, button)
     s.clock_ns += held_ns
     s.point(.Up { x: at.x, y: at.y }, button)
@@ -2172,4 +2189,326 @@ test "Slice 12B sign-off: split-pane Approval/Question and Retry target ONLY the
     }
     s.redraw()
     assert s.says("Deep level 9")
+}
+
+test "Slice 13B: Vault secret create, view, reveal/hide, auto-clear, rotate, offline error, and safe rename" {
+    let s = screen(.Dark, .Desktop)?
+    let xero = core.domain.ThingId.new("xero-secret")
+
+    // + New -> Secret creates a kind: "secret" Thing with payload_json: "{}"
+    s.app.update(.NewThingOf(core.domain.SECRET_KIND))
+    assert s.app.form is .Some(f) && f.kind == .Some(core.domain.SECRET_KIND)
+    s.app.update(.NewName("Stripe key"))
+    let _ = s.app.take_effects()
+    s.app.update(.Create)
+    let create_effs = s.app.take_effects()
+    let created_secret = false
+    for e in create_effs {
+        if e is .Run { cmd: .CreateThing { kind, name, payload_json, .. }, .. }
+            && kind == core.domain.SECRET_KIND && name == "Stripe key" && payload_json == "{}"
+        {
+            created_secret = true
+        }
+    }
+    assert created_secret
+    s.app.update(.CloseFloating)
+
+    // Open Vault secret Thing and verify metadata rendering
+    s.app.update(.Show(.Thing { network: acme_id(), id: xero.clone() }))
+    s.redraw()
+    assert s.says("Xero API key")
+    assert s.says("Secret in Website")
+    assert s.says("••••••••4f2a")
+    assert s.says("Finance")
+    assert s.says("Deploy")
+    assert s.says("Used for monthly invoice sync. Ask Ada before rotating.")
+
+    // Reveal emits Effect.ReadSecret; secret_read_result holds value only in transient memory
+    let _ = s.app.take_effects()
+    s.app.update(.SecretReveal { network: acme_id(), id: xero.clone() })
+    let rev_effs = s.app.take_effects()
+    assert rev_effs.len() == 1 && rev_effs[0] == .ReadSecret { network: acme_id(), thing_id: xero.clone() }
+    s.app.secret_read_result(acme_id(), xero, .Ok("sk-live-secret-4f2a"))
+    assert s.app.revealed_secret == .Some((acme_id(), xero.clone(), "sk-live-secret-4f2a"))
+    s.redraw()
+    assert s.says("sk-live-secret-4f2a")
+    assert s.says("Hide")
+
+    // Hide clears transient memory immediately
+    s.app.update(.SecretHide)
+    assert s.app.revealed_secret.is_none()
+
+    // Auto-clear on navigating away
+    s.app.secret_read_result(acme_id(), xero, .Ok("sk-temp-1"))
+    assert s.app.revealed_secret.is_some()
+    s.app.update(.Show(.Workspace { network: acme_id(), id: core.domain.WorkspaceId.new("product") }))
+    assert s.app.revealed_secret.is_none()
+
+    // Auto-clear on split close
+    s.app.update(.OpenSplit(.Thing { network: acme_id(), id: xero.clone() }))
+    s.app.secret_read_result(acme_id(), xero, .Ok("sk-temp-2"))
+    assert s.app.revealed_secret.is_some()
+    s.app.update(.CloseSplit)
+    assert s.app.revealed_secret.is_none()
+
+    // Rotate form: scoped to (net_id, thing_id), covered by Back, offline error keeps form open, success clears form & revealed value
+    s.app.update(.Show(.Thing { network: acme_id(), id: xero.clone() }))
+    s.app.update(.SecretRotateOpen { network: acme_id(), id: xero.clone() })
+    assert s.app.secret_rotate_form is .Some(rf) && rf.network == acme_id() && rf.thing_id == xero.clone()
+    assert s.app.can_go_back()
+    // Back closes ONLY the rotate form, stays on the secret Thing
+    assert s.app.back()
+    assert s.app.secret_rotate_form.is_none()
+    assert s.app.state.view == .Thing { network: acme_id(), id: xero.clone() }
+
+    // Offline rotate shows inline error and keeps form open
+    s.app.update(.SecretRotateOpen { network: acme_id(), id: xero.clone() })
+    s.app.update(.SecretRotateValue("sk-live-new-9999"))
+    s.app.update(.SecretRotateUsedBy("Finance, Billing"))
+    s.app.update(.SecretRotateNotes("Rotated Q2"))
+    s.app.state.networks[0].connected = false
+    let _ = s.app.take_effects()
+    s.app.update(.SecretRotateSubmit)
+    assert s.app.take_effects().len() == 0
+    assert s.app.secret_rotate_form is .Some(rf_off) && rf_off.error == .Some("Can't reach the server") && !rf_off.busy
+
+    // Online rotate emits Effect.SetSecret (never UpdateThing with raw secret!)
+    s.app.state.networks[0].connected = true
+    s.app.update(.SecretRotateSubmit)
+    let rot_effs = s.app.take_effects()
+    assert rot_effs.len() == 1
+    assert rot_effs[0] == .SetSecret {
+        network: acme_id(),
+        thing_id: xero.clone(),
+        value: "sk-live-new-9999",
+        used_by: .Some(["Finance", "Billing"]),
+        notes: .Some("Rotated Q2"),
+    }
+    // Refusal keeps form open with inline error
+    s.app.secret_set_result(acme_id(), xero, .Err("Editor role required"))
+    assert s.app.secret_rotate_form is .Some(rf_err) && rf_err.error == .Some("Editor role required") && !rf_err.busy
+    // Success clears form immediately
+    s.app.secret_set_result(acme_id(), xero, .Ok(.None))
+    assert s.app.secret_rotate_form.is_none()
+
+    // Safe rename emits UpdateThing with original valid secret meta payload (no raw secret keys)
+    s.app.update(.ThingEdit { network: acme_id(), id: xero.clone() })
+    s.app.update(.ThingName("Xero Prod API key"))
+    let _ = s.app.take_effects()
+    s.app.update(.ThingSave { network: acme_id(), id: xero.clone() })
+    let ren_effs = s.app.take_effects()
+    let renamed_safely = false
+    for e in ren_effs {
+        if e is .Run { cmd: .UpdateThing { id, name, payload_json, .. }, .. }
+            && id == xero && name == "Xero Prod API key" && payload_json.contains("masked_tail") && !payload_json.contains("sk-live")
+        {
+            renamed_safely = true
+        }
+    }
+    assert renamed_safely
+}
+
+test "Slice 13B: Document comments toggle, add, offline/refusal draft retention, clear on ok, and resolve/reopen" {
+    let s = screen(.Dark, .Desktop)?
+    let roadmap = core.domain.ThingId.new("roadmap")
+    s.app.update(.Show(.Thing { network: acme_id(), id: roadmap.clone() }))
+    s.redraw()
+    assert s.says("Comments (1)")
+
+    // Open comments drawer
+    s.app.update(.DocCommentsToggle { network: acme_id(), id: roadmap.clone() })
+    s.redraw()
+    assert s.says("1 open")
+    assert s.says("Ben Okoro")
+    assert s.says("Let's verify Android offline replay before tagging the release.")
+    assert s.says("Resolve")
+    assert s.says("Reopen")
+
+    // Offline comment keeps draft + shows error
+    s.app.update(.DocCommentQuote { network: acme_id(), id: roadmap.clone(), text: "Clear permissions" })
+    s.app.update(.DocCommentBody { network: acme_id(), id: roadmap.clone(), text: "Looks great" })
+    s.app.state.networks[0].connected = false
+    let _ = s.app.take_effects()
+    s.app.update(.DocCommentAdd { network: acme_id(), id: roadmap.clone() })
+    assert s.app.take_effects().len() == 0
+    let d_off = s.app.comment_draft_for(acme_id(), roadmap)
+    assert d_off.body == "Looks great" && d_off.quote == "Clear permissions" && d_off.error == .Some("Can't reach the server")
+
+    // Online comment emits AddThingComment; refusal keeps draft; CommandOk clears draft
+    s.app.state.networks[0].connected = true
+    s.app.update(.DocCommentAdd { network: acme_id(), id: roadmap.clone() })
+    let add_effs = s.app.take_effects()
+    let req_id = ""
+    let found_cmd = false
+    for e in add_effs {
+        if e is .Run { req_id: rid, cmd: .AddThingComment { thing_id, quote, body, .. }, .. }
+            && thing_id == roadmap && quote == .Some("Clear permissions") && body == "Looks great"
+        {
+            req_id = rid.clone()
+            found_cmd = true
+        }
+    }
+    assert found_cmd
+    let _ = s.app.receive(acme_id(), .CommandErr { req_id: req_id.clone(), error: .InvalidPayload { reason: "Too long" }, message: "Too long" })
+    let d_err = s.app.comment_draft_for(acme_id(), roadmap)
+    assert d_err.body == "Looks great" && d_err.error == .Some("Too long") && d_err.pending_req.is_none()
+
+    // Retry and receive CommandOk -> draft cleared
+    let _ = s.app.take_effects()
+    s.app.update(.DocCommentAdd { network: acme_id(), id: roadmap.clone() })
+    let retry_effs = s.app.take_effects()
+    let req2 = match retry_effs.get_cloned(0) { .Some(.Run { req_id: rid, .. }) => rid, _ => "" }
+    assert !req2.is_empty()
+    let _ = s.app.receive(acme_id(), .CommandOk { req_id: req2, seq: 0, events: [] })
+    let d_ok = s.app.comment_draft_for(acme_id(), roadmap)
+    assert d_ok.body == "" && d_ok.quote == "" && d_ok.error.is_none()
+
+    // Resolve and Reopen emit ResolveThingComment
+    let _ = s.app.take_effects()
+    s.app.update(.DocCommentResolve { network: acme_id(), comment_id: core.domain.ThingCommentId.new("tc-1"), resolved: true })
+    let res_effs = s.app.take_effects()
+    let resolved_cmd = false
+    for e in res_effs {
+        if e is .Run { cmd: .ResolveThingComment { comment_id, resolved, .. }, .. }
+            && comment_id == core.domain.ThingCommentId.new("tc-1") && resolved
+        {
+            resolved_cmd = true
+        }
+    }
+    assert resolved_cmd
+}
+
+test "Slice 13B: Pinned sidebar section, pin/unpin persistence effect, and Org-Scale Settings filters & devices split" {
+    let s = screen(.Dark, .Desktop)?
+    let s1 = core.domain.ThreadId.new("s1")
+    let s2 = core.domain.ThreadId.new("s2")
+    assert s.app.is_thread_pinned(acme_id(), s1)
+    assert !s.app.is_thread_pinned(acme_id(), s2)
+    s.redraw()
+    assert s.says("Pinned")
+    assert s.says("Plan the spring release")
+
+    // Pin s2 -> emits Effect.SetThreadPin { pinned: true }
+    let _ = s.app.take_effects()
+    s.app.update(.TogglePinThread { network: acme_id(), thread: s2.clone() })
+    assert s.app.is_thread_pinned(acme_id(), s2)
+    let pin_effs = s.app.take_effects()
+    assert pin_effs.len() == 1 && pin_effs[0] is .SetThreadPin { network, thread_id, pinned: true, .. }
+        && network == acme_id() && thread_id == s2.clone()
+
+    // Unpin s2 -> emits Effect.SetThreadPin { pinned: false }
+    s.app.update(.TogglePinThread { network: acme_id(), thread: s2.clone() })
+    assert !s.app.is_thread_pinned(acme_id(), s2)
+    let unpin_effs = s.app.take_effects()
+    assert unpin_effs.len() == 1 && unpin_effs[0] is .SetThreadPin { pinned: false, .. }
+
+    // Org-Scale Settings: Devices split into Your devices / Shared devices
+    s.app.update(.Show(.Settings))
+    s.app.update(.SettingsSection(.Devices))
+    s.redraw()
+    assert s.says("Your devices (2)")
+    assert s.says("Shared devices (1)")
+    assert s.says("Ada's iPhone")
+    assert s.says("Studio Mac mini")
+
+    // Org-Scale Settings: People and groups search + filter pills
+    s.app.update(.SettingsSection(.People))
+    s.redraw()
+    assert s.says("Acme · 4 people")
+    assert s.says("Ada Lin")
+    assert s.says("Dev Anand")
+    s.app.update(.SettingsPeopleFilter("viewer"))
+    s.redraw()
+    assert s.says("Dev Anand")
+    assert !s.says("ada@example.com")
+    s.app.update(.SettingsPeopleFilter(""))
+    s.app.update(.SettingsPeopleQuery("ben"))
+    s.redraw()
+    assert s.says("Ben Okoro")
+    assert !s.says("Dev Anand")
+    s.app.update(.SettingsPeopleQuery(""))
+    s.app.update(.SettingsPeopleFilter("groups"))
+    s.redraw()
+    assert s.says("Designers")
+    assert !s.says("People (4)")
+
+    // Org-Scale Settings: Plugins search + category filter pills
+    s.app.update(.SettingsSection(.Plugins))
+    s.redraw()
+    assert s.says("Acme · 3 installed")
+    assert s.says("Tracker")
+    assert s.says("GitHub MCP")
+    s.app.update(.SettingsPluginsFilter("mcp"))
+    s.redraw()
+    assert s.says("GitHub MCP")
+    assert !s.says("Tracker")
+    s.app.update(.SettingsPluginsFilter(""))
+    s.app.update(.SettingsPluginsQuery("writing"))
+    s.redraw()
+    assert s.says("Writing style")
+    assert !s.says("GitHub MCP")
+}
+
+test "Slice 13B: Focus mapping for all 7 new inputs in direct and split layouts, and unknown ID never falls back to composer" {
+    let app = sample_app(.Dark, .Desktop)?
+    app.win_w = 1280.0
+    app.win_h = 800.0
+    let xero = core.domain.ThingId.new("xero-secret")
+    let roadmap = core.domain.ThingId.new("roadmap")
+
+    // Direct layout Vault inputs
+    app.update(.Show(.Thing { network: acme_id(), id: xero.clone() }))
+    app.update(.SecretRotateOpen { network: acme_id(), id: xero.clone() })
+    for (f, want) in [(ThingField.SecretValue, "val-1"), (.SecretUsedBy, "Deploy"), (.SecretNotes, "Note 1")] {
+        let fid = app.thing_field_id(f)
+        assert app.thing_field_for_id(fid) == .Some(f)
+        app.type_field(want, fid)
+        assert app.field_text(fid) == want
+    }
+
+    // Split layout (side pane) Vault inputs
+    app.update(.Show(.Thread { network: acme_id(), id: core.domain.ThreadId.new("s3") }))
+    app.update(.OpenSplit(.Thing { network: acme_id(), id: xero.clone() }))
+    app.update(.SecretRotateOpen { network: acme_id(), id: xero.clone() })
+    let side_val_id = app.thing_field_id(.SecretValue)
+    assert app.thing_field_for_id(side_val_id) == .Some(.SecretValue)
+    app.type_field("side-secret", side_val_id)
+    assert app.field_text(side_val_id) == "side-secret"
+    assert app.draft() == ""
+
+    // Split layout (side pane) Document Comments inputs
+    app.update(.OpenSplit(.Thing { network: acme_id(), id: roadmap.clone() }))
+    app.update(.DocCommentsToggle { network: acme_id(), id: roadmap.clone() })
+    let side_cq = ui.Id.root().child("root").child("window").child("body").child("page").child("panes").child("side").child("side-body")
+        .child("thing").child("outer").child("column").child("comments").child("composer").child("comment-quote")
+    let side_cb = ui.Id.root().child("root").child("window").child("body").child("page").child("panes").child("side").child("side-body")
+        .child("thing").child("outer").child("column").child("comments").child("composer").child("comment-body")
+    assert app.thing_field_for_id(side_cq) == .Some(.CommentQuote)
+    assert app.thing_field_for_id(side_cb) == .Some(.CommentBody)
+    app.type_field("Quoted line", side_cq)
+    app.type_field("Side comment", side_cb)
+    assert app.field_text(side_cq) == "Quoted line"
+    assert app.field_text(side_cb) == "Side comment"
+    assert app.draft() == ""
+
+    // Settings People & Plugins search inputs
+    app.update(.Show(.Settings))
+    app.update(.SettingsSection(.People))
+    let p_id = app.settings_field_id(.PeopleSearch)
+    assert app.settings_field_for_id(p_id) == .Some(.PeopleSearch)
+    app.type_field("ada", p_id)
+    assert app.field_text(p_id) == "ada"
+
+    app.update(.SettingsSection(.Plugins))
+    let pl_id = app.settings_field_id(.PluginsSearch)
+    assert app.settings_field_for_id(pl_id) == .Some(.PluginsSearch)
+    app.type_field("github", pl_id)
+    assert app.field_text(pl_id) == "github"
+
+    // Unknown non-none focused ID NEVER falls back to a composer
+    app.update(.Show(.Thread { network: acme_id(), id: core.domain.ThreadId.new("s3") }))
+    let bogus = ui.Id.root().child("root").child("unknown-widget")
+    app.type_field("should not leak", bogus)
+    assert app.draft() == ""
+    assert !app.submit_field(bogus)
 }

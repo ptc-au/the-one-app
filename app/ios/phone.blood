@@ -121,6 +121,11 @@ priv fn Phone.listen(mut phone: Phone) needs { std.os.Libc } {
         phone.waiting = false
         phone.surface.window.invalidate()
         if found.theme is .Some(mode) { phone.model.state.theme = mode }
+        for nid in found.pinned.keys() {
+            if found.pinned.get_cloned(nid) is .Some(pins) {
+                phone.model.restore_pinned_threads(nid, move pins)
+            }
+        }
         match found.networks {
             .Ok(networks) => restore(mut phone.model, networks.clone()),
             .Err(why) => { phone.model.join.error = .Some(why.clone()) },
@@ -260,6 +265,36 @@ priv fn Phone.carry_out(mut phone: Phone) {
                 phone.ask(.ForgetNetwork(network.clone()))
             },
             .SaveTheme { mode } => phone.ask(.SaveTheme(mode)),
+            .ReadSecret { network, thing_id } => {
+                if phone.model.state.network(network) is .Some(net) {
+                    phone.ask(.Ask {
+                        network: network.clone(),
+                        what: .ReadSecret {
+                            thing_id: thing_id.clone(),
+                            person_id: net.person_id.clone(),
+                            device_id: net.device_id.clone(),
+                        },
+                    })
+                }
+            },
+            .SetSecret { network, thing_id, value, used_by, notes } => {
+                if phone.model.state.network(network) is .Some(net) {
+                    phone.ask(.Ask {
+                        network: network.clone(),
+                        what: .SetSecret {
+                            thing_id: thing_id.clone(),
+                            person_id: net.person_id.clone(),
+                            device_id: net.device_id.clone(),
+                            value: value.clone(),
+                            used_by: used_by.clone(),
+                            notes: notes.clone(),
+                        },
+                    })
+                }
+            },
+            .SetThreadPin { network, thread_id, pinned, pinned_at_ms } => {
+                phone.ask(.SetThreadPin { network: network.clone(), thread_id: thread_id.clone(), pinned, pinned_at_ms })
+            },
             .LoadFiles { .. } | .ReadFile { .. } | .LoadChanges { .. }
             | .TerminalOpen { .. } | .TerminalInput { .. } | .TerminalResize { .. } | .TerminalClose { .. } | .TerminalPaste { .. } => {},
         }

@@ -251,6 +251,7 @@ priv fn apply_news(mut host: AndroidHost, move news: Said) needs { Bridge } {
     match move news {
         .Restored(saved) => { let _ = apply_restored(mut host.state.app, host.demo, move saved) },
         .RestoredTheme(mode) => { host.state.app.state.theme = mode },
+        .RestoredPinned { network, threads } => { host.state.app.restore_pinned_threads(network, move threads) },
         .Joined(result) => {
             // Joining again may bring a new token, which the network's link gets with the next Connect.
             if result is .Ok(net) { host.connected_nets.retain { id => id != net.id } }
@@ -293,6 +294,12 @@ priv fn apply_news(mut host: AndroidHost, move news: Said) needs { Bridge } {
         .ChannelFetchFailed { network, channel, why } => {
             remove_fetching_channel(mut host.fetching_channels, network, channel)
             host.state.app.fetch_failed(network, why)
+        },
+        .SecretRead { network, thing_id, result } => {
+            host.state.app.secret_read_result(network, thing_id, move result)
+        },
+        .SecretSet { network, thing_id, result } => {
+            host.state.app.secret_set_result(network, thing_id, move result)
         },
     }
 }
@@ -432,6 +439,41 @@ priv fn carry_out_effects(mut host: AndroidHost) needs { Bridge } {
                 send_cmd(host.owner, .ForgetNetwork(network.clone()))
             },
             .SaveTheme { mode } => send_cmd(host.owner, .SaveTheme(mode)),
+            .ReadSecret { network, thing_id } => {
+                if host.state.app.state.network(network) is .Some(net) {
+                    send_cmd(host.owner, .ReadSecret {
+                        network: network.clone(),
+                        base_url: net.base_url.clone(),
+                        token: net.invite_token.clone(),
+                        person_id: net.person_id.clone(),
+                        device_id: net.device_id.clone(),
+                        thing_id: thing_id.clone(),
+                    })
+                }
+            },
+            .SetSecret { network, thing_id, value, used_by, notes } => {
+                if host.state.app.state.network(network) is .Some(net) {
+                    send_cmd(host.owner, .SetSecret {
+                        network: network.clone(),
+                        base_url: net.base_url.clone(),
+                        token: net.invite_token.clone(),
+                        person_id: net.person_id.clone(),
+                        device_id: net.device_id.clone(),
+                        thing_id: thing_id.clone(),
+                        value: value.clone(),
+                        used_by: used_by.clone(),
+                        notes: notes.clone(),
+                    })
+                }
+            },
+            .SetThreadPin { network, thread_id, pinned, pinned_at_ms } => {
+                send_cmd(host.owner, .SetThreadPin {
+                    network: network.clone(),
+                    thread_id: thread_id.clone(),
+                    pinned,
+                    pinned_at_ms,
+                })
+            },
             .LoadFiles { .. } | .ReadFile { .. } | .LoadChanges { .. }
             | .TerminalOpen { .. } | .TerminalInput { .. } | .TerminalResize { .. } | .TerminalClose { .. } | .TerminalPaste { .. } => {},
         }

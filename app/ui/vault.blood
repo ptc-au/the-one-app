@@ -1,0 +1,332 @@
+namespace app.ui
+
+/// Scoped Rotate / Set Secret form bound strictly to `(network, thing_id)`.
+@derive(Eq, Show)
+pub struct SecretRotateForm {
+    pub network: core.client.NetworkId,
+    pub thing_id: core.domain.ThingId,
+    pub value: str,
+    pub used_by: str,
+    pub notes: str,
+    pub error: Option<str> = .None,
+    pub busy: bool = false,
+}
+
+pub fn parse_used_by_csv(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in raw.split(",") {
+        let s = part.trim()
+        if !s.is_empty() && !out.contains(s) {
+            out.push(s.clone())
+        }
+    }
+    out
+}
+
+priv fn format_secret_rotated(app: App, rotated_at_ms: i64) -> str {
+    if rotated_at_ms <= 0i64 { return "Never" }
+    let age = core.client.format_relative_age(app.now_ms, rotated_at_ms)
+    let clock = core.client.format_clock_time(rotated_at_ms, app.tz_offset_min)
+    if age.is_empty() { clock } else if clock.is_empty() { age } else { "$age · $clock" }
+}
+
+/// Clears any revealed secret from transient memory immediately.
+pub fn App.clear_revealed_secret(mut app: App) {
+    app.revealed_secret = .None
+    app.secret_reading = .None
+    app.secret_error = .None
+}
+
+fn App.open_secret_rotate(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId) {
+    let .Some((_, thing)) = app.lookup_thing(network, id) else { return }
+    if thing.kind != core.domain.SECRET_KIND { return }
+    app.close_floating()
+    let (used_by, notes): (str, str) = match core.domain.parse_secret_meta(thing) {
+        .Some(meta) => (std.text.join(meta.used_by, ", "), meta.notes.clone()),
+        .None => ("", ""),
+    }
+    app.secret_error = .None
+    app.secret_rotate_form = .Some(SecretRotateForm {
+        network: network.clone(),
+        thing_id: id.clone(),
+        value: "",
+        used_by,
+        notes,
+        error: .None,
+        busy: false,
+    })
+}
+
+fn App.close_secret_rotate(mut app: App) {
+    app.secret_rotate_form = .None
+}
+
+fn App.request_secret_reveal(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId) {
+    let .Some((net, thing)) = app.lookup_thing(network, id) else { return }
+    if thing.kind != core.domain.SECRET_KIND { return }
+    if !net.connected {
+        app.secret_error = .Some((network.clone(), id.clone(), "Can't reach the server"))
+        return
+    }
+    if app.secret_reading == .Some((network.clone(), id.clone())) { return }
+    app.secret_error = .None
+    app.secret_reading = .Some((network.clone(), id.clone()))
+    app.effects.push(.ReadSecret { network: network.clone(), thing_id: id.clone() })
+}
+
+fn App.submit_secret_rotate(mut app: App) {
+    let .Some(form) = app.secret_rotate_form.clone() else { return }
+    if form.busy { return }
+    let val = form.value.trim().clone()
+    if val.is_empty() {
+        app.secret_rotate_form = .Some(SecretRotateForm { error: .Some("Secret value can't be empty"), ..form })
+        return
+    }
+    let connected = match app.state.network(form.network) {
+        .Some(net) => net.connected,
+        .None => false,
+    }
+    if !connected {
+        app.secret_rotate_form = .Some(SecretRotateForm { error: .Some("Can't reach the server"), ..form })
+        return
+    }
+    let net_id = form.network.clone()
+    let tid = form.thing_id.clone()
+    let used_by = parse_used_by_csv(form.used_by)
+    let notes = form.notes.trim().clone()
+    app.secret_rotate_form = .Some(SecretRotateForm { error: .None, busy: true, ..form })
+    app.effects.push(.SetSecret {
+        network: net_id,
+        thing_id: tid,
+        value: val,
+        used_by: .Some(used_by),
+        notes: .Some(notes),
+    })
+}
+
+/// Handles the result of `Effect.ReadSecret` from the shell.
+pub fn App.secret_read_result(
+    mut app: App,
+    network: core.client.NetworkId,
+    thing_id: core.domain.ThingId,
+    move result: Result<str, str>,
+) {
+    if app.secret_reading == .Some((network.clone(), thing_id.clone())) {
+        app.secret_reading = .None
+    }
+    let target = core.client.ActiveView.Thing { network: network.clone(), id: thing_id.clone() }
+    let still_open = app.special_page == .None && (app.state.view == target || app.split == .Some(target))
+    if !still_open {
+        // User navigated away before the response arrived: discard secret immediately.
+        app.revealed_secret = .None
+        return
+    }
+    match move result {
+        .Ok(val) => {
+            app.secret_error = .None
+            app.revealed_secret = .Some((network.clone(), thing_id.clone(), move val))
+        },
+        .Err(why) => {
+            app.revealed_secret = .None
+            app.secret_error = .Some((network.clone(), thing_id.clone(), move why))
+        },
+    }
+}
+
+/// Handles the result of `Effect.SetSecret` from the shell.
+/// Clears the secret input and any previously revealed value on success; keeps the form open with an inline error on failure.
+pub fn App.secret_set_result(
+    mut app: App,
+    network: core.client.NetworkId,
+    thing_id: core.domain.ThingId,
+    move result: Result<Option<core.domain.Thing>, str>,
+) {
+    match move result {
+        .Ok(maybe_thing) => {
+            if maybe_thing is .Some(updated) && app.state.index_of(network) is .Some(i) {
+                app.state.networks[i].sync.snapshot.things.insert(updated.id.clone(), updated)
+                app.effects.push(.Save { network: network.clone() })
+            }
+            if app.secret_rotate_form is .Some(form) && form.network == network && form.thing_id == thing_id {
+                app.secret_rotate_form = .None
+            }
+            if app.revealed_secret is .Some((rn, rt, _)) && rn == network && rt == thing_id {
+                app.revealed_secret = .None
+            }
+            if app.secret_error is .Some((en, et, _)) && en == network && et == thing_id {
+                app.secret_error = .None
+            }
+        },
+        .Err(why) => {
+            if app.secret_rotate_form.clone() is .Some(form) && form.network == network && form.thing_id == thing_id {
+                app.secret_rotate_form = .Some(SecretRotateForm { busy: false, error: .Some(why), ..form })
+            }
+        },
+    }
+}
+
+priv fn draw_vault_thing(
+    mut v: ui.View<Msg>,
+    app: App,
+    p: Palette,
+    net: core.client.JoinedNetwork,
+    thing: core.domain.Thing,
+    ws_name: str,
+    editing: bool,
+    saving: bool,
+    confirming_archive: bool,
+) {
+    let phone = app.state.viewport == .Phone
+    let side: f32 = if phone { 16.0 } else { 32.0 }
+    let meta = core.domain.parse_secret_meta(thing)
+    let revealed_val: Option<str> = match app.revealed_secret {
+        .Some((rn, rt, val)) if rn == net.id && rt == thing.id => .Some(val.clone()),
+        _ => .None,
+    }
+    let reading = app.secret_reading == .Some((net.id.clone(), thing.id.clone()))
+    let err_msg: Option<str> = match app.secret_error {
+        .Some((en, et, msg)) if en == net.id && et == thing.id => .Some(msg.clone()),
+        _ => .None,
+    }
+    let rotate_form: Option<SecretRotateForm> = match app.secret_rotate_form {
+        .Some(f) if f.network == net.id && f.thing_id == thing.id => .Some(f.clone()),
+        _ => .None,
+    }
+
+    v.scroll("vault", ui.Box { h: .Fill }) { mut v =>
+        v.col("outer", ui.Box { align: .Center, pad: ui.Insets.xy(side, if phone { 20.0 } else { 40.0 }) }) { mut v =>
+            v.col("column", ui.Box { max_w: TEXT_W, gap: 16.0 }) { mut v =>
+                draw_thing_header(mut v, app, p, net, thing, ws_name, editing, saving, confirming_archive)
+                if net.last_error.is_some() { problem(mut v, p, net.last_error) }
+                if err_msg.is_some() { problem(mut v, p, err_msg) }
+
+                if editing {
+                    if app.thing_editor is .Some(ed) {
+                        v.col("editor", ui.Box { gap: 12.0 }) { mut v =>
+                            say(mut v, "nlbl", "Name", TEXT_XS, MEDIUM, p.muted_foreground)
+                            typed(mut v, p, "name", "Secret name", ed.name, FieldLook { h: 40.0, size: body_size(app.state.viewport) }) { move text => .ThingName(text) }
+                            if ed.error.is_some() { problem(mut v, p, ed.error) }
+                        }
+                    }
+                    return
+                }
+
+                // Value & metadata card
+                settings_card(mut v, p, "meta") { mut v =>
+                    v.col("val-sec", ui.Box { gap: 8.0 }) { mut v =>
+                        say(mut v, "k", "Value", TEXT_XS, MEDIUM, p.muted_foreground)
+                        if phone {
+                            v.col("val-phone", ui.Box { gap: 8.0 }) { mut v =>
+                                draw_secret_value_display(mut v, p, meta, revealed_val)
+                                v.row("val-btns", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                                    draw_secret_value_buttons(mut v, p, net.id, thing.id, meta, revealed_val.is_some(), reading, rotate_form.is_some())
+                                }
+                            }
+                        } else {
+                            v.row("val-row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                                draw_secret_value_display(mut v, p, meta, revealed_val)
+                                v.space()
+                                draw_secret_value_buttons(mut v, p, net.id, thing.id, meta, revealed_val.is_some(), reading, rotate_form.is_some())
+                            }
+                        }
+                    }
+                    if meta is .Some(m) {
+                        if m.rotated_at_ms > 0i64 {
+                            rule(mut v, "r1", p.border)
+                            kv_row(mut v, p, "rot", "Rotated", format_secret_rotated(app, m.rotated_at_ms))
+                        }
+                        rule(mut v, "r2", p.border)
+                        v.col("used", ui.Box { gap: 6.0 }) { mut v =>
+                            say(mut v, "k", "Used by", TEXT_XS, MEDIUM, p.muted_foreground)
+                            if m.used_by.len() == 0 {
+                                say(mut v, "none", "Not tagged yet", TEXT_SM, REGULAR, p.muted_foreground)
+                            } else {
+                                v.row("tags", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                                    for i in 0..m.used_by.len() {
+                                        let pill = v.style(ui.Style { bg: .Some(p.accent), border: .Some(p.border), border_w: 1.0, radius: 6.0 })
+                                        v.row_at("tag", i, ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, style: pill, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                                            say(mut v, "t", m.used_by[i], TEXT_XS, MEDIUM, p.foreground)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !m.notes.trim().is_empty() {
+                            rule(mut v, "r3", p.border)
+                            v.col("notes", ui.Box { gap: 4.0 }) { mut v =>
+                                say(mut v, "k", "Notes", TEXT_XS, MEDIUM, p.muted_foreground)
+                                v.text_box("v", m.notes, .Fill, .Hug, ink(mut v, TEXT_SM, REGULAR, p.foreground))
+                            }
+                        }
+                    }
+                }
+
+                // Inline Rotate / Set Secret form (scoped strictly to `(net.id, thing.id)`)
+                if rotate_form is .Some(form) {
+                    let tight = app.visible_h(v.vp().h) <= 260.0
+                    let field_h: f32 = if tight { 34.0 } else { 38.0 }
+                    let size = body_size(app.state.viewport)
+                    settings_card(mut v, p, "rotate-form") { mut v =>
+                        v.row("rf-head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            draw_icon(mut v, "ic", .Lock, 15.0, p.foreground)
+                            let heading = if meta.is_some() { "Rotate secret" } else { "Set secret value" }
+                            say(mut v, "t", heading, TEXT_BASE, SEMIBOLD, p.foreground)
+                            v.space()
+                            icon_button(mut v, p, "close", .X, "Close", p.muted_foreground, false, .SecretRotateClose)
+                        }
+                        say(mut v, "vlbl", "Secret value", TEXT_XS, MEDIUM, p.muted_foreground)
+                        typed(mut v, p, "secret-value", "Enter new secret value", form.value, FieldLook { h: field_h, size }) { move text => .SecretRotateValue(text) }
+                        if !tight {
+                            say(mut v, "hint", "Stored encrypted on the server. Never synced in snapshots.", TEXT_XS, REGULAR, p.muted_foreground)
+                        }
+                        say(mut v, "ulbl", "Used by (comma-separated)", TEXT_XS, MEDIUM, p.muted_foreground)
+                        typed(mut v, p, "secret-used-by", "e.g. Claims, Deploy", form.used_by, FieldLook { h: field_h, size }) { move text => .SecretRotateUsedBy(text) }
+                        say(mut v, "nlbl", "Notes", TEXT_XS, MEDIUM, p.muted_foreground)
+                        typed(mut v, p, "secret-notes", "Optional notes", form.notes, FieldLook { h: field_h, size }) { move text => .SecretRotateNotes(text) }
+                        if form.error.is_some() { problem(mut v, p, form.error) }
+                        v.row("rf-actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            v.space()
+                            text_button(mut v, p, "cancel", "Cancel", .Ghost, .SecretRotateClose)
+                            text_button(mut v, p, "save", if form.busy { "Saving..." } else { "Save secret" }, .Solid, .SecretRotateSubmit)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_secret_value_display(mut v: ui.View<Msg>, p: Palette, meta: Option<core.domain.SecretMeta>, revealed: Option<str>) {
+    if revealed is .Some(val) {
+        let box_style = v.style(ui.Style { bg: .Some(p.background), border: .Some(p.border), border_w: 1.0, radius: RADIUS_SM })
+        v.row("val-box", ui.Box { style: box_style, pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
+            v.text_box("raw", val, .Fill, .Hug, ink(mut v, TEXT_SM, MONO_REGULAR, p.foreground))
+        }
+    } else if meta is .Some(m) && !m.masked_tail.is_empty() {
+        say(mut v, "masked", m.masked_tail, TEXT_BASE, MONO_MEDIUM, p.foreground)
+    } else {
+        say(mut v, "unset", "Not set yet", TEXT_SM, REGULAR, p.muted_foreground)
+    }
+}
+
+priv fn draw_secret_value_buttons(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    network: core.client.NetworkId,
+    thing_id: core.domain.ThingId,
+    meta: Option<core.domain.SecretMeta>,
+    is_revealed: bool,
+    reading: bool,
+    form_open: bool,
+) {
+    if is_revealed {
+        text_button(mut v, p, "hide", "Hide", .Outline, .SecretHide, .Some(.EyeOff))
+    } else if meta is .Some(m) && !m.masked_tail.is_empty() {
+        let lbl = if reading { "Revealing..." } else { "Reveal" }
+        text_button(mut v, p, "reveal", lbl, .Outline, .SecretReveal { network: network.clone(), id: thing_id.clone() }, .Some(.Eye))
+    }
+    if !form_open {
+        let rot_lbl = if meta.is_some() { "Rotate..." } else { "Set value..." }
+        text_button(mut v, p, "rotate", rot_lbl, .Solid, .SecretRotateOpen { network: network.clone(), id: thing_id.clone() })
+    }
+}

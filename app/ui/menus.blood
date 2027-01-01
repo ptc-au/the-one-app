@@ -36,6 +36,7 @@ priv fn menu_body(mut v: ui.View<Msg>, app: App, p: Palette, picker: Picker) {
             action_row(mut v, app, p, 4, .FileText, "Document", .NewThingOf("document"))
             action_row(mut v, app, p, 5, .ScrollText, "Agents Instructions", .NewThingOf("instructions"))
             action_row(mut v, app, p, 6, .Plug, "MCP Server", .NewThingOf("mcp"))
+            action_row(mut v, app, p, 7, .Lock, "Secret", .NewThingOf(core.domain.SECRET_KIND))
         },
         .Add => {
             action_row(mut v, app, p, 0, .Plus, "New AI thread", .NewThread)
@@ -287,6 +288,8 @@ priv fn draw_context_menu(mut v: ui.View<Msg>, app: App, p: Palette) {
 priv fn context_menu_body(mut v: ui.View<Msg>, app: App, p: Palette, target: ContextTarget) {
     match target {
         .Thread { network, id } => {
+            let pinned = app.is_thread_pinned(network, id)
+            action_row(mut v, app, p, 0, .Pin, if pinned { "Unpin" } else { "Pin" }, .TogglePinThread { network: network.clone(), thread: id.clone() })
             let ws_id: Option<core.domain.WorkspaceId> = match app.state.network(network) {
                 .Some(net) => match net.snapshot().threads.get_cloned(id) {
                     .Some(t) => .Some(t.workspace_id.clone()),
@@ -295,10 +298,10 @@ priv fn context_menu_body(mut v: ui.View<Msg>, app: App, p: Palette, target: Con
                 .None => .None,
             }
             if ws_id is .Some(ws) {
-                action_row(mut v, app, p, 0, .UserPlus, "Share...", .ShareWorkspace { network: network.clone(), workspace: ws })
+                action_row(mut v, app, p, 1, .UserPlus, "Share...", .ShareWorkspace { network: network.clone(), workspace: ws })
             }
-            action_row(mut v, app, p, 1, .Clock, "Schedule...", .OpenThreadSchedule { network: network.clone(), thread: id.clone() })
-            action_row(mut v, app, p, 2, .Archive, "Archive", .ArchiveThread { network: network.clone(), id: id.clone() })
+            action_row(mut v, app, p, 2, .Clock, "Schedule...", .OpenThreadSchedule { network: network.clone(), thread: id.clone() })
+            action_row(mut v, app, p, 3, .Archive, "Archive", .ArchiveThread { network: network.clone(), id: id.clone() })
         },
         .Channel { network, id } => {
             action_row(mut v, app, p, 0, .Archive, "Archive", .ArchiveChannel { network: network.clone(), id: id.clone() })

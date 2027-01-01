@@ -25,6 +25,11 @@ priv fn run(args: Args, dir: str, workdir: str)
     model.local_coding = true
     model.is_macos = std.os.target() is .MacOs
     model.restore(core.client.load_networks()?)
+    for i in 0..model.state.networks.len() {
+        let nid = model.state.networks[i].id.clone()
+        let pins = core.client.load_pinned_threads(nid)?
+        model.restore_pinned_threads(nid, move pins)
+    }
     if args.server is .Some(url) { join_from_args(mut model, url) }
 
     let (bell, rope) = app.links.new_bell() catch { _ => fail BadStart { why: "couldn't make a socket pair" } }
@@ -333,6 +338,36 @@ priv fn carry_out(
             },
             .SaveTheme { mode } => {
                 if err.is_ok() { err = try core.client.save_theme(mode) }
+            },
+            .ReadSecret { network, thing_id } => {
+                if model.state.network(network) is .Some(net) {
+                    ask(workers.view_linear(), network, .ReadSecret {
+                        thing_id: thing_id.clone(),
+                        person_id: net.person_id.clone(),
+                        device_id: net.device_id.clone(),
+                    })
+                }
+            },
+            .SetSecret { network, thing_id, value, used_by, notes } => {
+                if model.state.network(network) is .Some(net) {
+                    ask(workers.view_linear(), network, .SetSecret {
+                        thing_id: thing_id.clone(),
+                        person_id: net.person_id.clone(),
+                        device_id: net.device_id.clone(),
+                        value: value.clone(),
+                        used_by: used_by.clone(),
+                        notes: notes.clone(),
+                    })
+                }
+            },
+            .SetThreadPin { network, thread_id, pinned, pinned_at_ms } => {
+                if err.is_ok() {
+                    err = if pinned {
+                        try core.client.pin_thread(network, thread_id, pinned_at_ms)
+                    } else {
+                        try core.client.unpin_thread(network, thread_id)
+                    }
+                }
             },
             .LoadFiles { network, workspace, path } => {
                 let _ = files_git_asks.send(.LoadFiles {

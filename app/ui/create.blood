@@ -110,6 +110,8 @@ priv fn draw_form(mut v: ui.View<Msg>, app: App, p: Palette) {
                 "New channel"
             } else if form.kind == .Some(core.domain.AGENT_KIND) {
                 "New AI Agent"
+            } else if form.kind == .Some(core.domain.SECRET_KIND) {
+                "New secret"
             } else if form.kind.is_some() {
                 "New thing"
             } else {

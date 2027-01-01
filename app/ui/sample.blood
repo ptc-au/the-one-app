@@ -9,6 +9,7 @@ pub fn sample_app(theme: core.client.ThemeMode, viewport: core.client.Viewport) 
     app.state.join(garden()?)
     for i in 0..app.state.networks.len() { app.state.networks[i].connected = true }
     let _ = app.folded_threads.insert("${ACME_URL}:s-orch")
+    app.restore_pinned_threads(core.client.NetworkId.new(ACME_URL), [chat("s1"), chat("s3")])
     app.go(.Workspace { network: app.state.networks[0].id.clone(), id: ws("product") })
     let _ = app.take_effects()
     app
@@ -206,6 +207,16 @@ priv fn acme() -> core.client.JoinedNetwork fails { core.domain.DomainError } {
         grant("product", "ben", .Editor),
         .SetRoleGrant { target: .Workspace(ws("product")), subject: .Group(core.domain.GroupId.new("design")), role: .Participant },
         device("ada-laptop", "Ada's laptop", .Some(who("ada")), .None),
+        .EnrollDevice {
+            id: core.domain.DeviceId.new("ada-iphone"),
+            owner_id: .Some(who("ada")),
+            workspace_id: .None,
+            thing_id: .None,
+            name: "Ada's iPhone",
+            platform: .IOS,
+            capabilities: core.domain.DeviceCapabilities.mobile(),
+            iroh_endpoint_id: "iroh-ada-iphone",
+        },
         device("studio", "Studio Mac mini", .None, .Some(ws("product"))),
         online("ada-laptop", true),
         online("studio", true),
@@ -216,6 +227,31 @@ priv fn acme() -> core.client.JoinedNetwork fails { core.domain.DomainError } {
         thing("roadmap", ws("product"), "document", "Roadmap", std.json.encode(DocPayload {
             content: "## Spring release goals\n\nThree priorities for the quarter:\n\n1. **Fast sync** across desktop and mobile\n2. **Local coding tools** for files, git changes, and terminal\n3. **Clear permissions** for every workspace and device\n\n> Keep the shell fast, calm, and legible in both dark and light themes.",
         })),
+        thing("xero-secret", ws("website"), core.domain.SECRET_KIND, "Xero API key", std.json.encode(core.domain.SecretMeta {
+            masked_tail: "••••••••4f2a",
+            rotated_at_ms: 7_200_000i64,
+            used_by: ["Finance", "Deploy"],
+            notes: "Used for monthly invoice sync. Ask Ada before rotating.",
+        })),
+        .AddThingComment {
+            id: core.domain.ThingCommentId.new("tc-1"),
+            thing_id: core.domain.ThingId.new("roadmap"),
+            actor_id: who("ben"),
+            quote: .Some("Fast sync across desktop and mobile"),
+            body: "Let's verify Android offline replay before tagging the release.",
+        },
+        .AddThingComment {
+            id: core.domain.ThingCommentId.new("tc-2"),
+            thing_id: core.domain.ThingId.new("roadmap"),
+            actor_id: who("ada"),
+            quote: .None,
+            body: "Confirmed dark and light mode contrast passes AA.",
+        },
+        .ResolveThingComment {
+            comment_id: core.domain.ThingCommentId.new("tc-2"),
+            actor_id: who("ada"),
+            resolved: true,
+        },
         thing("github-mcp", ws("website"), "mcp", "GitHub MCP", std.json.encode(McpPayload {
             url: "https://mcp.acme.example/github",
             command: "",

@@ -28,6 +28,7 @@ priv fn draw_rail(mut v: ui.View<Msg>, app: App, p: Palette, w: f32) {
                     v.col_at("net", i, ui.Box { pad: ui.Insets { top: 10.0 } }) { mut v =>
                         let net = app.state.networks[i]
                         network_row(mut v, app, p, net)
+                        draw_pinned_section(mut v, app, p, net, w - 16.0)
                         let children_by_parent = index_child_threads(net.snapshot())
                         let rows = core.client.sidebar_rows(net, app.state.all_things)
                         for n in 0..rows.len() { tree_row(mut v, app, p, net, n, rows[n], w - 16.0, children_by_parent) }
@@ -360,5 +361,52 @@ priv fn status_word(status: core.domain.ThreadStatus) -> str {
         .NeedsYou { .. } => "Needs you",
         .Failed { .. } => "Failed",
         .Idle => "",
+    }
+}
+
+/// Renders the `Pinned` section at the top of a network's sidebar when it has active (non-archived) pinned AI Threads.
+priv fn draw_pinned_section(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, w: f32) {
+    let pins = app.pinned_threads.get_cloned(net.id) ?? []
+    let active: Vec<core.domain.Thread> = []
+    for tid in pins {
+        if net.snapshot().threads.get_cloned(tid) is .Some(t) && !t.archived {
+            active.push(t)
+        }
+    }
+    if active.len() == 0 { return }
+    let phone = app.state.viewport == .Phone
+    v.col("pinned", ui.Box { pad: ui.Insets { top: 4.0, bottom: 6.0 } }) { mut v =>
+        v.row("phead", ui.Box { h: .Fixed(22.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            draw_icon(mut v, "ic", .Pin, 11.0, p.muted_foreground)
+            say(mut v, "lbl", "Pinned", TEXT_2XS, SEMIBOLD, p.muted_foreground)
+        }
+        for i in 0..active.len() {
+            let thread = active[i]
+            let page = core.client.ActiveView.Thread { network: net.id.clone(), id: thread.id.clone() }
+            let on = app.special_page == .None && app.state.view == page
+            let target = ContextTarget.Thread { network: net.id.clone(), id: thread.id.clone() }
+            let ws_name = core.client.workspace_name(net, thread.workspace_id)
+            let word = status_word(thread.status)
+            let age = if app.now_ms > 0i64 { core.client.format_relative_age(app.now_ms, thread.updated_at_ms) } else { "" }
+            let right_meta = if !word.is_empty() { word.clone() } else { age.clone() }
+            let sub = if right_meta.is_empty() { ws_name } else { "$ws_name · $right_meta" }
+            let row_h: f32 = if phone { 46.0 } else { 40.0 }
+            let extra = if phone { 32.0 } else { 0.0 }
+            let room = std.num.max(60.0, w - 44.0 - extra)
+            v.row_at("pin", i, ui.Box { h: .Fixed(row_h), gap: 10.0, align: .Center, style: row_style(mut v, p, on), pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                v.on_click(.Show(page.clone()))
+                v.describe_label("Pinned: ${thread.title}")
+                thread_mark(mut v, app, thread.harness, tint(p, on))
+                v.col("txt", ui.Box { gap: 1.0 }) { mut v =>
+                    say_within(mut v, "title", thread.title, room, rail_size(app), if on { MEDIUM } else { REGULAR }, tint(p, on))
+                    say_within(mut v, "sub", sub, room, TEXT_2XS, REGULAR, p.muted_foreground)
+                }
+                if phone {
+                    v.space()
+                    phone_more_button(mut v, p, thread.title, target.clone())
+                }
+            }
+            if !phone { attach_context_right_click(mut v, target) }
+        }
     }
 }

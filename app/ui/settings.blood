@@ -22,6 +22,10 @@ pub struct SettingsState {
     /// Kind filter for the Things overview, or empty for all kinds.
     pub things_filter: str,
     pub shortcuts_query: str,
+    pub people_query: str = "",
+    pub people_filter: str = "",
+    pub plugins_query: str = "",
+    pub plugins_filter: str = "",
 }
 
 pub fn SettingsState.new() -> SettingsState {
@@ -33,6 +37,10 @@ pub fn SettingsState.new() -> SettingsState {
         editing_person: .None,
         things_filter: "",
         shortcuts_query: "",
+        people_query: "",
+        people_filter: "",
+        plugins_query: "",
+        plugins_filter: "",
     }
 }
 
@@ -86,6 +94,8 @@ fn App.leave_network(mut app: App, id: core.client.NetworkId) {
         app.close_split()
     }
     app.clear_thing_drafts_for_network(id)
+    app.clear_revealed_secret()
+    let _ = app.pinned_threads.remove(id)
     app.close_coding_for_network(id)
     app.state.remove_network(id)
     app.nav.tabs.retain { one => one.network() != .Some(id.clone()) }
@@ -350,63 +360,111 @@ priv fn draw_settings_people(mut v: ui.View<Msg>, app: App, p: Palette) {
         return
     }
     let can_edit = core.client.is_network_admin(net)
-    settings_header(mut v, p, "People and groups", net.info.name)
+    let all_people: Vec<core.domain.Person> = []
+    for person in net.snapshot().people.values_view() { all_people.push(person.clone()) }
+    all_people.sort_by { a, b => a.name.cmp(b.name) }
+    let all_groups: Vec<core.domain.Group> = []
+    for g in net.snapshot().groups.values_view() { all_groups.push(g.clone()) }
+    all_groups.sort_by { a, b => a.name.cmp(b.name) }
+
+    let total_lbl = if all_people.len() == 1 { "1 person" } else { "${all_people.len()} people" }
+    settings_header(mut v, p, "People and groups", "${net.info.name} · $total_lbl")
     settings_network_bar(mut v, app, p, net.id)
     if net.last_error.is_some() { problem(mut v, p, net.last_error) }
 
-    let people: Vec<core.domain.Person> = []
-    for person in net.snapshot().people.values_view() { people.push(person.clone()) }
-    people.sort_by { a, b => a.name.cmp(b.name) }
+    typed(mut v, p, "settings-people-search", "Search people and groups", app.settings.people_query, FieldLook { h: 36.0, size: TEXT_SM }) { move text => .SettingsPeopleQuery(text) }
 
-    say(mut v, "phead", "People (${people.len()})", TEXT_SM, SEMIBOLD, p.muted_foreground)
-    settings_card(mut v, p, "people") { mut v =>
-        if people.len() == 0 {
-            say(mut v, "empty", "No people in this network yet", TEXT_SM, REGULAR, p.muted_foreground)
+    let pfilters: [(str, str); 5] = [
+        ("", "All"),
+        ("groups", "Groups"),
+        ("admin", "Admins"),
+        ("editor", "Editors"),
+        ("viewer", "Viewers"),
+    ]
+    v.row("pfilters", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        for i in 0..pfilters.len() {
+            let (code, label) = pfilters[i]
+            let on = app.settings.people_filter == code
+            let style = v.style(ui.Style {
+                bg: .Some(if on { p.primary } else { p.card }),
+                border: .Some(p.border),
+                border_w: 1.0,
+                radius: RADIUS_SM,
+            })
+            v.row_at("pf", i, ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, style, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                v.on_click(.SettingsPeopleFilter(code.clone()))
+                v.describe_label("Filter people: $label")
+                say(mut v, "l", label, TEXT_XS, MEDIUM, if on { p.primary_foreground } else { p.foreground })
+            }
         }
-        for i in 0..people.len() {
-            let person = people[i]
+    }
+
+    let q = app.settings.people_query.trim().lower()
+    let pf = app.settings.people_filter
+    let show_people = pf != "groups"
+    let show_groups = pf.is_empty() || pf == "groups"
+
+    if show_people {
+        let people: Vec<core.domain.Person> = []
+        for person in all_people {
             let role = global_role_for(net, person.id)
-            let editing = app.settings.editing_person == .Some(person.id.clone())
-            if i > 0 { rule(mut v, "r$i", p.border) }
-            v.col_at("person", i, ui.Box { gap: 8.0 }) { mut v =>
-                v.row("row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                    v.row("av", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(p.accent), radius: 14.0 }) }) { mut v =>
-                        let init = ""
-                        if first_letter(person.name) is .Some(c) { init.push_char(c) }
-                        say(mut v, "ch", init, TEXT_XS, SEMIBOLD, p.foreground)
-                    }
-                    v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
-                        say(mut v, "name", person.name, TEXT_SM, MEDIUM, p.foreground)
-                        if !person.email.is_empty() { say(mut v, "email", person.email, TEXT_XS, REGULAR, p.muted_foreground) }
-                    }
-                    v.space()
-                    if can_edit {
-                        v.row("role", ui.Box { w: .Hug, h: .Fixed(28.0), gap: 4.0, align: .Center, style: v.style(ui.Style { border: .Some(p.border), border_w: 1.0, radius: RADIUS_SM, hover_bg: .Some(p.accent) }), pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-                            v.on_click(.SettingsEditPerson(person.id.clone()))
-                            v.describe_label("Change role for ${person.name}")
-                            say(mut v, "lbl", role_label(role), TEXT_XS, MEDIUM, p.foreground)
-                            draw_icon(mut v, "ch", .ChevronDown, 12.0, p.muted_foreground)
+            if pf == "admin" && role != .Admin { continue }
+            if pf == "editor" && role != .Editor { continue }
+            if pf == "viewer" && role != .Viewer { continue }
+            if !q.is_empty() && !person.name.lower().contains(q) && !person.email.lower().contains(q) { continue }
+            people.push(person.clone())
+        }
+        say(mut v, "phead", "People (${people.len()})", TEXT_SM, SEMIBOLD, p.muted_foreground)
+        settings_card(mut v, p, "people") { mut v =>
+            if people.len() == 0 {
+                let msg = if q.is_empty() && pf.is_empty() { "No people in this network yet" } else { "No matching people" }
+                say(mut v, "empty", msg, TEXT_SM, REGULAR, p.muted_foreground)
+            }
+            for i in 0..people.len() {
+                let person = people[i]
+                let role = global_role_for(net, person.id)
+                let editing = app.settings.editing_person == .Some(person.id.clone())
+                if i > 0 { rule(mut v, "r$i", p.border) }
+                v.col_at("person", i, ui.Box { gap: 8.0 }) { mut v =>
+                    v.row("row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                        v.row("av", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(p.accent), radius: 14.0 }) }) { mut v =>
+                            let init = ""
+                            if first_letter(person.name) is .Some(c) { init.push_char(c) }
+                            say(mut v, "ch", init, TEXT_XS, SEMIBOLD, p.foreground)
                         }
-                    } else {
-                        say(mut v, "role", role_label(role), TEXT_XS, MEDIUM, p.muted_foreground)
+                        v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
+                            say(mut v, "name", person.name, TEXT_SM, MEDIUM, p.foreground)
+                            if !person.email.is_empty() { say(mut v, "email", person.email, TEXT_XS, REGULAR, p.muted_foreground) }
+                        }
+                        v.space()
+                        if can_edit {
+                            v.row("role", ui.Box { w: .Hug, h: .Fixed(28.0), gap: 4.0, align: .Center, style: v.style(ui.Style { border: .Some(p.border), border_w: 1.0, radius: RADIUS_SM, hover_bg: .Some(p.accent) }), pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                                v.on_click(.SettingsEditPerson(person.id.clone()))
+                                v.describe_label("Change role for ${person.name}")
+                                say(mut v, "lbl", role_label(role), TEXT_XS, MEDIUM, p.foreground)
+                                draw_icon(mut v, "ch", .ChevronDown, 12.0, p.muted_foreground)
+                            }
+                        } else {
+                            say(mut v, "role", role_label(role), TEXT_XS, MEDIUM, p.muted_foreground)
+                        }
                     }
-                }
-                if editing && can_edit {
-                    let choices: [core.domain.Role; 4] = [.Admin, .Editor, .Participant, .Viewer]
-                    v.row("roles", ui.Box { gap: 6.0, pad: ui.Insets { left: 38.0 } }) { mut v =>
-                        for c in 0..choices.len() {
-                            let r = choices[c]
-                            let selected = r == role
-                            let style = v.style(ui.Style {
-                                bg: .Some(if selected { p.primary } else { p.background }),
-                                border: .Some(p.border),
-                                border_w: 1.0,
-                                radius: RADIUS_SM,
-                            })
-                            v.row_at("opt", c, ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, style, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-                                v.on_click(.SettingsSetPersonRole { person: person.id.clone(), role: r })
-                                v.describe_label("Set ${person.name} to ${role_label(r)}")
-                                say(mut v, "t", role_label(r), TEXT_XS, MEDIUM, if selected { p.primary_foreground } else { p.foreground })
+                    if editing && can_edit {
+                        let choices: [core.domain.Role; 4] = [.Admin, .Editor, .Participant, .Viewer]
+                        v.row("roles", ui.Box { gap: 6.0, pad: ui.Insets { left: 38.0 } }) { mut v =>
+                            for c in 0..choices.len() {
+                                let r = choices[c]
+                                let selected = r == role
+                                let style = v.style(ui.Style {
+                                    bg: .Some(if selected { p.primary } else { p.background }),
+                                    border: .Some(p.border),
+                                    border_w: 1.0,
+                                    radius: RADIUS_SM,
+                                })
+                                v.row_at("opt", c, ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, style, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                                    v.on_click(.SettingsSetPersonRole { person: person.id.clone(), role: r })
+                                    v.describe_label("Set ${person.name} to ${role_label(r)}")
+                                    say(mut v, "t", role_label(r), TEXT_XS, MEDIUM, if selected { p.primary_foreground } else { p.foreground })
+                                }
                             }
                         }
                     }
@@ -415,23 +473,41 @@ priv fn draw_settings_people(mut v: ui.View<Msg>, app: App, p: Palette) {
         }
     }
 
-    let groups: Vec<core.domain.Group> = []
-    for g in net.snapshot().groups.values_view() { groups.push(g.clone()) }
-    groups.sort_by { a, b => a.name.cmp(b.name) }
-
-    say(mut v, "ghead", "Groups (${groups.len()})", TEXT_SM, SEMIBOLD, p.muted_foreground)
-    settings_card(mut v, p, "groups") { mut v =>
-        if groups.len() == 0 {
-            say(mut v, "empty", "No groups in this network", TEXT_SM, REGULAR, p.muted_foreground)
+    if show_groups {
+        let groups: Vec<core.domain.Group> = []
+        for g in all_groups {
+            if !q.is_empty() && !g.name.lower().contains(q) { continue }
+            groups.push(g.clone())
         }
-        for i in 0..groups.len() {
-            let g = groups[i]
-            if i > 0 { rule(mut v, "gr$i", p.border) }
-            let count = g.member_ids.len()
-            let count_label = if count == 1 { "1 person" } else { "$count people" }
-            kv_row(mut v, p, "grp$i", g.name, count_label)
+        say(mut v, "ghead", "Groups (${groups.len()})", TEXT_SM, SEMIBOLD, p.muted_foreground)
+        settings_card(mut v, p, "groups") { mut v =>
+            if groups.len() == 0 {
+                let msg = if q.is_empty() { "No groups in this network" } else { "No matching groups" }
+                say(mut v, "empty", msg, TEXT_SM, REGULAR, p.muted_foreground)
+            }
+            for i in 0..groups.len() {
+                let g = groups[i]
+                if i > 0 { rule(mut v, "gr$i", p.border) }
+                let count = g.member_ids.len()
+                let count_label = if count == 1 { "1 person" } else { "$count people" }
+                kv_row(mut v, p, "grp$i", g.name, count_label)
+            }
         }
     }
+}
+
+priv fn plugin_category_of(kind: str) -> str {
+    if kind == "app" || kind == "plugin" { "apps" }
+    else if kind == "mcp" { "mcp" }
+    else if kind == "instructions" || kind == "system" { "system" }
+    else { "" }
+}
+
+priv fn plugin_category_label(cat: str) -> str {
+    if cat == "apps" { "App" }
+    else if cat == "mcp" { "MCP Server" }
+    else if cat == "system" { "System" }
+    else { "Plugin" }
 }
 
 priv fn draw_settings_plugins(mut v: ui.View<Msg>, app: App, p: Palette) {
@@ -439,30 +515,69 @@ priv fn draw_settings_plugins(mut v: ui.View<Msg>, app: App, p: Palette) {
         settings_header(mut v, p, "Plugins", "No network connected")
         return
     }
-    settings_header(mut v, p, "Plugins", net.info.name)
+    let all_plugins: Vec<core.domain.Thing> = []
+    for t in net.snapshot().things.values_view() {
+        if !t.archived && !plugin_category_of(t.kind).is_empty() { all_plugins.push(t.clone()) }
+    }
+    all_plugins.sort_by { a, b => a.name.cmp(b.name) }
+
+    settings_header(mut v, p, "Plugins", "${net.info.name} · ${all_plugins.len()} installed")
     settings_network_bar(mut v, app, p, net.id)
     if net.last_error.is_some() { problem(mut v, p, net.last_error) }
 
-    let plugins: Vec<core.domain.Thing> = []
-    for t in net.snapshot().things.values_view() {
-        if !t.archived && (t.kind == "app" || t.kind == "plugin") { plugins.push(t.clone()) }
+    typed(mut v, p, "settings-plugins-search", "Search plugins", app.settings.plugins_query, FieldLook { h: 36.0, size: TEXT_SM }) { move text => .SettingsPluginsQuery(text) }
+
+    let cats: [(str, str); 4] = [
+        ("", "All"),
+        ("apps", "Apps"),
+        ("mcp", "MCP Servers"),
+        ("system", "System"),
+    ]
+    v.row("cfilters", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        for i in 0..cats.len() {
+            let (code, label) = cats[i]
+            let on = app.settings.plugins_filter == code
+            let style = v.style(ui.Style {
+                bg: .Some(if on { p.primary } else { p.card }),
+                border: .Some(p.border),
+                border_w: 1.0,
+                radius: RADIUS_SM,
+            })
+            v.row_at("cf", i, ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, style, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                v.on_click(.SettingsPluginsFilter(code.clone()))
+                v.describe_label("Filter plugins: $label")
+                say(mut v, "l", label, TEXT_XS, MEDIUM, if on { p.primary_foreground } else { p.foreground })
+            }
+        }
     }
-    plugins.sort_by { a, b => a.name.cmp(b.name) }
+
+    let q = app.settings.plugins_query.trim().lower()
+    let cf = app.settings.plugins_filter
+    let plugins: Vec<core.domain.Thing> = []
+    for t in all_plugins {
+        let cat = plugin_category_of(t.kind)
+        if !cf.is_empty() && cat != cf { continue }
+        let ws_name = core.client.workspace_name(net, t.workspace_id)
+        if !q.is_empty() && !t.name.lower().contains(q) && !ws_name.lower().contains(q) { continue }
+        plugins.push(t.clone())
+    }
 
     settings_card(mut v, p, "plugins") { mut v =>
         if plugins.len() == 0 {
-            say(mut v, "empty", "No plugins installed in ${net.info.name}", TEXT_SM, REGULAR, p.muted_foreground)
+            let msg = if q.is_empty() && cf.is_empty() { "No plugins installed in ${net.info.name}" } else { "No matching plugins" }
+            say(mut v, "empty", msg, TEXT_SM, REGULAR, p.muted_foreground)
         }
         for i in 0..plugins.len() {
             let t = plugins[i]
             if i > 0 { rule(mut v, "pr$i", p.border) }
+            let cat_lbl = plugin_category_label(plugin_category_of(t.kind))
             v.row_at("plug", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                draw_icon(mut v, "ic", .LayoutGrid, 16.0, p.muted_foreground)
+                draw_icon(mut v, "ic", thing_icon(t.kind), 16.0, p.muted_foreground)
                 v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
                     say(mut v, "name", t.name, TEXT_SM, MEDIUM, if t.disabled { p.muted_foreground } else { p.foreground })
                     let ws_name = core.client.workspace_name(net, t.workspace_id)
                     let state = if t.disabled { "Disabled" } else { "Enabled" }
-                    say(mut v, "sub", "$ws_name · $state", TEXT_XS, REGULAR, p.muted_foreground)
+                    say(mut v, "sub", "$cat_lbl · $ws_name · $state", TEXT_XS, REGULAR, p.muted_foreground)
                 }
                 v.space()
                 text_button(mut v, p, "open", "Open", .Ghost, .Open(.Thing { network: net.id.clone(), id: t.id.clone() }))
@@ -482,45 +597,65 @@ priv fn platform_label(plat: core.domain.DevicePlatform) -> str {
     }
 }
 
+priv fn draw_device_row(mut v: ui.View<Msg>, p: Palette, net: core.client.JoinedNetwork, d: core.domain.Device, ix: u64) {
+    if ix > 0 { rule(mut v, "dr$ix", p.border) }
+    v.row_at("dev", ix, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        dot(mut v, "dot", if d.online { p.success } else { p.muted_foreground })
+        draw_icon(mut v, "ic", .Laptop, 16.0, p.muted_foreground)
+        v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
+            say(mut v, "name", d.name, TEXT_SM, MEDIUM, p.foreground)
+            let here = if d.id == net.device_id { "This device · " } else { "" }
+            let state = if d.online { "Online" } else { "Offline" }
+            let runner = if d.capabilities.run_harness { "Runner" } else { "Client only" }
+            let extra = match d.workspace_id {
+                .Some(wid) => " · ${core.client.workspace_name(net, wid)}",
+                .None => match d.owner_id {
+                    .Some(pid) if pid != net.person_id => " · ${core.client.subject_name(net, .Person(pid.clone()))}",
+                    _ => "",
+                },
+            }
+            say(mut v, "sub", "$here$state · ${platform_label(d.platform)} · $runner$extra", TEXT_XS, REGULAR, p.muted_foreground)
+        }
+        v.space()
+        let status = if d.online && d.capabilities.run_harness { "Usable" } else if d.online { "Online" } else { "Offline" }
+        say(mut v, "st", status, TEXT_XS, MEDIUM, if d.online { p.success } else { p.muted_foreground })
+    }
+}
+
 priv fn draw_settings_devices(mut v: ui.View<Msg>, app: App, p: Palette) {
     let .Some(net) = app.settings_network() else {
         settings_header(mut v, p, "Devices", "No network connected")
         return
     }
+    let yours: Vec<core.domain.Device> = []
+    let shared: Vec<core.domain.Device> = []
+    for d in net.snapshot().devices.values_view() {
+        if d.thing_id.is_some() || d.owner_id != .Some(net.person_id.clone()) {
+            shared.push(d.clone())
+        } else {
+            yours.push(d.clone())
+        }
+    }
+    yours.sort_by { a, b => a.name.cmp(b.name) }
+    shared.sort_by { a, b => a.name.cmp(b.name) }
+
     settings_header(mut v, p, "Devices", net.info.name)
     settings_network_bar(mut v, app, p, net.id)
 
-    let devices: Vec<core.domain.Device> = []
-    for d in net.snapshot().devices.values_view() { devices.push(d.clone()) }
-    devices.sort_by { a, b => a.name.cmp(b.name) }
+    say(mut v, "yhead", "Your devices (${yours.len()})", TEXT_SM, SEMIBOLD, p.muted_foreground)
+    settings_card(mut v, p, "your-devices") { mut v =>
+        if yours.len() == 0 {
+            say(mut v, "empty", "No personal devices enrolled in ${net.info.name}", TEXT_SM, REGULAR, p.muted_foreground)
+        }
+        for i in 0..yours.len() { draw_device_row(mut v, p, net, yours[i], i) }
+    }
 
-    settings_card(mut v, p, "devices") { mut v =>
-        if devices.len() == 0 {
-            say(mut v, "empty", "No devices enrolled in ${net.info.name}", TEXT_SM, REGULAR, p.muted_foreground)
+    say(mut v, "shead", "Shared devices (${shared.len()})", TEXT_SM, SEMIBOLD, p.muted_foreground)
+    settings_card(mut v, p, "shared-devices") { mut v =>
+        if shared.len() == 0 {
+            say(mut v, "empty", "No shared devices in ${net.info.name}", TEXT_SM, REGULAR, p.muted_foreground)
         }
-        for i in 0..devices.len() {
-            let d = devices[i]
-            if i > 0 { rule(mut v, "dr$i", p.border) }
-            v.row_at("dev", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                dot(mut v, "dot", if d.online { p.success } else { p.muted_foreground })
-                draw_icon(mut v, "ic", .Laptop, 16.0, p.muted_foreground)
-                v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
-                    say(mut v, "name", d.name, TEXT_SM, MEDIUM, p.foreground)
-                    let owner = match d.owner_id {
-                        .Some(pid) => core.client.subject_name(net, .Person(pid.clone())),
-                        .None => match d.workspace_id {
-                            .Some(wid) => "Shared in ${core.client.workspace_name(net, wid)}",
-                            .None => "Shared",
-                        },
-                    }
-                    let runner = if d.capabilities.run_harness { "Runner" } else { "Client only" }
-                    say(mut v, "sub", "${platform_label(d.platform)} · $runner · $owner", TEXT_XS, REGULAR, p.muted_foreground)
-                }
-                v.space()
-                let status = if d.online && d.capabilities.run_harness { "Usable" } else if d.online { "Online" } else { "Offline" }
-                say(mut v, "st", status, TEXT_XS, MEDIUM, if d.online { p.success } else { p.muted_foreground })
-            }
-        }
+        for i in 0..shared.len() { draw_device_row(mut v, p, net, shared[i], i) }
     }
 }
 

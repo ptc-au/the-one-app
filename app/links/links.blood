@@ -5,6 +5,15 @@ pub enum Ask {
     Send(core.wire.ClientMsg),
     Fetch(core.domain.ThreadId),
     FetchChannel(core.domain.ChannelId),
+    ReadSecret { thing_id: core.domain.ThingId, person_id: core.domain.PersonId, device_id: core.domain.DeviceId },
+    SetSecret {
+        thing_id: core.domain.ThingId,
+        person_id: core.domain.PersonId,
+        device_id: core.domain.DeviceId,
+        value: str,
+        used_by: Option<Vec<str>>,
+        notes: Option<str>,
+    },
     /// Drop the connection, which may have died while the app was asleep, and make a new one at once.
     Reconnect,
     /// The network was joined again, maybe with a new token. Connect again with that one.
@@ -21,6 +30,8 @@ pub enum Said {
     Fetched { network: core.client.NetworkId, thread: core.domain.ThreadId, messages: Vec<core.domain.Message> },
     ChannelMessages { network: core.client.NetworkId, channel: core.domain.ChannelId, messages: Vec<core.domain.ChannelMessage> },
     FetchFailed { network: core.client.NetworkId, why: str },
+    SecretRead { network: core.client.NetworkId, thing_id: core.domain.ThingId, result: Result<str, str> },
+    SecretSet { network: core.client.NetworkId, thing_id: core.domain.ThingId, result: Result<Option<core.domain.Thing>, str> },
 }
 
 /// A network for a worker to keep connected, until `asks` closes.
@@ -179,6 +190,40 @@ priv fn talk(base_url: str, mut token: str, network: core.client.NetworkId, mut 
                     }
                     tell(said, news)
                 },
+                .Ok(.ReadSecret { thing_id, person_id, device_id }) => {
+                    let tmp = core.client.JoinedNetwork.new(
+                        base_url,
+                        token,
+                        core.store.NetworkInfo { name: "", icon: "", iroh_relay_url: "" },
+                        person_id,
+                        device_id,
+                    )
+                    let result: Result<str, str> = match try core.client.read_secret(tmp, thing_id) {
+                        .Ok(val) => .Ok(val),
+                        .Err(e) => {
+                            log_link_error("read_secret", base_url, e)
+                            .Err(e.describe())
+                        },
+                    }
+                    tell(said, .SecretRead { network: network.clone(), thing_id: thing_id.clone(), result })
+                },
+                .Ok(.SetSecret { thing_id, person_id, device_id, value, used_by, notes }) => {
+                    let tmp = core.client.JoinedNetwork.new(
+                        base_url,
+                        token,
+                        core.store.NetworkInfo { name: "", icon: "", iroh_relay_url: "" },
+                        person_id,
+                        device_id,
+                    )
+                    let result: Result<Option<core.domain.Thing>, str> = match try core.client.set_secret(mut tmp, thing_id, value, used_by, notes) {
+                        .Ok(_) => .Ok(tmp.snapshot().things.get_cloned(thing_id)),
+                        .Err(e) => {
+                            log_link_error("set_secret", base_url, e)
+                            .Err(e.describe())
+                        },
+                    }
+                    tell(said, .SecretSet { network: network.clone(), thing_id: thing_id.clone(), result })
+                },
                 .Ok(.Reconnect) => return true,
                 .Ok(.Rejoined { token: new }) => {
                     token = new.clone()
@@ -238,6 +283,14 @@ pub fn hear(mut model: app.ui.App, news: Said) -> Option<(core.client.NetworkId,
         },
         .FetchFailed { network, why } => {
             model.fetch_failed(network, why)
+            .None
+        },
+        .SecretRead { network, thing_id, result } => {
+            model.secret_read_result(network, thing_id, result.clone())
+            .None
+        },
+        .SecretSet { network, thing_id, result } => {
+            model.secret_set_result(network, thing_id, result.clone())
             .None
         },
     }

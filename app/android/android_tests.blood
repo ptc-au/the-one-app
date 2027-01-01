@@ -741,3 +741,64 @@ test "Slice 12B P1 #7: schedule custom cron input stays visible above keyboard o
         assert rect.h > 0.0 && rect.y >= 0.0 && rect.y + rect.h <= visible_bottom + 0.5
     }
 }
+
+test "Slice 13B Android IME: Vault rotate, Document comments, Settings search, and Back closes only rotate form" {
+    let model = app.ui.sample_app(.Dark, .Phone)?
+    model.lock_phone = true
+    let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+    let xero = core.domain.ThingId.new("xero-secret")
+    let roadmap = core.domain.ThingId.new("roadmap")
+    let base = ui.Id.root().child("android-ime-pad")
+
+    // Vault rotate form IME routing + Back closes only rotate overlay
+    model.update(.Show(.Thing { network: acme.clone(), id: xero.clone() }))
+    model.update(.SecretRotateOpen { network: acme.clone(), id: xero.clone() })
+    let sv = model.thing_field_id(.SecretValue, base)
+    let su = model.thing_field_id(.SecretUsedBy, base)
+    let sn = model.thing_field_id(.SecretNotes, base)
+    apply_editor_text(mut model, "sk-android-1234", sv, base)
+    apply_editor_text(mut model, "Mobile, CI", su, base)
+    apply_editor_text(mut model, "Rotated on phone", sn, base)
+    assert active_model_text(model, sv, base) == "sk-android-1234"
+    assert active_model_text(model, su, base) == "Mobile, CI"
+    assert active_model_text(model, sn, base) == "Rotated on phone"
+    assert apply_back(mut model)
+    assert model.secret_rotate_form.is_none()
+    assert model.state.view == .Thing { network: acme.clone(), id: xero.clone() }
+
+    // Document comments IME routing + Done submits comment
+    model.update(.Show(.Thing { network: acme.clone(), id: roadmap.clone() }))
+    model.update(.DocCommentsToggle { network: acme.clone(), id: roadmap.clone() })
+    let cq = model.thing_field_id(.CommentQuote, base)
+    let cb = model.thing_field_id(.CommentBody, base)
+    apply_editor_text(mut model, "Fast sync", cq, base)
+    apply_editor_text(mut model, "Tested on Pixel", cb, base)
+    assert active_model_text(model, cq, base) == "Fast sync"
+    assert active_model_text(model, cb, base) == "Tested on Pixel"
+    let _ = model.take_effects()
+    assert apply_editor_submit(mut model, cb, base)
+    let cm_effs = model.take_effects()
+    let posted_comment = false
+    for e in cm_effs {
+        if e is .Run { cmd: .AddThingComment { thing_id, quote, body, .. }, .. }
+            && thing_id == roadmap && quote == .Some("Fast sync") && body == "Tested on Pixel"
+        {
+            posted_comment = true
+        }
+    }
+    assert posted_comment
+
+    // Settings People & Plugins search IME routing on Phone
+    model.update(.Show(.Settings))
+    model.update(.SettingsSection(.People))
+    let ps = model.settings_field_id(.PeopleSearch, base)
+    apply_editor_text(mut model, "cleo", ps, base)
+    assert active_model_text(model, ps, base) == "cleo"
+    assert model.settings.people_query == "cleo"
+
+    model.update(.SettingsSection(.Plugins))
+    let pls = model.settings_field_id(.PluginsSearch, base)
+    apply_editor_text(mut model, "tracker", pls, base)
+    assert active_model_text(model, pls, base) == "tracker"
+    assert model.settings.plugins_query == "tracker"
+}

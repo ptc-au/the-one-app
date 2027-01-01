@@ -423,3 +423,31 @@ test "Slice 12B: iOS orchestration thread, scheduled thread, and schedule dialog
         assert phone.model.submit_field(sched_field)
     }
 }
+
+test "Slice 13B iOS: pinned thread persistence job and Vault/Comment IME routing" {
+    provide { std.sys.Host } {
+        provide { sql.sqlite.Memory } {
+            core.client.migrate_cache()?
+            let net_id = core.client.NetworkId.new(app.ui.ACME_URL)
+            let t1 = core.domain.ThreadId.new("s1")
+            let t2 = core.domain.ThreadId.new("s3")
+            save(.SetThreadPin { network: net_id.clone(), thread_id: t1.clone(), pinned: true, pinned_at_ms: 100i64 })?
+            save(.SetThreadPin { network: net_id.clone(), thread_id: t2.clone(), pinned: true, pinned_at_ms: 200i64 })?
+            let loaded = core.client.load_pinned_threads(net_id)?
+            assert loaded == [t1.clone(), t2.clone()]
+            save(.SetThreadPin { network: net_id.clone(), thread_id: t1.clone(), pinned: false, pinned_at_ms: 300i64 })?
+            assert core.client.load_pinned_threads(net_id)? == [t2.clone()]
+        }
+    }
+
+    let model = app.ui.sample_app(.Dark, .Phone)?
+    let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+    let xero = core.domain.ThingId.new("xero-secret")
+    model.update(.Show(.Thing { network: acme.clone(), id: xero.clone() }))
+    model.update(.SecretRotateOpen { network: acme.clone(), id: xero.clone() })
+    let sv = model.thing_field_id(.SecretValue)
+    model.type_field("sk-ios-9999", sv)
+    assert model.field_text(sv) == "sk-ios-9999"
+    assert model.back()
+    assert model.secret_rotate_form.is_none()
+}

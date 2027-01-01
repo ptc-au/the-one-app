@@ -5,7 +5,7 @@ priv enum Icon {
     Plus, Search, Folder, FolderOpen, FileText, LayoutGrid, Layers, Settings, ArrowLeft, ArrowRight, ArrowUp, Terminal, X,
     ChevronRight, ChevronDown, UserPlus, Laptop, Monitor, GitCompare, Menu, Circle, CircleDot, CircleAlert, MessageSquare,
     Plug, ScrollText, CornerDownRight, RotateCw, PanelLeft, Inbox, Archive, Columns, MoreHorizontal, Check,
-    Hash, AtSign, Bot, Users, Clock,
+    Hash, AtSign, Bot, Users, Clock, Lock, Pin, Eye, EyeOff,
 }
 
 priv fn draw_icon(mut v: ui.View<Msg>, key: str, icon: Icon, size: f32, color: ui.Color) {
@@ -50,6 +50,10 @@ priv fn draw_icon(mut v: ui.View<Msg>, key: str, icon: Icon, size: f32, color: u
             .Bot => trace(mut c, size, color, BOT),
             .Users => trace(mut c, size, color, USERS),
             .Clock => trace(mut c, size, color, CLOCK),
+            .Lock => trace(mut c, size, color, LOCK),
+            .Pin => trace(mut c, size, color, PIN),
+            .Eye => trace(mut c, size, color, EYE),
+            .EyeOff => trace(mut c, size, color, EYE_OFF),
         }
     }
 }
@@ -70,11 +74,12 @@ priv fn thing_icon(kind: str) -> Icon {
     else if kind == "app" { .LayoutGrid }
     else if kind == "device" { .Laptop }
     else if kind == core.domain.AGENT_KIND { .Bot }
+    else if kind == core.domain.SECRET_KIND { .Lock }
     else { .Layers }
 }
 
 /// The kinds of Things that a person can make by hand, as the server calls them.
-priv const KINDS: [str; 4] = ["document", "instructions", "mcp", "agent"]
+priv const KINDS: [str; 5] = ["document", "instructions", "mcp", "agent", "secret"]
 
 priv fn kind_name(kind: str) -> str {
     if kind == "document" { "Document" }
@@ -83,6 +88,7 @@ priv fn kind_name(kind: str) -> str {
     else if kind == "app" { "App" }
     else if kind == "device" { "Device" }
     else if kind == core.domain.AGENT_KIND { "AI Agent" }
+    else if kind == core.domain.SECRET_KIND { "Secret" }
     else { kind.clone() }
 }
 

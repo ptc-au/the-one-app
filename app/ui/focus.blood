@@ -4,9 +4,17 @@ namespace app.ui
 @derive(Copy, Eq, Show)
 priv enum Focus { Search, Form, ThreadSchedule, Composer, Terminal }
 
-/// Every editable field in the Thing editor, used to route mobile IME input to the exact focused field.
+/// Every editable field in the Thing editor, Vault rotate form, and Document comments composer,
+/// used to route mobile IME input to the exact focused field.
 @derive(Copy, Eq, Show)
-pub enum ThingField { Name, Handle, Body, McpUrl, McpCommand, McpArgs, McpHeaders, RawJson, ScheduleCron, SchedulePrompt }
+pub enum ThingField {
+    Name, Handle, Body, McpUrl, McpCommand, McpArgs, McpHeaders, RawJson, ScheduleCron, SchedulePrompt,
+    SecretValue, SecretUsedBy, SecretNotes, CommentQuote, CommentBody,
+}
+
+/// Every searchable text input inside Settings, mapped explicitly for both desktop and phone layouts.
+@derive(Copy, Eq, Show)
+pub enum SettingsField { PeopleSearch, PluginsSearch, ShortcutsSearch }
 
 /// Takes a message, and puts the caret where it belongs. `base` is the container that the shell draws the app in.
 pub fn App.handle(mut app: App, move msg: Msg, mut cmds: ui.Cmds<Msg>, base: ui.Id) {
@@ -178,13 +186,22 @@ priv fn thing_field_id_with_prefix(prefix: [str], field: ThingField, base: ui.Id
         .RawJson => id.child("raw"),
         .ScheduleCron => id.child("sched-cron"),
         .SchedulePrompt => id.child("sched-prompt"),
+        .SecretValue => walk_id(base, prefix, ["vault", "outer", "column", "rotate-form", "secret-value"]),
+        .SecretUsedBy => walk_id(base, prefix, ["vault", "outer", "column", "rotate-form", "secret-used-by"]),
+        .SecretNotes => walk_id(base, prefix, ["vault", "outer", "column", "rotate-form", "secret-notes"]),
+        .CommentQuote => walk_id(base, prefix, ["thing", "outer", "column", "comments", "composer", "comment-quote"]),
+        .CommentBody => walk_id(base, prefix, ["thing", "outer", "column", "comments", "composer", "comment-body"]),
     }
 }
 
-/// Matches all real scene widget paths for an AI Agent page (both 1-column stacked and 2-column split layouts)
-/// as well as generic Thing editor paths.
+/// Matches all real scene widget paths for an AI Agent page (both 1-column stacked and 2-column split layouts),
+/// Vault Secret page, Document Comments composer, and generic Thing editor paths.
 priv fn matches_thing_field_with_prefix(prefix: [str], field: ThingField, focused: ui.Id, base: ui.Id) -> bool {
     if thing_field_id_with_prefix(prefix, field, base) == focused { return true }
+    // Vault Secret name edit path
+    if field == .Name && walk_id(base, prefix, ["vault", "outer", "column", "editor", "name"]) == focused {
+        return true
+    }
     // Generic Thing editor fallback when body is a single-line field (no body-scroll).
     if field == .Body && walk_id(base, prefix, ["thing", "outer", "column", "editor", "body"]) == focused {
         return true
@@ -282,10 +299,13 @@ pub fn App.thing_field_id(app: App, field: ThingField, base: ui.Id = ui.Id.root(
     thing_field_id_with_prefix(prefix.view_of(), field, base)
 }
 
-/// Maps a focused scene `ui.Id` to its Thing / AI Agent / Schedule editor field, if it belongs to one.
+/// Maps a focused scene `ui.Id` to its Thing / AI Agent / Schedule / Vault / Comment editor field, if it belongs to one.
 pub fn App.thing_field_for_id(app: App, focused: ui.Id, base: ui.Id = ui.Id.root()) -> Option<ThingField> {
     if focused.is_none() { return .None }
-    let all: [ThingField; 10] = [.Name, .Handle, .Body, .McpUrl, .McpCommand, .McpArgs, .McpHeaders, .RawJson, .ScheduleCron, .SchedulePrompt]
+    let all: [ThingField; 15] = [
+        .Name, .Handle, .Body, .McpUrl, .McpCommand, .McpArgs, .McpHeaders, .RawJson, .ScheduleCron, .SchedulePrompt,
+        .SecretValue, .SecretUsedBy, .SecretNotes, .CommentQuote, .CommentBody,
+    ]
     let prefixes: Vec<Vec<str>> = if app.state.viewport == .Phone {
         [["root", "window", "page"]]
     } else {
@@ -299,6 +319,61 @@ pub fn App.thing_field_for_id(app: App, focused: ui.Id, base: ui.Id = ui.Id.root
         for f in all {
             if matches_thing_field_with_prefix(prefix.view_of(), f, focused, base) { return .Some(f) }
         }
+    }
+    .None
+}
+
+/// The scene `ui.Id` of a Settings search input (`PeopleSearch`, `PluginsSearch`, `ShortcutsSearch`).
+pub fn App.settings_field_id(app: App, field: SettingsField, base: ui.Id = ui.Id.root()) -> ui.Id {
+    let key = match field {
+        .PeopleSearch => "settings-people-search",
+        .PluginsSearch => "settings-plugins-search",
+        .ShortcutsSearch => "filter",
+    }
+    if app.state.viewport == .Phone {
+        walk_id(base, ["root", "window", "page", "settings-phone", "detail", "body"], [key])
+    } else {
+        walk_id(base, ["root", "window", "body", "page", "settings", "detail", "outer", "body"], [key])
+    }
+}
+
+/// Maps a focused scene `ui.Id` to its Settings search input across desktop, narrow-desktop, and phone layouts.
+pub fn App.settings_field_for_id(app: App, focused: ui.Id, base: ui.Id = ui.Id.root()) -> Option<SettingsField> {
+    if focused.is_none() { return .None }
+    let _ = app
+    let all: [(SettingsField, str); 3] = [
+        (.PeopleSearch, "settings-people-search"),
+        (.PluginsSearch, "settings-plugins-search"),
+        (.ShortcutsSearch, "filter"),
+    ]
+    let prefixes: Vec<Vec<str>> = [
+        ["root", "window", "body", "page", "settings", "detail", "outer", "body"],
+        ["root", "window", "body", "page", "settings-phone", "detail", "body"],
+        ["root", "window", "page", "settings-phone", "detail", "body"],
+    ]
+    for prefix in prefixes {
+        for (sf, key) in all {
+            if walk_id(base, prefix.view_of(), [key.clone()]) == focused { return .Some(sf) }
+        }
+    }
+    .None
+}
+
+/// Returns `(network, thing_id)` for the Document Comments composer matching `focused` (supports both main and split panes).
+priv fn App.comment_target_for_id(app: App, focused: ui.Id, base: ui.Id) -> Option<(core.client.NetworkId, core.domain.ThingId)> {
+    let side_prefix: [str; 7] = ["root", "window", "body", "page", "panes", "side", "side-body"]
+    if app.has_active_split() && app.split is .Some(.Thing { network, id }) {
+        if matches_thing_field_with_prefix(side_prefix, .CommentQuote, focused, base)
+            || matches_thing_field_with_prefix(side_prefix, .CommentBody, focused, base)
+        {
+            return .Some((network.clone(), id.clone()))
+        }
+    }
+    if app.state.view is .Thing { network, id } {
+        return .Some((network.clone(), id.clone()))
+    }
+    if app.has_active_split() && app.split is .Some(.Thing { network, id }) {
+        return .Some((network.clone(), id.clone()))
     }
     .None
 }
@@ -377,12 +452,34 @@ pub fn App.field_text(app: App, focused: ui.Id = ui.Id.none(), base: ui.Id = ui.
     if app.state.share_open { return app.share.text.clone() }
     if app.search is .Some(search) { return search.text.clone() }
     if app.form is .Some(form) { return form.name.clone() }
-    if app.state.view == .Settings && app.settings.section == .Shortcuts { return app.settings.shortcuts_query.clone() }
-    // Schedule fields route even when `thing_editor` is not open!
+    if app.settings_field_for_id(focused, base) is .Some(sf) {
+        return match sf {
+            .PeopleSearch => app.settings.people_query.clone(),
+            .PluginsSearch => app.settings.plugins_query.clone(),
+            .ShortcutsSearch => app.settings.shortcuts_query.clone(),
+        }
+    }
+    if focused.is_none() && app.state.view == .Settings {
+        if app.settings.section == .People { return app.settings.people_query.clone() }
+        if app.settings.section == .Plugins { return app.settings.plugins_query.clone() }
+        if app.settings.section == .Shortcuts { return app.settings.shortcuts_query.clone() }
+    }
+    // Schedule, Vault, and Comment fields route even when `thing_editor` is not open!
     if app.thing_field_for_id(focused, base) is .Some(f) {
         match f {
             .ScheduleCron => return match app.agent_schedule_form { .Some(form) => form.cron_label.clone(), .None => "" },
             .SchedulePrompt => return match app.agent_schedule_form { .Some(form) => form.prompt.clone(), .None => "" },
+            .SecretValue => return match app.secret_rotate_form { .Some(form) => form.value.clone(), .None => "" },
+            .SecretUsedBy => return match app.secret_rotate_form { .Some(form) => form.used_by.clone(), .None => "" },
+            .SecretNotes => return match app.secret_rotate_form { .Some(form) => form.notes.clone(), .None => "" },
+            .CommentQuote => return match app.comment_target_for_id(focused, base) {
+                .Some((n, t)) => app.comment_draft_for(n, t).quote,
+                .None => "",
+            },
+            .CommentBody => return match app.comment_target_for_id(focused, base) {
+                .Some((n, t)) => app.comment_draft_for(n, t).body,
+                .None => "",
+            },
             _ => {
                 if app.thing_editor is .Some(ed) && !ed.confirm_archive {
                     return match f {
@@ -394,7 +491,7 @@ pub fn App.field_text(app: App, focused: ui.Id = ui.Id.none(), base: ui.Id = ui.
                         .McpArgs => ed.mcp_args.clone(),
                         .McpHeaders => ed.mcp_headers.clone(),
                         .RawJson => ed.raw_json.clone(),
-                        .ScheduleCron | .SchedulePrompt => "",
+                        .ScheduleCron | .SchedulePrompt | .SecretValue | .SecretUsedBy | .SecretNotes | .CommentQuote | .CommentBody => "",
                     }
                 }
                 return ""
@@ -411,7 +508,7 @@ pub fn App.field_text(app: App, focused: ui.Id = ui.Id.none(), base: ui.Id = ui.
             .McpArgs => ed.mcp_args.clone(),
             .McpHeaders => ed.mcp_headers.clone(),
             .RawJson => ed.raw_json.clone(),
-            .ScheduleCron | .SchedulePrompt => "",
+            .ScheduleCron | .SchedulePrompt | .SecretValue | .SecretUsedBy | .SecretNotes | .CommentQuote | .CommentBody => "",
         }
     }
     if app.state.networks.is_empty() || app.state.view == .JoinNetwork { return app.join.text.clone() }
@@ -429,12 +526,39 @@ pub fn App.type_field(mut app: App, text: str, focused: ui.Id = ui.Id.none(), ba
     if app.state.share_open { app.update(.ShareText(text.clone())); return }
     if app.search.is_some() { app.update(.SearchText(text.clone())); return }
     if app.form.is_some() { app.update(.NewName(text.clone())); return }
-    if app.state.view == .Settings && app.settings.section == .Shortcuts { app.update(.SettingsShortcutsQuery(text.clone())); return }
-    // Schedule fields route even when `thing_editor` is not open!
+    if app.settings_field_for_id(focused, base) is .Some(sf) {
+        match sf {
+            .PeopleSearch => app.update(.SettingsPeopleQuery(text.clone())),
+            .PluginsSearch => app.update(.SettingsPluginsQuery(text.clone())),
+            .ShortcutsSearch => app.update(.SettingsShortcutsQuery(text.clone())),
+        }
+        return
+    }
+    if focused.is_none() && app.state.view == .Settings {
+        if app.settings.section == .People { app.update(.SettingsPeopleQuery(text.clone())); return }
+        if app.settings.section == .Plugins { app.update(.SettingsPluginsQuery(text.clone())); return }
+        if app.settings.section == .Shortcuts { app.update(.SettingsShortcutsQuery(text.clone())); return }
+    }
+    // Schedule, Vault, and Comment fields route even when `thing_editor` is not open!
     if app.thing_field_for_id(focused, base) is .Some(f) {
         match f {
             .ScheduleCron => { app.update(.AgentScheduleCron(text.clone())); return },
             .SchedulePrompt => { app.update(.AgentSchedulePrompt(text.clone())); return },
+            .SecretValue => { app.update(.SecretRotateValue(text.clone())); return },
+            .SecretUsedBy => { app.update(.SecretRotateUsedBy(text.clone())); return },
+            .SecretNotes => { app.update(.SecretRotateNotes(text.clone())); return },
+            .CommentQuote => {
+                if app.comment_target_for_id(focused, base) is .Some((n, t)) {
+                    app.update(.DocCommentQuote { network: n, id: t, text: text.clone() })
+                }
+                return
+            },
+            .CommentBody => {
+                if app.comment_target_for_id(focused, base) is .Some((n, t)) {
+                    app.update(.DocCommentBody { network: n, id: t, text: text.clone() })
+                }
+                return
+            },
             _ => {
                 if app.thing_editor is .Some(ed) && !ed.confirm_archive {
                     let msg: Msg = match f {
@@ -446,7 +570,7 @@ pub fn App.type_field(mut app: App, text: str, focused: ui.Id = ui.Id.none(), ba
                         .McpArgs => .ThingMcpArgs(text.clone()),
                         .McpHeaders => .ThingMcpHeaders(text.clone()),
                         .RawJson => .ThingRawJson(text.clone()),
-                        .ScheduleCron | .SchedulePrompt => return,
+                        .ScheduleCron | .SchedulePrompt | .SecretValue | .SecretUsedBy | .SecretNotes | .CommentQuote | .CommentBody => return,
                     }
                     app.update(msg)
                 }
@@ -464,7 +588,7 @@ pub fn App.type_field(mut app: App, text: str, focused: ui.Id = ui.Id.none(), ba
             .McpArgs => .ThingMcpArgs(text.clone()),
             .McpHeaders => .ThingMcpHeaders(text.clone()),
             .RawJson => .ThingRawJson(text.clone()),
-            .ScheduleCron | .SchedulePrompt => return,
+            .ScheduleCron | .SchedulePrompt | .SecretValue | .SecretUsedBy | .SecretNotes | .CommentQuote | .CommentBody => return,
         }
         app.update(msg)
         return
@@ -488,7 +612,17 @@ pub fn App.submit_field(mut app: App, focused: ui.Id = ui.Id.none(), base: ui.Id
         }
         return false
     }
-    if app.thing_field_for_id(focused, base).is_some() { return false }
+    if app.settings_field_for_id(focused, base).is_some() { return false }
+    if app.thing_field_for_id(focused, base) is .Some(f) {
+        if f == .CommentBody {
+            if app.comment_target_for_id(focused, base) is .Some((n, t)) {
+                app.update(.DocCommentAdd { network: n, id: t })
+                app.focus = .None
+                return true
+            }
+        }
+        return false
+    }
     if app.state.share_open { return false }
     let msg: Msg = if app.search.is_some() { .SearchGo }
         else if app.form.is_some() { .Create }
