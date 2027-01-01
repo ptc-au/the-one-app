@@ -1,0 +1,131 @@
+namespace core.store
+
+@derive(Eq, Show)
+pub enum StoreError {
+    Domain(core.domain.DomainError),
+    Sql(sql.Error),
+    Codec(str),
+}
+
+@derive(Eq, Show)
+pub struct StoredEvent {
+    pub seq: u64,
+    pub event: core.domain.Event,
+}
+
+@derive(Eq, Show)
+pub struct OutboxItem {
+    pub id: u64,
+    pub event_seq: u64,
+    pub effect: core.domain.OutboxEffect,
+    pub done: bool,
+}
+
+@derive(Eq, Show)
+pub struct ApplyResult {
+    pub events: Vec<StoredEvent>,
+    pub effects: Vec<OutboxItem>,
+}
+
+@derive(sql.Row)
+priv struct WorkspaceRow {
+    id: str,
+    parent_id: Option<str>,
+    name: str,
+    private: i64,
+    archived: i64,
+}
+
+@derive(sql.Row)
+priv struct ThingRow {
+    id: str,
+    workspace_id: str,
+    kind: str,
+    name: str,
+    payload_json: str,
+    override_of: Option<str>,
+    disabled: i64,
+    archived: i64,
+}
+
+@derive(sql.Row)
+priv struct PersonRow {
+    id: str,
+    name: str,
+    email: str,
+    active: i64,
+}
+
+@derive(sql.Row)
+priv struct GroupRow {
+    id: str,
+    name: str,
+}
+
+@derive(sql.Row)
+priv struct GroupMemberRow {
+    group_id: str,
+    person_id: str,
+}
+
+@derive(sql.Row)
+priv struct RoleGrantRow {
+    target_kind: str,
+    target_id: str,
+    subject_kind: str,
+    subject_id: str,
+    role: str,
+}
+
+@derive(sql.Row)
+priv struct DeviceRow {
+    id: str,
+    thing_id: str,
+    workspace_id: str,
+    owner_id: str,
+    name: str,
+    platform: str,
+    iroh_endpoint_id: str,
+    online: i64,
+}
+
+@derive(sql.Row)
+priv struct SessionRow {
+    id: str,
+    workspace_id: str,
+    device_id: Option<str>,
+    title: str,
+    archived: i64,
+}
+
+@derive(sql.Row)
+priv struct MessageRow {
+    id: str,
+    session_id: str,
+    author_id: Option<str>,
+    role: str,
+    content: str,
+    seq: i64,
+}
+
+@derive(sql.Row)
+priv struct EventRow {
+    seq: i64,
+    payload_json: str,
+}
+
+@derive(sql.Row)
+priv struct OutboxRow {
+    id: i64,
+    event_seq: i64,
+    payload_json: str,
+    done: i64,
+}
+
+priv fn bool_to_i64(b: bool) -> i64 {
+    if b { 1i64 } else { 0i64 }
+}
+
+priv fn i64_to_bool(n: i64) -> bool {
+    n != 0i64
+}

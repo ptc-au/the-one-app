@@ -1,0 +1,111 @@
+namespace core.store
+
+/// Initializes all core tables and ensures the root `Global` workspace exists.
+/// Uses dialect-neutral SQL compatible with both `sql.sqlite` and `sql.pg`.
+pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
+    sql.tx_write { mut tx =>
+        let _ = tx.exec(sql"""
+            CREATE TABLE IF NOT EXISTS workspaces (
+                id TEXT PRIMARY KEY,
+                parent_id TEXT,
+                name TEXT NOT NULL,
+                private INTEGER NOT NULL,
+                archived INTEGER NOT NULL
+            )
+        """)?
+        let _ = tx.exec(sql"""
+            CREATE TABLE IF NOT EXISTS things (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                override_of TEXT,
+                disabled INTEGER NOT NULL,
+                archived INTEGER NOT NULL
+            )
+        """)?
+        let _ = tx.exec(sql"""
+            CREATE TABLE IF NOT EXISTS people (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                email TEXT NOT NULL,
+                active INTEGER NOT NULL
+            )
+        """)?
+        let _ = tx.exec(sql"""
+            CREATE TABLE IF NOT EXISTS groups (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL
+            )
+        """)?
+        let _ = tx.exec(sql"""
+            CREATE TABLE IF NOT EXISTS group_members (
+                group_id TEXT NOT NULL,
+                person_id TEXT NOT NULL,
+                PRIMARY KEY (group_id, person_id)
+            )
+        """)?
+        let _ = tx.exec(sql"""
+            CREATE TABLE IF NOT EXISTS role_grants (
+                target_kind TEXT NOT NULL,
+                target_id TEXT NOT NULL,
+                subject_kind TEXT NOT NULL,
+                subject_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                PRIMARY KEY (target_kind, target_id, subject_kind, subject_id)
+            )
+        """)?
+        let _ = tx.exec(sql"""
+            CREATE TABLE IF NOT EXISTS devices (
+                id TEXT PRIMARY KEY,
+                thing_id TEXT NOT NULL UNIQUE,
+                workspace_id TEXT NOT NULL,
+                owner_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                platform TEXT NOT NULL,
+                iroh_endpoint_id TEXT NOT NULL UNIQUE,
+                online INTEGER NOT NULL
+            )
+        """)?
+        let _ = tx.exec(sql"""
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL,
+                device_id TEXT,
+                title TEXT NOT NULL,
+                archived INTEGER NOT NULL
+            )
+        """)?
+        let _ = tx.exec(sql"""
+            CREATE TABLE IF NOT EXISTS messages (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                author_id TEXT,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                seq BIGINT NOT NULL
+            )
+        """)?
+        let _ = tx.exec(sql"""
+            CREATE TABLE IF NOT EXISTS events (
+                seq BIGINT PRIMARY KEY,
+                payload_json TEXT NOT NULL
+            )
+        """)?
+        let _ = tx.exec(sql"""
+            CREATE TABLE IF NOT EXISTS outbox_effects (
+                id BIGINT PRIMARY KEY,
+                event_seq BIGINT NOT NULL,
+                payload_json TEXT NOT NULL,
+                done INTEGER NOT NULL
+            )
+        """)?
+        let _ = tx.exec(sql"""
+            INSERT INTO workspaces (id, parent_id, name, private, archived)
+            VALUES (${core.domain.GLOBAL_WORKSPACE_ID}, NULL, 'Global', 0, 0)
+            ON CONFLICT (id) DO NOTHING
+        """)?
+    }?
+    std.Log.info("core.store.migrate.ok")
+}

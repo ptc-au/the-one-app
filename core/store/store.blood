@@ -1,0 +1,475 @@
+namespace core.store
+
+priv fn workspace_from_row(r: WorkspaceRow) -> core.domain.Workspace {
+    let parent_id: Option<core.domain.WorkspaceId> = match r.parent_id {
+        .Some(p) => .Some(core.domain.WorkspaceId.new(p)),
+        .None => .None,
+    }
+    core.domain.Workspace {
+        id: core.domain.WorkspaceId.new(r.id),
+        parent_id,
+        name: r.name.clone(),
+        private: i64_to_bool(r.private),
+        archived: i64_to_bool(r.archived),
+    }
+}
+
+priv fn load_snapshot_in(tx: sql.Tx) -> core.domain.Snapshot needs { sql.Db } fails { StoreError } {
+    let snap = core.domain.Snapshot.empty()
+
+    let ws_rows = tx.query_as<WorkspaceRow>(
+        sql"SELECT id, parent_id, name, private, archived FROM workspaces ORDER BY id"
+    ) catch { e => fail StoreError.Sql(e) }
+    for r in ws_rows {
+        let ws = workspace_from_row(r)
+        snap.workspaces.insert(ws.id.clone(), move ws)
+    }
+
+    let thing_rows = tx.query_as<ThingRow>(
+        sql"SELECT id, workspace_id, kind, name, payload_json, override_of, disabled, archived FROM things ORDER BY id"
+    ) catch { e => fail StoreError.Sql(e) }
+    for r in thing_rows {
+        let ov: Option<core.domain.ThingId> = match r.override_of {
+            .Some(b) => .Some(core.domain.ThingId.new(b)),
+            .None => .None,
+        }
+        let id = core.domain.ThingId.new(r.id)
+        snap.things.insert(id.clone(), core.domain.Thing {
+            id,
+            workspace_id: core.domain.WorkspaceId.new(r.workspace_id),
+            kind: r.kind.clone(),
+            name: r.name.clone(),
+            payload_json: r.payload_json.clone(),
+            override_of: move ov,
+            disabled: i64_to_bool(r.disabled),
+            archived: i64_to_bool(r.archived),
+        })
+    }
+
+    let people_rows = tx.query_as<PersonRow>(
+        sql"SELECT id, name, email, active FROM people ORDER BY id"
+    ) catch { e => fail StoreError.Sql(e) }
+    for r in people_rows {
+        let id = core.domain.PersonId.new(r.id)
+        snap.people.insert(id.clone(), core.domain.Person {
+            id,
+            name: r.name.clone(),
+            email: r.email.clone(),
+            active: i64_to_bool(r.active),
+        })
+    }
+
+    let group_rows = tx.query_as<GroupRow>(
+        sql"SELECT id, name FROM groups ORDER BY id"
+    ) catch { e => fail StoreError.Sql(e) }
+    for r in group_rows {
+        let id = core.domain.GroupId.new(r.id)
+        snap.groups.insert(id.clone(), core.domain.Group {
+            id,
+            name: r.name.clone(),
+            member_ids: [],
+        })
+    }
+
+    let member_rows = tx.query_as<GroupMemberRow>(
+        sql"SELECT group_id, person_id FROM group_members ORDER BY group_id, person_id"
+    ) catch { e => fail StoreError.Sql(e) }
+    for r in member_rows {
+        let gid = core.domain.GroupId.new(r.group_id)
+        if snap.groups.get_cloned(gid) is .Some(g) {
+            g.member_ids.push(core.domain.PersonId.new(r.person_id))
+            snap.groups.insert(move gid, move g)
+        }
+    }
+
+    let grant_rows = tx.query_as<RoleGrantRow>(
+        sql"SELECT target_kind, target_id, subject_kind, subject_id, role FROM role_grants"
+    ) catch { e => fail StoreError.Sql(e) }
+    for r in grant_rows {
+        let target = if r.target_kind == "workspace" {
+            core.domain.GrantTarget.Workspace(core.domain.WorkspaceId.new(r.target_id))
+        } else if r.target_kind == "thing" {
+            core.domain.GrantTarget.Thing(core.domain.ThingId.new(r.target_id))
+        } else {
+            fail StoreError.Codec("unknown grant target kind: ${r.target_kind}")
+        }
+        let subject = if r.subject_kind == "person" {
+            core.domain.GrantSubject.Person(core.domain.PersonId.new(r.subject_id))
+        } else if r.subject_kind == "group" {
+            core.domain.GrantSubject.Group(core.domain.GroupId.new(r.subject_id))
+        } else {
+            fail StoreError.Codec("unknown grant subject kind: ${r.subject_kind}")
+        }
+        let .Some(role) = core.domain.Role.from_str(r.role) else {
+            fail StoreError.Codec("unknown role: ${r.role}")
+        }
+        snap.grants.push(core.domain.RoleGrant { target, subject, role })
+    }
+    snap.grants.sort_by { (a: core.domain.RoleGrant, b: core.domain.RoleGrant) -> std.Ordering =>
+        let c = a.target.cmp(b.target)
+        if c != std.Ordering.Equal { c } else { a.subject.cmp(b.subject) }
+    }
+
+    let dev_rows = tx.query_as<DeviceRow>(
+        sql"SELECT id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id, online FROM devices ORDER BY id"
+    ) catch { e => fail StoreError.Sql(e) }
+    for r in dev_rows {
+        let id = core.domain.DeviceId.new(r.id)
+        snap.devices.insert(id.clone(), core.domain.Device {
+            id,
+            thing_id: core.domain.ThingId.new(r.thing_id),
+            workspace_id: core.domain.WorkspaceId.new(r.workspace_id),
+            owner_id: core.domain.PersonId.new(r.owner_id),
+            name: r.name.clone(),
+            platform: r.platform.clone(),
+            iroh_endpoint_id: r.iroh_endpoint_id.clone(),
+            online: i64_to_bool(r.online),
+        })
+    }
+
+    let sess_rows = tx.query_as<SessionRow>(
+        sql"SELECT id, workspace_id, device_id, title, archived FROM sessions ORDER BY id"
+    ) catch { e => fail StoreError.Sql(e) }
+    for r in sess_rows {
+        let dev: Option<core.domain.DeviceId> = match r.device_id {
+            .Some(d) => .Some(core.domain.DeviceId.new(d)),
+            .None => .None,
+        }
+        let id = core.domain.SessionId.new(r.id)
+        snap.sessions.insert(id.clone(), core.domain.Session {
+            id,
+            workspace_id: core.domain.WorkspaceId.new(r.workspace_id),
+            device_id: move dev,
+            title: r.title.clone(),
+            archived: i64_to_bool(r.archived),
+        })
+    }
+
+    let msg_rows = tx.query_as<MessageRow>(
+        sql"SELECT id, session_id, author_id, role, content, seq FROM messages ORDER BY session_id, seq"
+    ) catch { e => fail StoreError.Sql(e) }
+    for r in msg_rows {
+        let sid = core.domain.SessionId.new(r.session_id)
+        let author: Option<core.domain.PersonId> = match r.author_id {
+            .Some(a) => .Some(core.domain.PersonId.new(a)),
+            .None => .None,
+        }
+        let list = snap.messages.get_cloned(sid) ?? []
+        list.push(core.domain.Message {
+            id: core.domain.MessageId.new(r.id),
+            session_id: sid.clone(),
+            author_id: move author,
+            role: r.role.clone(),
+            content: r.content.clone(),
+            seq: r.seq.to_u64(),
+        })
+        snap.messages.insert(move sid, move list)
+    }
+
+    snap
+}
+
+priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails { StoreError } {
+    match ev {
+        core.domain.Event.WorkspaceCreated { id, parent_id, name, private } => {
+            let _ = tx.exec(sql"""
+                INSERT INTO workspaces (id, parent_id, name, private, archived)
+                VALUES (${id.as_str().to_owned()}, ${parent_id.as_str().to_owned()}, ${name}, ${bool_to_i64(private)}, 0)
+            """) catch { e => fail StoreError.Sql(e) }
+        },
+
+        core.domain.Event.WorkspaceRenamed { id, name } => {
+            let _ = tx.exec(sql"""
+                UPDATE workspaces SET name = ${name} WHERE id = ${id.as_str().to_owned()}
+            """) catch { e => fail StoreError.Sql(e) }
+        },
+
+        core.domain.Event.WorkspaceMoved { id, new_parent_id } => {
+            let _ = tx.exec(sql"""
+                UPDATE workspaces SET parent_id = ${new_parent_id.as_str().to_owned()}
+                WHERE id = ${id.as_str().to_owned()}
+            """) catch { e => fail StoreError.Sql(e) }
+        },
+
+        core.domain.Event.WorkspacePrivacyChanged { id, private } => {
+            let _ = tx.exec(sql"""
+                UPDATE workspaces SET private = ${bool_to_i64(private)}
+                WHERE id = ${id.as_str().to_owned()}
+            """) catch { e => fail StoreError.Sql(e) }
+        },
+
+        core.domain.Event.WorkspaceArchived { id } => {
+            let _ = tx.exec(sql"""
+                UPDATE workspaces SET archived = 1 WHERE id = ${id.as_str().to_owned()}
+            """) catch { e => fail StoreError.Sql(e) }
+        },
+
+        core.domain.Event.ThingCreated { id, workspace_id, kind, name, payload_json, override_of, disabled } => {
+            let ov: Option<str> = match override_of {
+                .Some(b) => .Some(b.as_str().to_owned()),
+                .None => .None,
+            }
+            let _ = tx.exec(sql"""
+                INSERT INTO things (id, workspace_id, kind, name, payload_json, override_of, disabled, archived)
+                VALUES (${id.as_str().to_owned()}, ${workspace_id.as_str().to_owned()}, ${kind}, ${name}, ${payload_json}, ${ov}, ${bool_to_i64(disabled)}, 0)
+            """) catch { e => fail StoreError.Sql(e) }
+        },
+
+        core.domain.Event.ThingUpdated { id, name, payload_json, disabled } => {
+            let _ = tx.exec(sql"""
+                UPDATE things SET name = ${name}, payload_json = ${payload_json}, disabled = ${bool_to_i64(disabled)}
+                WHERE id = ${id.as_str().to_owned()}
+            """) catch { e => fail StoreError.Sql(e) }
+        },
+
+        core.domain.Event.ThingArchived { id } => {
+            let _ = tx.exec(sql"""
+                UPDATE things SET archived = 1 WHERE id = ${id.as_str().to_owned()}
+            """) catch { e => fail StoreError.Sql(e) }
+        },
+
+        core.domain.Event.PersonCreated { id, name, email } => {
+            let _ = tx.exec(sql"""
+                INSERT INTO people (id, name, email, active)
+                VALUES (${id.as_str().to_owned()}, ${name}, ${email}, 1)
+            """) catch { e => fail StoreError.Sql(e) }
+        },
+
+        core.domain.Event.GroupCreated { id, name } => {
+            let _ = tx.exec(sql"""
+                INSERT INTO groups (id, name) VALUES (${id.as_str().to_owned()}, ${name})
+            """) catch { e => fail StoreError.Sql(e) }
+        },
+
+        core.domain.Event.GroupMemberAdded { group_id, person_id } => {
+            let _ = tx.exec(sql"""
+                INSERT INTO group_members (group_id, person_id)
+                VALUES (${group_id.as_str().to_owned()}, ${person_id.as_str().to_owned()})
+                ON CONFLICT (group_id, person_id) DO NOTHING
+            """) catch { e => fail StoreError.Sql(e) }
+        },
+
+        core.domain.Event.GroupMemberRemoved { group_id, person_id } => {
+            let _ = tx.exec(sql"""
+                DELETE FROM group_members
+                WHERE group_id = ${group_id.as_str().to_owned()} AND person_id = ${person_id.as_str().to_owned()}
+            """) catch { e => fail StoreError.Sql(e) }
+        },
+
+        core.domain.Event.RoleGrantSet { target, subject, role } => {
+            let (t_kind, t_id) = match target {
+                core.domain.GrantTarget.Workspace(w) => ("workspace", w.as_str().to_owned()),
+                core.domain.GrantTarget.Thing(t) => ("thing", t.as_str().to_owned()),
+            }
+            let (s_kind, s_id) = match subject {
+                core.domain.GrantSubject.Person(p) => ("person", p.as_str().to_owned()),
+                core.domain.GrantSubject.Group(g) => ("group", g.as_str().to_owned()),
+            }
+            let _ = tx.exec(sql"""
+                DELETE FROM role_grants
+                WHERE target_kind = ${t_kind} AND target_id = ${t_id}
+                  AND subject_kind = ${s_kind} AND subject_id = ${s_id}
+            """) catch { e => fail StoreError.Sql(e) }
+            if role != core.domain.Role.None {
+                let _ = tx.exec(sql"""
+                    INSERT INTO role_grants (target_kind, target_id, subject_kind, subject_id, role)
+                    VALUES (${t_kind}, ${t_id}, ${s_kind}, ${s_id}, ${role.as_str()})
+                """) catch { e => fail StoreError.Sql(e) }
+            }
+        },
+
+        core.domain.Event.DeviceEnrolled { id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id } => {
+            let _ = tx.exec(sql"""
+                INSERT INTO devices (id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id, online)
+                VALUES (${id.as_str().to_owned()}, ${thing_id.as_str().to_owned()}, ${workspace_id.as_str().to_owned()}, ${owner_id.as_str().to_owned()}, ${name}, ${platform}, ${iroh_endpoint_id}, 0)
+            """) catch { e => fail StoreError.Sql(e) }
+        },
+
+        core.domain.Event.DeviceOnlineChanged { id, online } => {
+            let _ = tx.exec(sql"""
+                UPDATE devices SET online = ${bool_to_i64(online)}
+                WHERE id = ${id.as_str().to_owned()}
+            """) catch { e => fail StoreError.Sql(e) }
+        },
+
+        core.domain.Event.SessionCreated { id, workspace_id, device_id, title } => {
+            let dev: Option<str> = match device_id {
+                .Some(d) => .Some(d.as_str().to_owned()),
+                .None => .None,
+            }
+            let _ = tx.exec(sql"""
+                INSERT INTO sessions (id, workspace_id, device_id, title, archived)
+                VALUES (${id.as_str().to_owned()}, ${workspace_id.as_str().to_owned()}, ${dev}, ${title}, 0)
+            """) catch { e => fail StoreError.Sql(e) }
+        },
+
+        core.domain.Event.MessageAppended { id, session_id, author_id, role, content, seq } => {
+            let author: Option<str> = match author_id {
+                .Some(a) => .Some(a.as_str().to_owned()),
+                .None => .None,
+            }
+            let _ = tx.exec(sql"""
+                INSERT INTO messages (id, session_id, author_id, role, content, seq)
+                VALUES (${id.as_str().to_owned()}, ${session_id.as_str().to_owned()}, ${author}, ${role}, ${content}, ${seq.to_i64()})
+            """) catch { e => fail StoreError.Sql(e) }
+        },
+
+        core.domain.Event.SessionArchived { id } => {
+            let _ = tx.exec(sql"""
+                UPDATE sessions SET archived = 1 WHERE id = ${id.as_str().to_owned()}
+            """) catch { e => fail StoreError.Sql(e) }
+        },
+    }
+}
+
+/// Validates and applies `cmd` in one write transaction: appends events, updates
+/// projection tables, and enqueues outbox effects atomically.
+pub fn apply(cmd: core.domain.Command) -> ApplyResult needs { sql.Db, std.Log } fails { StoreError } {
+    let result = try {
+        sql.tx_write { mut tx =>
+            let snap = load_snapshot_in(tx)?
+            let dec = match core.domain.decide(snap, cmd) {
+                .Ok(d) => d,
+                .Err(e) => fail StoreError.Domain(e),
+            }
+
+            let cur_ev_seq = (tx.scalar<i64>(
+                sql"SELECT COALESCE(MAX(seq), 0) FROM events"
+            ) catch { e => fail StoreError.Sql(e) }).to_u64()
+            let cur_outbox_id = (tx.scalar<i64>(
+                sql"SELECT COALESCE(MAX(id), 0) FROM outbox_effects"
+            ) catch { e => fail StoreError.Sql(e) }).to_u64()
+
+            let stored_events: Vec<StoredEvent> = []
+            let last_seq = cur_ev_seq
+            for ev in dec.events {
+                last_seq = last_seq + 1u64
+                let encoded = std.json.encode(ev)
+                let _ = tx.exec(sql"""
+                    INSERT INTO events (seq, payload_json) VALUES (${last_seq.to_i64()}, ${encoded})
+                """) catch { e => fail StoreError.Sql(e) }
+                project_event(tx, ev)?
+                stored_events.push(StoredEvent { seq: last_seq, event: ev.clone() })
+            }
+
+            let stored_effects: Vec<OutboxItem> = []
+            let outbox_id = cur_outbox_id
+            for eff in dec.effects {
+                outbox_id = outbox_id + 1u64
+                let encoded = std.json.encode(eff)
+                let _ = tx.exec(sql"""
+                    INSERT INTO outbox_effects (id, event_seq, payload_json, done)
+                    VALUES (${outbox_id.to_i64()}, ${last_seq.to_i64()}, ${encoded}, 0)
+                """) catch { e => fail StoreError.Sql(e) }
+                stored_effects.push(OutboxItem {
+                    id: outbox_id,
+                    event_seq: last_seq,
+                    effect: eff.clone(),
+                    done: false,
+                })
+            }
+
+            ApplyResult { events: move stored_events, effects: move stored_effects }
+        }?
+    } catch {
+        StoreError.Domain(e) => {
+            std.Log.warn("core.store.apply.rejected")
+            fail StoreError.Domain(e)
+        },
+        StoreError.Sql(e) => fail StoreError.Sql(e),
+        StoreError.Codec(msg) => fail StoreError.Codec(msg),
+        e => fail StoreError.Sql(e),
+    }
+
+    std.Log.info("core.store.apply.committed", [
+        .Uint("events", result.events.len()),
+        .Uint("effects", result.effects.len()),
+    ])
+    result
+}
+
+pub fn load_snapshot() -> core.domain.Snapshot needs { sql.Db } fails { StoreError } {
+    try {
+        sql.tx { mut tx => load_snapshot_in(tx)? }?
+    } catch {
+        StoreError.Domain(e) => fail StoreError.Domain(e),
+        StoreError.Sql(e) => fail StoreError.Sql(e),
+        StoreError.Codec(msg) => fail StoreError.Codec(msg),
+        e => fail StoreError.Sql(e),
+    }
+}
+
+pub fn workspace_children(parent_id: core.domain.WorkspaceId) -> Vec<core.domain.Workspace> needs { sql.Db } fails { StoreError } {
+    let rows = sql"""
+        SELECT id, parent_id, name, private, archived
+        FROM workspaces
+        WHERE parent_id = ${parent_id.as_str().to_owned()} AND archived = 0
+        ORDER BY id
+    """.query_as<WorkspaceRow>() catch { e => fail StoreError.Sql(e) }
+    let out: Vec<core.domain.Workspace> = []
+    for r in rows {
+        out.push(workspace_from_row(r))
+    }
+    out
+}
+
+pub fn effective_things(ws_id: core.domain.WorkspaceId) -> Vec<core.domain.Thing> needs { sql.Db } fails { StoreError } {
+    let snap = load_snapshot()?
+    core.domain.effective_things(snap, ws_id)
+}
+
+pub fn effective_role(
+    person_id: core.domain.PersonId,
+    target: core.domain.GrantTarget,
+) -> core.domain.Role needs { sql.Db } fails { StoreError } {
+    let snap = load_snapshot()?
+    core.domain.effective_role(snap, person_id, target)
+}
+
+pub fn events_since(seq: u64) -> Vec<StoredEvent> needs { sql.Db } fails { StoreError } {
+    let rows = sql"""
+        SELECT seq, payload_json FROM events WHERE seq > ${seq.to_i64()} ORDER BY seq
+    """.query_as<EventRow>() catch { e => fail StoreError.Sql(e) }
+    let out: Vec<StoredEvent> = []
+    for r in rows {
+        let ev = std.json.decode<core.domain.Event>(r.payload_json) catch {
+            _ => fail StoreError.Codec("failed to decode event seq ${r.seq}"),
+        }
+        out.push(StoredEvent { seq: r.seq.to_u64(), event: move ev })
+    }
+    out
+}
+
+pub fn pending_outbox() -> Vec<OutboxItem> needs { sql.Db } fails { StoreError } {
+    let rows = sql"""
+        SELECT id, event_seq, payload_json, done
+        FROM outbox_effects
+        WHERE done = 0
+        ORDER BY id
+    """.query_as<OutboxRow>() catch { e => fail StoreError.Sql(e) }
+    let out: Vec<OutboxItem> = []
+    for r in rows {
+        let eff = std.json.decode<core.domain.OutboxEffect>(r.payload_json) catch {
+            _ => fail StoreError.Codec("failed to decode outbox id ${r.id}"),
+        }
+        out.push(OutboxItem {
+            id: r.id.to_u64(),
+            event_seq: r.event_seq.to_u64(),
+            effect: move eff,
+            done: i64_to_bool(r.done),
+        })
+    }
+    out
+}
+
+pub fn mark_outbox_done(id: u64) -> bool needs { sql.Db, std.Log } fails { StoreError } {
+    let changed = sql"""
+        UPDATE outbox_effects SET done = 1 WHERE id = ${id.to_i64()} AND done = 0
+    """.exec() catch { e => fail StoreError.Sql(e) }
+    if changed > 0i64 {
+        std.Log.info("core.store.outbox.done", [.Uint("id", id)])
+        true
+    } else {
+        false
+    }
+}

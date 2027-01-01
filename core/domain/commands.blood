@@ -1,0 +1,136 @@
+namespace core.domain
+
+@derive(Eq, Show)
+pub enum DomainError {
+    EmptyField { field: str },
+    WorkspaceNotFound { id: WorkspaceId },
+    WorkspaceAlreadyExists { id: WorkspaceId },
+    CannotModifyGlobal,
+    WorkspaceCycle { workspace_id: WorkspaceId, parent_id: WorkspaceId },
+    WorkspaceArchived { id: WorkspaceId },
+    ThingNotFound { id: ThingId },
+    ThingAlreadyExists { id: ThingId },
+    ThingArchived { id: ThingId },
+    InvalidOverride { thing_id: ThingId, target_id: ThingId },
+    PersonNotFound { id: PersonId },
+    PersonAlreadyExists { id: PersonId },
+    GroupNotFound { id: GroupId },
+    GroupAlreadyExists { id: GroupId },
+    DeviceNotFound { id: DeviceId },
+    DeviceAlreadyExists { id: DeviceId },
+    DuplicateIrohEndpoint { endpoint_id: str },
+    SessionNotFound { id: SessionId },
+    SessionAlreadyExists { id: SessionId },
+    SessionArchived { id: SessionId },
+    MessageAlreadyExists { id: MessageId },
+}
+
+@derive(Eq, Show, std.Json)
+pub enum Command {
+    CreateWorkspace { id: WorkspaceId, parent_id: WorkspaceId, name: str, private: bool },
+    RenameWorkspace { id: WorkspaceId, name: str },
+    MoveWorkspace { id: WorkspaceId, new_parent_id: WorkspaceId },
+    SetWorkspacePrivate { id: WorkspaceId, private: bool },
+    ArchiveWorkspace { id: WorkspaceId },
+
+    CreateThing {
+        id: ThingId,
+        workspace_id: WorkspaceId,
+        kind: str,
+        name: str,
+        payload_json: str,
+        override_of: Option<ThingId>,
+        disabled: bool,
+    },
+    UpdateThing { id: ThingId, name: str, payload_json: str, disabled: bool },
+    ArchiveThing { id: ThingId },
+
+    CreatePerson { id: PersonId, name: str, email: str },
+    CreateGroup { id: GroupId, name: str },
+    AddGroupMember { group_id: GroupId, person_id: PersonId },
+    RemoveGroupMember { group_id: GroupId, person_id: PersonId },
+    SetRoleGrant { target: GrantTarget, subject: GrantSubject, role: Role },
+
+    EnrollDevice {
+        id: DeviceId,
+        thing_id: ThingId,
+        workspace_id: WorkspaceId,
+        owner_id: PersonId,
+        name: str,
+        platform: str,
+        iroh_endpoint_id: str,
+    },
+    SetDeviceOnline { id: DeviceId, online: bool },
+
+    CreateSession { id: SessionId, workspace_id: WorkspaceId, device_id: Option<DeviceId>, title: str },
+    AppendMessage { id: MessageId, session_id: SessionId, author_id: Option<PersonId>, role: str, content: str },
+    ArchiveSession { id: SessionId },
+}
+
+@derive(Eq, Show, std.Json)
+pub enum Event {
+    WorkspaceCreated { id: WorkspaceId, parent_id: WorkspaceId, name: str, private: bool },
+    WorkspaceRenamed { id: WorkspaceId, name: str },
+    WorkspaceMoved { id: WorkspaceId, new_parent_id: WorkspaceId },
+    WorkspacePrivacyChanged { id: WorkspaceId, private: bool },
+    WorkspaceArchived { id: WorkspaceId },
+
+    ThingCreated {
+        id: ThingId,
+        workspace_id: WorkspaceId,
+        kind: str,
+        name: str,
+        payload_json: str,
+        override_of: Option<ThingId>,
+        disabled: bool,
+    },
+    ThingUpdated { id: ThingId, name: str, payload_json: str, disabled: bool },
+    ThingArchived { id: ThingId },
+
+    PersonCreated { id: PersonId, name: str, email: str },
+    GroupCreated { id: GroupId, name: str },
+    GroupMemberAdded { group_id: GroupId, person_id: PersonId },
+    GroupMemberRemoved { group_id: GroupId, person_id: PersonId },
+    RoleGrantSet { target: GrantTarget, subject: GrantSubject, role: Role },
+
+    DeviceEnrolled {
+        id: DeviceId,
+        thing_id: ThingId,
+        workspace_id: WorkspaceId,
+        owner_id: PersonId,
+        name: str,
+        platform: str,
+        iroh_endpoint_id: str,
+    },
+    DeviceOnlineChanged { id: DeviceId, online: bool },
+
+    SessionCreated { id: SessionId, workspace_id: WorkspaceId, device_id: Option<DeviceId>, title: str },
+    MessageAppended {
+        id: MessageId,
+        session_id: SessionId,
+        author_id: Option<PersonId>,
+        role: str,
+        content: str,
+        seq: u64,
+    },
+    SessionArchived { id: SessionId },
+}
+
+@derive(Eq, Show, std.Json)
+pub enum OutboxEffect {
+    NotifyWorkspaceChanged { workspace_id: WorkspaceId },
+    NotifyDeviceEnrolled { device_id: DeviceId, iroh_endpoint_id: str },
+    NotifyDevicePresence { device_id: DeviceId, online: bool },
+    NotifySessionMessage { session_id: SessionId, message_id: MessageId },
+}
+
+@sealed
+@derive(Eq, Show)
+pub struct Decision {
+    pub events: Vec<Event>,
+    pub effects: Vec<OutboxEffect>,
+}
+
+priv fn decision_new(move events: Vec<Event>, move effects: Vec<OutboxEffect>) -> Decision {
+    Decision { events, effects }
+}

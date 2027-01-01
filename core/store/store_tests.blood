@@ -1,0 +1,213 @@
+namespace core.store
+
+test "migrate seeds global workspace idempotently" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate()?
+        migrate()?
+        let snap = load_snapshot()?
+        assert snap.workspaces.contains(core.domain.WorkspaceId.global())
+        assert events_since(0)?.len() == 0
+        assert pending_outbox()?.len() == 0
+        assert std.sim.Log.events().len() >= 2
+    }
+}
+
+test "apply commits workspaces, inheritance, overrides, and workspace_children" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate()?
+        let eng = core.domain.WorkspaceId.new("ws-eng")
+        let design = core.domain.WorkspaceId.new("ws-design")
+        let mobile = core.domain.WorkspaceId.new("ws-mobile")
+
+        let _ = apply(core.domain.Command.CreateWorkspace {
+            id: eng.clone(),
+            parent_id: core.domain.WorkspaceId.global(),
+            name: "Engineering",
+            private: false,
+        })?
+        let _ = apply(core.domain.Command.CreateWorkspace {
+            id: design.clone(),
+            parent_id: core.domain.WorkspaceId.global(),
+            name: "Design",
+            private: false,
+        })?
+        let _ = apply(core.domain.Command.CreateWorkspace {
+            id: mobile.clone(),
+            parent_id: eng.clone(),
+            name: "Mobile",
+            private: false,
+        })?
+
+        let kids = workspace_children(core.domain.WorkspaceId.global())?
+        assert kids.len() == 2
+        assert kids[0].id == design
+        assert kids[1].id == eng
+
+        let t_global = core.domain.ThingId.new("t-prompt")
+        let t_eng = core.domain.ThingId.new("t-prompt-eng")
+        let _ = apply(core.domain.Command.CreateThing {
+            id: t_global.clone(),
+            workspace_id: core.domain.WorkspaceId.global(),
+            kind: "prompt",
+            name: "Base",
+            payload_json: "{\"v\":1}",
+            override_of: .None,
+            disabled: false,
+        })?
+        let _ = apply(core.domain.Command.CreateThing {
+            id: t_eng.clone(),
+            workspace_id: eng.clone(),
+            kind: "prompt",
+            name: "Eng Override",
+            payload_json: "{\"v\":2}",
+            override_of: .Some(t_global.clone()),
+            disabled: false,
+        })?
+
+        let mobile_things = effective_things(mobile)?
+        assert mobile_things.len() == 1
+        assert mobile_things[0].id == t_eng
+        assert mobile_things[0].name == "Eng Override"
+    }
+}
+
+test "apply rolls back cleanly on domain error" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate()?
+        let a = core.domain.WorkspaceId.new("ws-a")
+        let b = core.domain.WorkspaceId.new("ws-b")
+
+        let _ = apply(core.domain.Command.CreateWorkspace {
+            id: a.clone(),
+            parent_id: core.domain.WorkspaceId.global(),
+            name: "A",
+            private: false,
+        })?
+        let _ = apply(core.domain.Command.CreateWorkspace {
+            id: b.clone(),
+            parent_id: a.clone(),
+            name: "B",
+            private: false,
+        })?
+
+        let before_events = events_since(0)?.len()
+        let before_outbox = pending_outbox()?.len()
+
+        let res = try apply(core.domain.Command.MoveWorkspace {
+            id: a.clone(),
+            new_parent_id: b.clone(),
+        })
+        assert res == .Err(StoreError.Domain(core.domain.DomainError.WorkspaceCycle {
+            workspace_id: a.clone(),
+            parent_id: b.clone(),
+        }))
+
+        // Failed command must leave zero extra events or outbox rows.
+        assert events_since(0)?.len() == before_events
+        assert pending_outbox()?.len() == before_outbox
+        let snap = load_snapshot()?
+        assert snap.workspaces.get_cloned(a) is .Some(ws) && ws.parent_id == .Some(core.domain.WorkspaceId.global())
+    }
+}
+
+test "permissions, private cutoffs, and group grants persist and query accurately" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate()?
+        let alice = core.domain.PersonId.new("p-alice")
+        let bob = core.domain.PersonId.new("p-bob")
+        let team = core.domain.GroupId.new("g-team")
+        let secret = core.domain.WorkspaceId.new("ws-secret")
+        let child = core.domain.WorkspaceId.new("ws-child")
+
+        let _ = apply(core.domain.Command.CreatePerson { id: alice.clone(), name: "Alice", email: "a@ptc.com" })?
+        let _ = apply(core.domain.Command.CreatePerson { id: bob.clone(), name: "Bob", email: "b@ptc.com" })?
+        let _ = apply(core.domain.Command.CreateGroup { id: team.clone(), name: "Team" })?
+        let _ = apply(core.domain.Command.AddGroupMember { group_id: team.clone(), person_id: alice.clone() })?
+        let _ = apply(core.domain.Command.AddGroupMember { group_id: team.clone(), person_id: bob.clone() })?
+        let _ = apply(core.domain.Command.CreateWorkspace {
+            id: secret.clone(),
+            parent_id: core.domain.WorkspaceId.global(),
+            name: "Private Room",
+            private: true,
+        })?
+        let _ = apply(core.domain.Command.CreateWorkspace {
+            id: child.clone(),
+            parent_id: secret.clone(),
+            name: "Sub Room",
+            private: false,
+        })?
+        let _ = apply(core.domain.Command.SetRoleGrant {
+            target: core.domain.GrantTarget.Workspace(core.domain.WorkspaceId.global()),
+            subject: core.domain.GrantSubject.Group(team.clone()),
+            role: core.domain.Role.Editor,
+        })?
+        let _ = apply(core.domain.Command.SetRoleGrant {
+            target: core.domain.GrantTarget.Workspace(secret.clone()),
+            subject: core.domain.GrantSubject.Person(alice.clone()),
+            role: core.domain.Role.Admin,
+        })?
+
+        assert effective_role(bob, core.domain.GrantTarget.Workspace(core.domain.WorkspaceId.global()))? == core.domain.Role.Editor
+        assert effective_role(bob, core.domain.GrantTarget.Workspace(secret.clone()))? == core.domain.Role.None
+        assert effective_role(bob, core.domain.GrantTarget.Workspace(child.clone()))? == core.domain.Role.None
+        assert effective_role(alice, core.domain.GrantTarget.Workspace(child.clone()))? == core.domain.Role.Admin
+    }
+}
+
+test "device enrollment, sessions, messages, event replay, and outbox delivery" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate()?
+        let andre = core.domain.PersonId.new("p-andre")
+        let dev = core.domain.DeviceId.new("dev-1")
+        let dev_thing = core.domain.ThingId.new("t-dev-1")
+        let sess = core.domain.SessionId.new("s-1")
+
+        let _ = apply(core.domain.Command.CreatePerson { id: andre.clone(), name: "Andre", email: "andre@ptc.com" })?
+        let enrolled = apply(core.domain.Command.EnrollDevice {
+            id: dev.clone(),
+            thing_id: dev_thing.clone(),
+            workspace_id: core.domain.WorkspaceId.global(),
+            owner_id: andre.clone(),
+            name: "Studio Mac",
+            platform: "macos",
+            iroh_endpoint_id: "iroh-studio-01",
+        })?
+        assert enrolled.events.len() == 2
+        assert enrolled.effects.len() == 2
+
+        let _ = apply(core.domain.Command.SetDeviceOnline { id: dev.clone(), online: true })?
+        let _ = apply(core.domain.Command.CreateSession {
+            id: sess.clone(),
+            workspace_id: core.domain.WorkspaceId.global(),
+            device_id: .Some(dev.clone()),
+            title: "Build Core",
+        })?
+        let _ = apply(core.domain.Command.AppendMessage {
+            id: core.domain.MessageId.new("m-1"),
+            session_id: sess.clone(),
+            author_id: .Some(andre.clone()),
+            role: "user",
+            content: "Ship slice 1",
+        })?
+
+        // Event log replay must reproduce the exact SQL projection snapshot.
+        let stored = events_since(0)?
+        assert stored.len() == 6
+        let replayed = core.domain.Snapshot.empty()
+        for item in stored {
+            core.domain.apply_event(mut replayed, item.event)
+        }
+        let persisted = load_snapshot()?
+        assert replayed == persisted
+
+        // Drain outbox items cleanly.
+        let pending = pending_outbox()?
+        assert pending.len() == 5
+        for item in pending {
+            assert mark_outbox_done(item.id)?
+            assert !mark_outbox_done(item.id)?
+        }
+        assert pending_outbox()?.len() == 0
+        assert std.sim.Log.events().len() > 0
+    }
+}

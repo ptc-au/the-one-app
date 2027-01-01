@@ -1,0 +1,163 @@
+namespace core.domain
+
+@derive(Copy, Eq, Hash, Ord, Show, std.Json)
+pub enum Role {
+    None,
+    Viewer,
+    Participant,
+    Editor,
+    Admin,
+}
+
+pub fn Role.rank(r: Role) -> u8 {
+    match r {
+        Role.None => 0u8,
+        Role.Viewer => 1u8,
+        Role.Participant => 2u8,
+        Role.Editor => 3u8,
+        Role.Admin => 4u8,
+    }
+}
+
+pub fn Role.max(a: Role, b: Role) -> Role {
+    if a.rank() >= b.rank() { a } else { b }
+}
+
+pub fn Role.as_str(r: Role) -> str {
+    match r {
+        Role.None => "none",
+        Role.Viewer => "viewer",
+        Role.Participant => "participant",
+        Role.Editor => "editor",
+        Role.Admin => "admin",
+    }
+}
+
+pub fn Role.from_str(s: str) -> Option<Role> {
+    if s == "none" { .Some(Role.None) }
+    else if s == "viewer" { .Some(Role.Viewer) }
+    else if s == "participant" { .Some(Role.Participant) }
+    else if s == "editor" { .Some(Role.Editor) }
+    else if s == "admin" { .Some(Role.Admin) }
+    else { .None }
+}
+
+@derive(Eq, Hash, Ord, Show, std.Json)
+pub enum GrantSubject {
+    Person(PersonId),
+    Group(GroupId),
+}
+
+@derive(Eq, Hash, Ord, Show, std.Json)
+pub enum GrantTarget {
+    Workspace(WorkspaceId),
+    Thing(ThingId),
+}
+
+@derive(Eq, Show, std.Json)
+pub struct RoleGrant {
+    pub target: GrantTarget,
+    pub subject: GrantSubject,
+    pub role: Role,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Workspace {
+    pub id: WorkspaceId,
+    pub parent_id: Option<WorkspaceId>,
+    pub name: str,
+    pub private: bool,
+    pub archived: bool,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Thing {
+    pub id: ThingId,
+    pub workspace_id: WorkspaceId,
+    pub kind: str,
+    pub name: str,
+    pub payload_json: str,
+    pub override_of: Option<ThingId>,
+    pub disabled: bool,
+    pub archived: bool,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Person {
+    pub id: PersonId,
+    pub name: str,
+    pub email: str,
+    pub active: bool,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Group {
+    pub id: GroupId,
+    pub name: str,
+    pub member_ids: Vec<PersonId>,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Device {
+    pub id: DeviceId,
+    pub thing_id: ThingId,
+    pub workspace_id: WorkspaceId,
+    pub owner_id: PersonId,
+    pub name: str,
+    pub platform: str,
+    pub iroh_endpoint_id: str,
+    pub online: bool,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Session {
+    pub id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub device_id: Option<DeviceId>,
+    pub title: str,
+    pub archived: bool,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Message {
+    pub id: MessageId,
+    pub session_id: SessionId,
+    pub author_id: Option<PersonId>,
+    pub role: str,
+    pub content: str,
+    pub seq: u64,
+}
+
+@derive(Eq, Show)
+pub struct Snapshot {
+    pub workspaces: Map<WorkspaceId, Workspace>,
+    pub things: Map<ThingId, Thing>,
+    pub people: Map<PersonId, Person>,
+    pub groups: Map<GroupId, Group>,
+    pub grants: Vec<RoleGrant>,
+    pub devices: Map<DeviceId, Device>,
+    pub sessions: Map<SessionId, Session>,
+    pub messages: Map<SessionId, Vec<Message>>,
+}
+
+pub fn Snapshot.empty() -> Snapshot {
+    let workspaces: Map<WorkspaceId, Workspace> = Map.new()
+    let global = Workspace {
+        id: WorkspaceId.global(),
+        parent_id: .None,
+        name: "Global",
+        private: false,
+        archived: false,
+    }
+    workspaces.insert(WorkspaceId.global(), move global)
+    Snapshot {
+        workspaces,
+        things: Map.new(),
+        people: Map.new(),
+        groups: Map.new(),
+        grants: [],
+        devices: Map.new(),
+        sessions: Map.new(),
+        messages: Map.new(),
+    }
+}

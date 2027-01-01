@@ -1,0 +1,10 @@
+Package {
+    name: "core.store"
+    caps: [.Clock]
+    test_caps: [.Clock, .Fs, .Random, .Stdio]
+    deps: [
+        Dep { name: "core.domain" }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+    ]
+    test_deps: [Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }]
+}

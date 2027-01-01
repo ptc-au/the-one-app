@@ -1,0 +1,137 @@
+namespace core.domain
+
+pub const GLOBAL_WORKSPACE_ID: str = "global"
+
+@sealed
+@derive(Eq, Hash, Ord, Show, std.Json)
+pub struct WorkspaceId {
+    priv raw: str,
+}
+
+pub fn WorkspaceId.new(raw: str) -> WorkspaceId {
+    WorkspaceId { raw: raw.clone() }
+}
+
+pub fn WorkspaceId.global() -> WorkspaceId {
+    WorkspaceId { raw: GLOBAL_WORKSPACE_ID }
+}
+
+pub fn WorkspaceId.as_str(id: WorkspaceId) -> view str {
+    id.raw
+}
+
+pub fn WorkspaceId.is_empty(id: WorkspaceId) -> bool {
+    id.raw.len() == 0
+}
+
+pub fn WorkspaceId.is_global(id: WorkspaceId) -> bool {
+    id.raw == GLOBAL_WORKSPACE_ID
+}
+
+@sealed
+@derive(Eq, Hash, Ord, Show, std.Json)
+pub struct ThingId {
+    priv raw: str,
+}
+
+pub fn ThingId.new(raw: str) -> ThingId {
+    ThingId { raw: raw.clone() }
+}
+
+pub fn ThingId.as_str(id: ThingId) -> view str {
+    id.raw
+}
+
+pub fn ThingId.is_empty(id: ThingId) -> bool {
+    id.raw.len() == 0
+}
+
+@sealed
+@derive(Eq, Hash, Ord, Show, std.Json)
+pub struct PersonId {
+    priv raw: str,
+}
+
+pub fn PersonId.new(raw: str) -> PersonId {
+    PersonId { raw: raw.clone() }
+}
+
+pub fn PersonId.as_str(id: PersonId) -> view str {
+    id.raw
+}
+
+pub fn PersonId.is_empty(id: PersonId) -> bool {
+    id.raw.len() == 0
+}
+
+@sealed
+@derive(Eq, Hash, Ord, Show, std.Json)
+pub struct GroupId {
+    priv raw: str,
+}
+
+pub fn GroupId.new(raw: str) -> GroupId {
+    GroupId { raw: raw.clone() }
+}
+
+pub fn GroupId.as_str(id: GroupId) -> view str {
+    id.raw
+}
+
+pub fn GroupId.is_empty(id: GroupId) -> bool {
+    id.raw.len() == 0
+}
+
+@sealed
+@derive(Eq, Hash, Ord, Show, std.Json)
+pub struct DeviceId {
+    priv raw: str,
+}
+
+pub fn DeviceId.new(raw: str) -> DeviceId {
+    DeviceId { raw: raw.clone() }
+}
+
+pub fn DeviceId.as_str(id: DeviceId) -> view str {
+    id.raw
+}
+
+pub fn DeviceId.is_empty(id: DeviceId) -> bool {
+    id.raw.len() == 0
+}
+
+@sealed
+@derive(Eq, Hash, Ord, Show, std.Json)
+pub struct SessionId {
+    priv raw: str,
+}
+
+pub fn SessionId.new(raw: str) -> SessionId {
+    SessionId { raw: raw.clone() }
+}
+
+pub fn SessionId.as_str(id: SessionId) -> view str {
+    id.raw
+}
+
+pub fn SessionId.is_empty(id: SessionId) -> bool {
+    id.raw.len() == 0
+}
+
+@sealed
+@derive(Eq, Hash, Ord, Show, std.Json)
+pub struct MessageId {
+    priv raw: str,
+}
+
+pub fn MessageId.new(raw: str) -> MessageId {
+    MessageId { raw: raw.clone() }
+}
+
+pub fn MessageId.as_str(id: MessageId) -> view str {
+    id.raw
+}
+
+pub fn MessageId.is_empty(id: MessageId) -> bool {
+    id.raw.len() == 0
+}

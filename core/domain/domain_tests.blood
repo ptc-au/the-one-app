@@ -1,0 +1,581 @@
+namespace core.domain
+
+priv fn run_cmd(mut snap: Snapshot, cmd: Command) -> Decision fails { DomainError } {
+    let dec = decide(snap, cmd)?
+    apply_events(mut snap, dec.events.view_of())
+    dec
+}
+
+priv fn workspace_tree_is_acyclic(snap: Snapshot) -> bool {
+    let limit = snap.workspaces.len()
+    for ws_id in snap.workspaces.keys_view() {
+        let cur: Option<WorkspaceId> = .Some(ws_id.clone())
+        let steps: u64 = 0
+        let reached_root = false
+        while steps <= limit {
+            let .Some(id) = cur else { break }
+            let .Some(ws) = snap.workspaces.get_view(id) else { return false }
+            match ws.parent_id {
+                .None => {
+                    if !id.is_global() { return false }
+                    reached_root = true
+                    break
+                },
+                .Some(pid) => {
+                    cur = .Some(pid.clone())
+                    steps = steps + 1
+                },
+            }
+        }
+        if !reached_root { return false }
+    }
+    true
+}
+
+test "workspace hierarchy invariants block cycles and global mutation" {
+    let snap = Snapshot.empty()
+    let a = WorkspaceId.new("ws-a")
+    let b = WorkspaceId.new("ws-b")
+    let c = WorkspaceId.new("ws-c")
+
+    let _ = run_cmd(mut snap, Command.CreateWorkspace {
+        id: a.clone(),
+        parent_id: WorkspaceId.global(),
+        name: "Engineering",
+        private: false,
+    })?
+    let _ = run_cmd(mut snap, Command.CreateWorkspace {
+        id: b.clone(),
+        parent_id: a.clone(),
+        name: "Platform",
+        private: false,
+    })?
+    let _ = run_cmd(mut snap, Command.CreateWorkspace {
+        id: c.clone(),
+        parent_id: b.clone(),
+        name: "Core",
+        private: false,
+    })?
+
+    assert decide(snap, Command.MoveWorkspace {
+        id: WorkspaceId.global(),
+        new_parent_id: a.clone(),
+    }) == .Err(DomainError.CannotModifyGlobal)
+
+    assert decide(snap, Command.ArchiveWorkspace {
+        id: WorkspaceId.global(),
+    }) == .Err(DomainError.CannotModifyGlobal)
+
+    assert decide(snap, Command.MoveWorkspace {
+        id: a.clone(),
+        new_parent_id: a.clone(),
+    }) == .Err(DomainError.WorkspaceCycle { workspace_id: a.clone(), parent_id: a.clone() })
+
+    assert decide(snap, Command.MoveWorkspace {
+        id: a.clone(),
+        new_parent_id: c.clone(),
+    }) == .Err(DomainError.WorkspaceCycle { workspace_id: a.clone(), parent_id: c.clone() })
+
+    let _ = run_cmd(mut snap, Command.MoveWorkspace {
+        id: c.clone(),
+        new_parent_id: WorkspaceId.global(),
+    })?
+    assert workspace_tree_is_acyclic(snap)
+    assert workspace_ancestors(snap, c) == [c.clone(), WorkspaceId.global()]
+}
+
+test "permissions respect inheritance, groups, private cutoffs, and thing grants" {
+    let snap = Snapshot.empty()
+    let eng = WorkspaceId.new("ws-eng")
+    let secret = WorkspaceId.new("ws-secret")
+    let sub = WorkspaceId.new("ws-sub")
+    let alice = PersonId.new("p-alice")
+    let bob = PersonId.new("p-bob")
+    let staff = GroupId.new("g-staff")
+    let thing_id = ThingId.new("t-doc")
+
+    let _ = run_cmd(mut snap, Command.CreatePerson { id: alice.clone(), name: "Alice", email: "alice@ptc.com" })?
+    let _ = run_cmd(mut snap, Command.CreatePerson { id: bob.clone(), name: "Bob", email: "bob@ptc.com" })?
+    let _ = run_cmd(mut snap, Command.CreateGroup { id: staff.clone(), name: "Staff" })?
+    let _ = run_cmd(mut snap, Command.AddGroupMember { group_id: staff.clone(), person_id: alice.clone() })?
+    let _ = run_cmd(mut snap, Command.AddGroupMember { group_id: staff.clone(), person_id: bob.clone() })?
+
+    let _ = run_cmd(mut snap, Command.CreateWorkspace {
+        id: eng.clone(),
+        parent_id: WorkspaceId.global(),
+        name: "Engineering",
+        private: false,
+    })?
+    let _ = run_cmd(mut snap, Command.CreateWorkspace {
+        id: secret.clone(),
+        parent_id: eng.clone(),
+        name: "Executive",
+        private: true,
+    })?
+    let _ = run_cmd(mut snap, Command.CreateWorkspace {
+        id: sub.clone(),
+        parent_id: secret.clone(),
+        name: "Board Notes",
+        private: false,
+    })?
+    let _ = run_cmd(mut snap, Command.CreateThing {
+        id: thing_id.clone(),
+        workspace_id: sub.clone(),
+        kind: "doc",
+        name: "Q1 Plan",
+        payload_json: "{}",
+        override_of: .None,
+        disabled: false,
+    })?
+
+    // Staff gets Editor on Global; Alice gets Admin on Private workspace; Bob gets Viewer on the Thing.
+    let _ = run_cmd(mut snap, Command.SetRoleGrant {
+        target: GrantTarget.Workspace(WorkspaceId.global()),
+        subject: GrantSubject.Group(staff.clone()),
+        role: Role.Editor,
+    })?
+    let _ = run_cmd(mut snap, Command.SetRoleGrant {
+        target: GrantTarget.Workspace(secret.clone()),
+        subject: GrantSubject.Person(alice.clone()),
+        role: Role.Admin,
+    })?
+    let _ = run_cmd(mut snap, Command.SetRoleGrant {
+        target: GrantTarget.Thing(thing_id.clone()),
+        subject: GrantSubject.Person(bob.clone()),
+        role: Role.Viewer,
+    })?
+
+    assert effective_role(snap, bob, GrantTarget.Workspace(eng.clone())) == Role.Editor
+    assert can_write(effective_role(snap, bob, GrantTarget.Workspace(eng.clone())))
+
+    // Private cutoff blocks Bob's inherited Global role on `secret` and its child `sub`.
+    assert effective_role(snap, bob, GrantTarget.Workspace(secret.clone())) == Role.None
+    assert effective_role(snap, bob, GrantTarget.Workspace(sub.clone())) == Role.None
+    assert !can_read(effective_role(snap, bob, GrantTarget.Workspace(sub.clone())))
+
+    // Direct Thing grant still allows Bob to view that specific Thing.
+    assert effective_role(snap, bob, GrantTarget.Thing(thing_id.clone())) == Role.Viewer
+    assert can_read(effective_role(snap, bob, GrantTarget.Thing(thing_id.clone())))
+    assert !can_write(effective_role(snap, bob, GrantTarget.Thing(thing_id.clone())))
+
+    // Alice's direct grant on `secret` flows down into `sub`.
+    assert effective_role(snap, alice, GrantTarget.Workspace(secret.clone())) == Role.Admin
+    assert effective_role(snap, alice, GrantTarget.Workspace(sub.clone())) == Role.Admin
+    assert can_manage(effective_role(snap, alice, GrantTarget.Thing(thing_id.clone())))
+
+    // Revoking with Role.None removes the grant.
+    let _ = run_cmd(mut snap, Command.SetRoleGrant {
+        target: GrantTarget.Thing(thing_id.clone()),
+        subject: GrantSubject.Person(bob.clone()),
+        role: Role.None,
+    })?
+    assert effective_role(snap, bob, GrantTarget.Thing(thing_id.clone())) == Role.None
+}
+
+test "effective_things resolves inheritance, chained overrides, and disable suppression" {
+    let snap = Snapshot.empty()
+    let eng = WorkspaceId.new("ws-eng")
+    let app = WorkspaceId.new("ws-app")
+
+    let _ = run_cmd(mut snap, Command.CreateWorkspace {
+        id: eng.clone(),
+        parent_id: WorkspaceId.global(),
+        name: "Engineering",
+        private: false,
+    })?
+    let _ = run_cmd(mut snap, Command.CreateWorkspace {
+        id: app.clone(),
+        parent_id: eng.clone(),
+        name: "Mobile",
+        private: false,
+    })?
+
+    let t_base = ThingId.new("t-prompt")
+    let t_tool = ThingId.new("t-tool")
+    let t_ov1 = ThingId.new("t-prompt-eng")
+    let t_ov2 = ThingId.new("t-prompt-app")
+    let t_disable = ThingId.new("t-tool-off")
+
+    let _ = run_cmd(mut snap, Command.CreateThing {
+        id: t_base.clone(),
+        workspace_id: WorkspaceId.global(),
+        kind: "prompt",
+        name: "Default Prompt",
+        payload_json: "{\"v\":1}",
+        override_of: .None,
+        disabled: false,
+    })?
+    let _ = run_cmd(mut snap, Command.CreateThing {
+        id: t_tool.clone(),
+        workspace_id: WorkspaceId.global(),
+        kind: "tool",
+        name: "Legacy Tool",
+        payload_json: "{}",
+        override_of: .None,
+        disabled: false,
+    })?
+    let _ = run_cmd(mut snap, Command.CreateThing {
+        id: t_ov1.clone(),
+        workspace_id: eng.clone(),
+        kind: "prompt",
+        name: "Eng Prompt",
+        payload_json: "{\"v\":2}",
+        override_of: .Some(t_base.clone()),
+        disabled: false,
+    })?
+    let _ = run_cmd(mut snap, Command.CreateThing {
+        id: t_ov2.clone(),
+        workspace_id: app.clone(),
+        kind: "prompt",
+        name: "App Prompt",
+        payload_json: "{\"v\":3}",
+        override_of: .Some(t_ov1.clone()),
+        disabled: false,
+    })?
+    let _ = run_cmd(mut snap, Command.CreateThing {
+        id: t_disable.clone(),
+        workspace_id: app.clone(),
+        kind: "tool",
+        name: "Disable Legacy Tool",
+        payload_json: "{}",
+        override_of: .Some(t_tool.clone()),
+        disabled: true,
+    })?
+
+    let in_global = effective_things(snap, WorkspaceId.global())
+    assert in_global.len() == 2
+
+    let in_eng = effective_things(snap, eng)
+    assert in_eng.len() == 2
+    assert in_eng[0].id == t_ov1
+    assert in_eng[1].id == t_tool
+
+    let in_app = effective_things(snap, app)
+    assert in_app.len() == 1
+    assert in_app[0].id == t_ov2
+    assert in_app[0].name == "App Prompt"
+}
+
+test "device enrollment creates peer Device Thing and session messages sequence cleanly" {
+    let snap = Snapshot.empty()
+    let owner = PersonId.new("p-andre")
+    let dev_id = DeviceId.new("dev-mac")
+    let dev_thing = ThingId.new("t-dev-mac")
+    let sess_id = SessionId.new("s-1")
+
+    let _ = run_cmd(mut snap, Command.CreatePerson { id: owner.clone(), name: "Andre", email: "andre@ptc.com" })?
+    let dec = run_cmd(mut snap, Command.EnrollDevice {
+        id: dev_id.clone(),
+        thing_id: dev_thing.clone(),
+        workspace_id: WorkspaceId.global(),
+        owner_id: owner.clone(),
+        name: "Andre MacBook",
+        platform: "macos",
+        iroh_endpoint_id: "iroh-ep-mac-001",
+    })?
+    assert dec.events.len() == 2
+    assert dec.effects.len() == 2
+    assert snap.things.contains(dev_thing)
+    assert snap.devices.contains(dev_id)
+
+    // Duplicate Iroh EndpointId is rejected.
+    assert decide(snap, Command.EnrollDevice {
+        id: DeviceId.new("dev-mac-2"),
+        thing_id: ThingId.new("t-dev-mac-2"),
+        workspace_id: WorkspaceId.global(),
+        owner_id: owner.clone(),
+        name: "Clone",
+        platform: "macos",
+        iroh_endpoint_id: "iroh-ep-mac-001",
+    }) == .Err(DomainError.DuplicateIrohEndpoint { endpoint_id: "iroh-ep-mac-001" })
+
+    let _ = run_cmd(mut snap, Command.CreateSession {
+        id: sess_id.clone(),
+        workspace_id: WorkspaceId.global(),
+        device_id: .Some(dev_id.clone()),
+        title: "Slice 1",
+    })?
+    let _ = run_cmd(mut snap, Command.AppendMessage {
+        id: MessageId.new("m-1"),
+        session_id: sess_id.clone(),
+        author_id: .Some(owner.clone()),
+        role: "user",
+        content: "hello",
+    })?
+    let _ = run_cmd(mut snap, Command.AppendMessage {
+        id: MessageId.new("m-2"),
+        session_id: sess_id.clone(),
+        author_id: .None,
+        role: "assistant",
+        content: "ready",
+    })?
+    let msgs = snap.messages.get_cloned(sess_id) ?? []
+    assert msgs.len() == 2
+    assert msgs[0].seq == 1
+    assert msgs[1].seq == 2
+}
+
+// --- pkg/verify model-checking & property tests ---
+
+@derive(Copy, Eq, Hash)
+priv struct TreeState {
+    // Parent index for 3 non-global workspaces (indices 1..=3); 0 is Global.
+    parents: [u8; 3],
+}
+
+@derive(Copy, Eq)
+priv struct MoveAct {
+    node: u8,
+    new_parent: u8,
+}
+
+priv struct WorkspaceTreeModel {}
+
+priv fn tree_state_to_snapshot(s: TreeState) -> Snapshot {
+    let snap = Snapshot.empty()
+    let ids = [
+        WorkspaceId.global(),
+        WorkspaceId.new("w1"),
+        WorkspaceId.new("w2"),
+        WorkspaceId.new("w3"),
+    ]
+    for i in 0..3u64 {
+        let id = ids[i + 1].clone()
+        let pid = ids[s.parents[i].to_u64()].clone()
+        snap.workspaces.insert(id.clone(), Workspace {
+            id,
+            parent_id: .Some(pid),
+            name: "w",
+            private: false,
+            archived: false,
+        })
+    }
+    snap
+}
+
+impl verify.Model<TreeState, MoveAct> for WorkspaceTreeModel {
+    fn init(_m: Self, mut out: Vec<TreeState>) {
+        out.push(TreeState { parents: [0u8, 0u8, 0u8] })
+    }
+
+    fn actions(_m: Self, _s: TreeState, mut out: Vec<MoveAct>) {
+        for n in 1..=3u8 {
+            for p in 0..=3u8 {
+                out.push(MoveAct { node: n, new_parent: p })
+            }
+        }
+    }
+
+    fn step(_m: Self, s: TreeState, a: MoveAct) -> Option<TreeState> {
+        let snap = tree_state_to_snapshot(s)
+        let ids = [
+            WorkspaceId.global(),
+            WorkspaceId.new("w1"),
+            WorkspaceId.new("w2"),
+            WorkspaceId.new("w3"),
+        ]
+        let cmd = Command.MoveWorkspace {
+            id: ids[a.node.to_u64()].clone(),
+            new_parent_id: ids[a.new_parent.to_u64()].clone(),
+        }
+        match decide(snap, cmd) {
+            .Ok(dec) => {
+                apply_events(mut snap, dec.events.view_of())
+                let next_parents = s.parents
+                next_parents[(a.node - 1u8).to_u64()] = a.new_parent
+                .Some(TreeState { parents: next_parents })
+            },
+            .Err(_) => .Some(s),
+        }
+    }
+
+    fn check(_m: Self, s: TreeState, mut broken: Vec<verify.FailureId>) {
+        let snap = tree_state_to_snapshot(s)
+        if !workspace_tree_is_acyclic(snap) {
+            broken.push(verify.FailureId.invariant("move_workspace", verify.FailureKind.Custom("workspace_cycle")))
+        }
+    }
+}
+
+test "verify model: exhaustive workspace move graph never forms a cycle" {
+    let sp = verify.spec<WorkspaceTreeModel, TreeState, MoveAct>(WorkspaceTreeModel {})
+    let space = sp.explore(.{ max_states: .Some(256), max_depth: .Some(12) })
+    assert space.is_exhausted()
+    assert space.states_len() == 16
+}
+
+test "verify property: arbitrary workspace move sequences preserve acyclicity" {
+    verify.property(seed: 101, trials: 150) { mut t =>
+        let snap = Snapshot.empty()
+        let ids: Vec<WorkspaceId> = [WorkspaceId.global()]
+        let count = t.uint_span(2, 6)
+        for i in 0..count {
+            let parent_idx = t.pick(ids.len())
+            let new_id = WorkspaceId.new("w-$i")
+            if decide(snap, Command.CreateWorkspace {
+                id: new_id.clone(),
+                parent_id: ids[parent_idx].clone(),
+                name: "W$i",
+                private: t.pick(2) == 1,
+            }) is .Ok(dec) {
+                apply_events(mut snap, dec.events.view_of())
+                ids.push(move new_id)
+            }
+        }
+
+        let steps = t.uint_span(1, 20)
+        for _ in 0..steps {
+            let node_idx = t.pick(ids.len())
+            let target_idx = t.pick(ids.len())
+            if decide(snap, Command.MoveWorkspace {
+                id: ids[node_idx].clone(),
+                new_parent_id: ids[target_idx].clone(),
+            }) is .Ok(dec) {
+                apply_events(mut snap, dec.events.view_of())
+            }
+            if !workspace_tree_is_acyclic(snap) { return false }
+        }
+        true
+    }
+}
+
+test "verify property: private cutoff blocks ancestor roles while honoring local and descendant grants" {
+    verify.property(seed: 202, trials: 150) { mut t =>
+        let snap = Snapshot.empty()
+        let person = PersonId.new("p-1")
+        let _ = decide(snap, Command.CreatePerson { id: person.clone(), name: "P", email: "p@ptc.com" })
+        apply_event(mut snap, Event.PersonCreated { id: person.clone(), name: "P", email: "p@ptc.com" })
+
+        let depth = t.uint_span(2, 6)
+        let private_idx = t.uint_span(1, depth)
+        let chain: Vec<WorkspaceId> = [WorkspaceId.global()]
+        let roles: Vec<Role> = [Role.None]
+
+        for i in 1..=depth {
+            let ws_id = WorkspaceId.new("ws-$i")
+            let is_priv = i == private_idx
+            apply_event(mut snap, Event.WorkspaceCreated {
+                id: ws_id.clone(),
+                parent_id: chain[i - 1].clone(),
+                name: "WS $i",
+                private: is_priv,
+            })
+            chain.push(move ws_id)
+            roles.push(Role.None)
+        }
+
+        let role_pool = [Role.None, Role.Viewer, Role.Participant, Role.Editor, Role.Admin]
+        for i in 0..chain.len() {
+            let r = role_pool[t.pick(role_pool.len())]
+            roles[i] = r
+            apply_event(mut snap, Event.RoleGrantSet {
+                target: GrantTarget.Workspace(chain[i].clone()),
+                subject: GrantSubject.Person(person.clone()),
+                role: r,
+            })
+        }
+
+        // For every node at or below `private_idx`, effective role must equal the max grant
+        // from `private_idx..=idx` ONLY — never inheriting from `0..private_idx`.
+        for idx in private_idx..chain.len() {
+            let expected = Role.None
+            for j in private_idx..=idx {
+                expected = Role.max(expected, roles[j])
+            }
+            let actual = effective_role(snap, person, GrantTarget.Workspace(chain[idx].clone()))
+            if actual != expected { return false }
+        }
+        true
+    }
+}
+
+test "verify property: event replay reproduces identical projection state" {
+    verify.property(seed: 303, trials: 120) { mut t =>
+        let live = Snapshot.empty()
+        let log: Vec<Event> = []
+        let ws_ids: Vec<WorkspaceId> = [WorkspaceId.global()]
+        let thing_ids: Vec<ThingId> = []
+        let people_ids: Vec<PersonId> = []
+        let group_ids: Vec<GroupId> = []
+        let session_ids: Vec<SessionId> = []
+        let role_pool = [Role.None, Role.Viewer, Role.Participant, Role.Editor, Role.Admin]
+
+        let ops = t.uint_span(1, 25)
+        for step in 0..ops {
+            let kind = t.pick(8)
+            let cmd_opt: Option<Command> = if kind == 0 {
+                let id = WorkspaceId.new("w-$step")
+                let parent = ws_ids[t.pick(ws_ids.len())].clone()
+                .Some(Command.CreateWorkspace { id, parent_id: parent, name: "W$step", private: t.pick(2) == 1 })
+            } else if kind == 1 {
+                let id = ws_ids[t.pick(ws_ids.len())].clone()
+                let parent = ws_ids[t.pick(ws_ids.len())].clone()
+                .Some(Command.MoveWorkspace { id, new_parent_id: parent })
+            } else if kind == 2 {
+                let id = PersonId.new("p-$step")
+                .Some(Command.CreatePerson { id, name: "P$step", email: "p$step@ptc.com" })
+            } else if kind == 3 {
+                let id = GroupId.new("g-$step")
+                .Some(Command.CreateGroup { id, name: "G$step" })
+            } else if kind == 4 && group_ids.len() > 0 && people_ids.len() > 0 {
+                let gid = group_ids[t.pick(group_ids.len())].clone()
+                let pid = people_ids[t.pick(people_ids.len())].clone()
+                .Some(Command.AddGroupMember { group_id: gid, person_id: pid })
+            } else if kind == 5 && people_ids.len() > 0 {
+                let ws = ws_ids[t.pick(ws_ids.len())].clone()
+                let pid = people_ids[t.pick(people_ids.len())].clone()
+                let r = role_pool[t.pick(role_pool.len())]
+                .Some(Command.SetRoleGrant {
+                    target: GrantTarget.Workspace(ws),
+                    subject: GrantSubject.Person(pid),
+                    role: r,
+                })
+            } else if kind == 6 {
+                let id = ThingId.new("t-$step")
+                let ws = ws_ids[t.pick(ws_ids.len())].clone()
+                .Some(Command.CreateThing {
+                    id,
+                    workspace_id: ws,
+                    kind: "note",
+                    name: "Note $step",
+                    payload_json: "{}",
+                    override_of: .None,
+                    disabled: false,
+                })
+            } else if kind == 7 && session_ids.len() > 0 {
+                let sid = session_ids[t.pick(session_ids.len())].clone()
+                .Some(Command.AppendMessage {
+                    id: MessageId.new("m-$step"),
+                    session_id: sid,
+                    author_id: .None,
+                    role: "user",
+                    content: "msg $step",
+                })
+            } else {
+                let id = SessionId.new("s-$step")
+                let ws = ws_ids[t.pick(ws_ids.len())].clone()
+                .Some(Command.CreateSession { id, workspace_id: ws, device_id: .None, title: "S$step" })
+            }
+
+            let .Some(cmd) = cmd_opt else { continue }
+            if decide(live, cmd) is .Ok(dec) {
+                for ev in dec.events {
+                    match ev {
+                        Event.WorkspaceCreated { id, .. } => ws_ids.push(id.clone()),
+                        Event.ThingCreated { id, .. } => thing_ids.push(id.clone()),
+                        Event.PersonCreated { id, .. } => people_ids.push(id.clone()),
+                        Event.GroupCreated { id, .. } => group_ids.push(id.clone()),
+                        Event.SessionCreated { id, .. } => session_ids.push(id.clone()),
+                        _ => {},
+                    }
+                    apply_event(mut live, ev)
+                    log.push(ev.clone())
+                }
+            }
+        }
+
+        let replayed = Snapshot.empty()
+        apply_events(mut replayed, log.view_of())
+        live == replayed
+    }
+}

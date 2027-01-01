@@ -1,0 +1,106 @@
+namespace core.domain
+
+pub fn can_read(role: Role) -> bool {
+    role.rank() >= Role.Viewer.rank()
+}
+
+pub fn can_participate(role: Role) -> bool {
+    role.rank() >= Role.Participant.rank()
+}
+
+pub fn can_write(role: Role) -> bool {
+    role.rank() >= Role.Editor.rank()
+}
+
+pub fn can_manage(role: Role) -> bool {
+    role.rank() >= Role.Admin.rank()
+}
+
+/// Returns the workspace ancestry from `ws_id` up toward `Global`.
+/// Bounded by `snap.workspaces.len()` so malformed snapshots never loop infinitely.
+pub fn workspace_ancestors(snap: Snapshot, ws_id: WorkspaceId) -> Vec<WorkspaceId> {
+    let chain: Vec<WorkspaceId> = []
+    let limit = snap.workspaces.len()
+    let cur: Option<WorkspaceId> = .Some(ws_id.clone())
+    for _ in 0..limit {
+        let .Some(id) = cur else { break }
+        let .Some(ws) = snap.workspaces.get_view(id) else { break }
+        chain.push(id.clone())
+        cur = match ws.parent_id {
+            .Some(pid) => .Some(pid.clone()),
+            .None => .None,
+        }
+    }
+    chain
+}
+
+priv fn person_group_ids(snap: Snapshot, person_id: PersonId) -> Vec<GroupId> {
+    let out: Vec<GroupId> = []
+    for gid in snap.groups.keys_view() {
+        let .Some(g) = snap.groups.get_view(gid) else { continue }
+        if g.member_ids.contains(person_id) {
+            out.push(gid.clone())
+        }
+    }
+    out
+}
+
+priv fn subject_matches(subject: GrantSubject, person_id: PersonId, group_ids: [GroupId]) -> bool {
+    match subject {
+        GrantSubject.Person(pid) => pid == person_id,
+        GrantSubject.Group(gid) => {
+            for candidate in group_ids {
+                if candidate == gid { return true }
+            }
+            false
+        },
+    }
+}
+
+priv fn direct_role_on(
+    snap: Snapshot,
+    target: GrantTarget,
+    person_id: PersonId,
+    group_ids: [GroupId],
+) -> Role {
+    let best = Role.None
+    for grant in snap.grants {
+        if grant.target == target && subject_matches(grant.subject, person_id, group_ids) {
+            best = Role.max(best, grant.role)
+        }
+    }
+    best
+}
+
+pub fn effective_workspace_role(snap: Snapshot, person_id: PersonId, ws_id: WorkspaceId) -> Role {
+    if !snap.workspaces.contains(ws_id) { return Role.None }
+    let groups = person_group_ids(snap, person_id)
+    let group_slice = groups.view_of()
+    let best = Role.None
+    let chain = workspace_ancestors(snap, ws_id)
+    for cur_id in chain {
+        let direct = direct_role_on(snap, GrantTarget.Workspace(cur_id.clone()), person_id, group_slice)
+        best = Role.max(best, direct)
+        // A Private workspace still honors grants on itself and its descendants,
+        // but stops inheritance from any ancestor above it.
+        if snap.workspaces.get_view(cur_id) is .Some(ws) && ws.private {
+            break
+        }
+    }
+    best
+}
+
+pub fn effective_thing_role(snap: Snapshot, person_id: PersonId, thing_id: ThingId) -> Role {
+    let .Some(thing) = snap.things.get_view(thing_id) else { return Role.None }
+    let ws_role = effective_workspace_role(snap, person_id, thing.workspace_id)
+    let groups = person_group_ids(snap, person_id)
+    let direct = direct_role_on(snap, GrantTarget.Thing(thing_id.clone()), person_id, groups.view_of())
+    Role.max(ws_role, direct)
+}
+
+pub fn effective_role(snap: Snapshot, person_id: PersonId, target: GrantTarget) -> Role {
+    match target {
+        GrantTarget.Workspace(ws_id) => effective_workspace_role(snap, person_id, ws_id),
+        GrantTarget.Thing(thing_id) => effective_thing_role(snap, person_id, thing_id),
+    }
+}

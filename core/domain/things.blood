@@ -1,0 +1,51 @@
+namespace core.domain
+
+/// Resolves the effective active Things visible in `ws_id`, walking from root
+/// down to `ws_id`. Descendant Things with `override_of` replace the targeted
+/// ancestor Thing (including chained overrides) or suppress it when `disabled`.
+pub fn effective_things(snap: Snapshot, ws_id: WorkspaceId) -> Vec<Thing> {
+    if !snap.workspaces.contains(ws_id) { return [] }
+    let up = workspace_ancestors(snap, ws_id)
+    let down: Vec<WorkspaceId> = []
+    let i = up.len()
+    while i > 0 {
+        i = i - 1
+        down.push(up[i].clone())
+    }
+
+    let resolved: Map<ThingId, Thing> = Map.new()
+    let root_of: Map<ThingId, ThingId> = Map.new()
+    let order: Vec<ThingId> = []
+
+    for cur_ws in down {
+        let local: Vec<Thing> = []
+        for tid in snap.things.keys_view() {
+            let .Some(t) = snap.things.get_view(tid) else { continue }
+            if t.workspace_id == cur_ws && !t.archived {
+                local.push(t.to_owned())
+            }
+        }
+        local.sort_by { (a: Thing, b: Thing) -> std.Ordering => a.id.cmp(b.id) }
+
+        for t in move local {
+            let slot_key = match t.override_of {
+                .Some(base_id) => root_of.get_cloned(base_id) ?? base_id.clone(),
+                .None => t.id.clone(),
+            }
+            root_of.insert(t.id.clone(), slot_key.clone())
+            if !resolved.contains(slot_key) {
+                order.push(slot_key.clone())
+            }
+            resolved.insert(move slot_key, move t)
+        }
+    }
+
+    let out: Vec<Thing> = []
+    for key in order {
+        let .Some(t) = resolved.get_view(key) else { continue }
+        if !t.disabled && !t.archived {
+            out.push(t.to_owned())
+        }
+    }
+    out
+}
