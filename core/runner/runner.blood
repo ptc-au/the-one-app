@@ -64,9 +64,11 @@ pub fn run_network(config: RunnerConfig, stopping: std.sync.Atomic<bool>)
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         defer {
             turns.close()
+            // A runner that was cut off never got to stop its turns, and the workers are waited for next.
+            signals.cancel_all()
             Vec.drain_with(move workers) { move worker => worker.join_ok() }
         }
-        for _ in 0..MAX_TURNS { workers.push_linear(fork { work(config, turns, signals, reports) }) }
+        for _ in 0..MAX_TURNS { workers.push_linear(fork { work(config, turns, signals, reports, stopping) }) }
         keep_connected(config, turns, signals, reports, stopping)
     }
     // Not in a `defer`, where cancelling the runner wouldn't end the wait for a server that doesn't answer.

@@ -83,6 +83,16 @@ pub fn Signals.cancel(s: Signals, turn: core.domain.MessageId) {
     }
 }
 
+/// Stops every turn, also those that no worker has taken yet.
+pub fn Signals.cancel_all(s: Signals) {
+    s.turns.with { mut turns =>
+        for i in 0..turns.len() {
+            turns[i].cancelled = true
+            turns[i].wake.with { f => f.notify_all() }
+        }
+    }
+}
+
 pub fn Signals.answer(s: Signals, turn: core.domain.MessageId, option_id: Option<str>) {
     s.turns.with { mut turns =>
         for i in 0..turns.len() {

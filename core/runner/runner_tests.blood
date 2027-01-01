@@ -55,6 +55,10 @@ for line in sys.stdin:
             while True:
                 say("tick ")
                 time.sleep(0.02)
+        elif mode == "flood":
+            until = time.time() + 15
+            while time.time() < until:
+                update(sessionUpdate="tool_call", toolCallId="t1", title="Build", kind="execute", status="in_progress")
         elif mode == "listen":
             say("Listening.")
             assert json.loads(sys.stdin.readline())["method"] == "session/cancel"
@@ -83,7 +87,7 @@ priv struct LiveFailed { why: str }
 priv struct Started { port: u16, handle: http.ServerHandle }
 
 @derive(Copy, Eq)
-priv enum Scene { FullTurn, Stop, Trouble, Apart, Shared }
+priv enum Scene { FullTurn, Stop, Trouble, Apart, Shared, CutOff }
 
 priv fn release(move late: Started) {
     let Started { handle, .. } = move late
@@ -390,7 +394,7 @@ priv fn one_network(scene: Scene, url: str, dir: str)
             match scene {
                 .FullTurn => full_turn(mut net, mut link, "m1")?,
                 .Stop => stop_turns(mut net, mut link, dir)?,
-                .Trouble | .Apart | .Shared => trouble(mut net, mut link)?,
+                .Trouble | .Apart | .Shared | .CutOff => trouble(mut net, mut link)?,
             }
         }
         stopping.store(true, .Release)
@@ -399,6 +403,47 @@ priv fn one_network(scene: Scene, url: str, dir: str)
     }
     wait_online(mut net, mut link, false)?
     expect_no_agents(dir)?
+}
+
+/// Cancels a runner, as a closing app does when a server holds it up, while its agent works and while it waits for an answer.
+priv fn cut_off(url: str, dir: str)
+    needs {
+        http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
+        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    }
+    fails { LiveFailed }
+{
+    furnish(dir)?
+    let net = move_in(url)?
+    let link = core.client.open_link(mut net) catch { e => fail broken(e) }
+    defer link.close()
+    let config = config_for(url, dir)
+    let stopping = std.sync.Atomic.new<bool>(false)
+    for mode in ["flood", "stubborn", "deploy"] {
+        let cut_ns: u64 = 0
+        scope {
+            let runner = fork { run_network(config, stopping) }
+            let played = try {
+                if mode == "flood" {
+                    start_session(mut net, mut link)?
+                } else {
+                    // The next runner says that the last one's turn was cut off, and only hears what comes after that.
+                    while !(status(net) is .Failed { .. }) { hear(mut net, mut link, "the cut-off turn to fail")? }
+                }
+                say(mut net, mode, "$mode please")?
+                while status(net) is .Idle | .Failed { .. } { hear(mut net, mut link, "$mode to start")? }
+                let _ = shell(BEGAN, dir, mode)?
+                if mode == "deploy" {
+                    while !(status(net) is .NeedsYou { .. }) { hear(mut net, mut link, "a question")? }
+                }
+            }
+            cut_ns = std.sys.Clock.now()
+            std.tasks.Task.cancel(move runner)
+            played?
+        }
+        assert std.sys.Clock.now() - cut_ns < 5_000_000_000
+        expect_no_agents(dir)?
+    }
 }
 
 /// The same IDs in two networks, with a runner for each and then one runner for both.
@@ -558,6 +603,7 @@ priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, dir: str)
     match scene {
         .Apart => two_networks(url, other_url, dir)?,
         .Shared => shared_workdir(url, other_url, dir)?,
+        .CutOff => cut_off(url, dir)?,
         .FullTurn | .Stop | .Trouble => one_network(scene, url, dir)?,
     }
 }
@@ -604,5 +650,60 @@ test "live turns of two networks in one folder save their changes apart" {
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
     } {
         play(.Shared)?
+    }
+}
+
+test "stopping every turn wakes those that wait for an answer" {
+    provide { std.tasks.PoolTasks } {
+        let signals = Signals.new()
+        defer signals.release()
+        let (first, second) = (core.domain.MessageId.new("m1"), core.domain.MessageId.new("m2"))
+        signals.open(first)
+        signals.open(second)
+        scope {
+            let waiting = fork { signals.wait_for_answer(first) }
+            signals.cancel_all()
+            assert waiting.join_ok().is_none()
+        }
+        assert signals.is_cancelled(first) && signals.is_cancelled(second)
+        // One that only starts to wait now doesn't wait either.
+        assert signals.wait_for_answer(second).is_none()
+    }
+}
+
+test "a turn ends once the runner is stopping, before anyone cancels it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim } {
+        let temp = std.test.TempDir.with_prefix("one-runner")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        furnish(dir)?
+        let config = config_for("http://127.0.0.1:1", dir)
+        let turn = Turn { id: core.domain.MessageId.new("m1"), session_id: plan(), actor_id: .None, text: "listen please", harness: .None, model: .None }
+        let signals = Signals.new()
+        defer signals.release()
+        signals.open(turn.id)
+        let reports = std.sync.Channel.unbounded<(core.domain.SessionId, Report)>()
+        defer std.sync.Channel.release(move reports)
+        let stopping = std.sync.Atomic.new<bool>(false)
+        provide { std.sys.Env.Fixed(std.sys.Env.snapshot()) } {
+            scope {
+                let running = fork { run_turn(config, turn, signals, reports, stopping) }
+                let began = try shell(BEGAN, dir, "listen")
+                stopping.store(true, .Release)
+                let ended = running.join_ok()
+                assert began is .Ok(_)
+                assert ended is .Ended { outcome: .Cancelled, .. }
+            }
+        }
+        expect_no_agents(dir)?
+    }
+}
+
+test "a live runner that is cut off takes its agents with it" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        play(.CutOff)?
     }
 }

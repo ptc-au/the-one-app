@@ -10,10 +10,11 @@ priv fn work(
     turns: std.sync.Channel<Turn>,
     signals: Signals,
     reports: std.sync.Channel<(core.domain.SessionId, Report)>,
+    stopping: std.sync.Atomic<bool>,
 ) needs { std.Log, std.sys.Process, std.sys.Env, std.sys.Fs } {
     loop {
         let turn = turns.recv() catch { std.sync.ChannelClosed {} => return }
-        let ended = run_turn(config, turn, signals, reports)
+        let ended = run_turn(config, turn, signals, reports, stopping)
         signals.close(turn.id)
         tell(reports, turn, ended)
     }
@@ -24,7 +25,13 @@ priv fn tell(reports: std.sync.Channel<(core.domain.SessionId, Report)>, turn: T
 }
 
 /// Runs the agent for one turn, and returns how it ended.
-priv fn run_turn(config: RunnerConfig, turn: Turn, signals: Signals, reports: std.sync.Channel<(core.domain.SessionId, Report)>) -> Report
+priv fn run_turn(
+    config: RunnerConfig,
+    turn: Turn,
+    signals: Signals,
+    reports: std.sync.Channel<(core.domain.SessionId, Report)>,
+    stopping: std.sync.Atomic<bool>,
+) -> Report
     needs { std.Log, std.sys.Process, std.sys.Env, std.sys.Fs }
 {
     let harness = turn.harness ?? DEFAULT_HARNESS
@@ -58,7 +65,8 @@ priv fn run_turn(config: RunnerConfig, turn: Turn, signals: Signals, reports: st
             tell(reports, turn, .Asked { summary: summary.clone(), options: options.to_vec() })
             signals.wait_for_answer(turn.id)
         },
-        { => signals.is_cancelled(turn.id) },
+        // The network's thread may be stuck connecting, and then it can't pass the stop on.
+        { => stopping.load(.Acquire) || signals.is_cancelled(turn.id) },
     )
     let outcome: Outcome = match result {
         .Ok(done) => outcome_of(done),
