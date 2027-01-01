@@ -691,3 +691,76 @@ test "Desktop real TTF fonts: first drag matches second drag byte-for-byte on wr
         assert !c1.is_empty() && c1 == c2
     }
 }
+
+test "Desktop real TTF fonts: first drag matches second drag on non-ASCII UTF-8 (accents, curly quotes, em dash, ZWJ emoji, CJK, accented code)" {
+    provide { ui.WindowHost, std.sys.Host } {
+        let window = ui.Window.open(1280.0, 800.0, "the One App", .Dark, .Headless { scale: .Retina2x })
+        assert window.is_open()
+        defer window.close()
+        load_fonts(mut window)?
+
+        let model = app.ui.sample_app(.Dark, .Desktop)?
+        model.local_coding = true
+        let acme = on(app.ui.ACME_URL)
+        let t = core.domain.ThreadId.new("s-ttf-utf8")
+        let utf8_para = "Café naïve \u{201C}quoted\u{201D} text \u{2014} with \u{1F389} and \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} plus 日本語のテスト文章 wraps cleanly across lines without ever splitting a UTF-8 sequence mid-character."
+        let md_msg = "$utf8_para\n\n```blood\nlet café = \"\u{1F389} 日本語\"\nlet résumé = café\n```"
+        let seq = model.state.networks[0].sync.last_seq
+        let _ = model.receive(acme.clone(), .EventBatch {
+            events: [
+                core.domain.SequencedEvent {
+                    seq: seq + 1,
+                    event: .ThreadCreated {
+                        id: t.clone(),
+                        workspace_id: core.domain.WorkspaceId.new("mobile"),
+                        device_id: .Some(core.domain.DeviceId.new("ada-laptop")),
+                        title: "UTF-8 Drag",
+                        at_ms: 8_800_000i64,
+                    },
+                },
+                core.domain.SequencedEvent {
+                    seq: seq + 2,
+                    event: .MessageAppended {
+                        id: core.domain.MessageId.new("ttf-u1"),
+                        thread_id: t.clone(),
+                        author_id: .None,
+                        role: "assistant",
+                        content: md_msg.clone(),
+                        parts: [.Text { text: md_msg.clone() }],
+                        seq: 1,
+                        created_at_ms: 8_800_000i64,
+                    },
+                },
+            ],
+        })
+        model.update(.Show(.Thread { network: acme, id: t }))
+
+        let scene = ui.Scene.open<app.ui.Msg>(4096, 1280.0, 800.0)
+        defer scene.close()
+        for _ in 0..3 { step_desktop_frame(mut scene, model, mut window) }
+
+        let prose = ui.Id.root()
+            .child("root").child("window").child("body").child("page")
+            .child("thread").child("messages").child("outer").child("column")
+            .child("item0").child("item").child("prose")
+        let para_id = prose.index(0u64).child("body").child("content")
+        let code_id = prose.index(1u64).child("body").child("code").child("code-lines")
+
+        let pr = scene.rect_of(para_id) ?? { assert false; return }
+        let lh = app.ui.line_height_for(app.ui.TEXT_BASE)
+        let u1 = desktop_drag_and_copy(mut scene, mut model, mut window, pr.x + 12.0, pr.y + 6.0, pr.x + 280.0, pr.y + 6.0)
+        let u2 = desktop_drag_and_copy(mut scene, mut model, mut window, pr.x + 12.0, pr.y + 6.0, pr.x + 280.0, pr.y + 6.0)
+        assert !u1.is_empty() && u1 == u2
+
+        model.clear_active_select()
+        step_desktop_frame(mut scene, model, mut window)
+        let w1 = desktop_drag_and_copy(mut scene, mut model, mut window, pr.x + 10.0, pr.y + lh + 6.0, pr.x + 220.0, pr.y + lh + 6.0)
+        let w2 = desktop_drag_and_copy(mut scene, mut model, mut window, pr.x + 10.0, pr.y + lh + 6.0, pr.x + 220.0, pr.y + lh + 6.0)
+        assert !w1.is_empty() && w1 == w2
+
+        let cr = scene.rect_of(code_id) ?? { assert false; return }
+        let c1 = desktop_drag_and_copy(mut scene, mut model, mut window, cr.x + 12.0, cr.y + 6.0, cr.x + 160.0, cr.y + 6.0)
+        let c2 = desktop_drag_and_copy(mut scene, mut model, mut window, cr.x + 12.0, cr.y + 6.0, cr.x + 160.0, cr.y + 6.0)
+        assert !c1.is_empty() && c1 == c2
+    }
+}

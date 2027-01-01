@@ -117,17 +117,18 @@ priv fn push_measured_line(mut v: ui.View<Msg>, text: str, font: ui.Font, lo: u6
 priv fn measure_wrapped_lines(mut v: ui.View<Msg>, text: str, font: ui.Font, box_w: f32, lh: f32) -> MeasuredLines {
     let lim = if box_w > 0.0 && std.f32.is_finite(box_w) { box_w } else { 10_000.0 }
     let space_w = v.measure_text(" ", font)
+    let raw = std.bytes.of_str(text)
     let out: Vec<MeasuredLine> = []
-    let n = text.len()
+    let n = raw.len()
     let pos: u64 = 0u64
 
     while pos <= n {
         // Find end of this logical line (before `\n` or `\r\n`).
         let hard_end = pos
-        while hard_end < n && text[hard_end..hard_end + 1u64] != "\n" {
+        while hard_end < n && raw[hard_end] != 10u8 {
             hard_end += 1u64
         }
-        let vis_end = if hard_end > pos && text[hard_end - 1u64..hard_end] == "\r" {
+        let vis_end = if hard_end > pos && raw[hard_end - 1u64] == 13u8 {
             hard_end - 1u64
         } else {
             hard_end
@@ -142,13 +143,13 @@ priv fn measure_wrapped_lines(mut v: ui.View<Msg>, text: str, font: ui.Font, box
             let spaces: u64 = 0u64
             let i = pos
             while i < vis_end {
-                if text[i..i + 1u64] == " " {
+                if raw[i] == 32u8 {
                     spaces += 1u64
                     i += 1u64
                     continue
                 }
                 let word_lo = i
-                while i < vis_end && text[i..i + 1u64] != " " {
+                while i < vis_end && raw[i] != 32u8 {
                     i += 1u64
                 }
                 let word_hi = i
