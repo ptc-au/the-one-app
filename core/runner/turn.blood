@@ -30,9 +30,16 @@ priv fn work(
             .RecoverWakeups(thread) => {
                 if messages_of(config, thread) is .Some(messages) { let _ = reports.send((thread.clone(), .RecoveredWakeups { messages: messages.clone() })) }
             },
-            .RecoverPrompts { thread, since_ms } => {
+            .RecoverPrompts { thread, since_ms, on_start } => {
                 if messages_of(config, thread) is .Some(messages) {
-                    let _ = reports.send((thread.clone(), .RecoveredPrompts { messages: messages.clone(), since_ms }))
+                    let _ = reports.send((thread.clone(), .RecoveredPrompts { messages: messages.clone(), since_ms, on_start }))
+                }
+            },
+            .RecoverMentions { channel, since_ms } => {
+                if channel_messages_of(config, channel) is .Some(messages) {
+                    // A channel has no AI thread, so there this only repeats the channel's own ID.
+                    let place = core.domain.ThreadId.new(channel.as_str().to_owned())
+                    let _ = reports.send((place, .RecoveredMentions { channel: channel.clone(), messages: messages.clone(), since_ms }))
                 }
             },
             .SweepOrphans { active_threads, active_paths } => sweep_orphan_worktrees(config, active_threads, active_paths, worktree_lock),
@@ -59,6 +66,22 @@ priv fn messages_of(config: RunnerConfig, thread: core.domain.ThreadId) -> Optio
             .Err(e) => {
                 let why = "$e"
                 std.Log.warn("core.runner.recover_failed", [.Str("thread", thread.as_str()), .Str("error", why)])
+                .None
+            },
+        }
+    }
+}
+
+/// The channel's messages, to find mentions that nobody got to. Nothing when the server doesn't give them.
+priv fn channel_messages_of(config: RunnerConfig, channel: core.domain.ChannelId) -> Option<Vec<core.domain.ChannelMessage>>
+    needs { http.HostLookup, tls.Tls, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+{
+    provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        match try core.client.fetch_channel_messages(config.base_url, config.token, .Runner(config.device_id.clone()), channel) {
+            .Ok(messages) => .Some(messages),
+            .Err(e) => {
+                let why = "$e"
+                std.Log.warn("core.runner.recover_failed", [.Str("channel", channel.as_str()), .Str("error", why)])
                 .None
             },
         }

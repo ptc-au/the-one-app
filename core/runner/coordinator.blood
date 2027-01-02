@@ -73,8 +73,11 @@ pub enum Report {
     Tidied { ok: bool = true },
     /// Messages fetched on startup to recover unstarted `wakeup-` prompts.
     RecoveredWakeups { messages: Vec<core.domain.Message> },
-    /// Messages fetched because events got lost, which may have had prompts later than `since_ms`.
-    RecoveredPrompts { messages: Vec<core.domain.Message>, since_ms: i64 },
+    /// Messages fetched because events got lost, or `on_start` because the runner was away, which may have prompts later than
+    /// `since_ms`.
+    RecoveredPrompts { messages: Vec<core.domain.Message>, since_ms: i64, on_start: bool = false },
+    /// The same for a channel, which may have mentions later than `since_ms`.
+    RecoveredMentions { channel: core.domain.ChannelId, messages: Vec<core.domain.ChannelMessage>, since_ms: i64 },
 }
 
 /// What the coordinator wants done.
@@ -149,6 +152,8 @@ pub struct Coordinator {
     priv handled_wakeups: Set<core.domain.MessageId>,
     // What was said in threads since this runner started, which may come as an event and with `recover_prompts`.
     priv heard: Set<core.domain.MessageId>,
+    // The same for what people said in channels, and `recover_mentions`.
+    priv heard_in_channels: Set<core.domain.ChannelMessageId>,
     // Threads whose driver session was lost and need a prior-transcript handoff on their next fresh turn.
     priv needs_transcript_handoff: Set<core.domain.ThreadId>,
 }
@@ -157,7 +162,7 @@ pub fn Coordinator.new(device_id: core.domain.DeviceId) -> Coordinator {
     Coordinator {
         device_id: device_id.clone(), seen_seq: 0, work: [], mentions: [], driver_sessions: Map.new(), synced: false, owned: Set.new(), stopping: false,
         halted: Set.new(), placed: Map.new(), tidied: Set.new(), tidying: Map.new(), deferred_wakeups: Map.new(), handled_wakeups: Set.new(), heard: Set.new(),
-        needs_transcript_handoff: Set.new(),
+        heard_in_channels: Set.new(), needs_transcript_handoff: Set.new(),
     }
 }
 
@@ -259,7 +264,10 @@ pub fn Coordinator.observe(
                 if c.stopping || text.is_empty() { continue }
                 let root_id = match parent_id { .Some(root) => root.clone(), .None => id.clone() }
                 let said = ChannelWords { id: id.clone(), channel_id: channel_id.clone(), root_id, author_id: author_id.clone(), text }
-                hear_in_channel(mut c, snapshot, said, events, mut out)
+                // Another device may have answered it while this one was away.
+                hear_in_channel(mut c, snapshot, said, { reply =>
+                    events.any { e => e.event is .ChannelMessagePosted { id: posted, .. } && posted == reply }
+                }, mut out)
             },
             .ThreadCancelRequested { thread_id } => {
                 c.halted.insert(thread_id.clone())
@@ -333,8 +341,11 @@ pub fn Coordinator.report(
     if report is .RecoveredWakeups { messages } {
         return c.recover_wakeups(snapshot, thread, messages)
     }
-    if report is .RecoveredPrompts { messages, since_ms } {
-        return c.recover_prompts(snapshot, thread, messages, since_ms)
+    if report is .RecoveredPrompts { messages, since_ms, on_start } {
+        return c.recover_prompts(snapshot, thread, messages, since_ms, on_start)
+    }
+    if report is .RecoveredMentions { channel, messages, since_ms } {
+        return c.recover_mentions(snapshot, channel, messages, since_ms)
     }
     if mention_index(c, thread) is .Some(at) {
         report_mention(mut c, snapshot, at, report, mut out)
@@ -349,7 +360,7 @@ pub fn Coordinator.report(
                 c.tidy_archived(snapshot, mut out)
             },
             .Said { .. } | .Placed { .. } | .Step { .. } | .Session { .. } | .QuestionWithdrawn { .. } | .Tidied { .. } | .RecoveredWakeups { .. }
-                | .RecoveredPrompts { .. } => {},
+                | .RecoveredPrompts { .. } | .RecoveredMentions { .. } => {},
         }
         return out
     }
@@ -427,7 +438,7 @@ pub fn Coordinator.report(
                 for prompt in move next_prompts { c.hear(snapshot, thread, prompt, mut out) }
             }
         },
-        .Tidied { .. } | .RecoveredWakeups { .. } | .RecoveredPrompts { .. } => {},
+        .Tidied { .. } | .RecoveredWakeups { .. } | .RecoveredPrompts { .. } | .RecoveredMentions { .. } => {},
     }
     out
 }
@@ -825,7 +836,7 @@ priv fn Report.without_nul(r: Report) -> Report {
             session_lost,
         },
         .Placed { .. } | .Step { .. } | .Ended { .. } | .QuestionWithdrawn { .. } | .Tidied { .. } | .RecoveredWakeups { .. }
-            | .RecoveredPrompts { .. } => r.clone(),
+            | .RecoveredPrompts { .. } | .RecoveredMentions { .. } => r.clone(),
     }
 }
 

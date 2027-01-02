@@ -353,7 +353,7 @@ test "a quitting runner leaves a mark on threads with queued messages, however t
 }
 
 /// Commits a command whose event the coordinator never gets, and returns the state before it.
-priv fn World.miss(mut w: World, move cmd: core.domain.Command, at_ms: i64) -> core.domain.Snapshot fails { core.domain.DomainError } {
+pub fn World.miss(mut w: World, move cmd: core.domain.Command, at_ms: i64) -> core.domain.Snapshot fails { core.domain.DomainError } {
     let known = w.snapshot.clone()
     let place = core.domain.MessageContext { message_exists: false, next_seq: w.seq + 1, parent: .TopLevel }
     let decision = core.domain.decide_with_message_context(w.snapshot, cmd, .Some(place), at_ms, .None, .Server)?

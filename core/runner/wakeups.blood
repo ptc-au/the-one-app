@@ -258,23 +258,49 @@ pub fn Coordinator.changed_unseen(c: Coordinator, known: core.domain.Snapshot, n
     out
 }
 
-/// Takes in what people said after `since_ms` in a thread whose events got lost, unless it was heard or answered.
+/// The threads where someone may have said something after `since_ms` while no runner was here. One that failed, was stopped,
+/// or was cut off in a turn stays as it is.
+pub fn Coordinator.idle_since(c: Coordinator, snapshot: core.domain.Snapshot, since_ms: i64) -> Vec<core.domain.ThreadId> {
+    let out = [
+        t.id.clone() for t in snapshot.threads.values_view()
+        if t.has_prompt && t.status == .Idle && !t.cancel_requested && t.updated_at_ms > since_ms && c.runs(snapshot, t.id)
+    ]
+    out.sort()
+    out
+}
+
+/// Takes in what people said after `since_ms` in a thread whose events got lost, unless it was heard or answered. `on_start`,
+/// that is what they said while no runner was here. `recover_wakeups` looks after the news of delegated threads then.
 pub fn Coordinator.recover_prompts(
     mut c: Coordinator,
     snapshot: core.domain.Snapshot,
     thread: core.domain.ThreadId,
     messages: [core.domain.Message],
     since_ms: i64,
+    on_start: bool = false,
 ) -> Vec<Action> {
     let out: Vec<Action> = []
-    if !(snapshot.threads.get_view(thread) is .Some(t) && !t.cancel_requested) { return out }
+    let .Some(t) = snapshot.threads.get_view(thread) else { return out }
+    if t.cancel_requested || (on_start && t.status is .Failed { .. }) { return out }
+    // An earlier runner left no thread idle with a message waiting, so whatever its agent said came after all that it heard.
+    // While a turn goes on, what its agent says is no answer to a message that waits.
+    let answered_up_to: u64 = 0
+    if on_start {
+        for m in messages { if m.role == "assistant" && !c.is_reply_to_heard(m.id) { answered_up_to = std.num.max(answered_up_to, m.seq) } }
+    }
     for m in messages {
         if m.role != "user" || m.created_at_ms <= since_ms || c.is_turn_known(thread, m.id) { continue }
+        if on_start && (is_wakeup(m.id) || m.seq < answered_up_to) { continue }
         let prefix = "${m.id.as_str()}-"
         if messages.any({ a => a.role == "assistant" && a.id.as_str().starts_with(prefix) }) { continue }
         c.take_message(snapshot, thread, m.id, m.author_id, prompt_text(m.content, m.parts), mut out)
     }
     out
+}
+
+/// Whether the agent said this in a turn that this runner started.
+priv fn Coordinator.is_reply_to_heard(c: Coordinator, reply: core.domain.MessageId) -> bool {
+    c.heard.items_view().any { id => reply.as_str().starts_with("${id.as_str()}-") }
 }
 
 priv fn parse_retry_seq(id: core.domain.MessageId) -> Option<u64> {

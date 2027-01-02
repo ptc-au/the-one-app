@@ -300,3 +300,37 @@ test "consecutive sibling wakeups coalesce into one turn while human prompts sta
     })
     assert has_blocked_without_opts
 }
+
+priv fn reply_at(id: str, at_ms: i64) -> core.domain.Message {
+    core.domain.Message { role: "assistant", author_id: .None, ..prompt_at(id, "Hi", at_ms) }
+}
+
+test "a starting runner takes up only prompts that nobody answered" {
+    let w = World.new()?
+    let _ = w.c.synced(w.snapshot, w.seq)
+    let prompts = [prompt_at("m-1", "Old", 3), prompt_at("m-2", "Done", 10), prompt_at("m-3", "Retried", 20), prompt_at("m-4", "New", 30), prompt_at("m-5", "More", 40)]
+    let news = prompt_at("${WAKEUP}x", "News", 35)
+    let messages: Vec<core.domain.Message> = [prompts[0].clone(), prompts[1].clone(), reply_at("m-2-1", 11), prompts[2].clone(), reply_at("other", 21), prompts[3].clone(), news, prompts[4].clone()]
+    for status in [core.domain.ThreadStatus.Failed { reason: "x" }, .Idle] {
+        let _ = w.miss(.SetThreadStatus { thread_id: chat(), status: status.clone() }, 41)?
+        let found = w.serve(w.report(.RecoveredPrompts { messages: messages.clone(), since_ms: 5, on_start: true }))?
+        assert if status == .Idle { starts(found, "m-4", "New") } else { found.is_empty() }
+    }
+    assert starts(w.serve(w.report(ended(.Completed)))?, "m-5", "More")
+    assert w.serve(w.report(ended(.Completed)))?.is_empty()
+    assert w.report(.RecoveredPrompts { messages: messages.clone(), since_ms: 5, on_start: true }).is_empty()
+
+    // What the agent says in a turn of this runner is no answer to what was said before the runner came.
+    let _ = w.serve(w.say("m-7", "user", "Live")?)?
+    let late: Vec<core.domain.Message> = [prompt_at("m-6", "Away", 50), prompt_at("m-7", "Live", 60), reply_at("m-7-1", 61)]
+    assert w.report(.RecoveredPrompts { messages: late, since_ms: 5, on_start: true }).is_empty()
+    assert starts(w.serve(w.report(ended(.Completed)))?, "m-6", "Away")
+}
+
+test "a prompt that got lost waits for the turn that goes on, whatever its agent says" {
+    let w = World.new()?
+    let _ = w.c.synced(w.snapshot, w.seq)
+    let _ = w.serve(w.say("m-1", "user", "Go")?)?
+    assert w.report(.RecoveredPrompts { messages: [prompt_at("m-2", "Next", 8), reply_at("m-1-1", 9)], since_ms: 5 }).is_empty()
+    assert starts(w.serve(w.report(ended(.Completed)))?, "m-2", "Next")
+}

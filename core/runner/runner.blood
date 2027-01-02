@@ -18,6 +18,9 @@ priv const STOP_TURNS_GRACE_NS: u64 = 15_000_000_000
 priv const MINUTE_NS: i64 = 60_000_000_000
 /// A run that was due while the connection was lost still happens this much later.
 priv const MAX_LATE_MINUTES: i64 = 10
+/// How old something that people said while no runner was here may be for the next one to still answer it. Without a limit, a
+/// restart could answer what everyone forgot about days ago.
+priv const STARTUP_RECOVER_WINDOW_MS: i64 = 15 * 60 * 1_000
 
 /// This computer in one network.
 @derive(Eq, Show)
@@ -34,7 +37,7 @@ pub struct RunnerConfig {
     pub data_dir: str = "",
     /// When another runner on this computer serves the network, how long it has to be gone before this one takes over.
     pub standby_ns: u64 = 0,
-    /// Whether it runs inside the One App, and not as a program of its own.
+    /// Whether it runs inside Tohu, and not as a program of its own.
     pub in_app: bool = true,
     /// Upper bound on waiting for active turns to end during shutdown.
     pub stop_turns_grace_ns: u64 = STOP_TURNS_GRACE_NS,
@@ -47,8 +50,6 @@ priv struct Desk {
     joined: bool,
     // Whether everything that was missed before this connection has arrived.
     caught_up: bool,
-    // Whether a resync `Subscribe` has been sent and we are waiting for its `Snapshot` / catch-up.
-    resync_in_flight: bool,
     // Events in the replica that the coordinator doesn't know yet.
     missed: Vec<core.domain.SequencedEvent>,
     // The last minute, counted from 1970, whose schedules were looked at.
@@ -69,7 +70,6 @@ fn Desk.new(device_id: core.domain.DeviceId, runner_id: str, in_app: bool = true
         sync: core.wire.ClientSync.new(),
         joined: false,
         caught_up: false,
-        resync_in_flight: false,
         missed: [],
         checked_minute: .None,
         coordinator: Coordinator.new(device_id),
@@ -244,7 +244,6 @@ priv fn keep_connected(
                     if e == .Replaced { return true }
                 }
                 desk.sync.disconnected()
-                desk.resync_in_flight = false
                 desk.outbox.send_again()
             },
             .Err(e) => log_link(config, "connect", e),
@@ -276,7 +275,6 @@ priv fn connect(config: RunnerConfig, mut desk: Desk) -> core.client.Link
     fails { core.client.LinkError }
 {
     desk.caught_up = false
-    desk.resync_in_flight = false
     desk.providers_sent = false
     desk.updates.send_again()
     let link = core.client.connect_ws(config.base_url, config.token)?
@@ -372,38 +370,22 @@ fn Desk.handle_server_msg(
     chores: std.sync.Channel<Chore>,
     signals: Signals,
     machine: MachineUpdates,
-) -> Option<core.wire.ClientMsg> needs { std.Log } {
+) -> Option<core.wire.ClientMsg> needs { std.Log, std.sys.Clock } {
     let action = d.hear(msg, chores, signals, machine)
     if msg is .PresenceUpdate { .. } && !d.caught_up && action == .Ready {
         d.catch_up(config, chores, signals, machine)
     }
-    match action {
-        .Ready => {
-            d.resync_in_flight = false
-            .None
-        },
-        .NeedResync { after_seq } => {
-            let should_resync = !d.resync_in_flight
-                && (msg is .EventBatch { .. } | .CommandOk { .. } | .PresenceUpdate { .. })
-            if should_resync {
-                d.resync_in_flight = true
-                .Some(d.subscribe(after_seq))
-            } else {
-                .None
-            }
-        },
-    }
+    if d.sync.take_resync() { .Some(d.subscribe(d.sync.last_seq)) } else { .None }
 }
 
 fn Desk.hear(mut d: Desk, msg: core.wire.ServerMsg, chores: std.sync.Channel<Chore>, signals: Signals, machine: MachineUpdates) -> core.wire.SyncAction
-    needs { std.Log }
+    needs { std.Log, std.sys.Clock }
 {
     let (before, epoch) = (d.sync.last_seq, d.sync.epoch.clone())
     let known = if msg is .Snapshot { .. } { d.sync.snapshot.clone() } else { core.domain.Snapshot.empty() }
     let action = d.sync.receive(msg)
     match msg {
         .Snapshot { .. } => {
-            d.resync_in_flight = false
             for t in d.sync.snapshot.threads.values_view() {
                 if t.cancel_requested { d.outbox.drop_thread(t.id) }
             }
@@ -416,6 +398,8 @@ fn Desk.hear(mut d: Desk, msg: core.wire.ServerMsg, chores: std.sync.Channel<Cho
                 for (thread, since_ms) in d.coordinator.changed_unseen(known, d.sync.snapshot) {
                     let _ = chores.send(.RecoverPrompts { thread: thread.clone(), since_ms })
                 }
+                let otherwise = startup_since_ms()
+                d.recover_mentions(chores) { channel => last_known_ms(known, channel.id, otherwise) }
             } else if has_news {
                 d.missed.clear()
             }
@@ -456,9 +440,19 @@ priv fn Desk.observe_missed(mut d: Desk, chores: std.sync.Channel<Chore>, signal
     d.carry_out(actions, chores, signals, machine)
 }
 
+priv fn startup_since_ms() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000 - STARTUP_RECOVER_WINDOW_MS }
+
+priv fn Desk.recover_mentions(d: Desk, chores: std.sync.Channel<Chore>, since_of: (core.domain.Channel) -> i64) {
+    for (channel, since_ms) in d.coordinator.channels_to_recover(d.sync.snapshot, since_of) {
+        let _ = chores.send(.RecoverMentions { channel: channel.clone(), since_ms })
+    }
+}
+
 /// The answer to `Subscribe` is complete. Looking at all of it at once keeps a prompt from starting a turn in a thread
 /// that was archived right after.
-fn Desk.catch_up(mut d: Desk, config: RunnerConfig, chores: std.sync.Channel<Chore>, signals: Signals, machine: MachineUpdates) needs { std.Log } {
+fn Desk.catch_up(mut d: Desk, config: RunnerConfig, chores: std.sync.Channel<Chore>, signals: Signals, machine: MachineUpdates)
+    needs { std.Log, std.sys.Clock }
+{
     d.caught_up = true
     d.observe_missed(chores, signals, machine)
     // What this device had to say in a thread that went to another one is late.
@@ -479,6 +473,11 @@ fn Desk.catch_up(mut d: Desk, config: RunnerConfig, chores: std.sync.Channel<Cho
     for parent_id in d.coordinator.parents_to_recover(d.sync.snapshot) {
         let _ = chores.send(.RecoverWakeups(parent_id.clone()))
     }
+    let since_ms = startup_since_ms()
+    for thread in d.coordinator.idle_since(d.sync.snapshot, since_ms) {
+        let _ = chores.send(.RecoverPrompts { thread: thread.clone(), since_ms, on_start: true })
+    }
+    d.recover_mentions(chores) { _ => since_ms }
 }
 
 /// Once a minute, asks the server for the runs that are due on this device. The server gives each one out once. An agent

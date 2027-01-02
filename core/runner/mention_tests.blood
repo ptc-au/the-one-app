@@ -631,3 +631,68 @@ test "at most one computer answers, whoever has which role in nested workspaces"
     }
     assert answered > 0
 }
+
+priv fn said_at(id: str, who: core.domain.PersonId, text: str, at_ms: i64) -> core.domain.ChannelMessage {
+    core.domain.ChannelMessage { author_id: .Some(who.clone()), created_at_ms: at_ms, seq: at_ms.to_u64(), ..said(id, false, text) }
+}
+
+priv fn World.recover(mut w: World, messages: [core.domain.ChannelMessage]) -> Vec<Action> {
+    w.c.report(w.snapshot, core.domain.ThreadId.new("general"), .RecoveredMentions { channel: general(), messages: messages.to_vec(), since_ms: 5 })
+}
+
+test "a mention whose event got lost is answered once, unless it is old, answered, or not from a person" {
+    let w = World.with_agent(campus())?
+    let from_agent = core.domain.ChannelMessage { created_at_ms: 9, ..said("bot", true, "@Campus hi") }
+    let quiet = [said_at("c-1", ada(), "@Campus old", 5), said_at("c-2", ada(), "Just talk", 8), from_agent]
+    assert w.recover(quiet).is_empty()
+
+    let asked = said_at("c-3", ada(), "@Campus hi", 10)
+    let .Some(turn) = only_start(w.recover([asked.clone()])) else { assert false }
+    assert turn.text == "@Campus hi" && turn.mention is .Some(place) && place.root_id == said_id("c-3")
+    // Neither another look nor the event itself starts it again, during the turn and after it.
+    assert w.recover([asked.clone()]).is_empty() && w.post("c-3", "", "@Campus hi")?.is_empty()
+    let _ = w.hear(turn.thread_id, ended(.Completed))
+    assert w.recover([asked.clone()]).is_empty() && w.c.is_idle()
+
+    // A runner that knows nothing of it finds the answer.
+    let answer = core.domain.ChannelMessage { created_at_ms: 11, parent_id: .Some(said_id("c-3")), ..said("${turn.id.as_str()}-1", true, "Hello") }
+    w.c = Coordinator.new(core.domain.DeviceId.new(LAPTOP))
+    assert w.recover([asked.clone(), answer]).is_empty()
+
+    // One that was heard as an event isn't taken for a lost one.
+    let heard = w.post("c-4", "", "@Campus and this")?
+    assert only_start(heard).is_some() && w.recover([said_at("c-4", ada(), "@Campus and this", 12)]).is_empty()
+    w.c = Coordinator.new(core.domain.DeviceId.new(LAPTOP))
+    let _ = w.c.stop_all()
+    assert w.recover([asked]).is_empty()
+}
+
+test "a lost choice in a channel reaches the agent that waits for it" {
+    let w = World.with_agent(campus())?
+    let turn = mention_turn(w, w.post("c-1", "", "@Campus deploy")?)
+    let _ = w.serve(w.hear(turn, .Asked { summary: "Deploy?", options: choices() }))?
+    let yes = core.domain.ChannelMessage { parent_id: .Some(said_id("c-1")), ..said_at("c-2", ada(), "Allow once", 9) }
+    let answered = w.recover([yes.clone()])
+    assert answered.len() == 1 && answered[0] is .Answer { option_id: .Some("yes-1"), .. }
+    assert w.recover([yes]).is_empty()
+}
+
+test "a lost mention runs on the one computer that a live one would, and only for who may use it" {
+    let w = World.with_agent(core.domain.AgentConfig { device_id: .None, ..campus() })?
+    let _ = w.run(share("desktop"))?
+    let asked = said_at("c-1", ada(), "@Campus hi", 10)
+    let takers: Vec<str> = []
+    for name in [LAPTOP, "desktop"] {
+        w.c = Coordinator.new(core.domain.DeviceId.new(name))
+        if only_start(w.recover([asked.clone()])).is_some() { takers.push(name.clone()) }
+    }
+    assert takers == ["desktop"]
+
+    let own = World.with_agent(campus())?
+    let cy = core.domain.PersonId.new("cy")
+    let _ = own.run(.CreatePerson { id: cy.clone(), name: "Cy", email: "cy@example.com" })?
+    let _ = own.run(let_in(cy))?
+    let refused = own.recover([said_at("c-1", cy, "@Campus hi", 10)])
+    assert refused.len() == 1 && refused[0] is .Post(.PostChannelMessage { content, .. }) && content.contains("you don't have access to it")
+    assert own.c.is_idle()
+}

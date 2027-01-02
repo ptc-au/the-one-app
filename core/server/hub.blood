@@ -141,7 +141,8 @@ priv fn forget_providers(mut hub: Hub, device: core.domain.DeviceId) {
 priv fn runner_left(mut hub: Hub, device: core.domain.DeviceId) needs { sql.Db, std.Log, std.sys.Clock } {
     forget_providers(mut hub, device)
     forget_update(mut hub, device)
-    let may_return = hub.offline_grace_ns > 0
+    // A device that isn't enrolled has no turns to wait for, and anyone could name any number of them.
+    let may_return = hub.offline_grace_ns > 0 && hub.snapshot.devices.contains(device)
     if may_return { hub.lost_at.insert(device.clone(), std.sys.Clock.now() + hub.offline_grace_ns) }
     set_offline(device, may_return)
     hub.publish() catch { e => log_store_error("publish", e) }

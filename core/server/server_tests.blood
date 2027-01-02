@@ -1214,6 +1214,21 @@ test "server SQLite DB files and WAL/SHM sidecars are created and tightened to 0
     }
 }
 
+test "only an enrolled device that lost its runner is waited for" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        let _ = open_for_eve()?
+        let hub = Hub.open(1_000)?
+        for name in ["made-up-1", "made-up-2", "eve-laptop"] {
+            let c = attach_ok(mut hub, 0)
+            tell(mut hub, c, .Subscribe { after_seq: 0, person_id: .None, device_id: .Some(core.domain.DeviceId.new(name)), runner_id: .Some("r-$name") })
+            hub.detach(c)
+        }
+        assert hub.lost_at.keys() == [core.domain.DeviceId.new("eve-laptop")]
+        hub.check_lost(std.sys.Clock.now() + 2_000)
+        assert hub.lost_at.is_empty()
+    }
+}
+
 test "serve recognizes both memory and :memory: as in-memory SQLite" {
     assert is_memory_db("memory")
     assert is_memory_db(":memory:")

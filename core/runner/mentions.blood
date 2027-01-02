@@ -57,14 +57,15 @@ priv fn mention_index(c: Coordinator, thread: core.domain.ThreadId) -> Option<u6
 }
 
 /// Takes what was said as the answer that an agent in the thread waits for, or starts the agents that it mentions and this
-/// device runs.
+/// device runs, unless `was_posted` has their first reply. Counts once for each message.
 priv fn hear_in_channel(
     mut c: Coordinator,
     snapshot: core.domain.Snapshot,
     said: ChannelWords,
-    events: [core.domain.SequencedEvent],
+    was_posted: (core.domain.ChannelMessageId) -> bool,
     mut out: Vec<Action>,
 ) {
+    if !c.heard_in_channels.insert(said.id.clone()) { return }
     let .Some(channel) = snapshot.channels.get_view(said.channel_id) else { return }
     if channel.archived || answer_agent(mut c, snapshot, said, mut out) { return }
     for (agent, config) in core.domain.find_mentioned_agents(snapshot, channel.workspace_id, said.text) {
@@ -72,8 +73,7 @@ priv fn hear_in_channel(
         let .Some(device) = device_for(snapshot, channel.workspace_id, config, said.author_id, .Some(channel.id.clone())) else { continue }
         if device != c.device_id { continue }
         let work = mention_work(snapshot, channel, agent, config, said)
-        // Another device took it while this one was away.
-        if was_answered(events, work) { continue }
+        if was_posted(reply_id(work, 1)) { continue }
         if core.domain.require_device_access(snapshot, device, said.author_id, channel.workspace_id) is .Err(_) {
             work.parts.push(.Text { text: "I can't run on ${device_name(snapshot, device)}, because you don't have access to it." })
             post_reply(mut work, mut out)
@@ -252,13 +252,63 @@ priv fn author_name(mention: Mention, message: core.domain.ChannelMessage) -> st
     mention.names.get_cloned(id) ?? id
 }
 
-/// Whether the events already have the first reply to this mention.
-priv fn was_answered(events: [core.domain.SequencedEvent], w: MentionWork) -> bool {
-    let first = reply_id(w, 1)
-    for item in events {
-        if item.event is .ChannelMessagePosted { id, .. } && id == first { return true }
+/// The channels that changed after the time that `since_of` gives for each, and that time, where an AI Agent may run or wait
+/// for an answer on this device.
+fn Coordinator.channels_to_recover(
+    c: Coordinator,
+    snapshot: core.domain.Snapshot,
+    since_of: (core.domain.Channel) -> i64,
+) -> Vec<(core.domain.ChannelId, i64)> {
+    let out: Vec<(core.domain.ChannelId, i64)> = []
+    for channel in snapshot.channels.values_view() {
+        let since_ms = since_of(channel)
+        if channel.archived || channel.updated_at_ms <= since_ms || core.domain.is_effectively_archived(snapshot, channel.workspace_id) { continue }
+        let is_asking = c.mentions.any { w => w.waiting_question && w.place.channel_id == channel.id }
+        if is_asking || may_run_agent_in(c, snapshot, channel.workspace_id) { out.push((channel.id.clone(), since_ms)) }
     }
-    false
+    out.sort()
+    out
+}
+
+/// Whether a mention in the workspace could start an AI Agent here. `device_for` decides for each one.
+priv fn may_run_agent_in(c: Coordinator, snapshot: core.domain.Snapshot, workspace: core.domain.WorkspaceId) -> bool {
+    core.domain.effective_things(snapshot, workspace).any { thing =>
+        core.domain.parse_agent_config(thing) is .Some(config) && config.mention_trigger
+            && (config.device_id.is_none() || config.device_id == .Some(c.device_id.clone()))
+    }
+}
+
+/// When the last thing happened in the channel that `known`, the state before events got lost, shows. For a channel that it
+/// doesn't show, that is the last thing anywhere, or `otherwise`.
+priv fn last_known_ms(known: core.domain.Snapshot, channel: core.domain.ChannelId, otherwise: i64) -> i64 {
+    if known.channels.get_view(channel) is .Some(was) && was.updated_at_ms > 0 { return was.updated_at_ms }
+    let newest: i64 = 0
+    for t in known.threads.values_view() { newest = std.num.max(newest, t.updated_at_ms) }
+    for one in known.channels.values_view() { newest = std.num.max(newest, one.updated_at_ms) }
+    if newest > 0 { newest } else { otherwise }
+}
+
+/// Takes in what people said after `since_ms` in a channel whose events got lost, unless it was heard or answered.
+pub fn Coordinator.recover_mentions(
+    mut c: Coordinator,
+    snapshot: core.domain.Snapshot,
+    channel: core.domain.ChannelId,
+    messages: [core.domain.ChannelMessage],
+    since_ms: i64,
+) -> Vec<Action> {
+    let out: Vec<Action> = []
+    if c.stopping { return out }
+    let posted: Set<core.domain.ChannelMessageId> = Set.new()
+    for m in messages { posted.insert(m.id.clone()) }
+    for m in messages {
+        if m.created_at_ms <= since_ms || m.author_id.is_none() || m.agent_thing_id.is_some() { continue }
+        let text = prompt_text(m.content, m.parts)
+        if text.is_empty() { continue }
+        let root_id = match m.parent_id { .Some(root) => root.clone(), .None => m.id.clone() }
+        let said = ChannelWords { id: m.id.clone(), channel_id: channel.clone(), root_id, author_id: m.author_id.clone(), text }
+        hear_in_channel(mut c, snapshot, said, { reply => posted.contains(reply) }, mut out)
+    }
+    out
 }
 
 priv fn reply_id(w: MentionWork, n: u64) -> core.domain.ChannelMessageId {
@@ -331,7 +381,7 @@ priv fn report_mention(mut c: Coordinator, snapshot: core.domain.Snapshot, i: u6
         .Said { text } => add_text(mut c.mentions[i], text),
         .Step { part } => add_step(mut c.mentions[i], part),
         // Each mention starts a new session.
-        .Session { .. } | .Placed { .. } | .Tidied { .. } | .RecoveredWakeups { .. } | .RecoveredPrompts { .. } => {},
+        .Session { .. } | .Placed { .. } | .Tidied { .. } | .RecoveredWakeups { .. } | .RecoveredPrompts { .. } | .RecoveredMentions { .. } => {},
         .QuestionWithdrawn { question_seq } => {
             if c.mentions[i].question_seq == question_seq {
                 c.mentions[i].options = []

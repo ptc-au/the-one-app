@@ -99,7 +99,7 @@ priv struct LiveFailed { why: str }
 priv struct Started { port: u16, handle: http.ServerHandle, db: str }
 
 @derive(Copy, Eq)
-priv enum Scene { FullTurn, Stop, Trouble, Apart, Shared, CutOff, Twice, Unshared, Mention, Scheduled, Delegate, Doomed, Updated, UpdatedApart, Corrupt, Quit }
+priv enum Scene { FullTurn, Stop, Trouble, Apart, Shared, CutOff, Twice, Unshared, Mention, Scheduled, Delegate, Doomed, Updated, UpdatedApart, Corrupt, Quit, Away }
 
 priv fn release(move late: Started) {
     let Started { handle, .. } = move late
@@ -436,20 +436,33 @@ priv fn post_in_general(mut net: core.client.JoinedNetwork, id: str, root: Optio
     })?
 }
 
+/// A channel, and the agent Campus that runs on the laptop.
+priv fn add_campus(mut net: core.client.JoinedNetwork) needs { http.Client } fails { LiveFailed } {
+    let general = core.domain.ChannelId.new("general")
+    send(mut net, .CreateChannel { id: general, workspace_id: core.domain.WorkspaceId.global(), name: "general", topic: "", private: false })?
+    send(mut net, .CreateThing {
+        id: core.domain.ThingId.new("campus"), workspace_id: core.domain.WorkspaceId.global(), kind: core.domain.AGENT_KIND, name: "Campus",
+        payload_json: std.json.encode(core.domain.AgentConfig {
+            handle: "Campus", instructions: "receipts are what you check.", harness: DEFAULT_HARNESS, model: .Some("big"), device_id: .Some(laptop()),
+        }),
+        override_of: .None, disabled: false,
+    })?
+}
+
+/// How many replies the server has to the channel message `id`.
+priv fn replies_to(net: core.client.JoinedNetwork, id: str) -> u64 needs { http.Client } fails { LiveFailed } {
+    let general = core.domain.ChannelId.new("general")
+    let stored = core.client.fetch_channel_messages(net.base_url, TOKEN, .Person(net.person_id.clone()), general) catch { e => fail broken(e) }
+    [m.id.clone() for m in stored if m.parent_id == .Some(core.domain.ChannelMessageId.new(id))].len()
+}
+
 /// Mentions an agent in a channel, and then again in the thread with its answer.
 priv fn mention_agent(mut net: core.client.JoinedNetwork, mut link: core.client.Link, dir: str)
     needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, tls.Tls }
     fails { LiveFailed }
 {
     let (general, root, campus) = (core.domain.ChannelId.new("general"), core.domain.ChannelMessageId.new("c-1"), core.domain.ThingId.new("campus"))
-    send(mut net, .CreateChannel { id: general.clone(), workspace_id: core.domain.WorkspaceId.global(), name: "general", topic: "", private: false })?
-    send(mut net, .CreateThing {
-        id: campus.clone(), workspace_id: core.domain.WorkspaceId.global(), kind: core.domain.AGENT_KIND, name: "Campus",
-        payload_json: std.json.encode(core.domain.AgentConfig {
-            handle: "Campus", instructions: "receipts are what you check.", harness: DEFAULT_HARNESS, model: .Some("big"), device_id: .Some(laptop()),
-        }),
-        override_of: .None, disabled: false,
-    })?
+    add_campus(mut net)?
     post_in_general(mut net, "c-1", .None, "@Campus check receipts")?
     while core.client.channel_thread_replies(net, general, root).len() == 0 { hear(mut net, mut link, "the agent's reply")? }
     let reply = core.client.channel_thread_replies(net, general, root)[0].clone()
@@ -503,7 +516,7 @@ priv fn one_network(scene: Scene, url: str, dir: str)
                 .Delegate => delegate_work(mut net, mut link, dir)?,
                 .Doomed => fail_in_worktrees(mut net, mut link)?,
                 .Updated => update_from_phone(mut net, mut link, dir)?,
-                .Trouble | .Apart | .Shared | .CutOff | .Twice | .Scheduled | .UpdatedApart | .Corrupt | .Quit => trouble(mut net, mut link)?,
+                .Trouble | .Apart | .Shared | .CutOff | .Twice | .Scheduled | .UpdatedApart | .Corrupt | .Quit | .Away => trouble(mut net, mut link)?,
             }
         }
         stopping.store(true, .Release)
@@ -909,8 +922,19 @@ priv fn lose_events(url: str, dir: str, db: str)
                     expect_no_agents(dir)?
                 }
             }
+            add_campus(mut net)?
+            for itself in [false, true] {
+                let id = "c-$itself"
+                let asked: core.domain.Command = .PostChannelMessage {
+                    id: core.domain.ChannelMessageId.new(id), channel_id: core.domain.ChannelId.new("general"), parent_id: .None,
+                    author_id: .Some(net.person_id.clone()), agent_thing_id: .None, content: "@Campus check receipts", parts: [],
+                }
+                send_past_unreadable(mut net, db, false, itself, asked)?
+                while replies_to(net, id)? == 0 { hear(mut net, mut link, "the answer to $id")? }
+            }
             say(mut net, "last", "hello")?
             assert settle_past_unreadable(mut net, mut link, "last")? == .Idle
+            assert replies_to(net, "c-false")? == 1 && replies_to(net, "c-true")? == 1
         }
         stopping.store(true, .Release)
         runner.join_ok()
@@ -965,6 +989,52 @@ priv fn quit_with_a_queue(url: str, dir: str)
     }
 }
 
+/// Talks in a thread and a channel while no runner is there. The next one answers that, once, and nothing from before.
+priv fn talk_while_away(url: str, dir: str)
+    needs {
+        http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
+        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    }
+    fails { LiveFailed }
+{
+    furnish(dir)?
+    let net = move_in(url)?
+    let link = core.client.open_link(mut net) catch { e => fail broken(e) }
+    defer link.close()
+    let config = config_for(url, dir)
+    for round in 0..3u64 {
+        // In the second round this was said before the runner is there.
+        if round == 1 {
+            say(mut net, "m-1", "hello")?
+            post_in_general(mut net, "c-1", .None, "@Campus check receipts")?
+        }
+        let stopping = std.sync.Atomic.new<bool>(false)
+        scope {
+            let runner = fork { run_network(config, stopping) }
+            let played = try {
+                if round == 0 {
+                    start_thread(mut net, mut link)?
+                    add_campus(mut net)?
+                } else {
+                    wait_online(mut net, mut link, true)?
+                }
+                if round != 1 {
+                    say(mut net, "m-$round", "hello")?
+                    post_in_general(mut net, "c-$round", .None, "@Campus check receipts")?
+                }
+                assert settle(mut net, mut link, "m-$round")? == .Idle
+                while replies_to(net, "c-$round")? == 0 { hear(mut net, mut link, "the answer to c-$round")? }
+            }
+            stopping.store(true, .Release)
+            runner.join_ok()
+            played?
+        }
+        wait_online(mut net, mut link, false)?
+        for before in 0..=round { assert answers(net, "m-$before").len() == 1 && replies_to(net, "c-$before")? == 1 }
+    }
+    expect_no_agents(dir)?
+}
+
 priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, dir: str)
     needs {
         http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
@@ -996,6 +1066,7 @@ priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, dir: str)
         .Scheduled => run_on_schedule(url, dir)?,
         .Corrupt => lose_events(url, dir, first.db)?,
         .Quit => quit_with_a_queue(url, dir)?,
+        .Away => talk_while_away(url, dir)?,
         .Updated => {
             install(dir)?
             let env = std.sys.Env.snapshot().set("HOME", dir) catch { _ => fail LiveFailed { why: "HOME can't be set" } }
@@ -1029,6 +1100,15 @@ test "a runner that quits with messages waiting says so, and the next one can go
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
     } {
         play(.Quit)?
+    }
+}
+
+test "what people say while the runner is away is answered once when the next one starts" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        play(.Away)?
     }
 }
 
@@ -1280,7 +1360,7 @@ test "prior_transcript_briefing redacts secrets, excludes current turn, and boun
 }
 
 test "Desk resyncs on gapped EventBatch followed by PresenceUpdate before Ready without stalling" {
-    provide { std.Log.Sim } {
+    provide { std.Log.Sim, std.sys.Clock.Fixed } {
         let chores = std.sync.Channel.unbounded<Chore>()
         defer std.sync.Channel.release(move chores)
         let signals = Signals.new()
@@ -1297,14 +1377,14 @@ test "Desk resyncs on gapped EventBatch followed by PresenceUpdate before Ready 
         }
         let resync1 = desk.handle_server_msg(config, .EventBatch { events: [gap_event] }, chores, signals, machine)
         assert resync1 is .Some(.Subscribe { after_seq: 0, .. })
-        assert desk.resync_in_flight && !desk.caught_up
+        assert desk.sync.action() != .Ready && !desk.caught_up
 
         // PresenceUpdate arrives while still NeedResync: must NOT call catch_up and must NOT spam duplicate Subscribe!
         let resync2 = desk.handle_server_msg(config, .PresenceUpdate { entries: [], updates: [] }, chores, signals, machine)
         assert resync2.is_none()
-        assert desk.resync_in_flight && !desk.caught_up
+        assert desk.sync.action() != .Ready && !desk.caught_up
 
-        // Snapshot arrives answering the resync Subscribe: clears resync_in_flight and transitions to Ready.
+        // Snapshot arrives answering the resync Subscribe: transitions to Ready.
         let resync3 = desk.handle_server_msg(
             config,
             .Snapshot { seq: 2, snapshot: core.domain.Snapshot.empty(), epoch: "e1" },
@@ -1313,12 +1393,126 @@ test "Desk resyncs on gapped EventBatch followed by PresenceUpdate before Ready 
             machine,
         )
         assert resync3.is_none()
-        assert !desk.resync_in_flight && desk.sync.action() == .Ready && !desk.caught_up
+        assert desk.sync.action() == .Ready && !desk.caught_up
 
         // Now PresenceUpdate arrives while Ready: triggers catch_up!
         let resync4 = desk.handle_server_msg(config, .PresenceUpdate { entries: [], updates: [] }, chores, signals, machine)
         assert resync4.is_none()
         assert desk.caught_up
+    }
+}
+
+test "a runner asks again when the answer to its resync stops short and the next batch leaves a gap" {
+    provide { std.Log.Sim, std.sys.Clock.Fixed } {
+        let chores = std.sync.Channel.unbounded<Chore>()
+        defer std.sync.Channel.release(move chores)
+        let signals = Signals.new()
+        defer signals.release()
+        let machine = MachineUpdates.new()
+        defer machine.release()
+        let desk = Desk.new(laptop(), "r-1")
+        let config = config_for("http://127.0.0.1:1", "/tmp")
+        // What the server says, and the place that the runner then asks to go on from.
+        let steps: Vec<(Vec<u64>, Option<u64>)> = [([1], .None), ([5], .Some(1)), ([6], .None), ([2, 3], .None), ([7], .Some(3)), ([4, 5, 6, 7], .None)]
+        for (seqs, from) in steps {
+            let events = [core.domain.SequencedEvent { seq, event: .DeviceOnlineChanged { id: laptop(), online: true } } for seq in seqs]
+            let asked = desk.handle_server_msg(config, .EventBatch { events }, chores, signals, machine)
+            let after: Option<u64> = if asked is .Some(.Subscribe { after_seq, .. }) { .Some(after_seq) } else { .None }
+            assert after == from
+        }
+        assert desk.sync.action() == .Ready && desk.sync.last_seq == 7
+    }
+}
+
+priv layer ClockIn2027: std.sys.Clock {
+    fn now() -> u64 { 1_000_000_000 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 1_800_000_000_000_000_000 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(d: std.time.Duration) {}
+}
+
+/// The prompts and mentions that a desk has its workers look for, as the ID of each thread or channel and the time.
+priv fn sought(chores: std.sync.Channel<Chore>) -> Vec<(str, i64)> {
+    let out: Vec<(str, i64)> = []
+    while chores.try_recv() is .Ok(chore) {
+        match chore {
+            .RecoverPrompts { thread, since_ms, .. } => out.push((thread.as_str().to_owned(), since_ms)),
+            .RecoverMentions { channel, since_ms } => out.push((channel.as_str().to_owned(), since_ms)),
+            _ => {},
+        }
+    }
+    out
+}
+
+test "a starting runner looks for what was said lately in idle threads and in channels with an agent for it" {
+    provide { std.Log.Sim, ClockIn2027 } {
+        let signals = Signals.new()
+        defer signals.release()
+        let machine = MachineUpdates.new()
+        defer machine.release()
+        let config = RunnerConfig { device_id: core.domain.DeviceId.new(LAPTOP), ..config_for("http://127.0.0.1:1", "/tmp") }
+        let now_ms = std.time.wall_ns() / 1_000_000
+        let since_ms = now_ms - STARTUP_RECOVER_WINDOW_MS
+        let cases: Vec<(str, Vec<str>)> = [
+            ("lately", ["s-1", "general"]), ("long ago", []), ("failed", ["general"]), ("stopped", ["general"]), ("busy", ["general"]), ("other agent", ["s-1"]),
+            ("no trigger", ["s-1"]), ("archived", []),
+        ]
+        for (how, found) in cases {
+            let chores = std.sync.Channel.unbounded<Chore>()
+            defer std.sync.Channel.release(move chores)
+            let w = World.with_agent(match how {
+                "other agent" => core.domain.AgentConfig { device_id: .Some(core.domain.DeviceId.new("desktop")), ..campus() },
+                "no trigger" => core.domain.AgentConfig { mention_trigger: false, ..campus() },
+                _ => campus(),
+            })?
+            let at_ms = if how == "long ago" { since_ms - 1 } else { now_ms - 60_000 }
+            let _ = w.miss(saying(prompt_at("m-1", "Go", at_ms)), at_ms)?
+            let _ = w.miss(posting("c-1", "", ada(), "@Campus hi"), at_ms)?
+            match how {
+                "failed" => { let _ = w.miss(.SetThreadStatus { thread_id: chat(), status: .Failed { reason: "x" } }, at_ms)? },
+                "busy" | "stopped" => { let _ = w.miss(.SetThreadStatus { thread_id: chat(), status: .Working }, at_ms)? },
+                "archived" => { let _ = w.miss(.ArchiveWorkspace { id: den() }, at_ms)? },
+                _ => {},
+            }
+            if how == "stopped" {
+                let _ = w.miss(.CancelThread { thread_id: chat() }, at_ms)?
+                let _ = w.miss(.SetThreadStatus { thread_id: chat(), status: .Idle }, at_ms)?
+            }
+            let desk = Desk.new(config.device_id, "r-1")
+            let _ = desk.hear(.Snapshot { seq: w.seq, snapshot: w.snapshot }, chores, signals, machine)
+            desk.catch_up(config, chores, signals, machine)
+            let expected: Vec<(str, i64)> = [(id.clone(), since_ms) for id in found]
+            assert sought(chores) == expected
+            // Only the start looks that far back.
+            desk.catch_up(config, chores, signals, machine)
+            assert sought(chores).is_empty()
+        }
+    }
+}
+
+test "a snapshot in place of lost events has the channels looked through from the last thing that was known" {
+    provide { std.Log.Sim, ClockIn2027 } {
+        let chores = std.sync.Channel.unbounded<Chore>()
+        defer std.sync.Channel.release(move chores)
+        let signals = Signals.new()
+        defer signals.release()
+        let machine = MachineUpdates.new()
+        defer machine.release()
+        let config = RunnerConfig { device_id: core.domain.DeviceId.new(LAPTOP), ..config_for("http://127.0.0.1:1", "/tmp") }
+        let w = World.with_agent(campus())?
+        let _ = w.miss(posting("c-1", "", ada(), "Morning"), 50)?
+        let desk = Desk.new(config.device_id, "r-1")
+        let _ = desk.hear(.Snapshot { seq: w.seq, snapshot: w.snapshot.clone() }, chores, signals, machine)
+        desk.catch_up(config, chores, signals, machine)
+        assert sought(chores).is_empty()
+
+        let _ = w.miss(posting("c-2", "", ada(), "@Campus hi"), 90)?
+        let _ = w.miss(.CreateChannel { id: core.domain.ChannelId.new("new"), workspace_id: den(), name: "new", topic: "", private: false }, 95)?
+        let _ = desk.hear(.Snapshot { seq: w.seq, snapshot: w.snapshot.clone() }, chores, signals, machine)
+        assert sought(chores) == [("general", 50), ("new", 50)]
+        // The same snapshot again has no news.
+        let _ = desk.hear(.Snapshot { seq: w.seq, snapshot: w.snapshot.clone() }, chores, signals, machine)
+        assert sought(chores).is_empty()
     }
 }
 
