@@ -186,14 +186,7 @@ priv fn Net.receive(mut net: Net, key: u64) needs { crypto.Crypto, std.sys.Clock
     let .Some(s) = net.streams.remove(key) else { return }
     let .Some(i) = net.find_index(s.link) else { return }
     net.links[i].run { mut ep => s.fill(mut ep) }
-    if s.abandoned {
-        if s.receive != .Open { return }
-        if std.sys.Clock.now().saturating_sub(s.abandoned_at_ns) >= ABANDONED_GRACE_NS {
-            let at = s.stream
-            net.links[i].run { mut ep => p2p_endpoint.me_reset_stream(mut ep, at.conn, at.id, 0) }
-            return
-        }
-    }
+    if s.abandoned && s.receive != .Open { return }
     net.streams.insert(key, move s)
 }
 

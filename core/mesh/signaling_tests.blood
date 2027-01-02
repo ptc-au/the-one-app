@@ -128,6 +128,63 @@ test "signaling bounds rx and evicts closing peers past closing deadline" {
     }
 }
 
+/// P1-1: a closing peer that sends unread bytes while its send buffer is full must NOT spin the poller.
+priv fn closing_peer_does_not_spin_poller()
+    needs {
+        crypto.Crypto, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Net, std.sys.Poll, std.test.Asserts,
+    }
+    fails { std.sys.IoError }
+{
+    let s = Signaling.open([10u8; 32])?
+    defer s.close()
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller) catch { _ => assert false }
+
+    let hello = std.bytes.of_str("${UPGRADE}\r\n")
+    let client = dial(s.port, hello.view_of())?
+    defer std.sys.Net.close_quiet(move client)
+    let _ = s.step(mut poller)
+    assert s.clients.len_linear() == 1
+    let .Some(peer) = s.clients[0].peer else { assert false; return }
+
+    // Fill the server->client TCP send buffer so `c.tx` stays non-empty and fd is not writable.
+    let chunk = std.bytes.Bytes.zeroed(65_536)
+    for _ in 0..256 {
+        s.clients[0].tx.push_bytes(chunk.view_of())
+        s.clients[0].flush()
+        if !s.clients[0].tx.is_empty() { break }
+    }
+    assert !s.clients[0].tx.is_empty()
+
+    // Enter closing state and send unread bytes from the peer so the server fd is readable.
+    s.deliver([p2p_relay.SigOut.Disconnect { peer, reason: "policy" }], std.sys.Clock.now())
+    let spam = std.bytes.Bytes.zeroed(8_192)
+    std.sys.Net.send(client, spam.view_of())?
+    let _ = s.step(mut poller)
+    assert s.clients.len_linear() == 1
+    assert !s.clients[0].wants_read && s.clients[0].wants_write
+
+    // Waiting on the poller must NOT wake on the unread client bytes.
+    let events: Vec<std.sys.PollEvent> = []
+    let wakes = 0u64
+    for _ in 0..3 {
+        let n = std.sys.Poll.wait(mut poller, mut events, .Some(15 * NS_PER_MS))?
+        if n > 0 { wakes = wakes + 1 }
+    }
+    assert wakes <= 1
+
+    // Past closing deadline, `step` evicts the client cleanly.
+    std.sys.Clock.Test.advance(std.time.seconds(5))
+    let _ = s.step(mut poller)
+    assert s.clients.len_linear() == 0
+}
+
+test "closing peer with unread bytes does not spin the poller" {
+    provide { std.sys.Host, crypto.Unaudited } {
+        provide { std.sys.Clock.Test } { closing_peer_does_not_spin_poller()? }
+    }
+}
+
 /// H-17: non-WebSocket HTTP requests and unmasked client frames are rejected.
 priv fn reject_non_ws_and_unmasked()
     needs {

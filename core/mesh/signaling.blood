@@ -34,6 +34,7 @@ priv linear struct SignalingClient {
     closing: bool,
     closing_since_ns: Option<u64>,
     broken: bool,
+    wants_read: bool,
     wants_write: bool,
 }
 
@@ -122,6 +123,7 @@ priv fn Signaling.accept_clients(mut s: Signaling, mut poller: std.sys.Poller) -
             closing: false,
             closing_since_ns: .None,
             broken: false,
+            wants_read: true,
             wants_write: false,
         })
     }
@@ -255,7 +257,7 @@ priv fn Signaling.send(mut s: Signaling, peer: p2p_core.PeerId, opcode: u8, payl
     }
 }
 
-priv fn SignalingClient.flush(mut c: SignalingClient) needs { std.sys.Net } {
+fn SignalingClient.flush(mut c: SignalingClient) needs { std.sys.Net } {
     while c.tx.len() > 0 && !c.broken {
         match try std.sys.Net.send_from(c.fd, c.tx, 0) {
             .Ok(0) => c.broken = true,
@@ -269,11 +271,19 @@ priv fn SignalingClient.flush(mut c: SignalingClient) needs { std.sys.Net } {
 }
 
 priv fn SignalingClient.watch_writes(mut c: SignalingClient, mut poller: std.sys.Poller) needs { std.sys.Poll } {
-    let wants_write = c.tx.len() > 0
-    if c.broken || wants_write == c.wants_write { return }
-    c.wants_write = wants_write
-    let interest = if wants_write { std.sys.Interest.of(.Readable).with(.Writable) } else { std.sys.Interest.of(.Readable) }
-    if (try std.sys.Poll.modify_fd(mut poller, c.fd.borrow(), SIGNALING_TOKEN, interest)) is .Err(_) { c.broken = true }
+    if c.broken { return }
+    let want_read = !c.closing && c.rx.len() <= MAX_MESSAGE_BYTES + MAX_HEAD_BYTES
+    let want_write = c.tx.len() > 0
+    if want_read == c.wants_read && want_write == c.wants_write { return }
+    let interest = std.sys.Interest.empty()
+    if want_read { interest = interest.with(.Readable) }
+    if want_write { interest = interest.with(.Writable) }
+    if (try std.sys.Poll.modify_fd(mut poller, c.fd.borrow(), SIGNALING_TOKEN, interest)) is .Err(_) {
+        c.broken = true
+        return
+    }
+    c.wants_read = want_read
+    c.wants_write = want_write
 }
 
 fn Signaling.drop_finished(mut s: Signaling, mut poller: std.sys.Poller, now: u64)
@@ -286,7 +296,6 @@ fn Signaling.drop_finished(mut s: Signaling, mut poller: std.sys.Poller, now: u6
         let past_closing_deadline = c.closing_since_ns is .Some(since) && now.saturating_sub(since) >= CLOSING_DEADLINE_NS
         let finished = c.broken
             || c.tx.len() > 4 * MAX_MESSAGE_BYTES
-            || c.rx.len() > 2 * MAX_MESSAGE_BYTES
             || (c.closing && (c.tx.is_empty() || past_closing_deadline))
         if !finished {
             i = i + 1

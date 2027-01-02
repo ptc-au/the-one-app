@@ -58,14 +58,20 @@ priv fn is_private_or_local_ipv4(ip: std.sys.Ipv4Addr) -> bool {
 
 priv fn is_private_or_local_ipv6(ip: std.sys.Ipv6Addr) -> bool {
     let o = ip.octets()
-    let all_zero = true
-    for i in 0u64..15 { if o[i] != 0 { all_zero = false } }
-    // :: (unspecified) and ::1 (loopback)
-    if all_zero && (o[15] == 0 || o[15] == 1) { return true }
+    // ::/96 (IPv4-compatible IPv6, includes :: and ::1 and ::127.0.0.1)
+    let prefix96_zero = true
+    for i in 0u64..12 { if o[i] != 0 { prefix96_zero = false } }
+    if prefix96_zero { return true }
+    // 64:ff9b::/96 (NAT64 well-known prefix)
+    let nat64_zero = o[0] == 0x00 && o[1] == 0x64 && o[2] == 0xff && o[3] == 0x9b
+    for i in 4u64..12 { if o[i] != 0 { nat64_zero = false } }
+    if nat64_zero { return true }
+    // 64:ff9b:1::/48 (NAT64 local-use prefix)
+    if o[0] == 0x00 && o[1] == 0x64 && o[2] == 0xff && o[3] == 0x9b && o[4] == 0x00 && o[5] == 0x01 { return true }
     // fc00::/7 (unique local)
     if (o[0] & 0xfe) == 0xfc { return true }
-    // fe80::/10 (link-local)
-    if o[0] == 0xfe && (o[1] & 0xc0) == 0x80 { return true }
+    // fe80::/10 (link-local) and fec0::/10 (deprecated site-local)
+    if o[0] == 0xfe && ((o[1] & 0xc0) == 0x80 || (o[1] & 0xc0) == 0xc0) { return true }
     // ff00::/8 (multicast)
     if o[0] == 0xff { return true }
     // ::ffff:0:0/96 (IPv4-mapped IPv6)
@@ -83,9 +89,43 @@ priv fn strip_trailing_dot(host: str) -> str {
     host[0..end].clone()
 }
 
+priv fn is_strict_canonical_ipv4(host: str) -> bool {
+    let parts = 0u64
+    for label in host.split(".") {
+        parts = parts + 1
+        if label.is_empty() || (label.len() > 1 && label.byte(0) == '0') { return false }
+        for i in 0u64..label.len() {
+            let b = label.byte(i)
+            if b < '0' || b > '9' { return false }
+        }
+    }
+    parts == 4
+}
+
+priv fn has_numeric_or_hex_last_label(host: str) -> bool {
+    let start = 0u64
+    for i in 0u64..host.len() {
+        if host.byte(i) == '.' { start = i + 1 }
+    }
+    let last = host[start..host.len()]
+    if last.is_empty() { return true }
+    if last.len() >= 2 && last.byte(0) == '0' && (last.byte(1) == 'x' || last.byte(1) == 'X') {
+        return true
+    }
+    for i in 0u64..last.len() {
+        let b = last.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
 priv fn is_loopback_host(host: str) -> bool {
     let h = strip_trailing_dot(host)
-    if std.text.eq_ignore_ascii_case(h, "localhost") || std.text.lower(h).ends_with(".localhost") {
+    if std.text.eq_ignore_ascii_case(h, "localhost")
+        || std.text.lower(h).ends_with(".localhost")
+        || std.text.eq_ignore_ascii_case(h, "ip6-localhost")
+        || std.text.eq_ignore_ascii_case(h, "ip6-loopback")
+    {
         return true
     }
     match try std.sys.IpAddr.parse(h) {
@@ -95,15 +135,20 @@ priv fn is_loopback_host(host: str) -> bool {
     }
 }
 
-priv fn is_private_or_local_host(host: str) -> bool {
+fn is_private_or_local_host(host: str) -> bool {
     let h = strip_trailing_dot(host)
-    if std.text.eq_ignore_ascii_case(h, "localhost") || std.text.lower(h).ends_with(".localhost") {
+    if h.is_empty()
+        || std.text.eq_ignore_ascii_case(h, "localhost")
+        || std.text.lower(h).ends_with(".localhost")
+        || std.text.eq_ignore_ascii_case(h, "ip6-localhost")
+        || std.text.eq_ignore_ascii_case(h, "ip6-loopback")
+    {
         return true
     }
     match try std.sys.IpAddr.parse(h) {
-        .Ok(.V4(ip)) => is_private_or_local_ipv4(ip),
+        .Ok(.V4(ip)) => !is_strict_canonical_ipv4(h) || is_private_or_local_ipv4(ip),
         .Ok(.V6(ip)) => is_private_or_local_ipv6(ip),
-        .Err(_) => false,
+        .Err(_) => h.contains(":") || has_numeric_or_hex_last_label(h),
     }
 }
 
@@ -266,8 +311,13 @@ fn Link.step(mut link: Link, max_ms: u64) -> bool
 {
     let arrived: Vec<p2p_core.ConnId> = []
     let wait_ms = if link.signaling is .Some(_) { std.num.min(max_ms, SIGNALING_WAIT_MS) } else { max_ms }
-    let space = MAX_PENDING.saturating_sub(link.arriving.len())
+    let before = std.mem.take(mut link.arriving)
+    let alive: Vec<p2p_core.ConnId> = []
     let busy = link.run { mut ep =>
+        for id in before {
+            if closed_error(ep, id) is .None { alive.push(id) }
+        }
+        let space = MAX_PENDING.saturating_sub(alive.len())
         let busy = p2p_endpoint.me_step(mut ep, wait_ms)
         // `Net` looks at the connections and streams themselves.
         while p2p_endpoint.me_poll_event(mut ep) is .Some(_) {}
@@ -280,7 +330,8 @@ fn Link.step(mut link: Link, max_ms: u64) -> bool
         }
         busy
     }
-    for id in arrived { link.arriving.push(id) }
+    for id in arrived { alive.push(id) }
+    link.arriving = alive
     link.step_signaling() || busy
 }
 

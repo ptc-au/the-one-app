@@ -702,15 +702,21 @@ test "abandoned streams are reclaimed after grace period" {
             // Still present as abandoned while peer keeps its half open.
             let .Some(s) = net.streams.get_view(a_stream) else { assert false; return }
             assert s.abandoned
-            let at = s.abandoned_at_ns
             assert net.streams.contains(b_stream)
 
-            // Before grace period expires: still retained.
-            net.reap_abandoned(at + ABANDONED_GRACE_NS - 1)
+            // Before grace period expires: `Net.step` retains it.
+            let now = std.sys.Clock.now()
+            let _ = net.streams.modify(a_stream) { mut st =>
+                st.abandoned_at_ns = now.saturating_sub(ABANDONED_GRACE_NS - 5_000_000_000)
+            }
+            let _ = net.step(0)
             assert net.streams.contains(a_stream)
 
-            // At grace period: reclaimed cleanly.
-            net.reap_abandoned(at + ABANDONED_GRACE_NS)
+            // At grace period: `Net.step` invokes `reap_abandoned` and reclaims it cleanly.
+            let _ = net.streams.modify(a_stream) { mut st =>
+                st.abandoned_at_ns = now.saturating_sub(ABANDONED_GRACE_NS)
+            }
+            let _ = net.step(0)
             assert !net.streams.contains(a_stream)
         }
     }
@@ -736,7 +742,11 @@ test "connect rejects too many relays and private or plaintext relays on non-loc
             "ws://127.0.0.1:9000/ws",
             "wss://127.0.0.1:9000/ws",
             "wss://localhost:9000/ws",
+            "wss://ip6-localhost:9000/ws",
             "wss://[::1]:9000/ws",
+            "wss://[::127.0.0.1]:9000/ws",
+            "wss://[64:ff9b::7f00:1]:9000/ws",
+            "wss://[fec0::1]:9000/ws",
             "wss://10.0.0.1/ws",
             "wss://172.16.0.1/ws",
             "wss://172.31.255.1/ws",
@@ -745,6 +755,14 @@ test "connect rejects too many relays and private or plaintext relays on non-loc
             "wss://0.0.0.0/ws",
             "wss://[fc00::1]/ws",
             "wss://[fe80::1]/ws",
+            "wss://2130706433/ws",
+            "wss://127.1/ws",
+            "wss://0177.0.0.1/ws",
+            "wss://0x7f000001/ws",
+            "wss://0x7f.0.0.1/ws",
+            "wss://10.1/ws",
+            "wss://0/ws",
+            "wss://127.0.0.01/ws",
             "ws://relay.other.example.com/ws",
         ]
         for url in disallowed {
@@ -752,8 +770,11 @@ test "connect rejects too many relays and private or plaintext relays on non-loc
             assert (try d.connect(pub_ep, addr, ALPN, 10)) is .Err(.Protocol { .. })
             assert (try d.connect(custom_ep, addr, ALPN, 10)) is .Err(.Protocol { .. })
         }
+        // Non-numeric last label (e.g. `127.0.0.1.evil.com`) is a normal DNS name, not an alternate IP spelling.
+        assert !is_private_or_local_host("127.0.0.1.evil.com")
+        assert !is_private_or_local_host("8.8.8.8")
 
-        // 3. Excess dial links beyond MAX_LINKS are rejected cleanly.
+        // 3. Excess dial links beyond MAX_LINKS are rejected cleanly, and unused dial links are pruned.
         let direct = d.start(EndpointConfig { alpn: ALPN, relay: .Direct })?
         d.lock_links { mut net =>
             try {
@@ -770,6 +791,16 @@ test "connect rejects too many relays and private or plaintext relays on non-loc
         }?
         let extra_addr = std.json.encode(PeerAddr { id: other_id, relays: ["ws://127.0.0.1:49999/ws"] })
         assert (try d.connect(direct, extra_addr, ALPN, 10)) is .Err(.Native { .. })
+        // Marking one dial link unused allows `connect` to prune it and open the new dial link.
+        d.lock_links { mut net =>
+            for i in 0..net.links.len_linear() {
+                if net.links[i].key != net.links[i].home {
+                    net.links[i].dialing = 0
+                    break
+                }
+            }
+        }
+        assert (try d.connect(direct, extra_addr, ALPN, 10)) is .Err(.Timeout)
         // Reset synthetic dialing counters so close() is clean.
         d.lock_links { mut net =>
             for i in 0..net.links.len_linear() { net.links[i].dialing = 0 }
@@ -777,16 +808,17 @@ test "connect rejects too many relays and private or plaintext relays on non-loc
     }
 }
 
-/// H-16: `link.arriving` is capped at `MAX_PENDING` (64) and excess arriving connections are aborted.
+/// H-16: `link.arriving` prunes dead entries and caps live entries at `MAX_PENDING` (64).
 test "link arriving queue is capped at MAX_PENDING" {
     provide { std.sys.Host, std.os.Libc, crypto.Unaudited } {
         let d = Driver.new()
         defer d.close()
         let config = EndpointConfig { alpn: ALPN, relay: .Direct }
-        let (a, b) = (d.start(config)?, d.start(config)?)
+        let (a, b, c) = (d.start(config)?, d.start(config)?, d.start(config)?)
         let b_addr = d.addr(b)?
 
-        // Pre-fill b's arriving queue to MAX_PENDING.
+        // 1. Pre-fill b's arriving queue with 64 dead entries: `Link.step` must prune them so a
+        // real peer `a` is not locked out.
         d.lock { mut net =>
             try {
                 let i = net.link_index(b)?
@@ -796,10 +828,21 @@ test "link arriving queue is capped at MAX_PENDING" {
                 assert net.links[i].arriving.len() == MAX_PENDING
             }
         }?
+        let a_conn = d.connect(a, b_addr, ALPN, WAIT_MS)?
+        let b_conn = d.accept(b, WAIT_MS)?
 
-        // Another peer attempting to connect must not push `arriving` past MAX_PENDING, and
-        // its excess connection is drained and aborted by `b` rather than queued.
-        if (try d.connect(a, b_addr, ALPN, 400)) is .Ok(conn) {
+        // 2. Pre-fill b's arriving queue with 64 live entries (using `b_conn`'s live ConnId):
+        // another peer `c` attempting to connect must not push `arriving` past MAX_PENDING.
+        d.lock { mut net =>
+            try {
+                let .Some(live) = net.connections.get_view(b_conn) else { fail MeshError.NotFound }
+                let live_id = live.id
+                let i = net.link_index(b)?
+                for _ in 0u64..MAX_PENDING { net.links[i].arriving.push(live_id) }
+                assert net.links[i].arriving.len() == MAX_PENDING
+            }
+        }?
+        if (try d.connect(c, b_addr, ALPN, 400)) is .Ok(conn) {
             d.lock_links { mut net => net.close_connection(conn) }
         }
         d.lock { mut net =>
@@ -808,8 +851,12 @@ test "link arriving queue is capped at MAX_PENDING" {
                 assert net.links[i].arriving.len() == MAX_PENDING
             }
         }?
-        // None of the 64 synthetic slots are live, and `a`'s excess connection was aborted,
-        // so `accept` must not return `a`.
+        // None of the 64 duplicate `live_id` entries can be re-added, and `c` was aborted,
+        // so `accept` must not return `c`.
         assert (try d.accept(b, 0)) is .Err(.Timeout)
+        d.lock_links { mut net =>
+            net.close_connection(a_conn)
+            net.close_connection(b_conn)
+        }
     }
 }
