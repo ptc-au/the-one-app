@@ -59,8 +59,19 @@ priv fn mark_partial(path: str) needs { std.sys.Fs } fails { HarnessError } {
     std.sys.write_text(partial_marker(path), "") catch { e => fail HarnessError.Git("couldn't make a file beside $path: $e") }
 }
 
-/// Whether `path` is a thread's worktree that nothing may run in, because it is half made or half removed.
-pub fn is_partial_worktree(path: str) -> bool needs { std.sys.Fs } { (try is_partial(path)) != .Ok(false) }
+/// Whether `path` is a thread's worktree, or a folder in one, that nothing may run in, because the worktree is half made
+/// or half removed.
+pub fn is_partial_worktree(path: str) -> bool needs { std.sys.Fs } {
+    let dir = path.clone()
+    loop {
+        while dir.ends_with("/") { dir = dir[0..dir.len() - 1].clone() }
+        if dir.is_empty() { return false }
+        if (try is_partial(dir)) != .Ok(false) { return true }
+        // Git can't say where the worktree starts when its `.git` is gone already.
+        let .Ok(slash) = try std.text.rfind(dir, "/") else { return false }
+        dir = dir[0..slash].clone()
+    }
+}
 
 /// The worktree that a thread got.
 @derive(Eq, Show)
@@ -94,7 +105,7 @@ pub fn open_thread_worktree(w: ThreadWorktree, repo_dir: str, branch: str) -> Op
             delete_worktree(repo, path)?
         } else if git_run(repo_dir, ["worktree", "list", "--porcelain"])?.split("\n").contains("worktree $path") {
             // Git still knows a worktree whose folder was deleted by hand, and would refuse to make it again.
-            if unpushed_in(["${admin_dir(repo, w)?}/modules"], repo)? is .Some(why) { fail HarnessError.Git("the folder $path is gone, but $why") }
+            if unpushed_in(["${admin_dir(repo, path)?}/modules"], repo)? is .Some(why) { fail HarnessError.Git("the folder $path is gone, but $why") }
             delete_worktree(repo, path)?
         }
         mark_partial(path)?
@@ -121,7 +132,8 @@ priv fn add_worktree(w: ThreadWorktree, repo_dir: str, path: str, branch: str) -
     }
     // A restored thread gets back what it hadn't committed, unless its branch went on without it.
     let (.Some(draft), _) = w.drafts(path)? else { return .None }
-    if git_run(path, ["rev-parse", "--verify", "$draft^"])? != git_run(path, ["rev-parse", "HEAD"])? { return .Some(draft) }
+    // `^@` lists the parents, and a draft from a branch without commits has none.
+    if git_run(path, ["rev-parse", "$draft^@"])? != git_run(path, ["rev-parse", "HEAD"])? { return .Some(draft) }
     restore_checkpoint(path, draft)?
     .None
 }
@@ -262,15 +274,16 @@ priv fn unpushed_in(stores: [str], work_tree: str) -> Option<str> needs { std.sy
     .None
 }
 
-/// The Git folder of a worktree whose own folder is gone.
-priv fn admin_dir(repo: str, w: ThreadWorktree) -> str needs { std.sys.Fs } fails { HarnessError } {
+/// The Git folder of the worktree at `path`, whose own folder is gone.
+priv fn admin_dir(repo: str, path: str) -> str needs { std.sys.Fs } fails { HarnessError } {
     let entries = std.sys.Fs.list("$repo/worktrees") catch { e => fail HarnessError.Git("couldn't list the worktrees of $repo: $e") }
     for entry in entries {
         let dir = "$repo/worktrees/${entry.name}"
         let .Some(link): Option<str> = try std.sys.Fs.read_text("$dir/gitdir") else { continue }
-        if link.trim().ends_with("/${w.inner_path()}/.git") { return dir }
+        // Git can be told to write the path relative to its own folder.
+        if link.trim() == "$path/.git" || (try std.sys.Fs.resolve("$dir/${link.trim()}")) == .Ok("$path/.git") { return dir }
     }
-    fail HarnessError.Git("couldn't find the Git folder of ${w.path()}")
+    fail HarnessError.Git("couldn't find the Git folder of $path")
 }
 
 priv fn git_dir_of(dir: str) -> str needs { std.sys.Process, std.sys.Env } fails { HarnessError } {

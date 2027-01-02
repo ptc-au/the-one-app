@@ -340,5 +340,50 @@ test "a thread keeps its latest checkpoints, and every draft" {
             assert refs.contains(name)
         }
         assert !refs.contains("refs/one-checkpoints/s/t/m61")
+
+        // What a checkpoint is compared with stays, however old it is.
+        let _ = sh(MANY.replace("create ", "update "), dir)?
+        let _ = sh(r"echo more > $1/repo/more.txt", dir)?
+        let oldest = "refs/one-checkpoints/s/t/m1"
+        let compared = capture_checkpoint("$dir/repo", CheckpointSpec { thread_id: "t", turn_id: "next", space: .Some("s"), prev_ref: .Some(oldest.clone()) })?
+        assert (compared.added, compared.removed) == (1, 0)
+        let kept = sh(r"git -C $1/repo for-each-ref --format='%(refname)' refs/one-checkpoints/s/t", dir)?
+        assert kept.split("\n").contains(oldest) && !kept.split("\n").contains("refs/one-checkpoints/s/t/m2")
+    }
+}
+
+test "a draft from a branch without commits stays, and its thread opens without it" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("one-worktree")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let _ = sh(REPO, dir)?
+        let w = kid_worktree(dir)
+        let _ = open_thread_worktree(w, "$dir/repo", "fix")?
+        let _ = sh(r"cd $1 && git checkout -q --orphan empty && echo draft > draft.txt", w.path())?
+        assert remove_thread_worktree(w)? == .Removed
+        let opened = open_thread_worktree(w, "$dir/repo", "fix")?
+        let .Some(draft) = opened.left_draft else { assert false }
+        assert opened.folder == w.path() && !is_partial_worktree(w.path())
+        assert sh("git -C $$1/repo show $draft:draft.txt", dir)? == "draft"
+    }
+}
+
+priv const ADMIN_DIRS: str = """
+mkdir -p $$1/git/worktrees/a $$1/git/worktrees/b $$1/git/worktrees/c $$1/here/s
+echo $$1/other/s/kid/.git > $$1/git/worktrees/a/gitdir
+echo $$1/here/s/kid/.git > $$1/git/worktrees/b/gitdir
+echo ../../../here/s/near/.git > $$1/git/worktrees/c/gitdir
+"""
+
+test "the Git folder of a worktree isn't mistaken for that of one under another root" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("one-worktree")?
+        defer temp.close_quiet()
+        let dir = std.sys.Fs.resolve(temp.path())?
+        let _ = sh(ADMIN_DIRS, dir)?
+        assert admin_dir("$dir/git", "$dir/here/s/kid")? == "$dir/git/worktrees/b"
+        assert admin_dir("$dir/git", "$dir/here/s/near")? == "$dir/git/worktrees/c"
+        assert (try admin_dir("$dir/git", "$dir/third/s/kid")) is .Err(.Git(_))
     }
 }

@@ -292,7 +292,19 @@ test "work in a repository inside a worktree outlives archiving and the sweep at
         let shared = thread_worktree(config.data_dir, config.base_url, core.domain.ThreadId.new("dirty")).path()
         let guest = Turn { id: core.domain.MessageId.new("m"), thread_id: core.domain.ThreadId.new("guest"), actor_id: .None, text: "hi", harness: .None, model: .None, worktree: .None, workdir_override: .Some(shared.clone()) }
         assert folder_for(config, guest, lock)? == shared
+        // The runner may work in a folder inside the repository, and then so does the thread.
+        let _ = shell(r"mkdir $1/work/app", dir, "")?
+        let inner = Turn { thread_id: core.domain.ThreadId.new("inner"), worktree: .Some("fix/inner"), workdir_override: .None, ..guest.clone() }
+        let _ = shell(r"cd $1/work && echo app > app/app.txt && git add app && git -c user.name=bo -c user.email=bo@example.com commit -q -m app", dir, "")?
+        let app = folder_for(RunnerConfig { workdir: "$dir/work/app", ..config.clone() }, inner, lock)?
+        let root = thread_worktree(config.data_dir, config.base_url, core.domain.ThreadId.new("inner")).path()
+        assert app == "$root/app"
+        let shared_paths = [shared.clone(), "$shared/", app.clone(), "$app/"]
+        for path in shared_paths { assert folder_for(config, Turn { workdir_override: .Some(path.clone()), ..guest.clone() }, lock)? == path }
         std.sys.write_text("$shared.partial", "")?
-        assert (try folder_for(config, guest, lock)) is .Err(core.harness.HarnessError.Git(_))
+        std.sys.write_text("$root.partial", "")?
+        for path in shared_paths {
+            assert (try folder_for(config, Turn { workdir_override: .Some(path.clone()), ..guest.clone() }, lock)) is .Err(core.harness.HarnessError.Git(_))
+        }
     }
 }

@@ -306,7 +306,6 @@ pub fn capture_checkpoint(
     let SavedFiles { toplevel, head_oid, tree_oid, commit_oid } = save_files(worktree_dir, spec.label, limit)?
     let ref_name = "${checkpoint_dir(spec)}/${safe_ref_token(spec.turn_id)}"
     let _ = git_run(toplevel, ["update-ref", ref_name.clone(), commit_oid.clone()], limit)?
-    prune_checkpoints(toplevel, spec, ref_name)
 
     let base_tree = match spec.prev_ref {
         .Some(prev) => git_run(toplevel, ["rev-parse", "--verify", "$prev^{tree}"], limit)?.trim().clone(),
@@ -317,6 +316,7 @@ pub fn capture_checkpoint(
     }
     let numstat = git_run(toplevel, ["diff", "--numstat", base_tree, tree_oid.clone()], limit)?
     let (added, removed) = parse_numstat(numstat)
+    prune_checkpoints(toplevel, spec, ref_name)
 
     CheckpointInfo {
         checkpoint_id: "${spec.thread_id}:${spec.turn_id}",
@@ -328,8 +328,8 @@ pub fn capture_checkpoint(
     }
 }
 
-/// Drops the oldest checkpoints of a thread, and of a space whose many threads have a few each. `newest` always stays, and
-/// so do archived drafts. What can't be dropped now is tried again after the next checkpoint.
+/// Drops the oldest checkpoints of a thread, and of a space whose many threads have a few each. `newest` and
+/// `spec.prev_ref` always stay, and so do archived drafts. What can't be dropped now is tried again after the next checkpoint.
 priv fn prune_checkpoints(toplevel: str, spec: CheckpointSpec, newest: str) needs { std.sys.Process, std.sys.Env } {
     let dir = checkpoint_dir(spec)
     let scope = match spec.space { .Some(space) => "refs/one-checkpoints/${safe_ref_token(space)}", .None => dir.clone() }
@@ -345,7 +345,7 @@ priv fn prune_checkpoints(toplevel: str, spec: CheckpointSpec, newest: str) need
         // `newest` takes one of the places.
         let room = if thread == dir { MAX_THREAD_CHECKPOINTS - 1 } else { MAX_THREAD_CHECKPOINTS }
         if count > room || total + 1 >= MAX_SPACE_CHECKPOINTS {
-            old.push("delete $name\n")
+            if spec.prev_ref != .Some(name.clone()) { old.push("delete $name\n") }
             continue
         }
         per_thread.insert(thread, count)
