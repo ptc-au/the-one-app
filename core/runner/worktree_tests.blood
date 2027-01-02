@@ -169,15 +169,20 @@ test "WorktreeLock serializes concurrent worktree open/remove and sweep_orphan_w
             }
         }
 
-        // Sweep orphans keeping only par-0 and par-1: par-2 and par-3 should be removed.
-        sweep_orphan_worktrees(config, [core.domain.ThreadId.new("par-0"), core.domain.ThreadId.new("par-1")], lock)
-        for kept in ["par-0", "par-1"] {
+        // Sweep orphans keeping par-0, par-1 as active threads AND par-2 via a live shared child's worktree_path:
+        // par-0, par-1, and par-2 must be preserved, while unreferenced orphan par-3 is removed!
+        let shared_path = thread_worktree(config.data_dir, config.base_url, core.domain.ThreadId.new("par-2")).path()
+        sweep_orphan_worktrees(
+            config,
+            [core.domain.ThreadId.new("par-0"), core.domain.ThreadId.new("par-1")],
+            [shared_path],
+            lock,
+        )
+        for kept in ["par-0", "par-1", "par-2"] {
             let p = thread_worktree(config.data_dir, config.base_url, core.domain.ThreadId.new(kept)).path()
             assert (try std.sys.Fs.stat(p)) is .Ok(_)
         }
-        for gone in ["par-2", "par-3"] {
-            let p = thread_worktree(config.data_dir, config.base_url, core.domain.ThreadId.new(gone)).path()
-            assert (try std.sys.Fs.stat(p)) is .Err(_)
-        }
+        let gone_path = thread_worktree(config.data_dir, config.base_url, core.domain.ThreadId.new("par-3")).path()
+        assert (try std.sys.Fs.stat(gone_path)) is .Err(_)
     }
 }

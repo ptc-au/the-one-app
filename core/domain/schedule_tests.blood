@@ -182,11 +182,23 @@ test "interval schedules evaluate against elapsed epoch minutes and cron schedul
     // Must not fire sooner than 70 minutes after last_fire.
     assert !every_70.runs_at_minute(1470, dummy_local, .Some(1410))
 
-    // Day-dividing intervals (e.g. Every hour) align to local wall-clock time even in +09:30 Adelaide.
+    // Day-dividing intervals (e.g. Every hour, Every 24h, Every 12h) align to local wall-clock time
+    // and never skip a 23-hour DST spring-forward day.
     let .Some(hourly_iv) = parse_schedule("Every hour") else { assert false }
     let adelaide_on_hour = std.time.utc(std.time.parse_rfc3339("2026-11-01T10:00:00Z")?)
     // Epoch minute 30_000_030 is :30 UTC, which is 10:00 in +09:30!
     assert hourly_iv.runs_at_minute(30_000_030, adelaide_on_hour, .None)
+    let .Some(daily_iv) = parse_schedule("Every 24h") else { assert false }
+    let .Some(halfday_iv) = parse_schedule("Every 12h") else { assert false }
+    let midnight_spring = std.time.utc(std.time.parse_rfc3339("2026-03-09T00:00:00Z")?)
+    let noon_spring = std.time.utc(std.time.parse_rfc3339("2026-03-08T12:00:00Z")?)
+    // 23-hour spring-forward day: only 1380 elapsed minutes since previous midnight, and 660 since 00:00 to 12:00.
+    assert daily_iv.runs_at_minute(10_000 + 1_380, midnight_spring, .Some(10_000))
+    assert halfday_iv.runs_at_minute(10_000 + 660, noon_spring, .Some(10_000))
+    // Multi-hour day-dividing interval guards DST fall-back double-fire, while Every 1h fires both hours.
+    let t_0000 = std.time.utc(std.time.parse_rfc3339("2026-11-01T00:00:00Z")?)
+    assert daily_iv.is_dst_duplicate(1060, t_0000, 1000, t_0000)
+    assert !hourly_iv.is_dst_duplicate(1060, t_0000, 1000, t_0000)
 
     // DST fall-back double-fire guard: fixed-hour 01:30 is suppressed 60m later; hourly cron (0 * * * *) is NOT suppressed!
     let .Some(daily) = parse_schedule("30 1 * * *") else { assert false }

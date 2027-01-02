@@ -199,7 +199,14 @@ pub fn Coordinator.recover_wakeups(
     if t.cancel_requested { return out }
     let handled_up_to: u64 = 0
     for m in messages {
+        if m.role == "assistant" && m.id.as_str().starts_with("retry-") && m.seq > handled_up_to {
+            handled_up_to = m.seq
+        }
         if m.role != "user" { continue }
+        if c.handled_wakeups.contains(m.id) && m.seq > handled_up_to {
+            handled_up_to = m.seq
+            continue
+        }
         let prefix = "${m.id.as_str()}-"
         let replied = messages.find_index { a => a.role == "assistant" && a.id.as_str().starts_with(prefix) }
         if replied.is_some() && m.seq > handled_up_to { handled_up_to = m.seq }
@@ -207,7 +214,7 @@ pub fn Coordinator.recover_wakeups(
     let pending: Vec<Prompt> = []
     for m in messages {
         if m.role != "user" || !is_wakeup(m.id) || m.seq <= handled_up_to { continue }
-        if c.is_turn_known(thread, m.id) { continue }
+        if c.handled_wakeups.contains(m.id) || c.is_turn_known(thread, m.id) { continue }
         let text = prompt_text(m.content, m.parts)
         if text.is_empty() { continue }
         pending.push(Prompt { id: m.id.clone(), actor_id: m.author_id.clone(), text })

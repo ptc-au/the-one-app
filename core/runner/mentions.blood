@@ -274,6 +274,9 @@ priv fn report_mention(mut c: Coordinator, snapshot: core.domain.Snapshot, i: u6
         .Step { part } => add_step(mut c.mentions[i], part),
         // Each mention starts a new session.
         .Session { .. } | .Placed { .. } | .Tidied { .. } | .RecoveredWakeups { .. } => {},
+        .QuestionWithdrawn { question_seq } => {
+            if c.mentions[i].question_seq == question_seq { c.mentions[i].options = [] }
+        },
         .Asked { summary, options, question_seq } => {
             if !wanted || c.mentions[i].cancelled || options.len() == 0 {
                 out.push(.Answer { turn_id: c.mentions[i].turn.id.clone(), option_id: .None, question_seq })

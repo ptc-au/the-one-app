@@ -49,6 +49,8 @@ pub enum Report {
     Session { driver_session_id: str },
     /// The agent waits for a person to choose.
     Asked { summary: str, options: Vec<core.harness.PermissionOption>, question_seq: u64 = 0 },
+    /// The agent withdrew its pending permission question before a person answered.
+    QuestionWithdrawn { question_seq: u64 = 0 },
     Ended { outcome: Outcome, checkpoint: Option<core.domain.MessagePart>, driver_session_id: Option<str> = .None },
     /// What `Action.Tidy` asked for is over.
     Tidied { ok: bool = true },
@@ -115,19 +117,21 @@ pub struct Coordinator {
     priv stopping: bool,
     // Threads that someone stopped. They stay quiet until someone talks to them again.
     priv halted: Set<core.domain.ThreadId>,
-    // Threads that had a turn in their worktree.
-    priv placed: Set<core.domain.ThreadId>,
+    // Threads that had a turn in their worktree, mapped to their placed worktree path on this device.
+    priv placed: Map<core.domain.ThreadId, str>,
     // Archived threads whose worktree was removed, and what was said to those where that still goes on.
     priv tidied: Set<core.domain.ThreadId>,
     priv tidying: Map<core.domain.ThreadId, Vec<Prompt>>,
     // Wakeup messages from completed children preserved across a parent cancel until the user resumes the thread.
     priv deferred_wakeups: Map<core.domain.ThreadId, Vec<Prompt>>,
+    // Wakeup message IDs already completed by this coordinator (tracks silent completions without polluting chat).
+    priv handled_wakeups: Set<core.domain.MessageId>,
 }
 
 pub fn Coordinator.new(device_id: core.domain.DeviceId) -> Coordinator {
     Coordinator {
         device_id: device_id.clone(), seen_seq: 0, work: [], mentions: [], driver_sessions: Map.new(), synced: false, owned: Set.new(), stopping: false,
-        halted: Set.new(), placed: Set.new(), tidied: Set.new(), tidying: Map.new(), deferred_wakeups: Map.new(),
+        halted: Set.new(), placed: Map.new(), tidied: Set.new(), tidying: Map.new(), deferred_wakeups: Map.new(), handled_wakeups: Set.new(),
     }
 }
 
@@ -281,7 +285,7 @@ pub fn Coordinator.report(
                 c.work.retain { w => w.thread_id != thread }
                 c.tidy_archived(snapshot, mut out)
             },
-            .Said { .. } | .Placed { .. } | .Step { .. } | .Session { .. } | .Tidied { .. } | .RecoveredWakeups { .. } => {},
+            .Said { .. } | .Placed { .. } | .Step { .. } | .Session { .. } | .QuestionWithdrawn { .. } | .Tidied { .. } | .RecoveredWakeups { .. } => {},
         }
         return out
     }
@@ -311,6 +315,12 @@ pub fn Coordinator.report(
             }
             c.work[i].state = .WaitingPermission { summary: short, options, question_seq }
         },
+        .QuestionWithdrawn { question_seq } => {
+            if c.work[i].state is .WaitingPermission { question_seq: cur_seq, .. } && cur_seq == question_seq {
+                c.work[i].state = .Running { cancel_requested: false }
+                out.push(set_status(thread, .Working))
+            }
+        },
         .Ended { outcome, checkpoint, driver_session_id } => {
             if outcome is .Failed { reason } && c.work[i].posted == 0 && c.work[i].text.trim() == reason.trim() {
                 c.work[i].text = ""
@@ -324,8 +334,8 @@ pub fn Coordinator.report(
             }
             c.work[i].post_text(mut out)
             if checkpoint is .Some(part) { c.work[i].post([part.clone()], mut out) }
-            if outcome is .Completed && c.work[i].posted == 0 && is_wakeup(c.work[i].turn_id) {
-                c.work[i].post([.Text { text: "Acknowledged." }], mut out)
+            if outcome is .Completed && is_wakeup(c.work[i].turn_id) {
+                c.handled_wakeups.insert(c.work[i].turn_id.clone())
             }
             c.end(snapshot, c.work[i], outcome, mut out)
             let queue = std.mem.replace(mut c.work[i].queue, [])
@@ -655,7 +665,7 @@ priv fn Report.without_nul(r: Report) -> Report {
         .Ended { outcome: .Failed { reason }, checkpoint, driver_session_id } => .Ended {
             outcome: .Failed { reason: strip_nul(reason) }, checkpoint: checkpoint.clone(), driver_session_id: driver_session_id.clone(),
         },
-        .Placed { .. } | .Step { .. } | .Ended { .. } | .Tidied { .. } | .RecoveredWakeups { .. } => r.clone(),
+        .Placed { .. } | .Step { .. } | .Ended { .. } | .QuestionWithdrawn { .. } | .Tidied { .. } | .RecoveredWakeups { .. } => r.clone(),
     }
 }
 

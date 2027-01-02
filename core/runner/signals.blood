@@ -147,6 +147,15 @@ priv linear enum WaitStep {
     Wait(std.sync.Shared<std.sync.WaitFlag>),
 }
 
+/// Result of waiting for a person to answer a permission prompt.
+@derive(Eq, Show)
+pub enum AnswerWait {
+    Answered(Option<str>),
+    Cancelled,
+    /// The agent withdrew/cancelled the approval request before a person answered.
+    Withdrawn,
+}
+
 /// Waits until a person answers. A cancelled turn has no answer, and neither has one whose agent is gone.
 pub fn Signals.wait_for_answer(
     s: Signals,
@@ -154,6 +163,19 @@ pub fn Signals.wait_for_answer(
     agent_gone: || -> bool,
     question_seq: u64 = 0,
 ) -> Option<str> {
+    match s.wait_for_answer_status(turn, agent_gone, question_seq) {
+        .Answered(choice) => choice,
+        .Cancelled | .Withdrawn => .None,
+    }
+}
+
+/// Waits until a person answers, distinguishing cancellation from agent-side withdrawal.
+pub fn Signals.wait_for_answer_status(
+    s: Signals,
+    turn: core.domain.MessageId,
+    agent_gone: || -> bool,
+    question_seq: u64 = 0,
+) -> AnswerWait {
     s.turns.with { mut turns =>
         for i in 0..turns.len() {
             if turns[i].turn == turn && turns[i].waiting_seq.is_none() {
@@ -188,24 +210,28 @@ pub fn Signals.wait_for_answer(
             .Done(.None)
         }
         match move step {
-            .Done(choice) => return choice,
+            .Done(_) => return .Cancelled,
             .Answered { choice, old } => {
                 release_flag(move old)
-                return choice
+                return .Answered(choice)
             },
             .Wait(flag) => {
                 let woke = flag.with { f => f.wait_cancel(.Some(AGENT_CHECK_NS)) }
                 release_flag(move flag)
-                if !woke && (std.tasks.scope_cancelled() || agent_gone()) {
-                    s.turns.with { mut turns =>
-                        for i in 0..turns.len() {
-                            if turns[i].turn == turn && turns[i].waiting_seq == .Some(question_seq) {
-                                turns[i].waiting_seq = .None
-                                break
+                if !woke {
+                    let scope_done = std.tasks.scope_cancelled()
+                    let gone = !scope_done && agent_gone()
+                    if scope_done || gone {
+                        s.turns.with { mut turns =>
+                            for i in 0..turns.len() {
+                                if turns[i].turn == turn && turns[i].waiting_seq == .Some(question_seq) {
+                                    turns[i].waiting_seq = .None
+                                    break
+                                }
                             }
                         }
+                        return if gone { .Withdrawn } else { .Cancelled }
                     }
-                    return .None
                 }
             },
         }

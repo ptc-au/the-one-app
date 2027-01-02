@@ -543,11 +543,16 @@ priv fn delegate(args: ThreadDelegateArgs, ctx: McpContext) -> mcp.Tool.Result n
         },
         core.domain.Command.AppendMessage {
             id: core.domain.MessageId.new(id),
-            thread_id,
+            thread_id: thread_id.clone(),
             author_id: .Some(actor),
             role: "user",
             content: args.prompt.clone(),
             parts: [],
+        },
+        // Mark Working atomically so a burst of delegations immediately counts against the active-child fanout cap.
+        core.domain.Command.SetThreadStatus {
+            thread_id,
+            status: core.domain.ThreadStatus.Working,
         },
     ]) catch {
         e => {

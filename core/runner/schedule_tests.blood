@@ -216,11 +216,13 @@ test "the runner looks at its schedules once a minute in local time, and catches
             assert restarted.checked_minute == .Some(start - 30)
         }
 
-        // Fresh start must NOT fire a schedule for a slot BEFORE the thread/schedule existed (updated_at_ms).
+        // Fresh start must NOT fire a schedule for a slot BEFORE the thread/schedule existed or was edited (updated_at_ms),
+        // even if the schedule had fired earlier!
         let brand_new = Desk.new(core.domain.DeviceId.new(LAPTOP), "r")
         let snap_new = w.snapshot.clone()
         let .Some(t0) = snap_new.threads.get_cloned(chat()) else { assert false }
         snap_new.threads.insert(chat(), core.domain.Thread { updated_at_ms: (start + 35) * 60_000, ..t0 })
+        snap_new.schedule_fires.insert(.Thread { thread_id: chat() }, start - 30)
         brand_new.sync.snapshot = snap_new
         provide { WallClock((start + 36) * MINUTE_NS) } {
             assert asked_for(mut brand_new, chores, signals).is_empty()

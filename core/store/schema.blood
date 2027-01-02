@@ -550,11 +550,14 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
             if !is_recorded(tx, 13i64)? { give_devices_things(tx)? }
         }?
         let n_v13 = sql.migrate(to_v13.view_of())?
-        let need_v14 = sql.tx_with(sql.TxMode.ReadOnly) { mut tx => !is_recorded(tx, 14i64)? }?
-        let n_latest = sql.migrate(latest.view_of())?
-        if need_v14 {
-            sql.tx_write { mut tx => backfill_cancel_requested(tx, EVENT_UPGRADE_PAGE_SIZE)? }?
-        }
+        let n_latest = sql.tx_write { mut tx =>
+            provide { sql.InTx(tx.id()) } {
+                let need_v14 = !is_recorded(tx, 14i64)?
+                let n = run_migrations(latest.view_of())?
+                if need_v14 { backfill_cancel_requested(tx, EVENT_UPGRADE_PAGE_SIZE)? }
+                n
+            }
+        }?
         n_pre + n_v3 + n_v12 + n_v13 + n_latest
     }
     std.Log.info("core.store.migrate.ok", [.Uint("applied", applied)])

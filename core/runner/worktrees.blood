@@ -21,8 +21,8 @@ priv enum Chore {
     Tidy(core.domain.ThreadId),
     /// Fetches a parent thread's messages after startup to recover any unstarted `wakeup-` messages.
     RecoverWakeups(core.domain.ThreadId),
-    /// Sweeps stale worktree directories that no longer match an active thread on this device.
-    SweepOrphans(Vec<core.domain.ThreadId>),
+    /// Sweeps stale worktree directories that no longer match an active thread or any live shared worktree path.
+    SweepOrphans { active_threads: Vec<core.domain.ThreadId>, active_paths: Vec<str> },
 }
 
 /// The worktree of a thread of the network at `base_url`, for the runner that keeps its files in `data_dir`.
@@ -68,14 +68,17 @@ priv fn tidy(config: RunnerConfig, thread: core.domain.ThreadId, lock: WorktreeL
     }
 }
 
-/// Removes stale directories in `$data_dir/one-worktrees/<space>/` that do not match any active thread on this device.
+/// Removes stale directories in `$data_dir/one-worktrees/<space>/` that do not match any active thread on this device
+/// or any worktree folder path still referenced by a live (non-archived) thread (e.g. a shared child).
 pub fn sweep_orphan_worktrees(
     config: RunnerConfig,
     active_threads: [core.domain.ThreadId],
+    active_paths: [str],
     lock: WorktreeLock,
 ) needs { std.Log, std.sys.Process, std.sys.Env, std.sys.Fs } {
     if config.data_dir.is_empty() { return }
     let hash = std.enc.hex_32(std.crypto.sha256(config.base_url))
+    let space_sub = "/${core.domain.WORKTREES_DIR}/${hash[0..16]}/"
     let space_dir = "${config.data_dir}/${core.domain.WORKTREES_DIR}/${hash[0..16]}"
     let entries = std.sys.Fs.list(space_dir) catch { std.sys.IoError { .. } => return }
     let keep: Set<str> = Set.new()
@@ -83,6 +86,13 @@ pub fn sweep_orphan_worktrees(
         let full = thread_worktree(config.data_dir, config.base_url, tid).path()
         let parts = full.split("/")
         if parts.len() > 0 { keep.insert(parts[parts.len() - 1].clone()) }
+    }
+    for path in active_paths {
+        if (try path.find(space_sub)) is .Ok(at) {
+            let rest = path[at + space_sub.len()..path.len()].clone()
+            let folder = rest.split("/")[0].clone()
+            if !folder.is_empty() { keep.insert(folder) }
+        }
     }
     for entry in entries {
         if entry.kind != .Dir || keep.contains(entry.name) { continue }
@@ -119,14 +129,20 @@ fn Coordinator.tidy_archived(mut c: Coordinator, snapshot: core.domain.Snapshot,
     }
 }
 
-/// Whether another active thread on this device still uses `thread`'s worktree path (e.g. a shared child).
+/// Whether another active thread on this device still uses `thread`'s owned worktree folder
+/// (even if `thread.worktree_path` was already cleared by a device switch).
 priv fn Coordinator.worktree_in_use_by_other(c: Coordinator, snapshot: core.domain.Snapshot, thread: core.domain.Thread) -> bool {
-    let .Some(path) = thread.worktree_path else { return false }
+    let owned_path: Option<str> = match c.placed.get_cloned(thread.id) {
+        .Some(p) => .Some(p),
+        .None => thread.worktree_path.clone(),
+    }
+    let suffix = "/${thread.id.as_str()}"
     for other in snapshot.threads.values_view() {
         if other.id == thread.id { continue }
-        if other.worktree_path == .Some(path.clone()) && (c.runs(snapshot, other.id) || c.index_of(other.id).is_some()) {
-            return true
-        }
+        if !(c.runs(snapshot, other.id) || c.index_of(other.id).is_some()) { continue }
+        let .Some(other_path) = other.worktree_path else { continue }
+        if owned_path == .Some(other_path.clone()) { return true }
+        if other_path.contains("/${core.domain.WORKTREES_DIR}/") && other_path.ends_with(suffix) { return true }
     }
     false
 }
@@ -145,7 +161,7 @@ fn Coordinator.end_tidying(mut c: Coordinator, snapshot: core.domain.Snapshot, t
 
 /// Keeps where the thread's worktree is, for people to see and for the next turns to go on in.
 fn Coordinator.keep_place(mut c: Coordinator, snapshot: core.domain.Snapshot, thread: core.domain.ThreadId, path: str, mut out: Vec<Action>) {
-    c.placed.insert(thread.clone())
+    c.placed.insert(thread.clone(), path.clone())
     if snapshot.threads.get_view(thread) is .Some(t) && t.worktree_path == .Some(path.clone()) { return }
     out.push(.Post(.ConfigureThread {
         thread_id: thread.clone(), actor_id: .None, device_id: .None, harness: .None, model: .None, worktree_path: .Some(path.clone()),

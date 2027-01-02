@@ -397,7 +397,11 @@ priv fn Desk.catch_up(mut d: Desk, config: RunnerConfig, chores: std.sync.Channe
         std.Log.warn("core.runner.not_enrolled", [.Str("device", config.device_id.as_str())])
         return
     }
-    let _ = chores.send(.SweepOrphans(mine))
+    let active_paths: Vec<str> = []
+    for t in d.sync.snapshot.threads.values_view() {
+        if !t.archived && t.worktree_path is .Some(p) { active_paths.push(p.clone()) }
+    }
+    let _ = chores.send(.SweepOrphans { active_threads: mine, active_paths })
     for parent_id in d.coordinator.parents_to_recover(d.sync.snapshot) {
         let _ = chores.send(.RecoverWakeups(parent_id.clone()))
     }

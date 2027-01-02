@@ -890,18 +890,28 @@ test "Coordinator.cancel preserves queued wakeup- prompts across cancel, and rec
         core.domain.Message { id: core.domain.MessageId.new("wakeup-queued"), thread_id: chat(), author_id: .Some(ada()), role: "user", content: "Queued behind busy turn", parts: [], seq: 4 },
         core.domain.Message { id: core.domain.MessageId.new("m-busy-1"), thread_id: chat(), author_id: .None, role: "assistant", content: "Busy turn kept posting", parts: [], seq: 5 },
     ]
-    let recovered = w.serve(w.report(.RecoveredWakeups { messages: msgs }))?
+    let recovered = w.serve(w.report(.RecoveredWakeups { messages: msgs.clone() }))?
     assert recovered.len() == 1 && recovered[0] is .Start(turn)
         && turn.id == core.domain.MessageId.new("wakeup-queued")
         && turn.text.contains("Queued behind busy turn")
         && !turn.text.contains("Old child")
-    // Silent completion of a wakeup turn posts an assistant acknowledgement so a later restart won't re-fire it.
-    let ack = w.report(ended(.Completed))
-    assert ack.find_index { a => a is .Post(.AppendMessage { id, role: "assistant", .. }) && id.as_str() == "wakeup-queued-1" }.is_some()
-    let _ = w.serve(ack)?
+    // Silent completion of a wakeup turn does NOT post a fake assistant message, yet Coordinator tracks it as handled.
+    let silent_end = w.report(ended(.Completed))
+    assert silent_end.find_index { a => a is .Post(.AppendMessage { .. }) }.is_none()
+    let _ = w.serve(silent_end)?
+    assert w.report(.RecoveredWakeups { messages: msgs }).is_empty()
+
+    // A retried wakeup whose reply has a retry- prefix is also recognized as handled after restart.
+    w.c = Coordinator.new(core.domain.DeviceId.new(LAPTOP))
+    let _ = w.c.synced(w.snapshot, w.seq)
+    let retried_msgs: Vec<core.domain.Message> = [
+        core.domain.Message { id: core.domain.MessageId.new("wakeup-retried"), thread_id: chat(), author_id: .Some(ada()), role: "user", content: "Failed once", parts: [], seq: 1 },
+        core.domain.Message { id: core.domain.MessageId.new("retry-2-s-1-1"), thread_id: chat(), author_id: .None, role: "assistant", content: "Succeeded on retry", parts: [], seq: 2 },
+    ]
+    assert w.report(.RecoveredWakeups { messages: retried_msgs }).is_empty()
 }
 
-test "archiving a parent does not tidy its worktree while an active shared child still uses it" {
+test "archiving or moving a parent does not tidy its worktree while an active shared child still uses it" {
     let w = World.new()?
     let wt_path = "/data/${core.domain.WORKTREES_DIR}/0/s-1"
     let _ = w.run(.ConfigureThread { thread_id: chat(), actor_id: .None, device_id: .None, harness: .None, model: .None, branch: .Some("fix/shared") }, .None)?
@@ -913,11 +923,33 @@ test "archiving a parent does not tidy its worktree while an active shared child
         id: shared_kid.clone(), workspace_id: den(), actor_id: ada(), device_id: .Some(core.domain.DeviceId.new(LAPTOP)),
         title: "Shared Kid", parent_thread_id: .Some(chat()), branch: .Some("fix/shared"), worktree_path: .Some(wt_path.clone()),
     })?
-    // Archiving parent while shared_kid is active must NOT emit Tidy for parent!
+    // Moving parent to another device clears parent.worktree_path, yet must NOT emit Tidy while shared_kid runs on it!
+    assert w.run(move_to("desktop"))?.is_empty()
+    assert w.snapshot.threads.get(chat())?.worktree_path.is_none()
+    // Archiving parent while shared_kid is active must also NOT emit Tidy!
     assert w.run(.ArchiveThread { id: chat() })?.is_empty()
     // Once shared_kid is also archived, parent's worktree can be tidied.
     let after = w.run(.ArchiveThread { id: shared_kid })?
     assert after.contains(Action.Tidy { thread_id: chat() })
+}
+
+test "withdrawn permission question transitions thread back from NeedsYou to Working and queues next user message" {
+    let w = World.new()?
+    let _ = w.serve(w.say("m-1", "user", "Deploy")?)?
+    let _ = w.serve(w.report(.Asked { summary: "Run deploy", options: choices(), question_seq: 1 }))?
+    assert w.status() is .NeedsYou { .. } && w.turn() is .Some(.WaitingPermission { question_seq: 1, .. })
+    // Stale withdrawal with wrong question_seq is ignored.
+    assert w.report(.QuestionWithdrawn { question_seq: 99 }).is_empty()
+    assert w.turn() is .Some(.WaitingPermission { question_seq: 1, .. })
+    // Matching withdrawal transitions back to Running and posts SetThreadStatus(Working).
+    let withdrawn = w.report(.QuestionWithdrawn { question_seq: 1 })
+    assert withdrawn == [set_status(chat(), .Working)]
+    let _ = w.serve(withdrawn)?
+    assert w.status() == .Working && w.turn() is .Some(.Running { cancel_requested: false })
+    // Next user message queues normally instead of answering the withdrawn prompt!
+    assert w.say("m-2", "user", "Allow once")?.is_empty()
+    let next = w.serve(w.report(ended(.Completed)))?
+    assert next.len() == 1 && next[0] is .Start(turn) && turn.id == turn_id("m-2") && turn.text == "Allow once"
 }
 
 test "device-switch tidies placed worktree and failed tidy is retried on next sync" {

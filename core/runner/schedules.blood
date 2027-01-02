@@ -30,7 +30,7 @@ fn Coordinator.fire_due_with_local(
         if !thread.has_prompt { continue }
         let target = core.domain.ScheduleTarget.Thread { thread_id: thread.id.clone() }
         let last_fire = snapshot.schedule_fires.get_cloned(target)
-        let min_minute: Option<i64> = if fresh_start && last_fire.is_none() && thread.updated_at_ms > 0 {
+        let min_minute: Option<i64> = if fresh_start && thread.updated_at_ms > 0 {
             .Some(thread.updated_at_ms / 60_000)
         } else {
             .None

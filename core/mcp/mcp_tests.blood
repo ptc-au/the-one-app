@@ -665,3 +665,17 @@ test "thread_delegate supports idempotent client_request_id, inherits parent che
         assert delegate_from("ed", .Some("unplaced"), "{\"title\":\"Plain\",\"prompt\":\"Help\"}") is .Ok(_)
     }
 }
+
+test "a 40-call burst of thread_delegate enforces the 16-active-child fanout cap immediately" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish()?
+        for i in 1..41u64 {
+            let res = delegate_from("ed", .Some("plan"), "{\"title\":\"Burst $i\",\"prompt\":\"Work $i\",\"client_request_id\":\"burst-$i\"}")
+            if i <= 16 {
+                assert res is .Ok(_)
+            } else {
+                assert res is .Err(why) && why.contains("Too many active delegated threads")
+            }
+        }
+    }
+}
