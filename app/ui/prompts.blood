@@ -57,6 +57,14 @@ priv fn labels_distinct(mut v: ui.View<Msg>, options: [str], text_max: f32) -> b
     true
 }
 
+priv const OPTION_H: f32 = 32.0
+
+/// The smallest card for an approval: one line of what it asks, over one row of buttons.
+priv const MIN_APPROVAL_CARD_H: f32 = 66.0
+
+/// What a compact card needs to show a line or two of its question, and up to 4 options.
+priv fn options_card_h(options: u64) -> f32 { 54.0 + std.num.min(options, 4u64).to_f32() * OPTION_H }
+
 priv fn draw_question(
     mut v: ui.View<Msg>,
     p: Palette,
@@ -71,8 +79,8 @@ priv fn draw_question(
     let super_compact = max_h < 90.0
     let compact = super_compact || (visible_h > 0.0 && visible_h <= 420.0) || max_h <= 220.0
     let gap: f32 = if super_compact { 4.0 } else if compact { 6.0 } else { 12.0 }
-    let pad_pt: f32 = if super_compact { 6.0 } else if compact { 8.0 } else { 16.0 }
-    let min_body_h: f32 = if super_compact { 22.0 } else { 32.0 }
+    let pad_pt: f32 = if max_h < 70.0 { 4.0 } else if super_compact { 6.0 } else if compact { 8.0 } else { 16.0 }
+    let min_body_h: f32 = if super_compact { 22.0 } else if compact && !approval && q.options.len() > 0 { 24.0 } else { 32.0 }
     let opts_max_h: f32 = if compact { 128.0 } else { 180.0 }
     let inner_budget = std.num.max(min_body_h + gap + 32.0, max_h - pad_pt * 2.0)
     let avail_row_w = std.num.max(120.0, room - pad_pt * 2.0)
@@ -124,7 +132,7 @@ priv fn draw_question(
             }
         }
     } else {
-        let raw_h = q.options.len().to_f32() * 32.0
+        let raw_h = q.options.len().to_f32() * OPTION_H
         let action_cap = std.num.max(32.0, inner_budget - gap - min_body_h)
         let cap = std.num.min(opts_max_h, action_cap)
         (.SingleRow, 0.0, cap, std.num.min(raw_h, cap))
@@ -184,7 +192,7 @@ priv fn answer_rows(
     v.scroll("answers-scroll", ui.Box { h: .Hug, max_h }) { mut v =>
         v.col("answers", ui.Box {}) { mut v =>
             for i in 0..options.len() {
-                v.row_ix(i, ui.Box { h: .Fixed(32.0), gap: 12.0, align: .Center, style: row_style(mut v, p, false) }) { mut v =>
+                v.row_ix(i, ui.Box { h: .Fixed(OPTION_H), gap: 12.0, align: .Center, style: row_style(mut v, p, false) }) { mut v =>
                     v.on_click(.AnswerOptionFor { network: network.clone(), thread: thread.clone(), answer: options[i].clone() })
                     v.describe_label(options[i])
                     draw_icon(mut v, "icon", .Circle, 16.0, p.muted_foreground)

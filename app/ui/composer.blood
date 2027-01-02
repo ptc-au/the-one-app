@@ -103,12 +103,54 @@ priv fn device_display_name(net: core.client.JoinedNetwork, device: core.domain.
     if device.id == net.device_id { "This device" } else { device.name.clone() }
 }
 
-priv fn draw_composer(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
-    let phone = app.state.viewport == .Phone
-    let style = v.style(ui.Style { bg: .Some(p.card), border: .Some(p.input), border_w: 1.0, radius: 6.0 })
+/// The text itself. It has the same id in the one-row composer as in the full one, so the caret stays
+/// where it is when an approval takes the room.
+priv fn draw_prompt(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
     let draft_key = draft_of(c.page)
     let prompt_key = "prompt-$draft_key"
     let draft_text = app.drafts.get_cloned(draft_key) ?? ""
+    let page = c.page.clone()
+    let one_row = c.inline_single_row
+    let size = if one_row { TEXT_SM } else { TEXT_BASE }
+    let on_offer = app.mentions_for(page).len() > 0
+    if uses_multiline_composer_for(app, draft_text) && app.draft_docs.get_view(draft_key) is .Some(entry) {
+        let font = font_for(size, REGULAR)
+        let text_color = if draft_text.is_empty() { p.muted_foreground } else { p.foreground }
+        let ed_style = v.style(ui.Style {
+            font,
+            color: .Some(text_color),
+            caret_ink: .Some(p.foreground),
+            bg: .Some(ui.Color.clear()),
+            pad: ui.Insets.xy(if one_row { 4.0 } else { 6.0 }, 2.0),
+        })
+        let page_ed = page.clone()
+        // In one row the editor has a fixed height, so it scrolls to the line with the caret by itself.
+        let box = if one_row { ui.Box { h: .Fixed(24.0) } } else { ui.Box { min_h: 28.0, max_h: 140.0 } }
+        let ed_h: ui.Sizing = if one_row { .Fixed(24.0) } else { .Hug }
+        v.scroll("prompt-scroll", box) { mut v =>
+            v.editor(prompt_key, c.hint, entry.doc, entry.pane, ui.EditorSpec { w: .Fill, h: ed_h, font: .Some(font), style: ed_style }) { move change => .ThreadDraftEdit { page: page_ed.clone(), change } }
+            prompt_keys(mut v, page, on_offer)
+        }
+    } else {
+        let field_h: f32 = if one_row { 24.0 } else if c.compact { 28.0 } else if app.state.viewport == .Phone { 32.0 } else { 24.0 }
+        let page_f = page.clone()
+        typed(mut v, p, prompt_key, c.hint, draft_text, FieldLook { h: field_h, size, pad: if one_row { 4.0 } else { 6.0 }, boxed: false }) { move text => .ThreadDraft { page: page_f.clone(), text } }
+        prompt_keys(mut v, page, on_offer)
+    }
+}
+
+priv fn prompt_keys(mut v: ui.View<Msg>, page: core.client.ActiveView, on_offer: bool) {
+    v.on_key(.Enter, ui.Mods {}, .ThreadEnter(page.clone()))
+    if on_offer {
+        v.on_key(.Down, ui.Mods {}, .ThreadMoveMention { page: page.clone(), down: true })
+        v.on_key(.Up, ui.Mods {}, .ThreadMoveMention { page: page.clone(), down: false })
+        v.on_key(.Escape, ui.Mods {}, .CloseFloating)
+    }
+}
+
+priv fn draw_composer(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
+    let phone = app.state.viewport == .Phone
+    let style = v.style(ui.Style { bg: .Some(p.card), border: .Some(p.input), border_w: 1.0, radius: 6.0 })
     let page = c.page.clone()
     let pad = if c.compact {
         ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 4.0 }
@@ -123,9 +165,7 @@ priv fn draw_composer(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
     if c.inline_single_row && c.provider_block == .None {
         v.row("composer", ui.Box { h: .Fixed(28.0), gap: 6.0, align: .Center, style, pad: ui.Insets.xy(8.0, 2.0) }) { mut v =>
             if app.terminal_focused { v.on_click(.ClearTerminalFocus) }
-            let page_f = page.clone()
-            typed(mut v, p, prompt_key, c.hint, draft_text, FieldLook { h: 24.0, size: TEXT_SM, pad: 4.0, boxed: false }) { move text => .ThreadDraft { page: page_f.clone(), text } }
-            v.on_key(.Enter, ui.Mods {}, .ThreadEnter(page.clone()))
+            draw_prompt(mut v, app, p, c)
             if c.stops && c.ready {
                 stop_button(mut v, p, stop_msg)
                 send_button(mut v, p, true, .ThreadSend(page.clone()))
@@ -173,38 +213,7 @@ priv fn draw_composer(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
                 }
             },
             .None => {
-                let on_offer = app.mentions_for(page).len() > 0
-                if uses_multiline_composer_for(app, draft_text) && app.draft_docs.get_view(draft_key) is .Some(entry) {
-                    let font = font_for(TEXT_BASE, REGULAR)
-                    let text_color = if draft_text.is_empty() { p.muted_foreground } else { p.foreground }
-                    let ed_style = v.style(ui.Style {
-                        font,
-                        color: .Some(text_color),
-                        caret_ink: .Some(p.foreground),
-                        bg: .Some(ui.Color.clear()),
-                        pad: ui.Insets.xy(6.0, 2.0),
-                    })
-                    let page_ed = page.clone()
-                    v.scroll("prompt-scroll", ui.Box { min_h: 28.0, max_h: 140.0 }) { mut v =>
-                        v.editor(prompt_key, c.hint, entry.doc, entry.pane, ui.EditorSpec { w: .Fill, h: .Hug, font: .Some(font), style: ed_style }) { move change => .ThreadDraftEdit { page: page_ed.clone(), change } }
-                        v.on_key(.Enter, ui.Mods {}, .ThreadEnter(page.clone()))
-                        if on_offer {
-                            v.on_key(.Down, ui.Mods {}, .ThreadMoveMention { page: page.clone(), down: true })
-                            v.on_key(.Up, ui.Mods {}, .ThreadMoveMention { page: page.clone(), down: false })
-                            v.on_key(.Escape, ui.Mods {}, .CloseFloating)
-                        }
-                    }
-                } else {
-                    let field_h: f32 = if c.compact { 28.0 } else if phone { 32.0 } else { 24.0 }
-                    let page_f = page.clone()
-                    typed(mut v, p, prompt_key, c.hint, draft_text, FieldLook { h: field_h, size: TEXT_BASE, pad: 6.0, boxed: false }) { move text => .ThreadDraft { page: page_f.clone(), text } }
-                    v.on_key(.Enter, ui.Mods {}, .ThreadEnter(page.clone()))
-                    if on_offer {
-                        v.on_key(.Down, ui.Mods {}, .ThreadMoveMention { page: page.clone(), down: true })
-                        v.on_key(.Up, ui.Mods {}, .ThreadMoveMention { page: page.clone(), down: false })
-                        v.on_key(.Escape, ui.Mods {}, .CloseFloating)
-                    }
-                }
+                draw_prompt(mut v, app, p, c)
                 v.row("bar", ui.Box { h: .Fixed(if c.compact { 26.0 } else { 32.0 }), gap: 6.0, align: .Center }) { mut v =>
                     icon_button(mut v, p, "mention", .Plus, "Mention a Thing", p.foreground, false, .ThreadStartMention(page.clone()))
                     v.space()

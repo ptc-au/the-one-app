@@ -6391,6 +6391,10 @@ test "Wave 12B P1-1: approval card, prompt title, and primary buttons stay stric
         (.Phone, 750.0, 181.0, 0.0, 0.0, opts_two_reject.clone(), "Reject and tell the agent why", "Allow once for this command"),
         (.Phone, 667.0, 213.0, 0.0, 0.0, opts_two_reject.clone(), "Reject and tell the agent why", "Allow once for this command"),
         (.Desktop, 800.0, 160.0, 0.0, 0.0, opts_two_reject.clone(), "Reject and tell the agent why", "Allow once for this command"),
+        (.Desktop, 800.0, 160.0, 24.0, 0.0, opts3.clone(), "Reject", "Allow once"),
+        (.Desktop, 800.0, 160.0, 24.0, 0.0, opts_two_reject.clone(), "Reject and tell the agent why", "Allow once for this command"),
+        (.Phone, 800.0, 160.0, 24.0, 0.0, opts3.clone(), "Reject", "Allow once"),
+        (.Phone, 800.0, 160.0, 24.0, 0.0, opts_two_reject.clone(), "Reject and tell the agent why", "Allow once for this command"),
     ]
     for (vp, w, h, top_bar, bot_bar, options, req_reject, req_once) in cases {
         let app = sample_app(.Dark, vp)?
@@ -6567,4 +6571,165 @@ test "Wave 12B P2-1: exited terminal recolors ANSI runs on theme switch while pr
     assert s.app.state.theme == .Light
     let row0 = ui.Id.root().child("root").child("window").child("body").child("page").child("term-tab").child("viewport").index(0u64)
     assert s.scene.rect_of(row0.child("r0")).is_some() && s.scene.rect_of(row0.child("r1")).is_some()
+}
+
+/// Makes the agent of a thread on a device that is online ask `prompt`.
+fn Screen.ask(mut s: Screen, tid: core.domain.ThreadId, prompt: str, options: [str]) {
+    let .Some(idx) = s.app.state.index_of(acme_id()) else { assert false; return }
+    let seq = s.app.state.networks[idx].sync.last_seq
+    let _ = s.app.state.networks[idx].receive(.EventBatch { events: [
+        core.domain.SequencedEvent {
+            seq: seq + 1,
+            event: .ThreadStatusChanged { thread_id: tid.clone(), status: .NeedsYou { summary: "Asks" }, at_ms: 9_400_001i64 },
+        },
+        core.domain.SequencedEvent {
+            seq: seq + 2,
+            event: .MessageAppended {
+                id: core.domain.MessageId.new("ask-${tid.as_str()}"),
+                thread_id: tid.clone(),
+                author_id: .None,
+                role: "assistant",
+                content: "",
+                parts: [.Question { prompt: prompt.clone(), options: options.to_vec() }],
+                seq: 1,
+                created_at_ms: 9_400_002i64,
+            },
+        },
+    ] })
+}
+
+fn Screen.start_quiet(mut s: Screen, tid: core.domain.ThreadId) {
+    let .Some(idx) = s.app.state.index_of(acme_id()) else { assert false; return }
+    let seq = s.app.state.networks[idx].sync.last_seq
+    let _ = s.app.state.networks[idx].receive(.EventBatch { events: [
+        core.domain.SequencedEvent {
+            seq: seq + 1,
+            event: .ThreadCreated {
+                id: tid.clone(),
+                workspace_id: ws("mobile"),
+                device_id: .Some(core.domain.DeviceId.new("ada-laptop")),
+                title: "Pick a database",
+                at_ms: 9_400_000i64,
+            },
+        },
+    ] })
+    s.app.update(.Show(.Thread { network: acme_id(), id: tid.clone() }))
+    s.redraw()
+}
+
+priv fn prompt_row(s: Screen, vp: core.client.Viewport) -> Option<ui.Rect> {
+    let window = ui.Id.root().child("root").child("window")
+    let page = if vp == .Phone { window.child("page") } else { window.child("body").child("page") }
+    s.scene.rect_of(page.child("thread").child("bottom").child("column").child("composer"))
+}
+
+test "Wave 13B-1: an approval on a tight screen keeps the caret in the composer, and typing goes on" {
+    let tid = core.domain.ThreadId.new("s-13b-caret")
+    let cases: [(core.client.Viewport, f32, f32, str); 4] = [
+        (.Phone, 390.0, 324.0, "first line\nsecond line"),
+        (.Phone, 390.0, 324.0, "one line"),
+        (.Desktop, 1280.0, 300.0, "first line\nsecond line"),
+        (.Desktop, 1280.0, 300.0, "one line"),
+    ]
+    for (vp, w, h, draft) in cases {
+        let app = sample_app(.Dark, vp)?
+        app.win_w = w
+        app.win_h = h
+        let s = Screen { scene: ui.Scene.open<Msg>(1024, w, h), app, clock_ns: 1_000_000_000 }
+        defer s.scene.close()
+        s.start_quiet(tid)
+        let page = core.client.ActiveView.Thread { network: acme_id(), id: tid.clone() }
+        s.app.update(.ThreadDraft { page: page.clone(), text: draft.clone() })
+        s.redraw()
+        let prompt = s.app.field_id(.Composer, ui.Id.root().child("root"))
+        let at = s.scene.rect_of(prompt) ?? { assert false; return }
+        s.scene.input_with(mut s.app, ui.Input.Down { x: at.x + at.w - 4.0, y: at.y + at.h - 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+        s.scene.input_with(mut s.app, ui.Input.Up { x: at.x + at.w - 4.0, y: at.y + at.h - 6.0 }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+        assert s.scene.focused() == prompt
+        s.point(.Commit { text: " a" }, .Left)
+        assert s.app.draft() == "$draft a"
+
+        s.ask(tid, "Run kubectl apply?\nkubectl apply -f deploy.yaml", ["Allow once", "Always allow", "Reject"])
+        s.redraw()
+        // The composer really is down to its one row.
+        let composer = prompt_row(s, vp) ?? { assert false; return }
+        assert composer.h <= 28.5 && composer.y + composer.h <= h + 0.5
+        let small = s.scene.rect_of(prompt) ?? { assert false; return }
+        assert small.h > 0.0 && small.y >= composer.y - 0.5 && small.y + small.h <= composer.y + composer.h + 0.5
+        assert s.scene.focused() == prompt
+        s.point(.Commit { text: " b" }, .Left)
+        s.redraw()
+        assert s.app.draft() == "$draft a b"
+        assert s.scene.focused() == prompt
+
+        // Answering gives the composer its room back, and the caret stays.
+        s.app.update(.AnswerOptionFor { network: acme_id(), thread: tid.clone(), answer: "Reject" })
+        s.redraw()
+        assert s.scene.focused() == prompt
+        s.point(.Commit { text: " c" }, .Left)
+        assert s.app.draft() == "$draft a b c"
+    }
+}
+
+test "Wave 13B-2: a question with 4 options shows at least 3 of them at 390x464" {
+    let tid = core.domain.ThreadId.new("s-13b-ask")
+    let options = ["Postgres", "SQLite", "MySQL", "DuckDB"]
+    let long = "Which database should this service keep its data in?\n${"It has to hold a few million rows and be backed up every night. ".repeat(8)}"
+    // (window height, keyboard, top bar, bottom bar)
+    let cases: [(f32, f32, f32, f32); 3] = [(464.0, 0.0, 0.0, 0.0), (844.0, 380.0, 0.0, 0.0), (464.0, 0.0, 52.0, 20.0)]
+    for (h, kb, top, bottom) in cases {
+        for prompt in ["Which database?", long.clone()] {
+            let app = sample_app(.Dark, .Phone)?
+            app.win_w = 390.0
+            app.win_h = h
+            app.ime_inset = kb
+            app.bars.top = top
+            app.bars.bottom = bottom
+            let s = Screen { scene: ui.Scene.open<Msg>(1024, 390.0, h), app, clock_ns: 1_000_000_000 }
+            defer s.scene.close()
+            s.start_quiet(tid)
+            s.ask(tid, prompt, options)
+            s.redraw()
+            let column = ui.Id.root().child("root").child("window").child("page").child("thread").child("bottom").child("column")
+            let card_id = column.child("question")
+            let card = s.scene.rect_of(card_id) ?? { assert false; return }
+            let body = s.scene.rect_of(card_id.child("question-scroll")) ?? { assert false; return }
+            let list = s.scene.rect_of(card_id.child("answers-scroll")) ?? { assert false; return }
+            let composer = s.scene.rect_of(column.child("composer")) ?? { assert false; return }
+            assert body.h >= 16.0 && card.y >= 0.0 && card.y + card.h <= composer.y + 0.5
+            assert composer.y + composer.h <= h - bottom + 0.5
+            assert list.y >= body.y + body.h - 0.5 && list.y + list.h <= card.y + card.h + 0.5
+            let shown = 0u64
+            for i in 0..options.len() {
+                let row = s.scene.rect_of(card_id.child("answers-scroll").child("answers").index(i)) ?? { assert false; return }
+                if row.h >= 28.0 && row.y >= list.y - 0.5 && row.y + row.h <= list.y + list.h + 0.5 { shown += 1 }
+            }
+            assert shown >= 3
+        }
+    }
+}
+
+test "Wave 13B-4: on a short phone window the approval card and the composer never run off the bottom" {
+    let tid = core.domain.ThreadId.new("s-13b-short")
+    let column = ui.Id.root().child("root").child("window").child("page").child("thread").child("bottom").child("column")
+    for step in 0u64..18u64 {
+        let h = 160.0 + step.to_f32() * 3.0
+        let app = sample_app(.Dark, .Phone)?
+        app.win_w = 800.0
+        app.win_h = h
+        app.bars.top = 24.0
+        app.bars.bottom = 0.0
+        let s = Screen { scene: ui.Scene.open<Msg>(1024, 800.0, h), app, clock_ns: 1_000_000_000 }
+        defer s.scene.close()
+        s.start_quiet(tid)
+        s.ask(tid, "Run kubectl apply?\nkubectl apply -f deploy.yaml", ["Allow once for this command", "Always allow", "Reject"])
+        s.redraw()
+        let card = s.scene.rect_of(column.child("question")) ?? { assert false; return }
+        assert card.h > 0.0 && card.y >= 0.0 && card.y + card.h <= h + 0.5
+        if s.scene.rect_of(column.child("composer")) is .Some(composer) {
+            assert composer.y >= card.y + card.h - 0.5 && composer.y + composer.h <= h + 0.5
+        } else {
+            assert h < 192.0
+        }
+    }
 }

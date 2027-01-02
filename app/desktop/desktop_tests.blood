@@ -1298,7 +1298,17 @@ test "Wave 12B P1-2/P2-2/P2-5: ANSI fg x bg matrix meets >= 4.5:1 in dark and li
         ("37;41", "\u{001b}[37;41m X \u{001b}[0m"),
         ("97;41", "\u{001b}[97;41m X \u{001b}[0m"),
         ("37;42", "\u{001b}[37;42m X \u{001b}[0m"),
+        ("97;43", "\u{001b}[97;43m X \u{001b}[0m"),
+        ("90;101", "\u{001b}[90;101m X \u{001b}[0m"),
     ]
+    // Black, white and the greys are for reading, so they have to be readable on every other background.
+    for fg in [30u64, 37, 90, 97] {
+        for base in [40u64, 100] {
+            for i in 0u64..8 {
+                if fg + 10 != base + i { pairs.push(("$fg;${base + i}", "\u{001b}[$fg;${base + i}m X \u{001b}[0m")) }
+            }
+        }
+    }
     for theme in [core.client.ThemeMode.Dark, core.client.ThemeMode.Light] {
         let def_fg: u32 = if theme == .Dark { 0xfafafau32 } else { 0x09090bu32 }
         let def_bg: u32 = if theme == .Dark { 0x000000u32 } else { 0xffffffu32 }

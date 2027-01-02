@@ -824,12 +824,16 @@ priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
     }
     let bottom_pad: f32 = if phone { app.bars.bottom } else { 4.0 }
     let avail_for_bottom = std.num.max(48.0, visible_h - chrome_h - bottom_pad)
-    let compact_composer = (phone && avail_for_bottom < 260.0) || visible_h <= 420.0
+    let asked: u64 = if !(dev is .Offline(_)) && question is .Some(q) && !is_approval(q.options) { q.options.len() } else { 0u64 }
+    // The composer gives up room before the options of a question do.
+    let options_squeezed = asked > 0u64 && avail_for_bottom - 40.0 - 180.0 < options_card_h(asked)
+    let compact_composer = (phone && avail_for_bottom < 260.0) || visible_h <= 420.0 || options_squeezed
     let ultra_tight = phone && avail_for_bottom < 150.0
     let composer_reserve: f32 = if ultra_tight { 72.0 } else if compact_composer { 112.0 } else { 180.0 }
     let approval_waiting = !(dev is .Offline(_)) && question is .Some(q) && is_approval(q.options)
     let tight_approval = approval_waiting && (visible_h < 360.0 || avail_for_bottom - composer_reserve < 88.0)
-    let hide_composer_for_approval = tight_approval && !phone && avail_for_bottom < 96.0
+    // The one-row composer takes 34 with the gaps around it. Where it doesn't fit under the smallest card, the card goes first.
+    let hide_composer_for_approval = tight_approval && avail_for_bottom < MIN_APPROVAL_CARD_H + 34.0
     let inline_composer_for_approval = tight_approval && !hide_composer_for_approval
     let hide_thread_header = ultra_tight || (tight_approval && avail_for_bottom < 220.0)
     let thread_header_reserve: f32 = if hide_thread_header { 0.0 } else { 40.0 }

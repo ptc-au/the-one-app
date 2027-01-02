@@ -1297,6 +1297,30 @@ priv fn rgb_luminance_approx(hex: u32) -> f32 {
     0.2126 * r * r + 0.7152 * g * g + 0.0722 * b * b
 }
 
+priv fn srgb_linear(channel: u32) -> f32 {
+    let c = (channel & 0xffu32).to_f32() / 255.0
+    if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+/// The WCAG contrast ratio of two colors, from 1 to 21.
+priv fn contrast_ratio(a: u32, b: u32) -> f32 {
+    let la = 0.2126 * srgb_linear(a >> 16u32) + 0.7152 * srgb_linear(a >> 8u32) + 0.0722 * srgb_linear(a)
+    let lb = 0.2126 * srgb_linear(b >> 16u32) + 0.7152 * srgb_linear(b >> 8u32) + 0.0722 * srgb_linear(b)
+    (std.num.max(la, lb) + 0.05) / (std.num.min(la, lb) + 0.05)
+}
+
+/// Black, white and the greys are only there to be read, so on a background that hides them they get a
+/// shade that shows. Grey stays grey where it can. Hues keep their color, which carries meaning.
+priv fn readable_neutral(idx: u8, fg: u32, bg: u32) -> u32 {
+    if contrast_ratio(fg, bg) >= 4.5 { return fg }
+    if idx == 8u8 {
+        for grey in [0xa1a1aau32, 0x52525bu32] {
+            if contrast_ratio(grey, bg) >= 4.5 { return grey }
+        }
+    }
+    if contrast_ratio(0xffffffu32, bg) >= contrast_ratio(0x18181bu32, bg) { 0xffffffu32 } else { 0x18181bu32 }
+}
+
 /// Standard ANSI 0..15 foreground palette, tuned per theme for >= 4.5:1 contrast on default background.
 pub fn ansi16_fg(idx: u8, theme: core.client.ThemeMode) -> Option<u32> {
     if idx >= 16u8 { return .None }
@@ -1397,9 +1421,15 @@ pub fn resolve_ansi_pair(
         .Some(idx) => {
             if bg is .Some(bg_hex) {
                 let bg_dark = rgb_luminance_approx(bg_hex) <= 0.35
-                if bg_dark && idx == 15u8 { .Some(0xffffffu32) }
-                else if bg_dark && idx == 7u8 { .Some(0xe4e4e7u32) }
-                else { ansi16_fg(idx, theme) }
+                let shade: Option<u32> = if bg_dark && idx == 15u8 { .Some(0xffffffu32) }
+                    else if bg_dark && idx == 7u8 { .Some(0xe4e4e7u32) }
+                    else { ansi16_fg(idx, theme) }
+                // The same color on itself is how a program hides text.
+                let neutral = idx == 0u8 || idx == 7u8 || idx == 8u8 || idx == 15u8
+                match (shade, bg_ansi) {
+                    (.Some(hex), .Some(on)) if neutral && on != idx => .Some(readable_neutral(idx, hex, bg_hex)),
+                    _ => shade,
+                }
             } else {
                 ansi16_fg(idx, theme)
             }
