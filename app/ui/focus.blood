@@ -243,6 +243,19 @@ pub fn apply_reveal_scroll<M>(mut scene: ui.Scene<M>, scroll_id: ui.Id, target_i
     scene.set_host_scroll(scroll_id, next, .Settled, now_ns)
 }
 
+/// Syncs the desktop sidebar's live scroll offset from `scene` so sidebar drag-and-drop stays exact
+/// even when the dragged source row scrolls completely out of the visible scroll viewport.
+pub fn sync_sidebar_scroll<M>(mut app: App, scene: ui.Scene<M>, base: ui.Id = ui.Id.root()) {
+    if app.state.viewport == .Phone || app.rail_collapsed {
+        app.sidebar_scroll_y = 0.0
+        app.sidebar_scroll_synced = false
+        return
+    }
+    let scroll_id = base.child("root").child("window").child("body").child("rail").child("scroll")
+    app.sidebar_scroll_y = scene.scroll_of(scroll_id)
+    app.sidebar_scroll_synced = true
+}
+
 /// Returns the `messages` scroll container ID when an open AI thread or channel wants to auto-scroll to the bottom.
 pub fn App.take_scroll_to_bottom(mut app: App, base: ui.Id = ui.Id.root()) -> Option<ui.Id> {
     app.take_scroll_request(base).map({ move pair => pair.0 })

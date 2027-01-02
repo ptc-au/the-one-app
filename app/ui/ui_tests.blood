@@ -72,6 +72,7 @@ fn Screen.point(mut s: Screen, move event: ui.Input, button: ui.Button) {
         }
     }
     s.redraw()
+    sync_sidebar_scroll(mut s.app, s.scene)
 }
 
 /// Presses what says `text` for `held_ns`. Returns false when nothing says it.
@@ -4520,4 +4521,46 @@ test "Settings -> Updates live states render cleanly at 1280px, 840px, 390px, an
     p.app.update(.Resized { w: 320.0, h: 568.0 })
     p.redraw()
     assert p.says("Updates")
+}
+
+test "desktop sidebar rows preserve keyboard focus, screen-reader activation, and hover highlight" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Fold { network: acme_id(), id: ws("ada-home") })
+    s.app.update(.Fold { network: acme_id(), id: ws("mobile") })
+    s.redraw()
+
+    let net_base = ui.Id.root().child("root").child("window").child("body").child("rail").child("scroll").child("tree").child("net-$ACME_URL")
+
+    // 1. Hover highlight on a desktop Workspace row (Board).
+    let board_id = net_base.child("ws-board").child("row")
+    let .Some(board_r) = s.scene.rect_of(board_id) else { assert false; return }
+    s.point(.Move { x: board_r.x + 20.0, y: board_r.y + 12.0 }, .Left)
+    assert s.scene.hovered() == board_id
+
+    // 2. Keyboard focus + screen-reader Activate on Workspace, Thing, AI Thread, and Pinned row.
+    let ws_id = net_base.child("ws-website").child("row")
+    let thing_id = net_base.child("thing-roadmap")
+    let thread_id = net_base.child("tgrp-s1").child("thread-s1")
+
+    s.point(.Focus { id: ws_id }, .Left)
+    assert s.scene.focused() == ws_id
+    s.point(.Activate { id: ws_id }, .Left)
+    assert s.app.state.view == page(acme_id(), "website")
+
+    s.point(.Focus { id: thing_id }, .Left)
+    assert s.scene.focused() == thing_id
+    s.point(.Activate { id: thing_id }, .Left)
+    assert s.app.state.view == .Thing { network: acme_id(), id: core.domain.ThingId.new("roadmap") }
+
+    s.point(.Focus { id: thread_id }, .Left)
+    assert s.scene.focused() == thread_id
+    s.point(.Activate { id: thread_id }, .Left)
+    assert s.app.state.view == .Thread { network: acme_id(), id: chat("s1") }
+
+    let pinned_s3_id = net_base.child("pinned").child("pin-s3").child("row")
+    s.point(.Focus { id: pinned_s3_id }, .Left)
+    assert s.scene.focused() == pinned_s3_id
+    s.point(.Activate { id: pinned_s3_id }, .Left)
+    assert s.app.state.view == .Thread { network: acme_id(), id: chat("s3") }
 }

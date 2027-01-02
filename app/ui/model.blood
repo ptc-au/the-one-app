@@ -529,6 +529,9 @@ pub struct App {
     pub workspace_order: Map<str, Vec<core.domain.WorkspaceId>> = Map.new(),
     /// Active desktop sidebar drag-and-drop gesture, if any.
     pub sidebar_drag: Option<SidebarDrag> = .None,
+    /// Live vertical scroll offset of the desktop sidebar scroll container, synced from `ui.Scene.scroll_of`.
+    pub sidebar_scroll_y: f32 = 0.0,
+    pub sidebar_scroll_synced: bool = false,
     priv thing_pending: Map<str, PendingThing> = Map.new(),
     priv thread_config_pending: Map<str, PendingThreadConfig> = Map.new(),
     /// Per-model option selections for the next new AI Thread.
@@ -2538,7 +2541,13 @@ priv fn App.sidebar_drag_move(mut app: App, x: f32, y: f32, tree_x: f32, tree_y:
     app.reconcile_sidebar_drag()
     let .Some(drag) = app.sidebar_drag.clone() else { return }
     let live_x = if tree_w > 0.0 { tree_x } else { drag.tree_x }
-    let live_y = if tree_w > 0.0 { tree_y } else { drag.tree_y }
+    let live_y = if app.sidebar_scroll_synced {
+        title_height(app) - app.sidebar_scroll_y
+    } else if tree_w > 0.0 {
+        tree_y
+    } else {
+        drag.tree_y
+    }
     let live_w = if tree_w > 0.0 { tree_w } else { drag.tree_w }
     let dx = x - drag.start_x
     let dy = y - drag.start_y
@@ -2568,7 +2577,13 @@ priv fn App.sidebar_drag_end(mut app: App, x: f32, y: f32, tree_x: f32, tree_y: 
         return
     }
     let live_x = if tree_w > 0.0 { tree_x } else { drag.tree_x }
-    let live_y = if tree_w > 0.0 { tree_y } else { drag.tree_y }
+    let live_y = if app.sidebar_scroll_synced {
+        title_height(app) - app.sidebar_scroll_y
+    } else if tree_w > 0.0 {
+        tree_y
+    } else {
+        drag.tree_y
+    }
     let live_w = if tree_w > 0.0 { tree_w } else { drag.tree_w }
     let drop = resolve_sidebar_drop(app, drag.item, live_x, live_y, live_w, x, y)
     match (drag.item, drop) {

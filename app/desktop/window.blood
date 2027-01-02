@@ -124,6 +124,7 @@ priv fn run(args: Args, dir: str, workdir: str)
                     }
                 }
                 if runner.find_slot(.Main) is .Some(slot_ix) && runner.take_slot(slot_ix) is .Some(slot) {
+                    app.ui.sync_sidebar_scroll(mut model, slot.session.scene)
                     let focused = slot.session.scene.focused()
                     let moved = if model.take_reveal_scroll(focused) is .Some((scroll_id, target_id)) {
                         app.ui.apply_reveal_scroll(mut slot.session.scene, scroll_id, target_id, 0u64)
