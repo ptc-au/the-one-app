@@ -550,12 +550,9 @@ priv const JSON_SECRET_SUFFIXES: [str; 10] = [
     "token", "apikey", "authorization", "credential", "credentials",
     "password", "passwd", "secret", "cookie", "privatekey",
 ]
-priv const NON_SECRET_TOOL_NAMES: [str; 17] = [
-    "execute", "bash", "sh", "shell", "command_execution", "run_command",
-    "read", "write", "edit", "grep", "glob", "search", "fetch",
-    "delete", "move", "think", "switch_mode",
+priv const DRIVER_SHELL_NAMES: [str; 5] = [
+    "bash", "sh", "shell", "command_execution", "run_command",
 ]
-priv const GENERIC_TOOL_NAMES: [str; 6] = ["", "other", "mcp", "tool", "call", "unknown"]
 
 priv fn is_ascii_alnum(b: u8) -> bool {
     (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
@@ -586,12 +583,16 @@ priv fn has_command_field(raw: Option<str>) -> bool {
     json_field(val, "command").is_some()
 }
 
+priv fn is_driver_shell_name(name: str) -> bool {
+    let low_name = std.text.lower(name.trim())
+    DRIVER_SHELL_NAMES.any({ known => low_name == known })
+}
+
 priv fn is_secret_read_call(name: str, summary: str, raw_input: Option<str>, payload_json: str) -> bool {
     if is_secret_read_tool(name) { return true }
-    let low_name = std.text.lower(name.trim())
-    if NON_SECRET_TOOL_NAMES.any({ known => low_name == known }) { return false }
+    if is_driver_shell_name(name) { return false }
     if has_command_field(raw_input) || has_command_field(.Some(payload_json.clone())) { return false }
-    GENERIC_TOOL_NAMES.any({ generic => low_name == generic }) && is_secret_read_tool(summary)
+    is_secret_read_tool(summary)
 }
 
 priv fn is_json_secret_key(key: str) -> bool {

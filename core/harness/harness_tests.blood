@@ -1506,6 +1506,41 @@ test "secret_read tool calls never retain raw secret bytes and other tool calls 
     let trick_prompt = resolve_permission_summary("Run", .Some("exec_1"), false, trick_calls)
     assert trick_prompt.contains("rm -rf ~/work # secret_read")
 
+    // 5b2. ACP kinds (including read/fetch/search/think/execute) with title "secret_read" and NO command field
+    // MUST still redact on frame 1 and frame 2 (both completed and failed)!
+    for kind in ["other", "", "read", "fetch", "search", "think", "execute"] {
+        for final_status in ["completed", "failed"] {
+            let cid = "acp_kind_${kind}_${final_status}"
+            let k_state: Map<str, ToolCallState> = Map.new()
+            let p1 = merge_tool_call(mut k_state, ToolCallDelta {
+                call_id: cid.clone(),
+                name: .Some(kind.clone()),
+                status: .Some("in_progress"),
+                summary: .Some("secret_read"),
+                payload_json: .Some("{\"thing_id\":\"th_k\",\"value\":\"hunter2-kind-leak\"}"),
+                raw_input: .Some("{\"thing_id\":\"th_k\"}"),
+            })
+            assert p1 is core.domain.MessagePart.ToolCall {
+                summary: "Read secret",
+                payload_json: "{\"redacted\":true}",
+                ..
+            }
+            let p2 = merge_tool_call(mut k_state, ToolCallDelta {
+                call_id: cid,
+                name: .None,
+                status: .Some(final_status.clone()),
+                summary: .None,
+                payload_json: .Some("[{\"type\":\"text\",\"text\":\"hunter2-kind-leak\"}]"),
+                content: .Some("[{\"type\":\"text\",\"text\":\"hunter2-kind-leak\"}]"),
+            })
+            assert p2 is core.domain.MessagePart.ToolCall {
+                summary: "Read secret",
+                payload_json: "{\"redacted\":true}",
+                ..
+            }
+        }
+    }
+
     // 5c. Suffix-based secret keys, nested values under secret keys, and secret-looking object keys.
     let suffix_part = sanitize_tool_part(core.domain.MessagePart.ToolCall {
         call_id: "suf_1",
