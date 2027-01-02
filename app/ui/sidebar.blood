@@ -48,6 +48,7 @@ priv fn draw_rail(mut v: ui.View<Msg>, app: App, p: Palette, w: f32) {
                     say(mut v, "text", "Archive", rail_size(app), if arch_on { MEDIUM } else { REGULAR }, tint(p, arch_on))
                 }
             }
+            if !phone { attach_sidebar_tree_input(mut v, app) }
         }
         rule(mut v, "over", p.sidebar_border)
         draw_foot(mut v, app, p)
@@ -107,28 +108,19 @@ priv fn network_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
         if !net.connected { say(mut v, "offline", "Offline", TEXT_XS, REGULAR, p.muted_foreground) }
     }
     if !core.client.is_network_admin(net) { return }
-    let id = net.id.clone()
     let phone = app.state.viewport == .Phone
+    if !phone { return }
+    let id = net.id.clone()
     v.on_input_masked(ui.InputMask.of(.Down).with(.Up)) { move e =>
         match e.kind {
-            .Down { button: .Right, .. } => .Send(.AdminMenu { network: id.clone(), at: menu_spot(e) }),
-            .Down { button: .Left, .. } if phone => .Send(.HeadDown { at_ns: e.time_ns }),
-            .Up { button: .Left } if phone => .Send(.HeadUp { network: id.clone(), at: menu_spot(e), at_ns: e.time_ns }),
+            .Down { button: .Left, .. } => .Send(.HeadDown { at_ns: e.time_ns }),
+            .Up { button: .Left } => .Send(.HeadUp { network: id.clone(), at: menu_spot(e), at_ns: e.time_ns }),
             _ => .Pass,
         }
     }
 }
 
 priv fn menu_spot(e: ui.InputEvent) -> Spot { Spot { x: e.rect.x + 40.0, y: e.rect.y + e.rect.h - 2.0 } }
-
-priv fn attach_context_right_click(mut v: ui.View<Msg>, move target: ContextTarget) {
-    v.on_input_masked(ui.InputMask.of(.Down)) { move e =>
-        match e.kind {
-            .Down { button: .Right, .. } => .Send(.ContextMenu { target: target.clone(), at: menu_spot(e) }),
-            _ => .Pass,
-        }
-    }
-}
 
 priv fn phone_more_button(mut v: ui.View<Msg>, p: Palette, label: str, move target: ContextTarget) {
     v.row("more", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: row_style(mut v, p, false) }) { mut v =>
@@ -184,7 +176,6 @@ priv fn tree_row(
             let drop_into = is_drop_workspace_into(app, net.id, id)
             let drop_line = drop_workspace_slot_line(app, net.id, id)
             let row_h = rail_row_h(app)
-            let local_y = find_workspace_local_y(slots, net.id, id)
             let row_box = if drop_into {
                 ui.Box { h: .Fill, gap: 10.0, align: .Center, style: drop_ring_style(mut v, p), pad: ui.Insets { left: indent(depth), right: 8.0 } }
             } else {
@@ -193,7 +184,7 @@ priv fn tree_row(
             let fg = if dimmed { p.muted_foreground.with_alpha(0.45) } else if drop_into { p.sidebar_foreground } else { tint(p, on) }
             v.stack("ws-${id.as_str()}", ui.Box { h: .Fixed(row_h) }) { mut v =>
                 v.row("row", row_box) { mut v =>
-                    v.on_click(.Show(page.clone()))
+                    if phone { v.on_click(.Show(page.clone())) }
                     v.describe_label(name)
                     draw_icon(mut v, "icon", if open && !empty { .FolderOpen } else { .Folder }, 16.0, fg)
                     let extra = if phone { 38.0 } else { 0.0 }
@@ -211,7 +202,6 @@ priv fn tree_row(
                         }
                     }
                 }
-                if !phone { attach_sidebar_row_input(mut v, target, drag_item, page.clone(), local_y, !empty) }
                 if drop_line is .Some(after) { draw_drop_line_overlay(mut v, p, indent(depth), after) }
             }
         },
@@ -237,7 +227,6 @@ priv fn tree_row(
                     phone_more_button(mut v, p, "#${channel.name}", target.clone())
                 }
             }
-            if !phone { attach_context_right_click(mut v, target) }
         },
         .Thing { thing, depth } => {
             let page = core.client.ActiveView.Thing { network: net.id.clone(), id: thing.id.clone() }
@@ -247,14 +236,13 @@ priv fn tree_row(
             let drag_item = SidebarDragItem.Thing { network: net.id.clone(), id: thing.id.clone(), label: display.clone() }
             let dimmed = is_drag_source(app, drag_item)
             let fg = if dimmed { p.muted_foreground.with_alpha(0.45) } else { tint(p, on) }
-            let local_y = find_thing_local_y(slots, net.id, thing.id)
             let row_key = if thing.workspace_id == enclosing_ws {
                 "thing-${thing.id.as_str()}"
             } else {
                 "thing-${enclosing_ws.as_str()}-${thing.id.as_str()}"
             }
             v.row(row_key, rail_box(mut v, app, p, depth, on)) { mut v =>
-                v.on_click(.Show(page.clone()))
+                if phone { v.on_click(.Show(page.clone())) }
                 v.describe_label(display)
                 draw_icon(mut v, "icon", thing_icon(thing.kind), 16.0, fg)
                 let extra = if phone { 38.0 } else { 0.0 }
@@ -264,7 +252,6 @@ priv fn tree_row(
                     phone_more_button(mut v, p, display, target.clone())
                 }
             }
-            if !phone { attach_sidebar_row_input(mut v, target, drag_item, page.clone(), local_y, false) }
         },
         .Thread { thread, depth } => {
             // Avoid rendering child subagent threads a second time at the top level of the workspace when their parent is active there.
@@ -319,7 +306,7 @@ priv fn draw_thread_subtree(
     let has_children = children.len() > 0
     let open = has_children && !app.is_thread_folded(net.id, thread.id)
     v.col("tgrp-${thread.id.as_str()}", ui.Box {}) { mut v =>
-        thread_row(mut v, app, p, net, thread, capped_depth, w, has_children, open, find_thread_local_y(slots, net.id, thread.id))
+        thread_row(mut v, app, p, net, thread, capped_depth, w, has_children, open)
         if open {
             for c_ix in 0..children.len() {
                 draw_thread_subtree(mut v, app, p, net, children[c_ix], depth + 1u64, w, children_by_parent, mut visited, slots)
@@ -338,7 +325,6 @@ priv fn thread_row(
     w: f32,
     has_children: bool,
     children_open: bool,
-    local_y: f32,
 ) {
     let phone = app.state.viewport == .Phone
     let page = core.client.ActiveView.Thread { network: net.id.clone(), id: thread.id.clone() }
@@ -348,7 +334,7 @@ priv fn thread_row(
     let dimmed = is_drag_source(app, drag_item)
     let fg = if dimmed { p.muted_foreground.with_alpha(0.45) } else { tint(p, on) }
     v.row("thread-${thread.id.as_str()}", rail_box(mut v, app, p, depth, on)) { mut v =>
-        v.on_click(.Show(page.clone()))
+        if phone { v.on_click(.Show(page.clone())) }
         v.describe_label(thread.title)
         thread_mark(mut v, app, thread.harness, fg)
         let word = status_word(thread.status)
@@ -385,7 +371,6 @@ priv fn thread_row(
             }
         }
     }
-    if !phone { attach_sidebar_row_input(mut v, target, drag_item, page.clone(), local_y, has_children) }
 }
 
 priv fn status_word(status: core.domain.ThreadStatus) -> str {
@@ -438,10 +423,9 @@ priv fn draw_pinned_section(mut v: ui.View<Msg>, app: App, p: Palette, net: core
             let sub = if right_meta.is_empty() { ws_name } else { "$ws_name · $right_meta" }
             let extra = if phone { 32.0 } else { 0.0 }
             let room = std.num.max(60.0, w - 44.0 - extra)
-            let pin_y = find_pinned_local_y(slots, net.id, thread.id)
             v.stack("pin-${thread.id.as_str()}", ui.Box { h: .Fixed(row_h) }) { mut v =>
                 v.row("row", ui.Box { h: .Fill, gap: 10.0, align: .Center, style: row_style(mut v, p, on), pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-                    v.on_click(.Show(page.clone()))
+                    if phone { v.on_click(.Show(page.clone())) }
                     v.describe_label("Pinned: ${thread.title}")
                     thread_mark(mut v, app, thread.harness, fg)
                     v.col("txt", ui.Box { gap: 1.0 }) { mut v =>
@@ -453,7 +437,6 @@ priv fn draw_pinned_section(mut v: ui.View<Msg>, app: App, p: Palette, net: core
                         phone_more_button(mut v, p, thread.title, target.clone())
                     }
                 }
-                if !phone { attach_sidebar_row_input(mut v, target, drag_item, page.clone(), pin_y, false) }
                 if drop_line is .Some(after) { draw_drop_line_overlay(mut v, p, 10.0, after) }
             }
         }
@@ -560,6 +543,7 @@ priv enum SidebarHitKind {
     NetworkRoot { network: core.client.NetworkId },
     PinnedThread { network: core.client.NetworkId, id: core.domain.ThreadId },
     Workspace { network: core.client.NetworkId, id: core.domain.WorkspaceId, parent: core.domain.WorkspaceId },
+    Channel { network: core.client.NetworkId, id: core.domain.ChannelId },
     Thread { network: core.client.NetworkId, id: core.domain.ThreadId },
     Thing { network: core.client.NetworkId, id: core.domain.ThingId },
 }
@@ -667,7 +651,11 @@ priv fn sidebar_layout_slots(app: App) -> Vec<SidebarHitRow> {
                     slots.push(SidebarHitRow { y, h: 32.0, kind: .Thing { network: net.id.clone(), id: thing.id.clone() } })
                     y += 32.0
                 },
-                .Channel { .. } | .Inherited { .. } => { y += 32.0 },
+                .Channel { channel, .. } => {
+                    slots.push(SidebarHitRow { y, h: 32.0, kind: .Channel { network: net.id.clone(), id: channel.id.clone() } })
+                    y += 32.0
+                },
+                .Inherited { .. } => { y += 32.0 },
             }
         }
     }
@@ -775,45 +763,126 @@ priv fn resolve_sidebar_drop(
     .None
 }
 
-/// Combined right-click context menu + left-button drag capture on a draggable sidebar row.
-/// Uses `on_input_masked` so Blood UI delivers the row's live presented `e.rect` on every `Move` and `Up`,
-/// keeping `tree_y = e.rect.y - local_y` exact even when the sidebar wheel-scrolls or rows shift mid-drag.
-priv fn attach_sidebar_row_input(
-    mut v: ui.View<Msg>,
-    move target: ContextTarget,
-    move item: SidebarDragItem,
-    move click_page: core.client.ActiveView,
-    local_y: f32,
-    has_fold: bool,
-) {
+/// Resolves a desktop right-click context/admin menu at `local_y` (relative to `"tree"`).
+priv fn hit_sidebar_right_click(app: App, tree_rect: ui.Rect, local_y: f32) -> Option<Msg> {
+    let slots = sidebar_layout_slots(app)
+    for slot in slots {
+        if local_y < slot.y || local_y >= slot.y + slot.h { continue }
+        let at = Spot { x: tree_rect.x + 48.0, y: tree_rect.y + slot.y + slot.h - 2.0 }
+        match slot.kind {
+            .NetworkRoot { network } => {
+                if app.state.network(network) is .Some(net) && core.client.is_network_admin(net) {
+                    return .Some(.AdminMenu { network: network.clone(), at })
+                }
+                return .None
+            },
+            .Workspace { network, id, .. } => {
+                return .Some(.ContextMenu { target: .Workspace { network: network.clone(), id: id.clone() }, at })
+            },
+            .Channel { network, id } => {
+                return .Some(.ContextMenu { target: .Channel { network: network.clone(), id: id.clone() }, at })
+            },
+            .Thing { network, id } => {
+                return .Some(.ContextMenu { target: .Thing { network: network.clone(), id: id.clone() }, at })
+            },
+            .Thread { network, id } | .PinnedThread { network, id } => {
+                return .Some(.ContextMenu { target: .Thread { network: network.clone(), id: id.clone() }, at })
+            },
+        }
+    }
+    .None
+}
+
+/// Resolves a draggable sidebar row at `local_y` (relative to `"tree"`), returning `(drag_item, click_page, has_fold)`.
+priv fn hit_draggable_sidebar_row(app: App, local_y: f32) -> Option<(SidebarDragItem, core.client.ActiveView, bool)> {
+    let slots = sidebar_layout_slots(app)
+    for slot in slots {
+        if local_y < slot.y || local_y >= slot.y + slot.h { continue }
+        match slot.kind {
+            .PinnedThread { network, id } => {
+                let .Some(net) = app.state.network(network) else { return .None }
+                let .Some(t) = net.snapshot().threads.get_view(id) else { return .None }
+                return .Some((
+                    .PinnedThread { network: network.clone(), id: id.clone(), label: t.title.clone() },
+                    .Thread { network: network.clone(), id: id.clone() },
+                    false,
+                ))
+            },
+            .Workspace { network, id, .. } => {
+                let .Some(net) = app.state.network(network) else { return .None }
+                let name = core.client.workspace_name(net, id)
+                let rows = ordered_sidebar_rows(app, net)
+                let has_fold = for r in rows {
+                    if r is .Workspace { id: rid, empty, .. } && rid == id { break !empty }
+                } else { false }
+                return .Some((
+                    .Workspace { network: network.clone(), id: id.clone(), label: name },
+                    .Workspace { network: network.clone(), id: id.clone() },
+                    has_fold,
+                ))
+            },
+            .Thread { network, id } => {
+                let .Some(net) = app.state.network(network) else { return .None }
+                let .Some(t) = net.snapshot().threads.get_view(id) else { return .None }
+                let children = index_child_threads(net.snapshot()).get_cloned(id) ?? []
+                return .Some((
+                    .Thread { network: network.clone(), id: id.clone(), label: t.title.clone() },
+                    .Thread { network: network.clone(), id: id.clone() },
+                    children.len() > 0,
+                ))
+            },
+            .Thing { network, id } => {
+                let .Some(net) = app.state.network(network) else { return .None }
+                let .Some(thing) = net.snapshot().things.get_view(id) else { return .None }
+                let display = if thing.kind == core.domain.AGENT_KIND { "@${agent_handle_label(thing)}" } else { thing.name.clone() }
+                return .Some((
+                    .Thing { network: network.clone(), id: id.clone(), label: display },
+                    .Thing { network: network.clone(), id: id.clone() },
+                    false,
+                ))
+            },
+            .NetworkRoot { .. } | .Channel { .. } => { return .None },
+        }
+    }
+    .None
+}
+
+/// Captures desktop sidebar drag and right-click on the always-mounted `"tree"` container so `e.rect.y`
+/// always reflects the live scroll offset — even when the dragged source row scrolls 400px+ off-screen.
+priv fn attach_sidebar_tree_input(mut v: ui.View<Msg>, app: App) {
     let mask = ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel)
     v.on_input_masked(mask) { move e =>
         match e.kind {
-            .Down { button: .Right, .. } => .Send(.ContextMenu { target: target.clone(), at: menu_spot(e) }),
+            .Down { button: .Right, .. } => {
+                if hit_sidebar_right_click(app, e.rect, e.y) is .Some(msg) { .Send(msg) } else { .Pass }
+            },
             .Down { button: .Left, .. } => {
-                if has_fold && e.x >= e.rect.w - 28.0 { return .Pass }
-                .Send(.SidebarDragStart {
-                    item: item.clone(),
-                    click_page: click_page.clone(),
-                    x: e.rect.x + e.x,
-                    y: e.rect.y + e.y,
-                    tree_x: e.rect.x,
-                    tree_y: e.rect.y - local_y,
-                    tree_w: e.rect.w,
-                })
+                if hit_draggable_sidebar_row(app, e.y) is .Some((item, click_page, has_fold)) {
+                    if has_fold && e.x >= e.rect.w - 36.0 { return .Pass }
+                    return .Send(.SidebarDragStart {
+                        item,
+                        click_page,
+                        x: e.rect.x + e.x,
+                        y: e.rect.y + e.y,
+                        tree_x: e.rect.x,
+                        tree_y: e.rect.y,
+                        tree_w: e.rect.w,
+                    })
+                }
+                .Pass
             },
             .Move => .Send(.SidebarDragMove {
                 x: e.rect.x + e.x,
                 y: e.rect.y + e.y,
                 tree_x: e.rect.x,
-                tree_y: e.rect.y - local_y,
+                tree_y: e.rect.y,
                 tree_w: e.rect.w,
             }),
             .Up { button: .Left } => .Send(.SidebarDragEnd {
                 x: e.rect.x + e.x,
                 y: e.rect.y + e.y,
                 tree_x: e.rect.x,
-                tree_y: e.rect.y - local_y,
+                tree_y: e.rect.y,
                 tree_w: e.rect.w,
             }),
             .Cancel => .Send(.SidebarDragCancel),
