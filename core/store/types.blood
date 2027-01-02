@@ -243,6 +243,16 @@ priv struct SecretRow {
 }
 
 @derive(sql.Row)
+priv struct ReceiptRow {
+    cmd_hash: str,
+    seq: i64,
+    events_json: str,
+}
+
+@derive(sql.Row, Copy)
+priv struct SeqRow { seq: i64 }
+
+@derive(sql.Row)
 priv struct EventRow {
     seq: i64,
     payload_json: str,

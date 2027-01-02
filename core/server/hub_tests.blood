@@ -588,6 +588,80 @@ test "unreadable event row falls back to snapshot and never stalls subsequent li
     }
 }
 
+/// What of `heard` brings a replica up to date.
+priv fn news(heard: [core.wire.ServerMsg]) -> Vec<core.wire.ServerMsg> { [m.clone() for m in heard if m is .Snapshot { .. } | .EventBatch { .. }] }
+
+/// Makes the newest event unreadable, before the hub gets to it.
+priv fn lose_last_event(utf8: bool) needs { sql.Db } fails { sql.Error, core.store.StoreError } {
+    let head = core.store.head_seq()?.to_i64()
+    let _ = if utf8 {
+        sql"UPDATE events SET payload_json = X'FFFE' WHERE seq = ${head}".exec()?
+    } else {
+        sql"UPDATE events SET payload_json = '{not json' WHERE seq = ${head}".exec()?
+    }
+}
+
+test "events around one that can't be read still arrive, live and after a reconnect" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        let hub = open_for_eve()?
+        let client = attach_ok(mut hub, 0)
+        tell(mut hub, client, subscribe_as("eve", 0))
+        let sync = core.wire.ClientSync.new()
+        for m in told(mut hub, client)? { let _ = sync.receive(m) }
+        let old = sync.clone()
+
+        let _ = core.store.apply(add_person("one"))?
+        let lost = core.store.apply(add_person("two"))?.seq
+        lose_last_event(false)?
+        let _ = core.store.apply(add_person("three"))?
+        let _ = core.store.apply(add_person("four"))?
+        lose_last_event(true)?
+        let head = core.store.apply(add_person("five"))?.seq
+        hub.publish()?
+
+        let again = attach_ok(mut hub, 0)
+        tell(mut hub, again, subscribe_as("eve", old.last_seq))
+        let (live, late) = (news(told(mut hub, client)?), news(told(mut hub, again)?))
+        for (heard, replica) in [(live, sync), (late, old)] {
+            assert heard.len() == 4
+            assert heard[0] is .EventBatch { events } && events.len() == 1 && events[0].event is .PersonCreated { .. }
+            assert heard[1] is .Snapshot { seq, snapshot, .. } && seq == lost && snapshot == core.store.load_snapshot()?
+            assert heard[2] is .EventBatch { events: later } && [e.event is .Hidden for e in later] == [false, true, false]
+            assert heard[3] is .Snapshot { seq: last, .. } && last == head
+            let mine = replica.clone()
+            for m in heard { assert mine.receive(m) == .Ready }
+            assert mine.last_seq == head && mine.snapshot == core.store.load_snapshot()?
+        }
+        // Everything is settled, and the next event comes alone.
+        assert core.store.pending_outbox(10)?.is_empty()
+        let _ = core.store.apply(add_person("six"))?
+        hub.publish()?
+        assert told(mut hub, client)?.len() == 1
+    }
+}
+
+test "a command that comes again with the same request ID gets the same answer" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        let hub = open_for_eve()?
+        let client = attach_ok(mut hub, 0)
+        tell(mut hub, client, subscribe_as("eve", 0))
+        let _ = told(mut hub, client)?
+        tell(mut hub, client, .Command { req_id: "q", cmd: add_person("one") })
+        let first = told(mut hub, client)?
+        assert first.len() == 2 && first[1] is .CommandOk { req_id: "q", events, .. } && events.len() == 1
+
+        // The connection was lost with the answer.
+        let back = attach_ok(mut hub, 0)
+        tell(mut hub, back, subscribe_as("eve", 0))
+        let _ = told(mut hub, back)?
+        tell(mut hub, back, .Command { req_id: "q", cmd: add_person("one") })
+        assert told(mut hub, back)? == [first[1].clone()]
+        tell(mut hub, back, .Command { req_id: "q", cmd: add_person("two") })
+        assert told(mut hub, back)?[0] is .CommandErr { req_id: "q", error: .Conflict { .. }, .. }
+        assert news(told(mut hub, client)?).is_empty()
+    }
+}
+
 test "Hub.attach enforces MAX_PEERS cap and recovers after detach" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         core.store.migrate()?

@@ -28,16 +28,12 @@ priv fn work(
                 let _ = reports.send((thread.clone(), .Tidied { ok }))
             },
             .RecoverWakeups(thread) => {
-                let messages = provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
-                    core.client.fetch_messages(config.base_url, config.token, .Runner(config.device_id.clone()), thread) catch {
-                        e => {
-                            let why = "$e"
-                            std.Log.warn("core.runner.recover_wakeups_failed", [.Str("thread", thread.as_str()), .Str("error", why)])
-                            continue
-                        },
-                    }
+                if messages_of(config, thread) is .Some(messages) { let _ = reports.send((thread.clone(), .RecoveredWakeups { messages: messages.clone() })) }
+            },
+            .RecoverPrompts { thread, since_ms } => {
+                if messages_of(config, thread) is .Some(messages) {
+                    let _ = reports.send((thread.clone(), .RecoveredPrompts { messages: messages.clone(), since_ms }))
                 }
-                let _ = reports.send((thread.clone(), .RecoveredWakeups { messages }))
             },
             .SweepOrphans { active_threads, active_paths } => sweep_orphan_worktrees(config, active_threads, active_paths, worktree_lock),
             .Run(turn) => {
@@ -48,6 +44,22 @@ priv fn work(
                 let ended = run_chore_turn(config, turn, signals, reports, stopping, worktree_lock)
                 signals.close(turn.id)
                 tell(reports, turn, ended)
+            },
+        }
+    }
+}
+
+/// The thread's messages, to find prompts that nobody got to. Nothing when the server doesn't give them.
+priv fn messages_of(config: RunnerConfig, thread: core.domain.ThreadId) -> Option<Vec<core.domain.Message>>
+    needs { http.HostLookup, tls.Tls, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+{
+    provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+        match try core.client.fetch_messages(config.base_url, config.token, .Runner(config.device_id.clone()), thread) {
+            .Ok(messages) => .Some(messages),
+            .Err(e) => {
+                let why = "$e"
+                std.Log.warn("core.runner.recover_failed", [.Str("thread", thread.as_str()), .Str("error", why)])
+                .None
             },
         }
     }

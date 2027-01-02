@@ -1105,7 +1105,7 @@ test "SQLite migrate refuses opening a newer database schema version without mod
         let before = load_snapshot()?
         let _ = sql"INSERT INTO schema_migrations (version, name, checksum) VALUES (999, 'future_schema_v999', 'deadbeef')".exec()?
         assert (try migrate()) == .Err(sql.Error.MigrationMismatch { version: 999i64 })
-        assert schema_version_error(999i64) == "database schema version 999 is newer than this build supports (max 14)"
+        assert schema_version_error(999i64) == "database schema version 999 is newer than this build supports (max 15)"
         assert load_snapshot()? == before
         assert sql"SELECT MAX(version) FROM schema_migrations".scalar<i64>()? == 999i64
     }
@@ -1270,5 +1270,20 @@ test "events_page stops at limit before decoding a later corrupt event row" {
         let page = events_page(0, 2, 1_000_000)?
         assert page.events.len() == 2 && page.has_more
         assert page.events[0].seq == 1 && page.events[1].seq == 2
+    }
+}
+
+test "an event that can't be read comes as hidden, and doesn't hide the ones around it" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate()?
+        for i in 0..70u64 { let _ = apply_at(.CreateGroup { id: core.domain.GroupId.new("g-$i"), name: "G" }, 10)? }
+        let _ = sql"UPDATE events SET payload_json = '{not json' WHERE seq = 3".exec()?
+        let _ = sql"UPDATE events SET payload_json = X'FFFE' WHERE seq = 66".exec()?
+        let log = read_log(0)?
+        assert log.unreadable == [3u64, 66] && [e.seq for e in log.events] == [seq for seq in 1..71u64]
+        assert [e.seq for e in log.events if e.event is .Hidden] == log.unreadable
+        assert read_log(66)?.unreadable.is_empty() && (try events_since(0)) is .Err(.Codec(_))
+        let page = events_page(64, 4, 1_000_000)?
+        assert page.has_more && [e.event is .Hidden for e in page.events] == [false, true, false, false]
     }
 }

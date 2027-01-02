@@ -21,6 +21,8 @@ priv enum Chore {
     Tidy(core.domain.ThreadId),
     /// Fetches a parent thread's messages after startup to recover any unstarted `wakeup-` messages.
     RecoverWakeups(core.domain.ThreadId),
+    /// Fetches a thread's messages after events got lost, to recover prompts that came after `since_ms`.
+    RecoverPrompts { thread: core.domain.ThreadId, since_ms: i64 },
     /// Sweeps stale worktree directories that no longer match an active thread or any live shared worktree path.
     SweepOrphans { active_threads: Vec<core.domain.ThreadId>, active_paths: Vec<str> },
 }
@@ -102,11 +104,11 @@ pub fn sweep_orphan_worktrees(
     }
     for entry in entries {
         if entry.kind != .Dir || keep.contains(entry.name) { continue }
-        let wt = core.harness.ThreadWorktree {
-            root: "${config.data_dir}/${core.domain.WORKTREES_DIR}",
-            space: config.base_url.clone(),
-            thread_id: entry.name.clone(),
+        let .Some(thread) = thread_of_folder(entry.name) else {
+            std.Log.warn("core.runner.orphan_worktree_left", [.Str("dir", entry.name), .Str("error", "its name doesn't say whose it was")])
+            continue
         }
+        let wt = worktree_of(config, thread)
         let res: Result<(), core.harness.HarnessError> = lock.gate.with { mut _ =>
             try core.harness.remove_thread_worktree(wt)
         }
@@ -115,6 +117,15 @@ pub fn sweep_orphan_worktrees(
             std.Log.warn("core.runner.orphan_worktree_left", [.Str("dir", entry.name), .Str("error", why)])
         }
     }
+}
+
+/// The thread that a worktree folder is named after. Nothing for a folder with another kind of name, or with the hash that
+/// stands for a very long ID.
+priv fn thread_of_folder(name: str) -> Option<core.domain.ThreadId> {
+    // `_x5f` in a folder's name is what `%5f` is in an address.
+    let found = ""
+    std.enc.push_percent_decode(mut found, name.replace("_x", "%")) catch { std.Malformed { .. } => return .None }
+    if core.harness.safe_ref_token(found) == name { .Some(core.domain.ThreadId.new(found)) } else { .None }
 }
 
 /// Has the worktrees of this device's archived or moved-away threads removed, each once its turn is over
@@ -144,12 +155,12 @@ fn Coordinator.tidy_archived(mut c: Coordinator, snapshot: core.domain.Snapshot,
 
 /// Whether another active thread on this device still uses `thread`'s owned worktree folder
 /// (even if `thread.worktree_path` was already cleared by a device switch).
-priv fn Coordinator.worktree_in_use_by_other(c: Coordinator, snapshot: core.domain.Snapshot, thread: core.domain.ThreadId, saved: Option<str>) -> bool {
+fn Coordinator.worktree_in_use_by_other(c: Coordinator, snapshot: core.domain.Snapshot, thread: core.domain.ThreadId, saved: Option<str>) -> bool {
     let owned_path: Option<str> = match c.placed.get_cloned(thread) {
         .Some(p) => .Some(p),
         .None => saved.clone(),
     }
-    let suffix = "/${thread.as_str()}"
+    let suffix = "/${core.harness.safe_ref_token(thread.as_str())}"
     for other in snapshot.threads.values_view() {
         if other.id == thread { continue }
         if !(c.runs(snapshot, other.id) || c.index_of(other.id).is_some()) { continue }

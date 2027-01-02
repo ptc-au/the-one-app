@@ -1,0 +1,216 @@
+namespace core.store
+
+priv fn eve() -> core.domain.PersonId { core.domain.PersonId.new("eve") }
+
+priv fn eves() -> core.domain.Actor { .Person(eve()) }
+
+priv fn talk_id() -> core.domain.ThreadId { core.domain.ThreadId.new("rc-talk") }
+
+priv fn box() -> core.domain.DeviceId { core.domain.DeviceId.new("rc-box") }
+
+priv fn line(id: str, text: str) -> core.domain.Command {
+    .AppendMessage { id: core.domain.MessageId.new(id), thread_id: talk_id(), author_id: .Some(eve()), role: "user", content: text.clone(), parts: [] }
+}
+
+priv fn heart(message: str) -> core.domain.Command {
+    .ToggleReaction {
+        channel_id: core.domain.ChannelId.new("rc-room"), message_id: core.domain.ChannelMessageId.new(message), emoji: "❤️", person_id: eve(),
+    }
+}
+
+/// Eve, who has a device with an AI Thread on it, and a channel with a message.
+priv fn furnish_for_eve() needs { sql.Db, std.Log } fails { StoreError } {
+    let root = core.domain.WorkspaceId.global()
+    for cmd in [
+        core.domain.Command.Join {
+            person_id: eve(), name: "Eve", email: "eve@example.com", device_id: box(), device_name: "Box", platform: .Linux,
+            capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "rc-box", workspace_id: .None,
+        },
+        .SetDeviceOnline { id: box(), online: true },
+        .CreateThread { id: talk_id(), workspace_id: root.clone(), actor_id: eve(), device_id: .Some(box()), title: "Talk" },
+        .CreateChannel { id: core.domain.ChannelId.new("rc-room"), workspace_id: root, name: "room", topic: "", private: false },
+        .PostChannelMessage {
+            id: core.domain.ChannelMessageId.new("rc-hi"), channel_id: core.domain.ChannelId.new("rc-room"), parent_id: .None, author_id: .Some(eve()),
+            agent_thing_id: .None, content: "Hi", parts: [],
+        },
+    ] { let _ = apply_at(cmd, 1)? }
+}
+
+priv fn receipts() -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT COUNT(*) FROM command_receipts".scalar<i64>()? }
+
+/// The same request again gives the same answer and does nothing. Another command under its ID is refused.
+priv fn check_receipts() needs { sql.Db, std.Log } fails { StoreError, sql.Error } {
+    furnish_for_eve()?
+    assert receipts()? == 0
+    for (rid, cmd) in [("q-1", heart("rc-hi")), ("q-2", line("rc-m-1", "Hello"))] {
+        let first = apply_at(cmd, 10, eves(), .Some(rid.clone()))?
+        assert first.events.len() == 1
+        // Others go on in the meantime.
+        let _ = apply_at(.RenameDevice { id: box(), name: "Box $rid" }, 11)?
+        let (head, state, pending) = (head_seq()?, load_snapshot()?, pending_outbox(100)?.len())
+        let again = apply_at(cmd, 12, eves(), .Some(rid.clone()))?
+        assert again.seq == first.seq && again.events == first.events && again.effects.is_empty()
+        assert head_seq()? == head && load_snapshot()? == state && pending_outbox(100)?.len() == pending
+
+        assert (try apply_at(line("rc-else", "Else"), 13, eves(), .Some(rid.clone()))) is .Err(.Domain(.Conflict { req_id })) && req_id == rid
+        assert head_seq()? == head
+    }
+    assert thread_messages(talk_id())?.len() == 1 && receipts()? == 2
+
+    // Each actor has request IDs of their own, and the kind of actor counts.
+    for actor in [core.domain.Actor.Agent(eve()), .Server] {
+        assert apply_at(heart("rc-hi"), 14, actor, .Some("q-1"))?.events.len() == 1
+    }
+    // No ID means that nothing is kept, and what was refused may be tried again.
+    for none in [Option<str>.None, .Some("")] { assert apply_at(heart("rc-hi"), 15, eves(), none)?.events.len() == 1 }
+    assert (try apply_at(line("rc-m-1", "Hello"), 16, eves(), .Some("q-3"))) is .Err(.Domain(.MessageAlreadyExists { .. }))
+    assert apply_at(line("rc-m-2", "Hello"), 17, eves(), .Some("q-3"))?.events.len() == 1
+    for bad in ["r".repeat(257), "a\0b"] { assert (try apply_at(heart("rc-hi"), 18, eves(), .Some(bad.clone()))) is .Err(.Domain(_)) }
+    assert receipts()? == 5 && replayed()? == load_snapshot()?
+
+    // A day later only the new one is there.
+    let _ = apply_at(heart("rc-hi"), 17 + RECEIPT_MAX_AGE_MS + 1, eves(), .Some("q-4"))?
+    assert receipts()? == 1
+    // So does one that many events followed.
+    let _ = sql"UPDATE command_receipts SET seq = seq - ${RECEIPT_MAX_EVENTS + 2}".exec()?
+    let _ = apply_at(heart("rc-hi"), 17 + RECEIPT_MAX_AGE_MS + 2, eves(), .Some("q-5"))?
+    assert receipts()? == 1
+}
+
+test "the same request twice happens once and gets the same answer" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate()?
+        check_receipts()?
+    }
+}
+
+/// A v14 database in which the device of `t-lost` was removed, which older builds left in the thread.
+priv fn furnish_v14() needs { sql.Db } fails { sql.Error } {
+    furnish_v13()?
+    let v14 = if sql.Db.dialect() == sql.Dialect.Postgres { MIGRATION_V14_PG } else { MIGRATION_V14_SQLITE }
+    let _ = sql.exec(v14, [])?
+    let checksum = sql.Migration.checksum(v14)
+    let _ = sql"INSERT INTO schema_migrations (version, name, checksum) VALUES (14, 'thread_cancel_requested_v14', ${checksum})".exec()?
+    let lost = core.domain.DeviceId.new("gone")
+    let root = core.domain.WorkspaceId.global()
+    let idle = std.json.encode(core.domain.ThreadStatus.Idle)
+    let _ = sql"UPDATE threads SET cancel_requested = (1 = 1) WHERE id = 't-cancelled'".exec()?
+    let _ = sql"INSERT INTO threads (id, workspace_id, device_id, status_json, title, archived, updated_at_ms) VALUES ('t-lost', 'global', 'gone', ${idle}, 'Lost', 0, 400)".exec()?
+    let seq = sql"SELECT next_event_seq FROM store_meta WHERE id = 1".scalar<i64>()?
+    for ev in [
+        core.domain.Event.DeviceEnrolled {
+            id: lost.clone(), owner_id: .None, workspace_id: root.clone(), thing_id: core.domain.ThingId.for_device(lost), name: "Gone", platform: .Linux,
+            capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "gone",
+        },
+        .ThreadCreated { id: core.domain.ThreadId.new("t-lost"), workspace_id: root, device_id: .Some(lost.clone()), title: "Lost", at_ms: 400 },
+        .DeviceRemoved { id: lost },
+    ] {
+        let raw = std.json.encode(ev)
+        let _ = sql"INSERT INTO events (seq, payload_json) VALUES (${seq}, ${raw})".exec()?
+        seq += 1
+    }
+    let _ = sql"UPDATE store_meta SET next_event_seq = ${seq} WHERE id = 1".exec()?
+}
+
+priv fn check_v15_upgrade() needs { sql.Db, std.Log } fails { StoreError, sql.Error } {
+    migrate()?
+    migrate()?
+    let snap = load_snapshot()?
+    assert snap.threads.get_view(core.domain.ThreadId.new("t-lost")) is .Some(t) && t.device_id.is_none()
+    assert replayed()? == snap && snap.threads.len() == 4
+    check_receipts()?
+}
+
+test "v14 database upgrades to v15 on SQLite, lets go of removed devices and takes receipts" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish_v14()?
+        check_v15_upgrade()?
+    }
+}
+
+priv fn check_removed_device() needs { sql.Db, std.Log } fails { StoreError } {
+    furnish_for_eve()?
+    let _ = apply_at(.SetThreadStatus { thread_id: talk_id(), status: .Working }, 2)?
+    let _ = apply_at(.RemoveDevice { id: box() }, 3)?
+    let snap = load_snapshot()?
+    assert snap.threads.get_view(talk_id()) is .Some(t) && t.device_id.is_none() && t.status is .Failed { .. }
+    assert replayed()? == snap
+}
+
+test "removing a device takes it from its threads, in the tables and in a replay" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate()?
+        check_removed_device()?
+    }
+}
+
+@tag("pg")
+test "v14 database upgrades to v15 on Postgres, where a removed device also leaves its threads" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, crypto.Unaudited, tls.Disabled } {
+        let .Some(url) = std.sys.Env.var("ONE_PG_URL") else {
+            std.test.fail_msg("ONE_PG_URL must be set to run @tag(\"pg\") tests")
+            return
+        }
+        let admin = sql.pg.Pool.open_url(url)?
+        defer sql.pg.Pool.close(move admin)
+        for name in ["one_v14_to_v15_upgrade", "one_v15_removed_device"] {
+            provide { sql.pg.Pooled(admin) } {
+                let _ = sql.exec("DROP DATABASE IF EXISTS $name WITH (FORCE)", [])?
+                let _ = sql.exec("CREATE DATABASE $name", [])?
+            }
+            {
+                let pool = sql.pg.Pool.open_url(replace_pg_db_name(url, name))?
+                defer sql.pg.Pool.close(move pool)
+                provide { sql.pg.Pooled(pool) } {
+                    if name == "one_v14_to_v15_upgrade" {
+                        furnish_v14()?
+                        check_v15_upgrade()?
+                    } else {
+                        migrate()?
+                        check_removed_device()?
+                    }
+                }
+            }
+            provide { sql.pg.Pooled(admin) } { let _ = sql.exec("DROP DATABASE IF EXISTS $name WITH (FORCE)", [])? }
+        }
+    }
+}
+
+@tag("pg")
+test "of Postgres workers that race with the same request, one commits and the others get its answer" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, crypto.Unaudited, tls.Disabled } {
+        let .Some(url) = std.sys.Env.var("ONE_PG_URL") else {
+            std.test.fail_msg("ONE_PG_URL must be set to run @tag(\"pg\") tests")
+            return
+        }
+        let name = "one_receipt_race"
+        let admin = sql.pg.Pool.open_url(url)?
+        defer sql.pg.Pool.close(move admin)
+        provide { sql.pg.Pooled(admin) } {
+            let _ = sql.exec("DROP DATABASE IF EXISTS $name WITH (FORCE)", [])?
+            let _ = sql.exec("CREATE DATABASE $name", [])?
+        }
+        {
+            let pool = sql.pg.Pool.open_url(replace_pg_db_name(url, name))?
+            defer sql.pg.Pool.close(move pool)
+            provide { sql.pg.Pooled(pool) } {
+                migrate()?
+                furnish_for_eve()?
+                for round in 0..20u64 {
+                    let before = head_seq()?
+                    let cmd = if round % 2 == 0 { heart("rc-hi") } else { line("rc-race-$round", "Hi") }
+                    let (one, two) = scope {
+                        let a = fork { apply(cmd, eves(), .Some("race-$round"))? }
+                        let b = fork { apply(cmd, eves(), .Some("race-$round"))? }
+                        let (ra, rb) = (std.tasks.Task.join(move a), std.tasks.Task.join(move b))
+                        (ra?, rb?)
+                    }
+                    assert one.seq == two.seq && one.events == two.events && one.events.len() == 1
+                    assert head_seq()? == before + 1
+                }
+                assert receipts()? == 20 && replayed()? == load_snapshot()?
+            }
+        }
+        provide { sql.pg.Pooled(admin) } { let _ = sql.exec("DROP DATABASE IF EXISTS $name WITH (FORCE)", [])? }
+    }
+}

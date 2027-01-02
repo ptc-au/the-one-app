@@ -282,32 +282,152 @@ test "a whole snapshot settles cut-off threads, leaves running ones, and brings 
     assert w.status() == .Working && w.c.synced(w.snapshot, w.seq).len() == 0
 }
 
-test "a stopping runner starts nothing more" {
+test "a stopping runner starts nothing more, and says so where a person waits for it" {
     let w = World.new()?
     let _ = w.serve(w.say("m-1", "user", "Go")?)?
     assert w.c.stop_all() == [Action.Cancel { turn_id: turn_id("m-1") }]
-    assert w.say("m-2", "user", "And this")?.len() == 0
-    assert w.serve(w.report(ended(.Cancelled)))?.len() == 0
-    assert w.say("m-3", "user", "And that")?.len() == 0
-    assert w.status() == .Idle && w.c.is_idle() && w.c.stop_all().len() == 0
+    assert w.serve(w.report(ended(.Cancelled)))?.len() == 0 && w.status() == .Idle
+    let late = w.say("m-2", "user", "And this")?
+    assert late == [set_status(chat(), .Failed { reason: QUEUED_REASON })]
+    assert w.serve(late)?.is_empty() && w.c.is_idle() && w.c.stop_all().len() == 0
+
+    // The next runner goes on with it when someone asks for that.
+    w.c = Coordinator.new(core.domain.DeviceId.new(LAPTOP))
+    assert w.c.synced(w.snapshot, w.seq).is_empty() && w.status() == .Failed { reason: QUEUED_REASON }
+    let again = w.serve(w.run(.RetryThread { thread_id: chat() })?)?
+    assert again.len() == 1 && again[0] is .Start(turn) && turn.text == "And this"
+}
+
+test "a quitting runner leaves a mark on threads with queued messages, however their turn ends" {
+    for how in [Outcome.Cancelled, .Completed, .Failed { reason: "x" }] {
+        for late in [false, true] {
+            let w = World.new()?
+            let _ = w.serve(w.say("m-1", "user", "Go")?)?
+            if !late { assert w.say("m-2", "user", "And this")?.len() == 0 }
+            // It asks the agent to stop until that did.
+            for _ in 0..3 { let _ = w.c.stop_all() }
+            if late { assert w.say("m-2", "user", "And this")?.len() == 0 }
+            let _ = w.serve(w.report(ended(how.clone())))?
+            assert w.status() == .Failed { reason: "Runner stopped while messages were queued" } && w.c.is_idle()
+        }
+    }
+    // What someone stopped themselves isn't waited for.
+    let w = World.new()?
+    let _ = w.serve(w.say("m-1", "user", "Go")?)?
+    let _ = w.say("m-2", "user", "And this")?
+    let _ = w.c.stop_all()
+    let _ = w.run(.CancelThread { thread_id: chat() })?
+    assert w.serve(w.report(ended(.Cancelled)))?.is_empty() && w.status() == .Idle
+}
+
+/// Commits a command whose event the coordinator never gets, and returns the state before it.
+priv fn World.miss(mut w: World, move cmd: core.domain.Command, at_ms: i64) -> core.domain.Snapshot fails { core.domain.DomainError } {
+    let known = w.snapshot.clone()
+    let place = core.domain.MessageContext { message_exists: false, next_seq: w.seq + 1, parent: .TopLevel }
+    let decision = core.domain.decide_with_message_context(w.snapshot, cmd, .Some(place), at_ms, .None, .Server)?
+    for event in decision.events {
+        w.seq += 1
+        core.domain.apply_event(mut w.snapshot, event)
+    }
+    known
+}
+
+priv fn prompt_at(id: str, text: str, at_ms: i64) -> core.domain.Message {
+    core.domain.Message {
+        id: turn_id(id), thread_id: chat(), author_id: .Some(ada()), role: "user", content: text.clone(), parts: [], seq: at_ms.to_u64(), created_at_ms: at_ms,
+    }
+}
+
+priv fn saying(message: core.domain.Message) -> core.domain.Command {
+    .AppendMessage {
+        id: message.id.clone(), thread_id: chat(), author_id: message.author_id.clone(), role: "user", content: message.content.clone(), parts: [],
+    }
+}
+
+test "a snapshot in place of lost events stops what was stopped, archived or moved in them" {
+    for how in ["stop", "archive", "move"] {
+        let w = World.new()?
+        let _ = w.c.synced(w.snapshot, w.seq)
+        let _ = w.serve(w.say("m-1", "user", "Go")?)?
+        let _ = w.miss(match how { "stop" => .CancelThread { thread_id: chat() }, "archive" => .ArchiveThread { id: chat() }, _ => move_to("desktop") }, 5)?
+        assert w.c.synced(w.snapshot, w.seq) == [Action.Cancel { turn_id: turn_id("m-1") }]
+        // It is stopping by then.
+        if how == "stop" { assert w.c.synced(w.snapshot, w.seq).is_empty() && w.c.sees(w.snapshot).is_empty() }
+        let _ = w.serve(w.report(ended(.Cancelled)))?
+        assert w.c.is_idle() && (how != "stop" || w.status() == .Idle)
+    }
+    // Without a turn to stop, the thread only looks busy.
+    let w = World.new()?
+    let _ = w.c.synced(w.snapshot, w.seq)
+    let _ = w.run(.SetThreadStatus { thread_id: chat(), status: .Working })?
+    let _ = w.miss(.CancelThread { thread_id: chat() }, 5)?
+    assert w.c.synced(w.snapshot, w.seq) == [set_status(chat(), .Idle)]
+}
+
+test "a prompt or an answer whose event got lost is heard once" {
+    let w = World.new()?
+    let _ = w.c.synced(w.snapshot, w.seq)
+    let first = prompt_at("m-1", "Go", 5)
+    let known = w.miss(saying(first), 5)?
+    let .Some(before) = known.threads.get_view(chat()) else { assert false }
+    assert w.c.synced(w.snapshot, w.seq).is_empty()
+    assert w.c.changed_unseen(known, w.snapshot) == [(chat(), before.updated_at_ms)]
+    let started = w.serve(w.report(.RecoveredPrompts { messages: [first.clone()], since_ms: 0 }))?
+    assert starts(started, "m-1", "Go")
+    assert w.report(.RecoveredPrompts { messages: [first.clone()], since_ms: 0 }).is_empty()
+
+    // The agent asks, and the answer gets lost too.
+    let _ = w.serve(w.report(.Asked { summary: "Deploy?", options: choices() }))?
+    let yes = prompt_at("m-2", "Allow once", 9)
+    let asking = w.miss(saying(yes), 9)?
+    assert w.c.synced(w.snapshot, w.seq).is_empty() && w.c.changed_unseen(asking, w.snapshot).len() == 1
+    let answered = w.report(.RecoveredPrompts { messages: [first.clone(), yes.clone()], since_ms: 5 })
+    assert answered == [Action.Answer { turn_id: turn_id("m-1"), option_id: .Some("yes-1") }, set_status(chat(), .Working)]
+    let _ = w.serve(w.report(ended(.Completed)))?
+    assert w.report(.RecoveredPrompts { messages: [first, yes], since_ms: 0 }).is_empty()
+
+    // One that comes as an event as well counts once, whichever is first.
+    let third = prompt_at("m-3", "More", 12)
+    assert starts(w.serve(w.report(.RecoveredPrompts { messages: [third.clone()], since_ms: 9 }))?, "m-3", "More")
+    assert w.run(saying(third))?.is_empty()
+}
+
+test "what was answered, stopped, or done by another runner isn't taken for a lost prompt" {
+    let w = World.new()?
+    let _ = w.c.synced(w.snapshot, w.seq)
+    let (old, done, fresh) = (prompt_at("m-1", "Old", 3), prompt_at("m-2", "Done", 6), prompt_at("m-3", "New", 7))
+    let reply = core.domain.Message { id: turn_id("m-2-1"), role: "assistant", author_id: .None, ..done.clone() }
+    let found = w.report(.RecoveredPrompts { messages: [old, done, reply, fresh.clone()], since_ms: 3 })
+    assert starts(w.serve(found)?, "m-3", "New")
+    assert w.serve(w.report(ended(.Completed)))?.is_empty()
+
+    // Nothing is looked through where nothing changed, and in a thread that failed on another runner, or that was stopped.
+    assert w.c.changed_unseen(w.snapshot, w.snapshot).is_empty()
+    let known = w.miss(.SetThreadStatus { thread_id: chat(), status: .Failed { reason: "x" } }, 20)?
+    assert w.c.changed_unseen(known, w.snapshot).is_empty()
+    let _ = w.miss(.SetThreadStatus { thread_id: chat(), status: .Working }, 21)?
+    let _ = w.miss(.CancelThread { thread_id: chat() }, 22)?
+    let _ = w.c.synced(w.snapshot, w.seq)
+    let late = prompt_at("m-4", "Late", 21)
+    assert w.c.changed_unseen(known, w.snapshot).is_empty() && w.report(.RecoveredPrompts { messages: [late], since_ms: 7 }).is_empty()
 }
 
 test "the outbox keeps a command until it is answered, and sends it again after a lost connection" {
-    let o = Outbox.new()
+    let o = Outbox.new("b1")
     o.push(.SetThreadStatus { thread_id: chat(), status: .Working })
     o.push(.SetThreadStatus { thread_id: chat(), status: .Idle })
-    assert o.next() is .Some(.Command { req_id: "r-1", .. })
-    assert o.next() is .Some(.Command { req_id: "r-2", .. })
+    assert o.next() is .Some(.Command { req_id: "r-b1-1", .. })
+    assert o.next() is .Some(.Command { req_id: "r-b1-2", .. })
     assert o.next().is_none() && !o.is_empty()
-    o.answered("r-1")
+    o.answered("r-b1-1")
     o.send_again()
-    assert o.next() is .Some(.Command { req_id: "r-2", .. }) && o.next().is_none()
+    assert o.next() is .Some(.Command { req_id: "r-b1-2", .. }) && o.next().is_none()
     o.keep_threads { id => id == chat() }
     assert !o.is_empty()
     o.keep_threads { id => id != chat() }
     assert o.is_empty()
     o.push(.SetThreadStatus { thread_id: chat(), status: .Idle })
-    o.answered("r-3")
+    o.answered("r-b1-3")
     assert o.is_empty()
 }
 
@@ -866,7 +986,7 @@ test "a retry waits until the thread's old worktree is gone" {
 }
 
 test "Outbox.drop_thread drops stale messages and status writes for a cancelled thread while preserving wakeups" {
-    let o = Outbox.new()
+    let o = Outbox.new("b1")
     let other = core.domain.ThreadId.new("other")
     o.push(.SetThreadStatus { thread_id: chat(), status: .Working })
     o.push(.ConfigureThread { thread_id: chat(), actor_id: .None, device_id: .None, harness: .None, model: .None, worktree_path: .Some("/tmp/wt") })
@@ -878,7 +998,7 @@ test "Outbox.drop_thread drops stale messages and status writes for a cancelled 
     while o.next() is .Some(msg) {
         if msg is .Command { req_id, .. } { kept.push(req_id) }
     }
-    assert kept == ["r-4", "r-5"]
+    assert kept == ["r-b1-4", "r-b1-5"]
 }
 
 test "Coordinator.cancel preserves queued wakeup- prompts across cancel, and recover_wakeups restores unstarted wakeups after restart" {

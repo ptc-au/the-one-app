@@ -876,6 +876,14 @@ priv fn ask_secret(base: str, who: str, body: Option<str>) -> http.ClientRespons
     http.Client.execute(ready)?
 }
 
+priv fn drop_secret(url: str, who: str) -> http.ClientResponse needs { http.Client } fails { http.ClientError, ScriptFailed } {
+    let request = http.ClientRequest.delete(url)
+    let ready = if who.is_empty() { request } else {
+        request.with_header("X-Actor-Id", who) catch { _ => fail ScriptFailed { why: "a header wasn't valid" } }
+    }
+    http.Client.execute(ready)?
+}
+
 priv fn use_secrets(port: u16)
     needs { sql.Db, std.Log, http.Client, http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
     fails { http.WsConnError, http.ClientError, std.json.Bad, std.NotFound, core.store.StoreError, ScriptFailed }
@@ -937,6 +945,17 @@ priv fn use_secrets(port: u16)
         assert ask_secret("$base/api/things/$id/secret", "ed", .Some(body.clone()))?.status == status
         assert ask_secret("$base/api/things/$id/secret", "ed", .None)?.status == status
     }
+    // Deleting takes the same role, and everyone sees that the value is gone.
+    for (who, status) in refusals { assert drop_secret(url, who)?.status == status }
+    for (id, status) in [("spec", 400u16), ("none", 404), ("a%00b", 400)] { assert drop_secret("$base/api/things/$id/secret", "ed")?.status == status }
+    assert ask_secret(url, "ed", .None)?.status == 200
+    let deleted = drop_secret(url, "ed")?
+    assert deleted.status == 200 && deleted.json<core.wire.ServerMsg>()? is .CommandOk { events, .. } && events.len() == 1 && events[0].event is .ThingUpdated { .. }
+    watcher.reach(core.store.head_seq()?)?
+    assert watcher.sync.snapshot.things.get_cloned(key) is .Some(bare) && core.domain.parse_secret_meta(bare).is_none()
+    assert ask_secret(url, "ed", .None)?.status == 404
+
+    assert ask_secret(url, "ed", .Some(body.clone()))?.status == 200
     let _ = core.store.apply(.ArchiveThing { id: key })?
     assert ask_secret(url, "ed", .Some(body.clone()))?.status == 404 && ask_secret(url, "ed", .None)?.status == 404
 }
@@ -945,6 +964,11 @@ test "a secret's value goes only to those who can edit its workspace, while ever
     provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, sql.sqlite.Memory, tls.Disabled, http.LiteralLookup, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
         serve_script(.Secrets)?
     }
+}
+
+priv fn command_with_key(base: str, key: str, cmd: core.domain.Command) -> http.ClientResponse needs { http.Client } fails { http.ClientError } {
+    let options = http.RequestOptions { headers: [("X-Actor-Id", "eve"), ("Idempotency-Key", key.clone())] }
+    http.Client.post("$base/api/commands", http.ClientBody.Text(std.json.encode(cmd)), options)?
 }
 
 priv fn use_paged_events(port: u16)
@@ -982,6 +1006,25 @@ priv fn use_paged_events(port: u16)
     }
     assert pages == 4
     assert seen == [1u64, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+
+    // Events that can't be read hide nothing else.
+    let _ = core.store.apply(.Join {
+        person_id: core.domain.PersonId.new("eve"), name: "Eve", email: "eve@example.com", device_id: core.domain.DeviceId.new("box"), device_name: "Box",
+        platform: .Linux, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "box", workspace_id: .None,
+    })?
+    let _ = sql"UPDATE events SET payload_json = '{not json' WHERE seq = 2".exec() catch { e => fail core.store.StoreError.Sql(e) }
+    let _ = sql"UPDATE events SET payload_json = X'FFFE' WHERE seq = 4".exec() catch { e => fail core.store.StoreError.Sql(e) }
+    let past = read_as("$base/api/events?after=0&limit=6", "eve")?
+    assert past.status == 200 && past.header("X-Has-More") == .Some("true")
+    assert [e.event is .Hidden for e in past.json<Vec<core.domain.SequencedEvent>>()?] == [false, true, false, true, false, false]
+
+    // A request with a key happens once.
+    let first = command_with_key(base, "k-1", add_person("once"))?
+    let (status, answer, now) = (first.status, first.json<core.wire.ServerMsg>()?, core.store.head_seq()?)
+    assert status == 200 && answer is .CommandOk { req_id: "k-1", events, .. } && events.len() == 1
+    assert command_with_key(base, "k-1", add_person("once"))?.json<core.wire.ServerMsg>()? == answer && core.store.head_seq()? == now
+    let refused = command_with_key(base, "k-1", add_person("other"))?
+    assert refused.status == 409 && refused.json<core.wire.ServerMsg>()? is .CommandErr { req_id: "k-1", error: .Conflict { .. }, .. }
 }
 
 test "GET /api/events paginates with X-Has-More and zero gaps" {

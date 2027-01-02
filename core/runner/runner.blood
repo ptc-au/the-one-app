@@ -68,7 +68,7 @@ fn Desk.new(device_id: core.domain.DeviceId, runner_id: str, in_app: bool = true
         missed: [],
         checked_minute: .None,
         coordinator: Coordinator.new(device_id),
-        outbox: Outbox.new(),
+        outbox: Outbox.new(runner_id),
         stopping_since: .None,
         latest_providers: .None,
         providers_sent: false,
@@ -149,7 +149,8 @@ priv fn serve_network(machine: MachineUpdates, config: RunnerConfig, stopping: s
     defer signals.release()
     let worktree_lock = WorktreeLock.new()
     defer worktree_lock.release()
-    let runner_id = "${random_u64()}"
+    // The time sets it apart from earlier ones even when there are no random numbers.
+    let runner_id = "${random_u64()}-${std.time.wall_ns()}"
     let updater = Updater.new()
     defer {
         updater.leave(machine, runner_id)
@@ -371,6 +372,7 @@ fn Desk.hear(mut d: Desk, msg: core.wire.ServerMsg, chores: std.sync.Channel<Cho
     needs { std.Log }
 {
     let (before, epoch) = (d.sync.last_seq, d.sync.epoch.clone())
+    let known = if msg is .Snapshot { .. } { d.sync.snapshot.clone() } else { core.domain.Snapshot.empty() }
     let action = d.sync.receive(msg)
     match msg {
         .Snapshot { .. } => {
@@ -380,7 +382,16 @@ fn Desk.hear(mut d: Desk, msg: core.wire.ServerMsg, chores: std.sync.Channel<Cho
             }
             // Without news, what came before it still counts, such as prompts that wait for the end of the catch-up.
             let has_news = before == 0 || d.sync.last_seq != before || d.sync.epoch != epoch
-            if has_news { d.missed.clear() }
+            // Instead of an event that the server can't read, it sends a snapshot.
+            let skipped = before > 0 && d.sync.last_seq > before && d.sync.epoch == epoch
+            if skipped {
+                d.observe_missed(chores, signals, machine)
+                for (thread, since_ms) in d.coordinator.changed_unseen(known, d.sync.snapshot) {
+                    let _ = chores.send(.RecoverPrompts { thread: thread.clone(), since_ms })
+                }
+            } else if has_news {
+                d.missed.clear()
+            }
             let actions = if has_news { d.coordinator.synced(d.sync.snapshot, d.sync.last_seq) } else { d.coordinator.sees(d.sync.snapshot) }
             d.carry_out(actions, chores, signals, machine)
         },

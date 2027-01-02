@@ -13,6 +13,7 @@ priv const ROUTE_NETWORK: u32 = 10
 priv const ROUTE_CHANNEL_MESSAGES: u32 = 11
 priv const ROUTE_SECRET_SET: u32 = 12
 priv const ROUTE_SECRET_GET: u32 = 13
+priv const ROUTE_SECRET_DELETE: u32 = 14
 
 /// Says whether a thread, channel, or event log goes on after the items in the answer.
 priv const HAS_MORE: str = "X-Has-More"
@@ -60,6 +61,7 @@ pub layer ControlPlane(inbox: view HubInbox, on_loopback: bool): http.Exchange n
         b.add(.Get, "/api/channels/{id}/messages", ROUTE_CHANNEL_MESSAGES)?
         b.add(.Put, "/api/things/{id}/secret", ROUTE_SECRET_SET)?
         b.add(.Get, "/api/things/{id}/secret", ROUTE_SECRET_GET)?
+        b.add(.Delete, "/api/things/{id}/secret", ROUTE_SECRET_DELETE)?
     }
 
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -205,7 +207,7 @@ priv fn respond(req: http.Request, inbox: HubInbox) -> http.Response needs { sql
                     .with_content_type("application/json")
             }
         },
-        ROUTE_SECRET_SET | ROUTE_SECRET_GET => use_secret(req, inbox)?,
+        ROUTE_SECRET_SET | ROUTE_SECRET_GET | ROUTE_SECRET_DELETE => use_secret(req, inbox)?,
         ROUTE_MCP_GET => http.Response.wrong_method("POST"),
         ROUTE_NETWORK => http.Response.json(200, core.store.load_network_config()?.info()),
         // The router matches no route to a path with an encoded NUL byte in it.
@@ -229,10 +231,13 @@ priv fn sender_of(req: http.Request) -> core.domain.Actor {
 priv fn sight_for(req: http.Request, snap: core.domain.Snapshot) -> core.domain.Sight { core.domain.sight_of(snap, sender_of(req)) }
 
 /// The answer to a command that worked, with what its sender may see of it. `had` are the devices that they saw before it.
-priv fn command_ok(req: http.Request, done: core.store.ApplyResult, had: Set<core.domain.DeviceId> = Set.new()) -> http.Response needs { sql.Db } fails { core.store.StoreError } {
+priv fn command_ok(req: http.Request, done: core.store.ApplyResult, had: Set<core.domain.DeviceId> = Set.new(), req_id: str = "") -> http.Response
+    needs { sql.Db }
+    fails { core.store.StoreError }
+{
     let snap = core.store.load_snapshot()?
     let events = core.domain.visible_events(snap, sight_for(req, snap), done.events, had)
-    http.Response.json(200, core.wire.ServerMsg.CommandOk { req_id: "", seq: done.seq, events })
+    http.Response.json(200, core.wire.ServerMsg.CommandOk { req_id: req_id.clone(), seq: done.seq, events })
 }
 
 priv fn post_command(req: http.Request, inbox: HubInbox) -> http.Response needs { sql.Db, std.Log, std.sys.Clock } fails { core.store.StoreError } {
@@ -244,12 +249,13 @@ priv fn post_command(req: http.Request, inbox: HubInbox) -> http.Response needs 
         let before = core.store.load_snapshot()?
         had = sight_for(req, before).devices(before)
     }
-    match try core.store.apply(cmd, sender_of(req)) {
+    let req_id = (req.header("Idempotency-Key") ?? "").trim().clone()
+    match try core.store.apply(cmd, sender_of(req), .Some(req_id.clone())) {
         .Ok(done) => {
             inbox.wake()
-            command_ok(req, done, had)?
+            command_ok(req, done, had, req_id)?
         },
-        .Err(core.store.StoreError.Domain(e)) => domain_error(e),
+        .Err(core.store.StoreError.Domain(e)) => domain_error(e, req_id),
         .Err(e) => fail e,
     }
 }
@@ -263,6 +269,16 @@ priv fn use_secret(req: http.Request, inbox: HubInbox) -> http.Response needs { 
     if req.route_id() == ROUTE_SECRET_GET {
         return match try core.store.read_secret(actor, id) {
             .Ok(value) => http.Response.json(200, SecretBody { value }).with_header("Cache-Control", "no-store"),
+            .Err(core.store.StoreError.Domain(e)) => domain_error(e),
+            .Err(e) => fail e,
+        }
+    }
+    if req.route_id() == ROUTE_SECRET_DELETE {
+        return match try core.store.delete_secret(actor, id) {
+            .Ok(done) => {
+                inbox.wake()
+                command_ok(req, done)?
+            },
             .Err(core.store.StoreError.Domain(e)) => domain_error(e),
             .Err(e) => fail e,
         }
@@ -281,8 +297,8 @@ priv fn use_secret(req: http.Request, inbox: HubInbox) -> http.Response needs { 
     }
 }
 
-priv fn domain_error(e: core.domain.DomainError) -> http.Response {
-    http.Response.json(domain_error_status(e), command_err("", e))
+priv fn domain_error(e: core.domain.DomainError, req_id: str = "") -> http.Response {
+    http.Response.json(domain_error_status(e), command_err(req_id, e))
 }
 
 /// The ID in the address. Nothing when it isn't percent-encoded UTF-8, or has a NUL byte, which Postgres can't look for.

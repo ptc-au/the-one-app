@@ -272,10 +272,26 @@ priv const MIGRATION_V14_PG: str = """
 ALTER TABLE threads ADD COLUMN cancel_requested BOOLEAN NOT NULL DEFAULT FALSE;
 """
 
+// Threads kept the ID of a device that was removed, until removing one cleared it.
+priv const MIGRATION_V15: str = """
+CREATE TABLE command_receipts (
+    actor_key TEXT NOT NULL,
+    req_id TEXT NOT NULL,
+    cmd_hash TEXT NOT NULL,
+    seq BIGINT NOT NULL,
+    events_json TEXT NOT NULL,
+    created_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (actor_key, req_id)
+);
+CREATE INDEX idx_command_receipts_age ON command_receipts (created_at_ms);
+CREATE INDEX idx_command_receipts_seq ON command_receipts (seq);
+UPDATE threads SET device_id = NULL WHERE device_id IS NOT NULL AND device_id NOT IN (SELECT id FROM devices);
+"""
+
 priv const PG_MIGRATE_ADVISORY_LOCK_KEY: i64 = 739_104_211i64
 
 /// Highest database schema migration version supported by this build.
-pub const LATEST_SCHEMA_VERSION: i64 = 14i64
+pub const LATEST_SCHEMA_VERSION: i64 = 15i64
 
 /// Descriptive error message when a database has a schema version newer than this build supports.
 pub fn schema_version_error(found: i64) -> str {
@@ -517,6 +533,7 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
     let v14_sql = if sql.Db.dialect() == sql.Dialect.Postgres { MIGRATION_V14_PG } else { MIGRATION_V14_SQLITE }
     let latest = to_v13.clone()
     latest.push(sql.Migration { version: 14i64, name: "thread_cancel_requested_v14", up: v14_sql })
+    latest.push(sql.Migration { version: 15i64, name: "command_receipts_v15", up: MIGRATION_V15 })
     let applied = if sql.Db.dialect() == sql.Dialect.Postgres {
         sql.tx_write { mut tx =>
             let _ = tx.exec(sql"SELECT pg_advisory_xact_lock(${PG_MIGRATE_ADVISORY_LOCK_KEY})")?

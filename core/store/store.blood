@@ -463,6 +463,7 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
         core.domain.Event.DeviceRemoved { id } => {
             let did = id.as_str().to_owned()
             let tid = tx.scalar<str>(sql"SELECT thing_id FROM devices WHERE id = ${did}") catch { e => fail StoreError.Sql(e) }
+            let _ = tx.exec(sql"UPDATE threads SET device_id = NULL WHERE device_id = ${did}") catch { e => fail StoreError.Sql(e) }
             let _ = tx.exec(sql"DELETE FROM devices WHERE id = ${did}") catch { e => fail StoreError.Sql(e) }
             let _ = tx.exec(sql"DELETE FROM thing_comments WHERE thing_id = ${tid}") catch { e => fail StoreError.Sql(e) }
             let _ = tx.exec(sql"DELETE FROM role_grants WHERE target_kind = 'thing' AND target_id = ${tid}") catch { e => fail StoreError.Sql(e) }
@@ -820,14 +821,26 @@ priv fn commit_decision_in_locked_tx(tx: sql.Tx, dec: core.domain.Decision) -> A
 /// Validates and applies `cmd` in one serialized write transaction: acquires the
 /// `store_meta` row lock before reading state, allocates monotonic event/outbox
 /// sequences from `store_meta`, projects events, and enqueues outbox effects atomically.
-/// `actor` is who asks for it, and may be refused.
-pub fn apply(cmd: core.domain.Command, actor: core.domain.Actor = .Server) -> ApplyResult needs { sql.Db, std.Log, std.sys.Clock } fails { StoreError } {
+/// `actor` is who asks for it, and may be refused. The same actor sending `cmd` again with the same `req_id` gets the first
+/// answer, and nothing happens twice.
+pub fn apply(cmd: core.domain.Command, actor: core.domain.Actor = .Server, req_id: Option<str> = .None) -> ApplyResult
+    needs { sql.Db, std.Log, std.sys.Clock }
+    fails { StoreError }
+{
     let now_ms = std.sys.Clock.wall().ns / 1_000_000i64
-    apply_at(cmd, now_ms, actor)?
+    apply_at(cmd, now_ms, actor, req_id)?
 }
 
-pub fn apply_at(cmd: core.domain.Command, now_ms: i64, actor: core.domain.Actor = .Server) -> ApplyResult needs { sql.Db, std.Log } fails { StoreError } {
-    apply_all_at([cmd.clone()], now_ms, actor)?
+pub fn apply_at(cmd: core.domain.Command, now_ms: i64, actor: core.domain.Actor = .Server, req_id: Option<str> = .None) -> ApplyResult
+    needs { sql.Db, std.Log }
+    fails { StoreError }
+{
+    let request: Option<Request> = if req_id is .Some(rid) && !rid.is_empty() {
+        .Some(request_of(cmd, actor, rid) catch { e => fail StoreError.Domain(e) })
+    } else {
+        .None
+    }
+    commit([cmd.clone()], now_ms, actor, request)?
 }
 
 /// Applies every command in order, or none of them.
@@ -836,17 +849,30 @@ pub fn apply_all(cmds: [core.domain.Command], actor: core.domain.Actor = .Server
 }
 
 priv fn apply_all_at(cmds: [core.domain.Command], now_ms: i64, actor: core.domain.Actor = .Server) -> ApplyResult needs { sql.Db, std.Log } fails { StoreError } {
+    commit(cmds, now_ms, actor, .None)?
+}
+
+priv fn commit(cmds: [core.domain.Command], now_ms: i64, actor: core.domain.Actor, request: Option<Request>) -> ApplyResult
+    needs { sql.Db, std.Log }
+    fails { StoreError }
+{
     let result = try {
         sql.tx_write { mut tx =>
             lock_store_meta(tx)?
-            let all = ApplyResult { seq: 0, events: [], effects: [] }
-            for cmd in cmds {
-                let done = apply_in_locked_tx(tx, cmd, now_ms, actor)?
-                all.seq = done.seq
-                all.events.append_move(done.events)
-                all.effects.append_move(done.effects)
+            let earlier: Option<ApplyResult> = if request is .Some(asked) { earlier_answer(tx, asked)? } else { .None }
+            if earlier is .Some(known) {
+                known.clone()
+            } else {
+                let all = ApplyResult { seq: 0, events: [], effects: [] }
+                for cmd in cmds {
+                    let done = apply_in_locked_tx(tx, cmd, now_ms, actor)?
+                    all.seq = done.seq
+                    all.events.append_move(done.events)
+                    all.effects.append_move(done.effects)
+                }
+                if request is .Some(asked) { keep_receipt(tx, asked, all, now_ms)? }
+                all
             }
-            all
         }?
     } catch {
         StoreError.Domain(e) => {
@@ -1017,59 +1043,110 @@ pub struct EventPage {
     pub has_more: bool,
 }
 
-priv const EVENT_PAGE_CHUNK: i64 = 64
+priv const EVENT_PAGE_CHUNK: u64 = 64
 
 /// Returns events after `after_seq`, bounded by both `limit` (count) and `max_bytes` (encoded JSON size).
 /// A single event larger than `max_bytes` is still returned alone so pagination always makes progress.
-pub fn events_page(after_seq: u64, limit: u64, max_bytes: u64) -> EventPage needs { sql.Db } fails { StoreError } {
+/// An event that can't be read comes as `Hidden`.
+pub fn events_page(after_seq: u64, limit: u64, max_bytes: u64) -> EventPage needs { sql.Db, std.Log } fails { StoreError } {
     let out: Vec<core.domain.SequencedEvent> = []
     if after_seq > std.i64.MAX.to_u64() { return EventPage { events: out, has_more: false } }
     if limit == 0u64 {
         let any = sql"SELECT COUNT(*) FROM events WHERE seq > ${after_seq.to_i64()}".scalar<i64>() catch { e => fail StoreError.Sql(e) }
         return EventPage { events: out, has_more: any > 0i64 }
     }
-    let after = after_seq.to_i64()
+    let after = after_seq
     let bytes: u64 = 0
     loop {
-        let rows = sql"""
-            SELECT seq, payload_json
-            FROM events
-            WHERE seq > ${after}
-            ORDER BY seq
-            LIMIT ${EVENT_PAGE_CHUNK}
-        """.query_as<EventRow>() catch { e => fail StoreError.Sql(e) }
-        for r in rows {
+        let chunk = log_chunk(after)?
+        for item in chunk.events {
             if out.len() >= limit {
                 return EventPage { events: out, has_more: true }
             }
-            let ev = std.json.decode<core.domain.Event>(r.payload_json) catch {
-                _ => fail StoreError.Codec("failed to decode event seq ${r.seq}"),
-            }
-            let item = core.domain.SequencedEvent { seq: r.seq.to_u64(), event: move ev }
             bytes += std.json.encode(item).len() + 1
             if out.len() > 0 && bytes > max_bytes {
                 return EventPage { events: out, has_more: true }
             }
-            after = r.seq
-            out.push(move item)
+            if chunk.unreadable.contains(item.seq) { log_unreadable(item.seq) }
+            after = item.seq
+            out.push(item.clone())
         }
-        if rows.len().to_i64() < EVENT_PAGE_CHUNK { return EventPage { events: out, has_more: false } }
+        if chunk.events.len() < EVENT_PAGE_CHUNK { return EventPage { events: out, has_more: false } }
     }
 }
 
+pub struct EventLog {
+    /// In order, with `Hidden` in place of each event that can't be read.
+    pub events: Vec<core.domain.SequencedEvent>,
+    /// The sequence numbers of those.
+    pub unreadable: Vec<u64>,
+}
+
+/// Everything in the event log after `seq`. Fails when any of it can't be read, for a replay that has to be exact.
 pub fn events_since(seq: u64) -> Vec<core.domain.SequencedEvent> needs { sql.Db } fails { StoreError } {
-    if seq > std.i64.MAX.to_u64() { return [] }
-    let rows = sql"""
-        SELECT seq, payload_json FROM events WHERE seq > ${seq.to_i64()} ORDER BY seq
-    """.query_as<EventRow>() catch { e => fail StoreError.Sql(e) }
-    let out: Vec<core.domain.SequencedEvent> = []
-    for r in rows {
-        let ev = std.json.decode<core.domain.Event>(r.payload_json) catch {
-            _ => fail StoreError.Codec("failed to decode event seq ${r.seq}"),
-        }
-        out.push(core.domain.SequencedEvent { seq: r.seq.to_u64(), event: move ev })
+    let log = log_after(seq)?
+    if log.unreadable.len() > 0 { fail StoreError.Codec("failed to decode event seq ${log.unreadable[0]}") }
+    log.events
+}
+
+/// Everything in the event log after `seq`, for live sync, which goes on past an event that can't be read.
+pub fn read_log(seq: u64) -> EventLog needs { sql.Db, std.Log } fails { StoreError } {
+    let log = log_after(seq)?
+    for at in log.unreadable { log_unreadable(at) }
+    log
+}
+
+priv fn log_unreadable(seq: u64) needs { std.Log } { std.Log.error("core.store.event.unreadable", [.Uint("seq", seq)]) }
+
+priv fn log_after(seq: u64) -> EventLog needs { sql.Db } fails { StoreError } {
+    let out = EventLog { events: [], unreadable: [] }
+    if seq > std.i64.MAX.to_u64() { return out }
+    let after = seq
+    loop {
+        let chunk = log_chunk(after)?
+        let n = chunk.events.len()
+        if n > 0 { after = chunk.events[n - 1].seq }
+        out.events.append_move(chunk.events)
+        out.unreadable.append_move(chunk.unreadable)
+        if n < EVENT_PAGE_CHUNK { return out }
+    }
+}
+
+/// The next events of the log. One that isn't valid JSON or UTF-8 can't be read.
+priv fn log_chunk(after: u64) -> EventLog needs { sql.Db } fails { StoreError } {
+    let out = EventLog { events: [], unreadable: [] }
+    let whole = try sql"""
+        SELECT seq, payload_json FROM events WHERE seq > ${after.to_i64()} ORDER BY seq LIMIT ${EVENT_PAGE_CHUNK.to_i64()}
+    """.query_as<EventRow>()
+    match whole {
+        .Ok(rows) => for r in rows { out.take(r.seq, r.payload_json) },
+        // One row with invalid UTF-8 fails the whole query, so each is read by itself.
+        .Err(sql.Error.Decode) => {
+            let seqs = sql"SELECT seq FROM events WHERE seq > ${after.to_i64()} ORDER BY seq LIMIT ${EVENT_PAGE_CHUNK.to_i64()}".query_as<SeqRow>() catch {
+                e => fail StoreError.Sql(e),
+            }
+            for r in seqs {
+                match try sql"SELECT payload_json FROM events WHERE seq = ${r.seq}".scalar<str>() {
+                    .Ok(json) => out.take(r.seq, json),
+                    .Err(sql.Error.Decode) => out.take(r.seq, ""),
+                    .Err(e) => fail StoreError.Sql(e),
+                }
+            }
+        },
+        .Err(e) => fail StoreError.Sql(e),
     }
     out
+}
+
+priv fn EventLog.take(mut log: EventLog, at: i64, json: str) {
+    let seq = at.to_u64()
+    match try std.json.decode<core.domain.Event>(json) {
+        .Ok(event) => log.events.push(core.domain.SequencedEvent { seq, event: move event }),
+        .Err(_) => {
+            log.unreadable.push(seq)
+            log.events.push(core.domain.SequencedEvent { seq, event: .Hidden })
+        },
+    }
 }
 
 /// Returns up to `limit` pending outbox rows in FIFO order. Corrupt JSON rows are

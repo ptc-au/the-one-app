@@ -68,11 +68,11 @@ priv fn require_on_device(snap: Snapshot, who: PersonId, id: DeviceId, needed: R
     require_role(effective_workspace_role(snap, who, device.workspace_id), needed, device.workspace_id, missing)
 }
 
-/// Whether moving a workspace takes it out of a private one, which shows it to more people.
-priv fn leaves_private(snap: Snapshot, id: WorkspaceId, new_parent: WorkspaceId) -> bool {
-    let after = workspace_ancestors(snap, new_parent)
-    for above in workspace_ancestors(snap, id) {
-        if above != id && snap.workspaces.get_view(above) is .Some(ws) && ws.private && !after.contains(above) { return true }
+/// Whether what moves between these workspaces leaves a private one, which shows it to more people.
+priv fn leaves_private(snap: Snapshot, from: WorkspaceId, to: WorkspaceId) -> bool {
+    let after = workspace_ancestors(snap, to)
+    for above in workspace_ancestors(snap, from) {
+        if snap.workspaces.get_view(above) is .Some(ws) && ws.private && !after.contains(above) { return true }
     }
     false
 }
@@ -116,8 +116,11 @@ priv fn check_person(snap: Snapshot, cmd: Command, who: PersonId, is_agent: bool
         .RenameWorkspace { id, .. } => require_in_workspace(snap, who, id, .Editor),
         .MoveWorkspace { id, new_parent_id } => {
             require_to_rearrange(snap, who, id)?
-            if leaves_private(snap, id, new_parent_id) { require_in_workspace(snap, who, id, .Admin)? }
-            require_in_workspace(snap, who, new_parent_id, .Editor)
+            require_in_workspace(snap, who, new_parent_id, .Editor)?
+            if snap.workspaces.get_view(id) is .Some(ws) && ws.parent_id is .Some(parent) && leaves_private(snap, parent, new_parent_id) {
+                require_in_workspace(snap, who, id, .Admin)?
+            }
+            .Ok(())
         },
         .SetWorkspacePrivate { id, .. } => require_in_workspace(snap, who, id, .Admin),
         .ArchiveWorkspace { id } | .UnarchiveWorkspace { id } => require_to_rearrange(snap, who, id),
@@ -131,7 +134,9 @@ priv fn check_person(snap: Snapshot, cmd: Command, who: PersonId, is_agent: bool
             let missing = DomainError.ThingNotFound { id: id.clone() }
             let .Some(thing) = snap.things.get_view(id) else { return .Err(missing) }
             require_editor(snap, who, thing.workspace_id, missing)?
-            require_in_workspace(snap, who, workspace_id, .Editor)
+            require_in_workspace(snap, who, workspace_id, .Editor)?
+            if leaves_private(snap, thing.workspace_id, workspace_id) { require_in_workspace(snap, who, thing.workspace_id, .Admin)? }
+            .Ok(())
         },
 
         .EnrollDevice { owner_id, workspace_id, .. } => {
@@ -158,7 +163,11 @@ priv fn check_person(snap: Snapshot, cmd: Command, who: PersonId, is_agent: bool
         .ArchiveThread { id } | .UnarchiveThread { id } => require_on_thread(snap, who, id),
         .MoveThread { id, workspace_id } => {
             require_on_thread(snap, who, id)?
-            require_in_workspace(snap, who, workspace_id, .Participant)
+            require_in_workspace(snap, who, workspace_id, .Participant)?
+            if snap.threads.get_view(id) is .Some(thread) && leaves_private(snap, thread.workspace_id, workspace_id) {
+                require_in_workspace(snap, who, thread.workspace_id, .Admin)?
+            }
+            .Ok(())
         },
         // Delegating marks the new thread busy before its device gets to it.
         .SetThreadStatus { thread_id, .. } => {

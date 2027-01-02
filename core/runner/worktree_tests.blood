@@ -161,7 +161,7 @@ test "WorktreeLock serializes concurrent worktree open/remove and sweep_orphan_w
                 defer { Vec.drain_with(move tasks) { move t => assert t.join_ok() } }
                 for i in 0..4u64 {
                     tasks.push_linear(fork {
-                        let tid = core.domain.ThreadId.new("par-$i")
+                        let tid = core.domain.ThreadId.new("par_$i")
                         let turn = Turn { id: core.domain.MessageId.new("m-$i"), thread_id: tid, actor_id: .None, text: "hi", harness: .None, model: .None, worktree: .Some("fix/par-$i") }
                         (try folder_for(config, turn, lock)) is .Ok(_)
                     })
@@ -169,20 +169,20 @@ test "WorktreeLock serializes concurrent worktree open/remove and sweep_orphan_w
             }
         }
 
-        // Sweep orphans keeping par-0, par-1 as active threads AND par-2 via a live shared child's worktree_path:
-        // par-0, par-1, and par-2 must be preserved, while unreferenced orphan par-3 is removed!
-        let shared_path = thread_worktree(config.data_dir, config.base_url, core.domain.ThreadId.new("par-2")).path()
+        // Sweep orphans keeping par_0, par_1 as active threads AND par_2 via a live shared child's worktree_path:
+        // par_0, par_1, and par_2 must be preserved, while unreferenced orphan par_3 is removed!
+        let shared_path = thread_worktree(config.data_dir, config.base_url, core.domain.ThreadId.new("par_2")).path()
         sweep_orphan_worktrees(
             config,
-            [core.domain.ThreadId.new("par-0"), core.domain.ThreadId.new("par-1")],
+            [core.domain.ThreadId.new("par_0"), core.domain.ThreadId.new("par_1")],
             [shared_path],
             lock,
         )
-        for kept in ["par-0", "par-1", "par-2"] {
+        for kept in ["par_0", "par_1", "par_2"] {
             let p = thread_worktree(config.data_dir, config.base_url, core.domain.ThreadId.new(kept)).path()
-            assert (try std.sys.Fs.stat(p)) is .Ok(_)
+            assert (try std.sys.Fs.stat(p)) is .Ok(_) && p.contains("par_x5f")
         }
-        let gone_path = thread_worktree(config.data_dir, config.base_url, core.domain.ThreadId.new("par-3")).path()
+        let gone_path = thread_worktree(config.data_dir, config.base_url, core.domain.ThreadId.new("par_3")).path()
         assert (try std.sys.Fs.stat(gone_path)) is .Err(_)
 
         // folder_for with a missing workdir_override fails cleanly when no branch is set, and falls back to creating
@@ -217,4 +217,25 @@ test "a thread that goes to another device and out of sight stops here, and leav
     assert w.c.report(without, chat(), ended(.Cancelled)).any({ a => a == .Tidy { thread_id: chat() } })
     let _ = w.c.report(without, chat(), .Tidied { ok: true })
     assert w.c.sees(without).is_empty() && w.c.is_idle()
+}
+
+test "a worktree folder's name leads back to its thread" {
+    for id in ["t-1", "my_thread", "a b/ü_x5f", ""] {
+        let folder = core.harness.safe_ref_token(id)
+        let found = thread_of_folder(folder)
+        assert if id.is_empty() { found == .Some(core.domain.ThreadId.new("empty")) } else { found == .Some(core.domain.ThreadId.new(id)) }
+    }
+    for name in ["_", "a_b", "a_x5", "_xff", "50%41", core.harness.safe_ref_token("_".repeat(200))] { assert thread_of_folder(name).is_none() }
+}
+
+test "a worktree that another thread shares stays, also when its thread's ID is escaped in the path" {
+    let w = World.new()?
+    let (owner, guest) = (core.domain.ThreadId.new("own_er"), core.domain.ThreadId.new("guest"))
+    let here = core.domain.DeviceId.new(LAPTOP)
+    let _ = w.run(.CreateThread { id: guest.clone(), workspace_id: den(), actor_id: ada(), device_id: .Some(here.clone()), title: "T", branch: .Some("share") })?
+    let path = thread_worktree("/data", "http://x", owner).path()
+    let _ = w.run(.ConfigureThread {
+        thread_id: guest, actor_id: .None, device_id: .None, harness: .None, model: .None, worktree_path: .Some(path),
+    }, .Runner(here))?
+    assert w.c.worktree_in_use_by_other(w.snapshot, owner, .None) && !w.c.worktree_in_use_by_other(w.snapshot, chat(), .None)
 }

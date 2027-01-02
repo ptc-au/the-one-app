@@ -246,6 +246,9 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
                     if c.thing_id == d.thing_id { let _ = snap.thing_comments.remove(c.id) }
                 }
             }
+            for t in snap.threads.values_view().to_vec() {
+                if t.device_id == .Some(id.clone()) { snap.threads.insert(t.id.clone(), Thread { device_id: .None, ..t.clone() }) }
+            }
         },
 
         Event.DeviceOnlineChanged { id, online } => {

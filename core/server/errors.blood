@@ -37,6 +37,7 @@ pub fn domain_error_status(e: core.domain.DomainError) -> u16 {
         | .ThreadNotRunning { .. } | .ThreadNotFailed { .. }
         | .MessageAlreadyExists { .. }
         | .LastAdminRequired
+        | .Conflict { .. }
         | .ChannelAlreadyExists { .. }
         | .ChannelArchived { .. }
         | .ChannelMessageAlreadyExists { .. }

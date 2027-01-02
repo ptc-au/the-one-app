@@ -301,7 +301,7 @@ priv fn report_mention(mut c: Coordinator, snapshot: core.domain.Snapshot, i: u6
         .Said { text } => add_text(mut c.mentions[i], text),
         .Step { part } => add_step(mut c.mentions[i], part),
         // Each mention starts a new session.
-        .Session { .. } | .Placed { .. } | .Tidied { .. } | .RecoveredWakeups { .. } => {},
+        .Session { .. } | .Placed { .. } | .Tidied { .. } | .RecoveredWakeups { .. } | .RecoveredPrompts { .. } => {},
         .QuestionWithdrawn { question_seq } => {
             if c.mentions[i].question_seq == question_seq {
                 c.mentions[i].options = []
@@ -425,9 +425,14 @@ priv fn cancel_unwanted_mentions(mut c: Coordinator, snapshot: core.domain.Snaps
     c.mentions.retain { w => w.started || !w.cancelled }
 }
 
-/// The runner is about to quit.
+/// The runner is about to quit. Whoever mentioned an agent that didn't get to it is told.
 priv fn stop_mentions(mut c: Coordinator, mut out: Vec<Action>) {
-    for w in mut c.mentions { cancel_mention(mut w, mut out) }
+    for w in mut c.mentions {
+        cancel_mention(mut w, mut out)
+        if w.started || w.place.scheduled { continue }
+        w.parts.push(.Text { text: "I didn't get to this, because my runner stopped. Mention me again once it is back." })
+        post_reply(mut w, mut out)
+    }
     c.mentions.retain { w => w.started }
 }
 

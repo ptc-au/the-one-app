@@ -185,13 +185,13 @@ test "a delegated thread that a quitting or dead runner left wakes its parent wh
 }
 
 test "what is for a parent on another device stays in the outbox" {
-    let o = Outbox.new()
+    let o = Outbox.new("b1")
     // The last one is what the parent's own agent answered.
     for (id, role) in [("wakeup-1", "user"), ("m-1", "user"), ("wakeup-1-1", "assistant")] {
         o.push(.AppendMessage { id: core.domain.MessageId.new(id), thread_id: chat(), author_id: .None, role: role.clone(), content: "Hi", parts: [] })
     }
     o.keep_threads { _ => false }
-    assert o.next() is .Some(.Command { req_id: "r-1", .. }) && o.next().is_none()
+    assert o.next() is .Some(.Command { req_id: "r-b1-1", .. }) && o.next().is_none()
 }
 
 priv const KEPT: str = "/data/one-worktrees/0/s-1"

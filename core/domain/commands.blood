@@ -34,6 +34,8 @@ pub enum DomainError {
     ThreadNotFailed { id: ThreadId },
     MessageAlreadyExists { id: MessageId },
     MissingMessageContext,
+    /// A request ID that already stands for a different command of the same actor.
+    Conflict { req_id: str },
     ChannelNotFound { id: ChannelId },
     ChannelAlreadyExists { id: ChannelId },
     ChannelArchived { id: ChannelId },
@@ -89,6 +91,7 @@ pub fn DomainError.describe(e: DomainError) -> str {
         .MessageAlreadyExists { id } => "Message ${id.as_str()} already exists",
         .LastAdminRequired => "This is the network's last Admin. Make someone else an Admin first",
         .MissingMessageContext => "The server didn't load what the message belongs to",
+        .Conflict { req_id } => "Request $req_id was already used for a different command",
         .ChannelNotFound { id } => "Channel ${id.as_str()} doesn't exist",
         .ChannelAlreadyExists { id } => "Channel ${id.as_str()} already exists",
         .ChannelArchived { id } => "Channel ${id.as_str()} is archived",

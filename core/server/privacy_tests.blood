@@ -385,7 +385,7 @@ priv fn use_private(port: u16)
         let app = dial(port, core.wire.ClientSync.new())?
         defer app.hang_up()
         app.subscribe(who)?
-        app.send(.Command { req_id: "r", cmd: put_note("$id-ws", there) })?
+        app.send(.Command { req_id: id.clone(), cmd: put_note("$id-ws", there) })?
         let over_ws = app.next()?
         while !(over_ws is .CommandOk { .. } | .CommandErr { .. }) { over_ws = app.next()? }
 

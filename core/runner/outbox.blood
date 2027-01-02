@@ -2,20 +2,22 @@ namespace core.runner
 
 priv struct Letter { req_id: str, cmd: core.domain.Command, sent: bool }
 
-/// Commands for one server, in order, each kept until the server answers it. Sending one again is harmless: a message
-/// keeps its ID, and a status is the same status.
+/// Commands for one server, in order, each kept until the server answers it. Sending one again is harmless, because the
+/// server knows its request ID.
 pub struct Outbox {
+    // Sets this run's request IDs apart from those of earlier runs, which the server still knows.
+    priv boot_nonce: str,
     priv letters: Vec<Letter>,
     priv count: u64,
 }
 
-pub fn Outbox.new() -> Outbox { Outbox { letters: [], count: 0 } }
+pub fn Outbox.new(boot_nonce: str) -> Outbox { Outbox { boot_nonce: boot_nonce.clone(), letters: [], count: 0 } }
 
 pub fn Outbox.is_empty(o: Outbox) -> bool { o.letters.len() == 0 }
 
 pub fn Outbox.push(mut o: Outbox, move cmd: core.domain.Command) {
     o.count += 1
-    o.letters.push(Letter { req_id: "r-${o.count}", cmd, sent: false })
+    o.letters.push(Letter { req_id: "r-${o.boot_nonce}-${o.count}", cmd, sent: false })
 }
 
 /// The next command to send, which then counts as sent.

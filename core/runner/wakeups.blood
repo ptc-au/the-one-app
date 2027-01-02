@@ -7,6 +7,7 @@ priv const MAX_TITLE_BYTES: u64 = 200
 
 priv const RESTARTED_REASON: str = "The computer restarted before this was finished"
 priv const STOPPED_REASON: str = "The runner stopped before this was finished"
+priv const QUEUED_REASON: str = "Runner stopped while messages were queued"
 
 /// How a delegated thread's turn came to a halt.
 priv enum News {
@@ -234,6 +235,44 @@ pub fn Coordinator.recover_wakeups(
     let coalesced = coalesce_queue(snapshot, move pending)
     for prompt in move coalesced {
         c.hear(snapshot, thread, prompt, mut out)
+    }
+    out
+}
+
+/// The threads here that changed by events that got lost, each with the time of the last change before that. `known` is the
+/// state before them.
+pub fn Coordinator.changed_unseen(c: Coordinator, known: core.domain.Snapshot, now: core.domain.Snapshot) -> Vec<(core.domain.ThreadId, i64)> {
+    let newest: i64 = 0
+    for t in known.threads.values_view() { newest = std.num.max(newest, t.updated_at_ms) }
+    let out: Vec<(core.domain.ThreadId, i64)> = []
+    for t in now.threads.values_view() {
+        if !c.runs(now, t.id) || t.cancel_requested { continue }
+        let (status, since) = match known.threads.get_view(t.id) {
+            .Some(was) => (was.status.clone(), was.updated_at_ms),
+            .None => (core.domain.ThreadStatus.Idle, newest),
+        }
+        // One that failed in the meantime had its turn, on another runner.
+        let had_turn = c.index_of(t.id).is_none() && t.status != .Idle && t.status != status
+        if t.updated_at_ms > since && !had_turn { out.push((t.id.clone(), since)) }
+    }
+    out
+}
+
+/// Takes in what people said after `since_ms` in a thread whose events got lost, unless it was heard or answered.
+pub fn Coordinator.recover_prompts(
+    mut c: Coordinator,
+    snapshot: core.domain.Snapshot,
+    thread: core.domain.ThreadId,
+    messages: [core.domain.Message],
+    since_ms: i64,
+) -> Vec<Action> {
+    let out: Vec<Action> = []
+    if !(snapshot.threads.get_view(thread) is .Some(t) && !t.cancel_requested) { return out }
+    for m in messages {
+        if m.role != "user" || m.created_at_ms <= since_ms || c.is_turn_known(thread, m.id) { continue }
+        let prefix = "${m.id.as_str()}-"
+        if messages.any({ a => a.role == "assistant" && a.id.as_str().starts_with(prefix) }) { continue }
+        c.take_message(snapshot, thread, m.id, m.author_id, prompt_text(m.content, m.parts), mut out)
     }
     out
 }

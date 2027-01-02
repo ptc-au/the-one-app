@@ -137,7 +137,18 @@ pub fn set_secret(
 ) needs { http.Client } fails { LinkError } {
     let body = SetSecretRequest { value: value.clone(), used_by: used_by.clone(), notes: notes.clone() }
     let request = as_actor(http.ClientRequest.put(secret_url(net, thing)).with_json(body), net.person_id)?
-    let (status, reply) = command_reply(execute(request, net.invite_token)?)?
+    take_secret_reply(mut net, execute(request, net.invite_token)?)?
+}
+
+/// Deletes a secret's value for good, and applies what everyone sees of that. Like `set_secret`, it succeeds once the server
+/// did it.
+pub fn delete_secret(mut net: JoinedNetwork, thing: core.domain.ThingId) needs { http.Client } fails { LinkError } {
+    let request = as_actor(http.ClientRequest.delete(secret_url(net, thing)), net.person_id)?
+    take_secret_reply(mut net, execute(request, net.invite_token)?)?
+}
+
+priv fn take_secret_reply(mut net: JoinedNetwork, response: http.ClientResponse) needs { http.Client } fails { LinkError } {
+    let (status, reply) = command_reply(response)?
     match try take_reply(mut net, status, reply) {
         .Err(e) if reply is .CommandErr { .. } => fail e,
         _ => {},

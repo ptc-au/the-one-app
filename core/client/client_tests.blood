@@ -845,6 +845,24 @@ test "a secret the server refuses isn't set" {
     }
 }
 
+test "deleting a secret shows what the server did, and what it refuses stays" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let net = sample("https://a.example", "Acme", "ada")?
+        let (key, seen) = (core.domain.ThingId.new("key"), net.sync.last_seq)
+        let bare: core.domain.Event = .WorkspaceRenamed { id: core.domain.WorkspaceId.global(), name: "Seen" }
+        http.ClientStubCtrl.on_json(.Delete, "/api/things/key/secret", 200, core.wire.ServerMsg.CommandOk {
+            req_id: "", seq: seen + 1, events: [core.domain.SequencedEvent { seq: seen + 1, event: bare }],
+        })
+        delete_secret(mut net, key)?
+        assert net.sync.last_seq == seen + 1
+
+        let empty = core.domain.ThingId.new("empty")
+        let no = core.wire.ServerMsg.CommandErr { req_id: "", error: .SecretNotSet { id: empty.clone() }, message: "No value" }
+        http.ClientStubCtrl.on_json(.Delete, "/api/things/empty/secret", 404, no)
+        assert (try delete_secret(mut net, empty)) is .Err(.Refused { status: 404, why }) && why == "No value"
+    }
+}
+
 test "client cache SQLite DB files and WAL/SHM sidecars are created and tightened to 0600" {
     provide { std.sys.Host, std.Log.Sim } {
         let (pid, seed) = std.sys.Fs.temp_seed("one-cache-perm")

@@ -154,7 +154,15 @@ test "an agent stops when its channel is archived, when it is, or when the runne
             "agent" => w.run(.ArchiveThing { id: core.domain.ThingId.new("campus") })?,
             _ => w.c.stop_all(),
         }
-        assert stopped == [Action.Cancel { turn_id: turn.id.clone() }]
+        assert stopped[0] == .Cancel { turn_id: turn.id.clone() }
+        // Whoever it didn't get to hears that.
+        if how == "quit" {
+            assert stopped.len() == 2 && stopped[1] is .Post(.PostChannelMessage { parent_id: .Some(root), content, .. })
+                && root == said_id("m-1") && content.contains("my runner stopped")
+            assert w.c.stop_all().len() == 1
+        } else {
+            assert stopped.len() == 1
+        }
         let last = w.hear(turn.thread_id, ended(.Cancelled))
         assert last.len() == (if how == "quit" { 1u64 } else { 0 }) && w.c.is_idle()
     }

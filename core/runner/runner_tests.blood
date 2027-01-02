@@ -95,11 +95,11 @@ for line in sys.stdin:
 @derive(Eq, Show)
 priv struct LiveFailed { why: str }
 
-/// Where a server listens, and how to stop it.
-priv struct Started { port: u16, handle: http.ServerHandle }
+/// Where a server listens, how to stop it, and the file of its database.
+priv struct Started { port: u16, handle: http.ServerHandle, db: str }
 
 @derive(Copy, Eq)
-priv enum Scene { FullTurn, Stop, Trouble, Apart, Shared, CutOff, Twice, Unshared, Mention, Scheduled, Delegate, Doomed, Updated, UpdatedApart }
+priv enum Scene { FullTurn, Stop, Trouble, Apart, Shared, CutOff, Twice, Unshared, Mention, Scheduled, Delegate, Doomed, Updated, UpdatedApart, Corrupt, Quit }
 
 priv fn release(move late: Started) {
     let Started { handle, .. } = move late
@@ -107,13 +107,13 @@ priv fn release(move late: Started) {
     handle.release()
 }
 
-/// Runs a real server with a database of its own until its handle stops it.
-priv fn run_server(started: std.sync.Channel<Started>)
-    needs { std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals }
+/// Runs a real server with a database of its own, in the file `db`, until its handle stops it.
+priv fn run_server(started: std.sync.Channel<Started>, db: str)
+    needs { std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.Fs }
     fails { LiveFailed }
 {
     try {
-        provide { sql.sqlite.Memory } {
+        provide { sql.sqlite.Open(db, .{}) } {
             core.store.migrate()?
             let _ = core.store.init_network(core.store.InitNetworkRequest {
                 name: .Some("Home"),
@@ -129,7 +129,7 @@ priv fn run_server(started: std.sync.Channel<Started>)
             let signals = std.sys.Signals.open([.Term])?
             defer { let _ = try signals.close() }
             let (server, handle) = http.BoundServer.bind(.{ drain_ms: 200 })?
-            match started.send(Started { port: server.port(), handle }) {
+            match started.send(Started { port: server.port(), handle, db: db.clone() }) {
                 .Ok(_) => {},
                 .Err(std.sync.SendError.Closed { item } | std.sync.SendError.Full { item }) => release(move item),
             }
@@ -503,7 +503,7 @@ priv fn one_network(scene: Scene, url: str, dir: str)
                 .Delegate => delegate_work(mut net, mut link, dir)?,
                 .Doomed => fail_in_worktrees(mut net, mut link)?,
                 .Updated => update_from_phone(mut net, mut link, dir)?,
-                .Trouble | .Apart | .Shared | .CutOff | .Twice | .Scheduled | .UpdatedApart => trouble(mut net, mut link)?,
+                .Trouble | .Apart | .Shared | .CutOff | .Twice | .Scheduled | .UpdatedApart | .Corrupt | .Quit => trouble(mut net, mut link)?,
             }
         }
         stopping.store(true, .Release)
@@ -768,8 +768,8 @@ priv fn play(scene: Scene)
     defer std.sync.Channel.close_drain(move started) { move late => release(move late) }
     provide { std.sys.Env.Fixed(std.sys.Env.snapshot()) } {
         scope {
-            let first = fork { run_server(started)? }
-            let second = fork { run_server(started)? }
+            let first = fork { run_server(started, "$root/first.db")? }
+            let second = fork { run_server(started, "$root/second.db")? }
             let played = try with_servers(scene, started, root)
             let first_ended = first.join()
             let second_ended = second.join()
@@ -824,6 +824,147 @@ priv fn shared_workdir(a_url: str, b_url: str, dir: str)
     expect_no_agents(dir)?
 }
 
+/// Commits a command behind the server's back, with an event that it then can't read.
+priv fn commit_unreadable(db: str, cmd: core.domain.Command, utf8: bool)
+    needs { std.Log, std.sys.Fs, std.sys.Clock, std.sys.Random }
+    fails { LiveFailed }
+{
+    try {
+        provide { sql.sqlite.Open(db, .{}) } {
+            let at = core.store.apply(cmd)?.seq.to_i64()
+            let _ = if utf8 {
+                sql"UPDATE events SET payload_json = X'FFFE' WHERE seq = ${at}".exec()?
+            } else {
+                sql"UPDATE events SET payload_json = '{not json' WHERE seq = ${at}".exec()?
+            }
+        }
+    } catch { _ => fail LiveFailed { why: "the event couldn't be lost" } }
+}
+
+/// Commits `cmd` right after an event that the server can't read, or as that event, which the next one brings to light.
+priv fn send_past_unreadable(mut net: core.client.JoinedNetwork, db: str, utf8: bool, itself: bool, cmd: core.domain.Command)
+    needs { http.Client, std.Log, std.sys.Fs, std.sys.Clock, std.sys.Random }
+    fails { LiveFailed }
+{
+    let other: core.domain.Command = .CreateGroup { id: core.domain.GroupId.new("g-${std.sys.Clock.now()}"), name: "G" }
+    commit_unreadable(db, if itself { cmd.clone() } else { other.clone() }, utf8)?
+    send(mut net, if itself { other } else { cmd.clone() })?
+}
+
+priv fn saying_in_plan(net: core.client.JoinedNetwork, id: str, text: str) -> core.domain.Command {
+    .AppendMessage {
+        id: core.domain.MessageId.new(id), thread_id: plan(), author_id: .Some(net.person_id.clone()), role: "user", content: text.clone(), parts: [],
+    }
+}
+
+/// Like `settle`, but asks the server for the messages, because the app's own copy has a gap where an event is missing.
+priv fn settle_past_unreadable(mut net: core.client.JoinedNetwork, mut link: core.client.Link, id: str) -> core.domain.ThreadStatus
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { LiveFailed }
+{
+    while status(net) is .Working | .NeedsYou { .. } || !messages_in(net, plan())?.any({ m => m.id.as_str().starts_with("$id-") }) {
+        hear(mut net, mut link, "$id to settle")?
+    }
+    status(net)
+}
+
+/// Sends, stops and allows things right after an event that the server can't read, and when that event was the prompt, the
+/// stop or the answer itself. Every prompt gets one turn.
+priv fn lose_events(url: str, dir: str, db: str)
+    needs {
+        http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
+        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    }
+    fails { LiveFailed }
+{
+    furnish(dir)?
+    let net = move_in(url)?
+    let link = core.client.open_link(mut net) catch { e => fail broken(e) }
+    defer link.close()
+    let stopping = std.sync.Atomic.new<bool>(false)
+    let config = config_for(url, dir)
+    let edits: u64 = 0
+    scope {
+        let runner = fork { run_network(config, stopping) }
+        let played = try {
+            start_thread(mut net, mut link)?
+            for utf8 in [false, true] {
+                for itself in [false, true] {
+                    let tag = "$utf8-$itself"
+                    let (hi, yes) = (saying_in_plan(net, "hi-$tag", "hello"), saying_in_plan(net, "yes-$tag", "Allow once"))
+                    send_past_unreadable(mut net, db, utf8, itself, hi)?
+                    assert settle_past_unreadable(mut net, mut link, "hi-$tag")? == .Idle
+
+                    say(mut net, "do-$tag", "deploy it")?
+                    while !(status(net) is .NeedsYou { .. }) { hear(mut net, mut link, "a question")? }
+                    send_past_unreadable(mut net, db, utf8, itself, yes)?
+                    assert settle_past_unreadable(mut net, mut link, "do-$tag")? == .Idle
+                    edits += 1
+
+                    let _ = shell(r"rm -f $1/notes/began-stubborn", dir, "")?
+                    say(mut net, "long-$tag", "stubborn please")?
+                    let _ = shell(BEGAN, dir, "stubborn")?
+                    send_past_unreadable(mut net, db, utf8, itself, .CancelThread { thread_id: plan() })?
+                    while status(net) != .Idle { hear(mut net, mut link, "$tag to stop")? }
+                    expect_no_agents(dir)?
+                }
+            }
+            say(mut net, "last", "hello")?
+            assert settle_past_unreadable(mut net, mut link, "last")? == .Idle
+        }
+        stopping.store(true, .Release)
+        runner.join_ok()
+        played?
+    }
+    // Each deployment added one line to the file, which had one.
+    assert shell(r"wc -l < $1/work/notes.txt", dir, "")? == "${edits + 1}"
+    let replies = [m.content.clone() for m in messages_in(net, plan())? if m.id.as_str().starts_with("hi-") && m.role == "assistant"]
+    assert replies.len() == 4
+}
+
+/// Stops the runner while a message waits for the turn before it. People see that, and can have it done by the next runner.
+priv fn quit_with_a_queue(url: str, dir: str)
+    needs {
+        http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
+        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    }
+    fails { LiveFailed }
+{
+    furnish(dir)?
+    let net = move_in(url)?
+    let link = core.client.open_link(mut net) catch { e => fail broken(e) }
+    defer link.close()
+    let config = config_for(url, dir)
+    for round in 0..2u64 {
+        let stopping = std.sync.Atomic.new<bool>(false)
+        scope {
+            let runner = fork { run_network(config, stopping) }
+            let played = try {
+                if round == 0 {
+                    start_thread(mut net, mut link)?
+                    say(mut net, "long", "stubborn please")?
+                    let _ = shell(BEGAN, dir, "stubborn")?
+                    say(mut net, "next", "hello")?
+                } else {
+                    wait_online(mut net, mut link, true)?
+                    // Nothing starts by itself.
+                    assert answers(net, "next").is_empty() && status(net) is .Failed { .. }
+                    send(mut net, .RetryThread { thread_id: plan() })?
+                    while !messages_in(net, plan())?.any({ m => m.content.starts_with("Hi from") }) || status(net) != .Idle {
+                        hear(mut net, mut link, "the retry")?
+                    }
+                }
+            }
+            stopping.store(true, .Release)
+            runner.join_ok()
+            played?
+        }
+        wait_online(mut net, mut link, false)?
+        expect_no_agents(dir)?
+        if round == 0 { assert status(net) == .Failed { reason: "Runner stopped while messages were queued" } }
+    }
+}
+
 priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, dir: str)
     needs {
         http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
@@ -853,6 +994,8 @@ priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, dir: str)
             provide { std.sys.Env.Fixed(env) } { run_twice(url, dir)? }
         },
         .Scheduled => run_on_schedule(url, dir)?,
+        .Corrupt => lose_events(url, dir, first.db)?,
+        .Quit => quit_with_a_queue(url, dir)?,
         .Updated => {
             install(dir)?
             let env = std.sys.Env.snapshot().set("HOME", dir) catch { _ => fail LiveFailed { why: "HOME can't be set" } }
@@ -868,6 +1011,24 @@ test "a live turn asks, is answered from another device, and saves its changes" 
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
     } {
         play(.FullTurn)?
+    }
+}
+
+test "what people say, stop and allow around events that the server can't read still works live" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        play(.Corrupt)?
+    }
+}
+
+test "a runner that quits with messages waiting says so, and the next one can go on with them" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        play(.Quit)?
     }
 }
 
