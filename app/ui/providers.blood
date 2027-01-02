@@ -53,21 +53,73 @@ fn App.options_on_pick(app: App, providers: [core.domain.ServerProvider], from: 
     prune_model_options(providers, to, model, next)
 }
 
-/// Gives the next thread its defaults, unless the person picked something for it. A provider that was turned off is left.
+/// The provider catalog for the device the next thread will run on, even while viewing Settings or Home.
+fn App.target_providers(app: App) -> Vec<core.domain.ServerProvider> {
+    if app.open_workspace_or_thread() is .Some((net, workspace)) {
+        return core.client.providers_for_device(net, app.run_device(net, workspace).map({ move d => d.id }))
+    }
+    if app.settings_network() is .Some(net) {
+        if app.device is .Some(did) {
+            if net.sync.device_providers.get_cloned(did) is .Some(provs) && !provs.is_empty() {
+                return provs
+            }
+        }
+        if net.sync.device_providers.get_cloned(net.device_id) is .Some(provs) && !provs.is_empty() {
+            return provs
+        }
+        let found: Vec<core.domain.ServerProvider> = []
+        let any_reported = false
+        for d in listed_devices(net) {
+            if !d.online || !d.capabilities.run_harness { continue }
+            if net.sync.device_providers.get_cloned(d.id) is .Some(provs) && !provs.is_empty() {
+                any_reported = true
+                for p in provs {
+                    if !p.installed || p.state == .Disabled { continue }
+                    if !found.any(|x| x.id == p.id) { found.push(p.clone()) }
+                }
+            }
+        }
+        if any_reported { return found }
+    }
+    core.domain.builtin_provider_snapshots()
+}
+
+/// Whether `workspace` has at least one enabled, installed provider on its target device.
+fn App.has_offered_provider_for(app: App, net: core.client.JoinedNetwork, workspace: core.domain.WorkspaceId) -> bool {
+    let providers = core.client.providers_for_device(net, app.run_device(net, workspace).map({ move d => d.id }))
+    !app.offered_providers(providers.view_of()).is_empty()
+}
+
+/// Whether an existing thread's provider is enabled and the thread's device has at least one enabled provider.
+fn App.has_usable_provider_for_thread(app: App, net: core.client.JoinedNetwork, thread: core.domain.Thread) -> bool {
+    let (harness, _, _, eff_dev_id) = app.effective_thread_config(net.id, thread)
+    if !app.provider_prefs.is_enabled(harness) { return false }
+    let providers = core.client.providers_for_device(net, eff_dev_id)
+    !app.offered_providers(providers.view_of()).is_empty()
+}
+
+/// Gives the next thread its defaults, unless the person picked something for it. A provider that was turned off or is not installed on the target device is left.
 /// With no default saved the last choice stays, except when `changed` says that one was just cleared.
 fn App.use_provider_defaults(mut app: App, changed: str = "") {
-    let providers = match app.open_workspace_or_thread() {
-        .Some((net, workspace)) => core.client.providers_for_device(net, app.run_device(net, workspace).map({ move d => d.id })),
-        .None => [p for id in PROVIDERS if app.catalog_provider(id) is .Some(p)],
-    }
+    let providers = app.target_providers()
+    let offered = app.offered_providers(providers.view_of())
+    let current_ok = offered.any(|p| p.id == app.harness)
     let prefs = app.provider_prefs
-    if !prefs.is_enabled(app.harness) {
-        let .Some(next) = app.offered_providers(providers).get_cloned(0) else { return }
-        app.harness = next.id
+    if !current_ok {
+        match offered.get_cloned(0) {
+            .Some(next) => { app.harness = next.id },
+            .None => {
+                app.model = .None
+                app.model_options = Map.new()
+                app.effort = .None
+                app.run_picked = false
+                return
+            },
+        }
     } else if app.run_picked || app.harness != changed && !prefs.default_models.contains(app.harness) && !prefs.default_efforts.contains(app.harness) {
         return
     }
-    let (model, options) = app.provider_default(providers, app.harness)
+    let (model, options) = app.provider_default(providers.view_of(), app.harness)
     app.model = model
     app.model_options = options
     app.effort = core.domain.synced_effort_from_options(app.model_options)

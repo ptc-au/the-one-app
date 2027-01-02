@@ -22,7 +22,14 @@ priv fn run(args: Args, dir: str, workdir: str)
     let explicit_person = args.person is .Some(p) && !p.is_empty()
     let initial_theme: core.client.ThemeMode = if args.light { .Light } else { core.client.load_theme()? ?? .Dark }
     let model = app.ui.App.new(initial_theme, .Desktop, id_seed()?)
-    if core.client.load_provider_prefs()? is .Some(prefs) { model.restore_provider_prefs(prefs) }
+    match try core.client.load_provider_prefs() {
+        .Ok(.Some(prefs)) => model.restore_provider_prefs(prefs),
+        .Ok(.None) => {},
+        .Err(e) => {
+            std.sys.Stdio.eprintln("one: couldn't load provider preferences; using defaults: $e")
+            model.restore_provider_prefs(core.client.ProviderPrefs {})
+        },
+    }
     model.local_coding = true
     model.is_macos = std.os.target() is .MacOs
     model.restore(core.client.load_networks()?)

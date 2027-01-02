@@ -332,3 +332,82 @@ test "the phone's sheet groups models by provider, and stays up for the effort u
     assert s.click("Effort High") && s.app.effort == .Some("high")
     assert s.click("Done") && s.app.picker.is_none()
 }
+
+test "turning off Claude Code in Settings on a device with only Claude Code and Antigravity picks Antigravity, not Codex" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let limited = [
+        provider_as("claude-code", .Authenticated),
+        provider_as("codex", .Unknown, false),
+        provider_as("antigravity", .Authenticated),
+        provider_as("opencode", .Unknown, false),
+        provider_as("pi", .Unknown, false),
+        provider_as("cursor", .Unknown, false),
+    ]
+    let _ = s.app.receive(acme_id(), .DeviceProvidersUpdated { device_id: core.domain.DeviceId.new("ada-laptop"), providers: limited.to_vec() })
+    let _ = s.app.receive(acme_id(), .DeviceProvidersUpdated { device_id: core.domain.DeviceId.new("studio"), providers: limited.to_vec() })
+    s.redraw()
+    assert s.app.harness == "claude-code"
+
+    s.app.update(.OpenSettings(.Providers))
+    s.redraw()
+    assert s.click("Use Claude Code")
+    assert s.app.harness == "antigravity"
+
+    s.app.update(.Show(page(acme_id(), "product")))
+    s.redraw()
+    assert s.app.harness == "antigravity"
+    assert s.says("Message Antigravity...")
+    s.app.update(.Draft("Ship the release"))
+    s.app.update(.Send)
+    let sent = s.asked()
+    assert sent.len() == 3 && sent[1].1 is .ConfigureThread { harness: .Some("antigravity"), .. }
+}
+
+test "a device with only Codex installed defaults the fresh start screen to Codex, not claude-code" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let codex_only = [
+        provider_as("claude-code", .Unknown, false),
+        provider_as("codex", .Authenticated),
+        provider_as("antigravity", .Unknown, false),
+        provider_as("opencode", .Unknown, false),
+        provider_as("pi", .Unknown, false),
+        provider_as("cursor", .Unknown, false),
+    ]
+    let _ = s.app.receive(acme_id(), .DeviceProvidersUpdated { device_id: core.domain.DeviceId.new("ada-laptop"), providers: codex_only.to_vec() })
+    s.redraw()
+    assert s.app.harness == "codex"
+    assert s.says("Message Codex...")
+}
+
+test "turning off all providers disables the composer, blocks Send and Enter, and links to Settings Providers" {
+    let s = with_providers(.Desktop)?
+    defer s.scene.close()
+    for id in PROVIDERS { s.app.update(.ToggleProvider(id.clone())) }
+    let _ = s.app.take_effects()
+
+    // On workspace start screen: composer shows disabled state, refuses to send, and links to Settings -> Providers.
+    let ws_page = page(acme_id(), "product")
+    s.app.update(.Show(ws_page.clone()))
+    s.redraw()
+    assert s.says("No providers enabled") && s.says("Enable a provider in Settings")
+    s.app.update(.Draft("Should not send"))
+    s.app.update(.ThreadSend(ws_page.clone()))
+    s.app.update(.ThreadEnter(ws_page.clone()))
+    assert s.asked().is_empty()
+
+    // On an existing thread: composer also shows disabled state and emits zero AppendMessage commands.
+    let th_page = core.client.ActiveView.Thread { network: acme_id(), id: chat("s5") }
+    s.app.update(.Show(th_page.clone()))
+    s.redraw()
+    assert s.says("No providers enabled") && s.says("Enable a provider in Settings")
+    s.app.update(.Draft("Should not append"))
+    s.app.update(.ThreadSend(th_page.clone()))
+    s.app.update(.ThreadEnter(th_page.clone()))
+    assert s.asked().is_empty()
+
+    // Clicking the link opens Settings -> Providers.
+    assert s.click("Enable a provider in Settings")
+    assert s.app.state.view == .Settings && s.app.settings.section == .Providers
+}

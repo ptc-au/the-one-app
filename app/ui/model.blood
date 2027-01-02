@@ -521,6 +521,8 @@ pub struct App {
     pub thread_schedule_form: Option<ThreadScheduleForm> = .None,
     pub device_form: Option<DeviceForm> = .None,
     pub update_modal: Option<UpdateModal> = .None,
+    /// Devices in `net_id:dev_id` form whose update was just dispatched and is awaiting server state transition or held to restart last.
+    pub pending_updates: Set<str> = Set.new(),
     /// What the open list of workspaces is for.
     pub moving: Option<(core.client.NetworkId, Movable)> = .None,
     /// Revealed secret held strictly in transient memory; cleared on navigation, hide, split close, or network switch.
@@ -1000,6 +1002,7 @@ pub fn App.disconnected(mut app: App, network: core.client.NetworkId, why: Optio
     app.configuring.retain { one => one.network != network }
     app.clear_thing_pending_for_network(network)
     app.clear_thread_config_pending_for_network(network)
+    app.clear_pending_updates_for_network(network)
     if app.thread_schedule_form.clone() is .Some(sf) && sf.network == network && sf.busy {
         app.thread_schedule_form = .Some(ThreadScheduleForm {
             busy: false,
@@ -1179,7 +1182,8 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
     let .Some(i) = app.state.index_of(network) else { return .Ready }
     let error_before = app.state.networks[i].last_error.clone()
     let action = app.state.networks[i].receive(msg)
-    if msg is .DeviceProvidersUpdated { .. } { app.use_provider_defaults() }
+    if msg is .DeviceProvidersUpdated { .. } | .PresenceUpdate { .. } | .Snapshot { .. } { app.use_provider_defaults() }
+    app.reconcile_pending_updates(network, msg)
     match msg {
         .CommandErr { req_id, .. } => {
             app.retrying.retain { one => one.network != network || !one.req_ids.contains(req_id) }
@@ -1895,7 +1899,10 @@ pub fn App.update(mut app: App, move msg: Msg) {
             app.picker_target = .None
             match target {
                 .Some(.Existing { network, thread }) => app.pick_device_for(network, thread, id),
-                .Some(.NewInWorkspace { .. }) => { app.device = .Some(id) },
+                .Some(.NewInWorkspace { .. }) => {
+                    app.device = .Some(id)
+                    app.use_provider_defaults()
+                },
                 .None => app.pick_device(id),
             }
         },
@@ -1911,6 +1918,7 @@ pub fn App.update(mut app: App, move msg: Msg) {
             app.picker = .None
             app.picker_target = .None
             app.device = .Some(id)
+            app.use_provider_defaults()
         },
         .PickThreadHarnessModel { network, thread, harness, model } => {
             app.finish_model_pick(harness)
@@ -2404,6 +2412,7 @@ priv fn App.send_for(mut app: App, page: core.client.ActiveView) {
             let .Some(net) = app.state.network(network) else { return }
             let .Some(thread) = net.snapshot().threads.get_cloned(id) else { return }
             if thread.archived || !thread_has_online_device(net, thread) { return }
+            if !app.has_usable_provider_for_thread(net, thread) { return }
             let needs_answer = thread.status is .NeedsYou { .. }
             if needs_answer && app.is_answering(network, thread.id) { return }
             let author = net.person_id.clone()
@@ -2418,6 +2427,8 @@ priv fn App.send_for(mut app: App, page: core.client.ActiveView) {
         .Workspace { network, id: workspace } => {
             let .Some(net) = app.state.network(network) else { return }
             let .Some(device) = app.run_device(net, workspace) else { return }
+            let providers = core.client.providers_for_device(net, .Some(device.id.clone()))
+            if !app.offered_providers(providers.view_of()).any(|p| p.id == app.harness) { return }
             let things = mentioned(net, workspace, text)
             let actor = net.person_id.clone()
             let message = core.domain.MessageId.new(app.fresh_id("m"))
@@ -2523,9 +2534,30 @@ fn App.toggle_pin_thread(mut app: App, network: core.client.NetworkId, thread_id
 
 priv const SIDEBAR_DRAG_THRESHOLD_SQ: f32 = 25.0
 
+/// Verifies that a previously highlighted sidebar drop target still exists and remains valid in the current snapshot.
+priv fn is_drop_target_valid(app: App, item: SidebarDragItem, drop: SidebarDropTarget) -> bool {
+    match drop {
+        .PinnedSlot { network, target, .. } => {
+            app.state.network(network) is .Some(net)
+                && app.is_thread_pinned(network, target)
+                && has_thread_for(net, target)
+        },
+        .WorkspaceSlot { network, parent, target, .. } => {
+            app.state.network(network) is .Some(net)
+                && has_workspace_for(net, target)
+                && (parent == core.domain.WorkspaceId.global() || has_workspace_for(net, parent))
+        },
+        .WorkspaceInto { network, target } => match item {
+            .Workspace { network: wn, id, .. } => wn == network && can_move_workspace_into(app, network, id, target),
+            _ => resolve_move_into(app, item, network, target) == .Some(.WorkspaceInto { network: network.clone(), target: target.clone() }),
+        },
+    }
+}
+
 /// Clears `app.sidebar_drag` if its source item no longer exists, was archived, or is no longer visible in the sidebar.
+/// Also drops a highlighted target if that target disappeared or became invalid.
 priv fn App.reconcile_sidebar_drag(mut app: App) {
-    let .Some(drag) = app.sidebar_drag else { return }
+    let .Some(drag) = app.sidebar_drag.clone() else { return }
     let alive = match drag.item {
         .PinnedThread { network, id, .. } => {
             app.state.network(network) is .Some(net)
@@ -2553,7 +2585,13 @@ priv fn App.reconcile_sidebar_drag(mut app: App) {
                 && (!core.domain.is_inherited_admin_only(net.snapshot(), net.person_id, t.workspace_id) || net.show_private)
         },
     }
-    if !alive { app.sidebar_drag = .None }
+    if !alive {
+        app.sidebar_drag = .None
+        return
+    }
+    if drag.drop is .Some(target) && !is_drop_target_valid(app, drag.item, target) {
+        app.sidebar_drag = .Some(SidebarDrag { drop: .None, ..drag })
+    }
 }
 
 priv fn App.sidebar_drag_start(
@@ -2630,7 +2668,15 @@ priv fn App.sidebar_drag_end(mut app: App, x: f32, y: f32, tree_x: f32, tree_y: 
         drag.tree_y
     }
     let live_w = if tree_w > 0.0 { tree_w } else { drag.tree_w }
-    let drop = resolve_sidebar_drop(app, drag.item, live_x, live_y, live_w, x, y)
+    let pointer_stationary = std.f32.abs(x - drag.cur_x) < 0.5 && std.f32.abs(y - drag.cur_y) < 0.5
+    let drop: Option<SidebarDropTarget> = if pointer_stationary {
+        match drag.drop.clone() {
+            .Some(target) if is_drop_target_valid(app, drag.item, target) => .Some(target),
+            _ => .None,
+        }
+    } else {
+        resolve_sidebar_drop(app, drag.item, live_x, live_y, live_w, x, y)
+    }
     match (drag.item, drop) {
         (.PinnedThread { network, id, .. }, .Some(.PinnedSlot { network: tn, target, after })) if network == tn => {
             app.reorder_pinned_threads(network, id, target, after)

@@ -180,3 +180,32 @@ test "the menu of an AI Thread or a Thing moves it" {
     assert s.click("Move to Board")
     assert s.serve()? == [core.domain.Command.MoveThread { id: chat("s5"), workspace_id: ws("board") }]
 }
+
+test "releasing a sidebar drag without moving after a live workspace inserts above the target drops on the highlighted workspace" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let (.Some((ax, ay)), .Some((bx, by))) = (s.in_sidebar("Release checklist"), s.in_sidebar("Board")) else {
+        assert false
+        return
+    }
+    s.point(.Down { x: ax, y: ay }, .Left)
+    s.point(.Move { x: bx, y: by }, .Left)
+    assert s.app.sidebar_drag is .Some(d) && d.active && d.drop == .Some(.WorkspaceInto { network: acme_id(), target: ws("board") })
+
+    // Live server event inserts a new workspace alphabetically before Board, shifting rows downward.
+    let seq = s.app.state.networks[0].sync.last_seq + 1
+    let inserted = core.domain.Event.WorkspaceCreated {
+        id: ws("alpha"),
+        parent_id: ws("global"),
+        name: "Alpha",
+        private: false,
+    }
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [core.domain.SequencedEvent { seq, event: inserted }] })
+    s.redraw()
+    // Board is still the highlighted drop target.
+    assert s.app.sidebar_drag is .Some(d2) && d2.drop == .Some(.WorkspaceInto { network: acme_id(), target: ws("board") })
+
+    // Releasing without moving the pointer must drop onto Board (the highlighted target), NOT Alpha.
+    s.point(.Up { x: bx, y: by }, .Left)
+    assert s.serve()? == [core.domain.Command.MoveThread { id: chat("s5"), workspace_id: ws("board") }]
+}

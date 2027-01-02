@@ -223,7 +223,13 @@ priv fn keep_on_disk(desk: Desk)
     provide { sql.sqlite.Open("${desk.data}/networks.db", .{}) } {
         core.client.migrate_cache()?
         let theme = core.client.load_theme()?
-        let provider_prefs = core.client.load_provider_prefs()?
+        let provider_prefs: Option<core.client.ProviderPrefs> = match try core.client.load_provider_prefs() {
+            .Ok(prefs) => prefs,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("one: couldn't load provider preferences; using defaults: $e")
+                .Some(core.client.ProviderPrefs {})
+            },
+        }
         let loaded = core.client.load_networks()?
         let pinned: Map<core.client.NetworkId, Vec<core.domain.ThreadId>> = Map.new()
         for net in loaded {

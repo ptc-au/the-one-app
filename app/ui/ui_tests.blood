@@ -4565,11 +4565,11 @@ test "Settings -> Updates surfaces net.last_error refusals and distinguishes off
     s.app.state.networks[0].last_error = .None
     s.app.state.networks[0].connected = false
     s.redraw()
-    assert s.says("Not connected — reconnect to check or install updates.")
+    assert s.says("Not connected. Reconnect to check or install updates.")
     assert s.find("Update all").is_none()
     s.app.update(.OpenUpdateModal { scope: .Network(acme_id()) })
     s.redraw()
-    assert s.says("Not connected — reconnect to check or install updates.")
+    assert s.says("Not connected. Reconnect to check or install updates.")
 
     // Reconnect and mark all updatable devices as Downloading -> modal says already in progress, Update all hidden.
     s.app.state.networks[0].connected = true
@@ -4580,6 +4580,59 @@ test "Settings -> Updates surfaces net.last_error refusals and distinguishes off
     s.app.update(.OpenUpdateModal { scope: .Network(acme_id()) })
     s.redraw()
     assert s.says("Updates are already in progress.")
+}
+
+test "multi-network AllNetworks update modal shows network labels and held Restarts last device prevents duplicate Update click" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    seed_update_devices_and_reports(mut s, .Idle, .Idle, 0u64)
+
+    // Add an updatable report on Garden's ada-laptop too.
+    let _ = s.app.receive(garden_id(), .PresenceUpdate {
+        entries: [],
+        updates: [
+            .DeviceUpdateStatus { report: core.domain.DeviceUpdateReport {
+                device_id: core.domain.DeviceId.new("ada-laptop"),
+                app_version: "0.1.0",
+                components: [
+                    core.domain.ComponentVersion {
+                        id: core.domain.APP_COMPONENT_ID,
+                        name: "the One App",
+                        current: "0.1.0",
+                        latest: .Some("0.2.0"),
+                        update_available: true,
+                    },
+                ],
+                state: .Idle,
+                running_threads: 0u64,
+                checked_at_ms: 8_100_000i64,
+                has_app: true,
+            } },
+        ],
+    })
+    let _ = s.app.take_effects()
+
+    // Open AllNetworks modal: title and rows clearly identify both Acme and Garden.
+    s.app.update(.OpenUpdateModal { scope: .AllNetworks })
+    s.redraw()
+    assert s.says("Update 3 devices across 2 networks?")
+    assert s.says("Acme") && s.says("Garden")
+
+    // Confirm Update all on Acme only: ws-runner transitions to Downloading while ada-laptop stays Idle (held to restart last).
+    s.app.update(.OpenUpdateModal { scope: .Network(acme_id()) })
+    s.redraw()
+    assert s.click("Update")
+    let _ = s.app.take_effects()
+    seed_update_devices_and_reports(mut s, .Idle, .Downloading, 0u64)
+
+    s.app.update(.Show(.Settings))
+    s.app.update(.SettingsSection(.Updates))
+    s.app.update(.SettingsNetwork(acme_id()))
+    s.redraw()
+    // Held current device shows Queued… instead of an Update button, and Update all is hidden.
+    assert s.says("Queued…")
+    assert s.find("Update").is_none()
+    assert s.find("Update all").is_none()
 }
 
 test "viewer without update permission cannot see Update, Update all, Check for updates, or sidebar update button" {

@@ -45,23 +45,73 @@ priv fn is_active_update_state(state: core.domain.DeviceUpdateState) -> bool {
     }
 }
 
+priv fn update_pending_key(network: core.client.NetworkId, device: core.domain.DeviceId) -> str {
+    "${network.as_str()}:${device.as_str()}"
+}
+
+fn App.is_update_pending(app: App, network: core.client.NetworkId, device: core.domain.DeviceId) -> bool {
+    app.pending_updates.contains(update_pending_key(network, device))
+}
+
+fn App.clear_pending_updates_for_network(mut app: App, network: core.client.NetworkId) {
+    let prefix = "${network.as_str()}:"
+    let drop_keys: Vec<str> = []
+    for k in app.pending_updates.items_view() {
+        if k.starts_with(prefix) { drop_keys.push(k.clone()) }
+    }
+    for k in drop_keys { let _ = app.pending_updates.remove(k) }
+}
+
+fn App.reconcile_pending_updates(mut app: App, network: core.client.NetworkId, msg: core.wire.ServerMsg) {
+    if msg is .CommandErr { .. } {
+        app.clear_pending_updates_for_network(network)
+        return
+    }
+    let .Some(net) = app.state.network(network) else { return }
+    let prefix = "${network.as_str()}:"
+    let drop_keys: Vec<str> = []
+    for k in app.pending_updates.items_view() {
+        if !k.starts_with(prefix) { continue }
+        let dev_id = core.domain.DeviceId.new(k[prefix.len()..k.len()].clone())
+        match net.device_update(dev_id) {
+            .Some(report) => {
+                if report.state != .Idle || report.updates_available() == 0 {
+                    drop_keys.push(k.clone())
+                }
+            },
+            .None => drop_keys.push(k.clone()),
+        }
+    }
+    for k in drop_keys { let _ = app.pending_updates.remove(k) }
+}
+
+/// Whether any updatable device in `net` is actively installing/restarting an update.
+priv fn any_active_update_in_network(net: core.client.JoinedNetwork) -> bool {
+    for report in net.sync.device_updates.values_view() {
+        if is_active_update_state(report.state) && core.domain.can_update_device(net.snapshot(), report.device_id, net.person_id) {
+            return true
+        }
+    }
+    false
+}
+
 /// Number of idle updatable devices across all joined networks (eligible to start an update now).
 priv fn idle_updatable_devices_all_networks(app: App) -> u64 {
     let total: u64 = 0u64
     for net in app.state.networks {
         if !net.connected { continue }
-        for (_, report) in net.devices_with_updates() {
-            if !report.state.is_busy() { total += 1 }
+        for (dev, report) in net.devices_with_updates() {
+            if !report.state.is_busy() && !app.is_update_pending(net.id, dev.id) { total += 1 }
         }
     }
     total
 }
 
 /// Number of idle updatable devices in a single network.
-priv fn idle_updatable_devices_in_network(net: core.client.JoinedNetwork) -> u64 {
+priv fn idle_updatable_devices_in_network(app: App, net: core.client.JoinedNetwork) -> u64 {
     let total: u64 = 0u64
-    for (_, report) in net.devices_with_updates() {
-        if !report.state.is_busy() { total += 1 }
+    for (dev, report) in net.devices_with_updates() {
+        if !report.state.is_busy() && !app.is_update_pending(net.id, dev.id) { total += 1 }
     }
     total
 }
@@ -106,6 +156,7 @@ priv fn collect_update_targets(app: App, scope: UpdateScope) -> Vec<UpdateTarget
                 && net.snapshot().devices.get_cloned(dev_id) is .Some(device)
                 && net.device_update(dev_id) is .Some(report)
                 && !report.state.is_busy()
+                && !app.is_update_pending(net.id, device.id)
                 && report.updates_available() > 0
             {
                 let is_cur = device.id == net.device_id
@@ -123,7 +174,7 @@ priv fn collect_update_targets(app: App, scope: UpdateScope) -> Vec<UpdateTarget
         .Network(net_id) => {
             if app.state.network(net_id) is .Some(net) && net.connected {
                 for (device, report) in net.devices_with_updates() {
-                    if report.state.is_busy() { continue }
+                    if report.state.is_busy() || app.is_update_pending(net.id, device.id) { continue }
                     let is_cur = device.id == net.device_id
                     let item = UpdateTarget {
                         network: net.id.clone(),
@@ -141,7 +192,7 @@ priv fn collect_update_targets(app: App, scope: UpdateScope) -> Vec<UpdateTarget
             for net in app.state.networks {
                 if !net.connected { continue }
                 for (device, report) in net.devices_with_updates() {
-                    if report.state.is_busy() { continue }
+                    if report.state.is_busy() || app.is_update_pending(net.id, device.id) { continue }
                     let is_cur = device.id == net.device_id
                     let item = UpdateTarget {
                         network: net.id.clone(),
@@ -156,8 +207,8 @@ priv fn collect_update_targets(app: App, scope: UpdateScope) -> Vec<UpdateTarget
             }
         },
     }
-    others.sort_by { a, b => a.device.name.cmp(b.device.name).then(a.device.id.cmp(b.device.id)) }
-    current.sort_by { a, b => a.device.name.cmp(b.device.name).then(a.device.id.cmp(b.device.id)) }
+    others.sort_by { a, b => a.device.name.cmp(b.device.name).then(a.network_name.cmp(b.network_name)).then(a.device.id.cmp(b.device.id)) }
+    current.sort_by { a, b => a.device.name.cmp(b.device.name).then(a.network_name.cmp(b.network_name)).then(a.device.id.cmp(b.device.id)) }
     for item in move current { others.push(move item) }
     others
 }
@@ -174,17 +225,19 @@ priv fn empty_modal_reason(app: App, scope: UpdateScope) -> str {
     match scope {
         .SingleDevice(net_id, dev_id) => {
             let .Some(net) = app.state.network(net_id) else { return "All eligible devices are up to date." }
-            if !net.connected { return "Not connected — reconnect to check or install updates." }
-            if net.device_update(dev_id) is .Some(r) && r.state.is_busy() {
+            if !net.connected { return "Not connected. Reconnect to check or install updates." }
+            if app.is_update_pending(net_id, dev_id) || (net.device_update(dev_id) is .Some(r) && r.state.is_busy()) {
                 return "Updates are already in progress."
             }
             "All eligible devices are up to date."
         },
         .Network(net_id) => {
             let .Some(net) = app.state.network(net_id) else { return "All eligible devices are up to date." }
-            if !net.connected { return "Not connected — reconnect to check or install updates." }
+            if !net.connected { return "Not connected. Reconnect to check or install updates." }
             for report in net.sync.device_updates.values_view() {
-                if report.state.is_busy() && core.domain.can_update_device(net.snapshot(), report.device_id, net.person_id) {
+                if (report.state.is_busy() || app.is_update_pending(net_id, report.device_id))
+                    && core.domain.can_update_device(net.snapshot(), report.device_id, net.person_id)
+                {
                     return "Updates are already in progress."
                 }
             }
@@ -197,14 +250,16 @@ priv fn empty_modal_reason(app: App, scope: UpdateScope) -> str {
                 if net.connected {
                     any_connected = true
                     for report in net.sync.device_updates.values_view() {
-                        if report.state.is_busy() && core.domain.can_update_device(net.snapshot(), report.device_id, net.person_id) {
+                        if (report.state.is_busy() || app.is_update_pending(net.id, report.device_id))
+                            && core.domain.can_update_device(net.snapshot(), report.device_id, net.person_id)
+                        {
                             any_busy = true
                         }
                     }
                 }
             }
             if !any_connected && !app.state.networks.is_empty() {
-                "Not connected — reconnect to check or install updates."
+                "Not connected. Reconnect to check or install updates."
             } else if any_busy {
                 "Updates are already in progress."
             } else {
@@ -252,6 +307,9 @@ fn App.confirm_device_update(mut app: App) {
     for net_id in net_order {
         if app.state.network(net_id) is .Some(net) && net.connected {
             if by_net.get_cloned(net_id) is .Some(ids) && !ids.is_empty() {
+                for did in ids {
+                    let _ = app.pending_updates.insert(update_pending_key(net_id, did))
+                }
                 app.effects.push(.SendClientMsg {
                     network: net_id.clone(),
                     msg: net.request_device_update(ids.view_of(), modal.include_clis),
@@ -304,10 +362,13 @@ priv fn draw_update_modal(mut v: ui.View<Msg>, app: App, p: Palette) {
             total_running += target.running_threads
         }
     }
-    let multi_net_targets = distinct_target_networks(targets.view_of()) > 1
+    let net_count = distinct_target_networks(targets.view_of())
+    let multi_net_targets = net_count > 1
     let show_net_labels = modal.scope == .AllNetworks && app.state.networks.len() > 1
     let title = if active_count == 1 {
         "Update 1 device?"
+    } else if active_count > 1 && multi_net_targets {
+        "Update $active_count devices across $net_count networks?"
     } else if active_count > 1 {
         "Update $active_count devices?"
     } else {
@@ -450,6 +511,11 @@ priv fn draw_update_targets_list(
                 v.row("top", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                     draw_icon(mut v, "ic", icon, 16.0, p.foreground)
                     say_within(mut v, "name", t.device.name, std.num.max(96.0, room - 180.0), TEXT_SM, SEMIBOLD, p.foreground)
+                    if show_net_labels {
+                        v.row("net-tag", ui.Box { w: .Hug, h: .Fixed(20.0), align: .Center, style: tag_style, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                            say(mut v, "txt", t.network_name, TEXT_2XS, MEDIUM, p.muted_foreground)
+                        }
+                    }
                     // Only promise "Restarts last" when a single server coordinates the rollout.
                     if t.is_current && !multi_net_targets {
                         v.row("last-tag", ui.Box { w: .Hug, h: .Fixed(20.0), align: .Center, style: tag_style, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
@@ -533,7 +599,7 @@ priv fn draw_settings_updates(mut v: ui.View<Msg>, app: App, p: Palette, pane_w:
     } else {
         false
     }
-    let idle_updatable = idle_updatable_devices_in_network(net)
+    let idle_updatable = idle_updatable_devices_in_network(app, net)
     let show_update_all = net.connected && idle_updatable > 0
     let compact_head = pane_w < 460.0
     if compact_head {
@@ -565,7 +631,7 @@ priv fn draw_settings_updates(mut v: ui.View<Msg>, app: App, p: Palette, pane_w:
     if net.last_error.is_some() {
         problem(mut v, p, net.last_error)
     } else if !net.connected {
-        problem(mut v, p, .Some("Not connected — reconnect to check or install updates."))
+        problem(mut v, p, .Some("Not connected. Reconnect to check or install updates."))
     }
 
     if devices.is_empty() {
@@ -576,7 +642,7 @@ priv fn draw_settings_updates(mut v: ui.View<Msg>, app: App, p: Palette, pane_w:
     }
     v.col("devices", ui.Box { gap: 12.0 }) { mut v =>
         for i in 0..devices.len() {
-            draw_update_device_card(mut v, p, net, devices[i], i, pane_w)
+            draw_update_device_card(mut v, app, p, net, devices[i], i, pane_w)
         }
     }
 }
@@ -603,6 +669,7 @@ priv fn state_pill_parts(p: Palette, report: core.domain.DeviceUpdateReport) -> 
 
 priv fn draw_update_device_card(
     mut v: ui.View<Msg>,
+    app: App,
     p: Palette,
     net: core.client.JoinedNetwork,
     d: core.domain.Device,
@@ -632,12 +699,12 @@ priv fn draw_update_device_card(
                 }
                 if !narrow {
                     v.space()
-                    draw_device_update_controls(mut v, p, net, d, report_opt, can_update, 260.0)
+                    draw_device_update_controls(mut v, app, p, net, d, report_opt, can_update, 260.0)
                 }
             }
             if narrow {
                 v.row("narrow-acts", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 26.0 } }) { mut v =>
-                    draw_device_update_controls(mut v, p, net, d, report_opt, can_update, std.num.max(120.0, pane_w - 72.0))
+                    draw_device_update_controls(mut v, app, p, net, d, report_opt, can_update, std.num.max(120.0, pane_w - 72.0))
                 }
             }
             if report_opt is .Some(report) && report.state is .Failed { reason } {
@@ -698,6 +765,7 @@ priv fn draw_component_version(mut v: ui.View<Msg>, p: Palette, c: core.domain.C
 
 priv fn draw_device_update_controls(
     mut v: ui.View<Msg>,
+    app: App,
     p: Palette,
     net: core.client.JoinedNetwork,
     d: core.domain.Device,
@@ -706,15 +774,22 @@ priv fn draw_device_update_controls(
     max_pill_w: f32,
 ) {
     let .Some(report) = report_opt else { return }
-    let (pill_text, fg, bg) = state_pill_parts(p, report)
+    let pending = app.is_update_pending(net.id, d.id) && report.state == .Idle
+    let (pill_text, fg, bg) = if pending {
+        let lbl = if any_active_update_in_network(net) { "Queued…" } else { "Starting…" }
+        (lbl, p.foreground, p.accent)
+    } else {
+        state_pill_parts(p, report)
+    }
     let pill_style = v.style(ui.Style { bg: .Some(bg), radius: 6.0 })
-    let has_btn = can_update && !report.state.is_busy() && (report.state is .Failed { .. } || report.updates_available() > 0)
+    let busy_or_pending = report.state.is_busy() || pending
+    let has_btn = can_update && !busy_or_pending && (report.state is .Failed { .. } || report.updates_available() > 0)
     let pill_room = std.num.max(100.0, max_pill_w - if has_btn { 84.0 } else { 0.0 })
     v.row("ctrl", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
         v.row("pill", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, style: pill_style, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             say_within(mut v, "txt", pill_text, pill_room, TEXT_2XS, MEDIUM, fg)
         }
-        if can_update && !report.state.is_busy() {
+        if can_update && !busy_or_pending {
             if report.state is .Failed { .. } {
                 let msg: Msg = if report.updates_available() > 0 {
                     .OpenUpdateModal { scope: .SingleDevice(net.id.clone(), d.id.clone()) }
