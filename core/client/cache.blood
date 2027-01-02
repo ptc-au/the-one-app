@@ -345,7 +345,8 @@ pub fn load_provider_prefs() -> Option<ProviderPrefs> needs { sql.Db } fails { C
 }
 
 /// Keeps a network, its snapshot and what was read in its channels. A new one goes last in the order. When its server has
-/// a new database, the messages, read marks and pins from the old one are dropped.
+/// a new database, the messages, read marks and pins from the old one are dropped. So are the messages of threads and
+/// channels that the person can't see any more.
 pub fn save_network(net: JoinedNetwork) needs { sql.Db } fails { CacheError } {
     let id = net.id.as_str().to_owned()
     let show_private = if net.show_private { 1i64 } else { 0i64 }
@@ -381,6 +382,8 @@ pub fn save_network(net: JoinedNetwork) needs { sql.Db } fails { CacheError } {
                 snapshot_json = excluded.snapshot_json
         """)?
         for channel in net.channel_reads.keys() { put_channel_read(mut tx, net, channel)? }
+        // Before the first whole snapshot, nobody knows yet what they can see.
+        if net.sync.last_seq > 0 { drop_unseen_logs(mut tx, id, net.snapshot())? }
     } catch { e => fail CacheError.Sql(e) }
 }
 
@@ -447,6 +450,15 @@ priv fn put_channel_read(mut tx: sql.Tx, net: JoinedNetwork, channel: core.domai
         INSERT INTO channel_reads (network_id, channel_id, last_read_seq)
         VALUES (${net.id.as_str().to_owned()}, ${channel.as_str().to_owned()}, ${seq.to_i64()})
         ON CONFLICT (network_id, channel_id) DO UPDATE SET last_read_seq = excluded.last_read_seq
+    """)?
+}
+
+priv fn drop_unseen_logs(mut tx: sql.Tx, network: str, seen: core.domain.Snapshot) needs { sql.Db } fails { sql.Error } {
+    let threads = std.json.encode([id.as_str().to_owned() for id in seen.threads.keys_view()])
+    let channels = std.json.encode([id.as_str().to_owned() for id in seen.channels.keys_view()])
+    let _ = tx.exec(sql"DELETE FROM messages WHERE network_id = ${network} AND thread_id NOT IN (SELECT value FROM json_each(${threads}))")?
+    let _ = tx.exec(sql"""
+        DELETE FROM channel_messages WHERE network_id = ${network} AND channel_id NOT IN (SELECT value FROM json_each(${channels}))
     """)?
 }
 

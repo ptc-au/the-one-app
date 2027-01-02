@@ -228,10 +228,10 @@ priv fn sender_of(req: http.Request) -> core.domain.Actor {
 
 priv fn sight_for(req: http.Request, snap: core.domain.Snapshot) -> core.domain.Sight { core.domain.sight_of(snap, sender_of(req)) }
 
-/// The answer to a command that worked, with what its sender may see of it.
-priv fn command_ok(req: http.Request, done: core.store.ApplyResult) -> http.Response needs { sql.Db } fails { core.store.StoreError } {
+/// The answer to a command that worked, with what its sender may see of it. `had` are the devices that they saw before it.
+priv fn command_ok(req: http.Request, done: core.store.ApplyResult, had: Set<core.domain.DeviceId> = Set.new()) -> http.Response needs { sql.Db } fails { core.store.StoreError } {
     let snap = core.store.load_snapshot()?
-    let events = core.domain.visible_events(snap, sight_for(req, snap), done.events)
+    let events = core.domain.visible_events(snap, sight_for(req, snap), done.events, had)
     http.Response.json(200, core.wire.ServerMsg.CommandOk { req_id: "", seq: done.seq, events })
 }
 
@@ -239,10 +239,15 @@ priv fn post_command(req: http.Request, inbox: HubInbox) -> http.Response needs 
     let cmd = std.json.decode_bytes<core.domain.Command>(req.body_bytes()) catch {
         bad => return http.Response.error_json(400, "bad_command", bad.format()),
     }
+    let had: Set<core.domain.DeviceId> = Set.new()
+    if cmd is .RemoveDevice { .. } | .RemovePerson { .. } {
+        let before = core.store.load_snapshot()?
+        had = sight_for(req, before).devices(before)
+    }
     match try core.store.apply(cmd, sender_of(req)) {
         .Ok(done) => {
             inbox.wake()
-            command_ok(req, done)?
+            command_ok(req, done, had)?
         },
         .Err(core.store.StoreError.Domain(e)) => domain_error(e),
         .Err(e) => fail e,

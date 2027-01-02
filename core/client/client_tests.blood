@@ -331,6 +331,9 @@ test "verify cache: the same IDs on two networks never mix, and order survives" 
         let a = sample("https://a.example", "Acme", "ada")?
         let b = sample("https://b.example", "Personal", "ben")?
         let thread = core.domain.ThreadId.new("s-1")
+        let _ = a.receive(.EventBatch { events: [core.domain.SequencedEvent {
+            seq: a.sync.last_seq + 1, event: .ThreadCreated { id: thread.clone(), workspace_id: ws("design"), device_id: .None, title: "Plan" },
+        }] })
         let _ = a.receive(.EventBatch { events: [said(a.sync.last_seq + 1, 1)] })
         commit(mut b, [.RenameWorkspace { id: ws("design"), name: "Garden" }])?
         a.show_private = true

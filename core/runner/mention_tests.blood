@@ -257,3 +257,54 @@ test "channel mentions deliver free-text answers and keep 0-option free-text que
     let ans3 = w.post("m-4", "m-1", "@Campus do what @Helper said")?
     assert ans3 == [Action.Answer { turn_id: turn.id.clone(), option_id: .Some("do what @Helper said"), question_seq: 3 }]
 }
+
+priv fn shared_box(id: str, owner: Option<core.domain.PersonId>, place: core.domain.WorkspaceId) -> core.domain.Command {
+    .EnrollDevice {
+        id: core.domain.DeviceId.new(id), owner_id: owner.clone(), workspace_id: .Some(place.clone()), thing_id: .None, name: id.clone(),
+        platform: .Linux, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "ep-$id",
+    }
+}
+
+test "runners that see different things still agree on the one that answers" {
+    let w = World.new()?
+    let (root, cy) = (core.domain.WorkspaceId.global(), core.domain.PersonId.new("cy"))
+    let (vault, lab, home) = (core.domain.WorkspaceId.new("vault"), core.domain.WorkspaceId.new("lab"), core.domain.WorkspaceId.new("cy-home"))
+    for cmd in [
+        core.domain.Command.CreatePerson { id: cy.clone(), name: "Cy", email: "cy@example.com" }, let_in(cy),
+        .CreateWorkspace { id: vault.clone(), parent_id: root.clone(), name: "Vault", private: true },
+        .CreateWorkspace { id: lab.clone(), parent_id: root.clone(), name: "Lab", private: true },
+        .CreateWorkspace { id: home.clone(), parent_id: root.clone(), name: "Home", private: true },
+        .SetRoleGrant { target: .Workspace(vault.clone()), subject: .Person(ada()), role: .Editor },
+        .SetRoleGrant { target: .Workspace(lab.clone()), subject: .Person(ada()), role: .Editor },
+        .SetRoleGrant { target: .Workspace(lab.clone()), subject: .Person(cy.clone()), role: .Participant },
+        .SetRoleGrant { target: .Workspace(home.clone()), subject: .Person(cy.clone()), role: .Editor },
+        shared_box("a-root", .None, root), shared_box("b-den", .None, den()), shared_box("c-lab", .Some(ada()), lab), shared_box("d-cy", .Some(cy.clone()), home),
+        shared_box("e-ada", .Some(ada()), root),
+    ] { let _ = w.run(cmd.clone())? }
+
+    let boxes: Vec<str> = [LAPTOP, "desktop", "a-root", "b-den", "c-lab", "d-cy", "e-ada"]
+    let config = core.domain.AgentConfig { device_id: .None, ..campus() }
+    let answered: u64 = 0
+    for online in 0..128u64 {
+        let snap = w.snapshot.clone()
+        for i in 0..boxes.len() {
+            core.domain.apply_event(mut snap, .DeviceOnlineChanged { id: core.domain.DeviceId.new(boxes[i]), online: (online >> i) & 1 == 1 })
+        }
+        let seen = [core.domain.visible_in(snap, core.domain.sight_of_runner(snap, core.domain.DeviceId.new(id))) for id in boxes]
+        for place in [root.clone(), den(), vault.clone(), lab.clone()] {
+            for actor in [Option<core.domain.PersonId>.Some(ada()), .Some(cy.clone()), .None] {
+                let takers: Vec<str> = []
+                for i in 0..boxes.len() {
+                    let id = core.domain.DeviceId.new(boxes[i])
+                    let hears = core.domain.sight_of_runner(snap, id).workspaces.contains(place)
+                    if (online >> i) & 1 == 1 && hears && device_for(seen[i], place, config, actor) == .Some(id) { takers.push(boxes[i].clone()) }
+                }
+                if takers.len() > 1 { assert "${place.as_str()} $actor $takers" == "" }
+                answered += takers.len()
+                // A shared computer that is on takes what is said in its own workspace.
+                if place == den() && (online >> 3) & 1 == 1 { assert takers.len() == 1 }
+            }
+        }
+    }
+    assert answered > 0
+}

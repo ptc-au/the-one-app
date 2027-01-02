@@ -156,8 +156,8 @@ priv fn rest_command(base: str, cmd: core.domain.Command, who: str = "p-alice", 
     http.Client.post("$base/api/commands", http.ClientBody.Text(std.json.encode(cmd)), options)?
 }
 
-priv fn read_as(url: str, who: str = "p-alice") -> http.ClientResponse needs { http.Client } fails { http.ClientError } {
-    http.Client.get(url, http.RequestOptions { headers: [("X-Actor-Id", who.clone())] })?
+priv fn read_as(url: str, who: str = "p-alice", header: str = "X-Actor-Id") -> http.ClientResponse needs { http.Client } fails { http.ClientError } {
+    http.Client.get(url, http.RequestOptions { headers: [(header.clone(), who.clone())] })?
 }
 
 priv fn use_rest(port: u16) needs { http.Client, std.sys.Clock } fails { http.ClientError, std.json.Bad } {

@@ -154,3 +154,32 @@ test "a cache from before channels asks for a whole snapshot" {
         assert old_net.opened() is .Subscribe { after_seq: 0, .. }
     }
 }
+
+test "what someone may not see any more leaves the cache too" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate_cache()?
+        let net = with_general()?
+        let (general, plan) = (channel("general"), core.domain.ThreadId.new("plan"))
+        let _ = take(mut net, [.ThreadCreated {
+            id: plan.clone(), workspace_id: core.domain.WorkspaceId.global(), device_id: .None, title: "Plan",
+        }])
+        let _ = take(mut net, [posted(1, .None, "ben")])
+        let words = core.domain.Message { id: core.domain.MessageId.new("m-1"), thread_id: plan.clone(), author_id: .None, role: "user", content: "Secret", parts: [], seq: 1 }
+        save_network(net)?
+        save_channel_log(net, general)?
+        save_messages(net.id, [words.clone()])?
+        save_network(net)?
+        assert sql"SELECT COUNT(*) FROM messages".scalar<i64>()? == 1 && sql"SELECT COUNT(*) FROM channel_messages".scalar<i64>()? == 1
+
+        // Another network has the same IDs, and keeps its own.
+        let other = JoinedNetwork.new("https://other.example", "token", net.info.clone(), net.person_id, net.device_id)
+        other.restore(net.sync.clone(), Map.new())
+        save_network(other)?
+        save_messages(other.id, [words])?
+
+        let _ = net.receive(.Snapshot { seq: net.sync.last_seq + 1, snapshot: core.domain.Snapshot.empty(), epoch: net.sync.epoch.clone() })
+        save_network(net)?
+        assert sql"SELECT network_id FROM messages".scalar<str>()? == other.id.as_str().to_owned()
+        assert sql"SELECT COUNT(*) FROM messages".scalar<i64>()? == 1 && sql"SELECT COUNT(*) FROM channel_messages".scalar<i64>()? == 0
+    }
+}

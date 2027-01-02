@@ -189,6 +189,9 @@ pub fn Coordinator.synced(mut c: Coordinator, snapshot: core.domain.Snapshot, se
 /// Takes in a snapshot that shows more or less than before, though no new events came with it.
 pub fn Coordinator.sees(mut c: Coordinator, snapshot: core.domain.Snapshot) -> Vec<Action> {
     let out: Vec<Action> = []
+    // A thread that went to another device may be out of sight now, and may come back later.
+    let own = Option<core.domain.DeviceId>.Some(c.device_id.clone())
+    c.owned.retain { id => snapshot.threads.get_view(id) is .Some(thread) && thread.device_id == own }
     c.cancel_unwanted(snapshot, mut out)
     out
 }

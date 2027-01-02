@@ -68,6 +68,15 @@ priv fn require_on_device(snap: Snapshot, who: PersonId, id: DeviceId, needed: R
     require_role(effective_workspace_role(snap, who, device.workspace_id), needed, device.workspace_id, missing)
 }
 
+/// Whether moving a workspace takes it out of a private one, which shows it to more people.
+priv fn leaves_private(snap: Snapshot, id: WorkspaceId, new_parent: WorkspaceId) -> bool {
+    let after = workspace_ancestors(snap, new_parent)
+    for above in workspace_ancestors(snap, id) {
+        if above != id && snap.workspaces.get_view(above) is .Some(ws) && ws.private && !after.contains(above) { return true }
+    }
+    false
+}
+
 /// Archiving or moving a private workspace takes more than editing it.
 priv fn require_to_rearrange(snap: Snapshot, who: PersonId, id: WorkspaceId) -> Result<(), DomainError> {
     let is_private = snap.workspaces.get_view(id) is .Some(ws) && ws.private
@@ -107,6 +116,7 @@ priv fn check_person(snap: Snapshot, cmd: Command, who: PersonId, is_agent: bool
         .RenameWorkspace { id, .. } => require_in_workspace(snap, who, id, .Editor),
         .MoveWorkspace { id, new_parent_id } => {
             require_to_rearrange(snap, who, id)?
+            if leaves_private(snap, id, new_parent_id) { require_in_workspace(snap, who, id, .Admin)? }
             require_in_workspace(snap, who, new_parent_id, .Editor)
         },
         .SetWorkspacePrivate { id, .. } => require_in_workspace(snap, who, id, .Admin),
@@ -195,7 +205,8 @@ priv fn require_runs(snap: Snapshot, device: DeviceId, id: ThreadId) -> Result<(
 
 /// A runner speaks for its own device and the threads on it, and for nobody else.
 priv fn check_runner(snap: Snapshot, cmd: Command, device: DeviceId) -> Result<(), DomainError> {
-    if !snap.devices.contains(device) { return .Err(DomainError.DeviceNotFound { id: device.clone() }) }
+    let .Some(own) = snap.devices.get_view(device) else { return .Err(DomainError.DeviceNotFound { id: device.clone() }) }
+    if !own.capabilities.run_harness { return forbidden("This device doesn't run AI agents") }
     match cmd {
         .SetDeviceOnline { id, .. } => if id == device { .Ok(()) } else { forbidden(NOT_ITS_OWN) },
         .FireSchedule { device_id, .. } => if device_id == device { .Ok(()) } else { forbidden(NOT_ITS_OWN) },
@@ -235,7 +246,7 @@ priv fn check_runner(snap: Snapshot, cmd: Command, device: DeviceId) -> Result<(
 priv fn check_wakeup(snap: Snapshot, device: DeviceId, id: MessageId, parent: ThreadId, author: Option<PersonId>) -> Result<(), DomainError> {
     let .Some(thread) = snap.threads.get_view(parent) else { return .Err(DomainError.ThreadNotFound { id: parent.clone() }) }
     let has_child_here = snap.threads.values_view().to_vec().find_index { t =>
-        t.parent_thread_id == .Some(parent.clone()) && t.device_id == .Some(device.clone())
+        t.parent_thread_id == .Some(parent.clone()) && t.device_id == .Some(device.clone()) && t.workspace_id == thread.workspace_id
     }.is_some()
     if !is_wakeup_message(id) || !has_child_here { return forbidden("A runner can't write as a person") }
     require_device_access(snap, device, author, thread.workspace_id)

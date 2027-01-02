@@ -5,6 +5,8 @@ priv const MAX_UPDATE_REPORTS: u64 = 512
 // The longest that the device someone asks from waits for the others. A device that is done or gone ends the wait sooner.
 priv const HOLD_NS: u64 = 1_800_000_000_000
 
+priv const NOT_ENROLLED: str = "This device isn't in the network"
+
 /// The update of the device that someone asked from, until the other devices of that request are done.
 priv struct HeldUpdate {
     priv device: core.domain.DeviceId,
@@ -24,6 +26,10 @@ priv fn report_device_update(mut hub: Hub, i: u64, report: core.domain.DeviceUpd
     }
     if hub.peers[i].runs != .Some(report.device_id.clone()) {
         hub.peers[i].refuse("Only the device's runner can report its updates")
+        return
+    }
+    if !hub.snapshot.devices.contains(report.device_id) {
+        hub.peers[i].refuse(NOT_ENROLLED)
         return
     }
     if core.domain.validate_device_update(report) is .Err(why) {

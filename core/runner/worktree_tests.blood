@@ -204,3 +204,17 @@ test "WorktreeLock serializes concurrent worktree open/remove and sweep_orphan_w
         }
     }
 }
+
+test "a thread that goes to another device and out of sight stops here, and leaves no worktree" {
+    let w = World.new()?
+    let _ = w.run(.ConfigureThread { thread_id: chat(), actor_id: .None, device_id: .None, harness: .None, model: .None, branch: .Some("fix/it") })?
+    let started = w.serve(w.say("m-1", "user", "Work")?)?
+    let .Some(turn) = only_start(started) else { assert false }
+    let _ = w.serve(w.report(.Placed { worktree_path: "/data/worktrees/0/s-1" }))?
+    let without = w.snapshot.clone()
+    let _ = without.threads.remove(chat())
+    assert w.c.sees(without) == [Action.Cancel { turn_id: turn.id.clone() }]
+    assert w.c.report(without, chat(), ended(.Cancelled)).any({ a => a == .Tidy { thread_id: chat() } })
+    let _ = w.c.report(without, chat(), .Tidied { ok: true })
+    assert w.c.sees(without).is_empty() && w.c.is_idle()
+}

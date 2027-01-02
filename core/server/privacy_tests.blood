@@ -19,7 +19,12 @@ priv fn furnish_vault() -> Hub needs { sql.Db, std.Log, std.sys.Clock } fails { 
     let root = core.domain.WorkspaceId.global()
     let hub = open_for_eve()?
     for cmd in [
-        join_as("ed"), add_person("vic"), add_person("mem"), add_person("out"), grant("vic", root, .Viewer),
+        join_as("ed"), new_workspace("team"), enroll("ed-team", "ed", core.domain.WorkspaceId.new("team")),
+        .EnrollDevice {
+            id: device("team-box"), owner_id: .None, workspace_id: .Some(core.domain.WorkspaceId.new("team")), thing_id: .None, name: "Team box",
+            platform: .Linux, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "team-box",
+        },
+        add_person("vic"), add_person("mem"), add_person("out"), grant("vic", root, .Viewer),
         .CreateWorkspace { id: vault(), parent_id: root, name: "Vault", private: true },
         put_note("heist", vault()), enroll("safe", "eve", vault()),
         .SetDeviceOnline { id: device("safe"), online: true }, .SetDeviceOnline { id: device("eve-laptop"), online: true },
@@ -30,6 +35,18 @@ priv fn furnish_vault() -> Hub needs { sql.Db, std.Log, std.sys.Clock } fails { 
     ] { let _ = core.store.apply(cmd)? }
     hub.publish()?
     hub
+}
+
+priv fn give_plot(to: str) -> core.domain.Command {
+    .ConfigureThread { thread_id: core.domain.ThreadId.new("plot"), actor_id: .None, device_id: .Some(device(to)), harness: .None, model: .None }
+}
+
+priv fn put_agent(id: str, place: core.domain.WorkspaceId) -> core.domain.Command {
+    .CreateThing {
+        id: core.domain.ThingId.new(id), workspace_id: place.clone(), kind: core.domain.AGENT_KIND, name: id.clone(),
+        payload_json: std.json.encode(core.domain.AgentConfig { handle: id.clone(), instructions: "", harness: "codex", model: .None, device_id: .None }),
+        override_of: .None, disabled: false,
+    }
 }
 
 /// Everything after which someone may see more or less, and things that happen in between.
@@ -52,6 +69,10 @@ priv fn story() -> Vec<core.domain.Command> {
         .MoveThread { id: plot.clone(), workspace_id: root.clone() }, remark("m-4", "plot"), .MoveThread { id: plot, workspace_id: vault() },
         .MoveThing { id: core.domain.ThingId.for_device(device("safe")), workspace_id: root.clone() }, .RenameDevice { id: device("safe"), name: "Safe" },
         .SetRoleGrant { target: .Thing(heist), subject: .Person(core.domain.PersonId.new("out")), role: .None },
+        // Ed's laptop gets a thread in the vault, and loses it again.
+        .SetDeviceOnline { id: device("ed-laptop"), online: true }, .SetDeviceOnline { id: device("eve-laptop"), online: true },
+        give_plot("ed-laptop"), remark("m-5", "plot"), give_plot("eve-laptop"), remark("m-6", "plot"),
+        put_agent("helper", root), put_agent("spy", vault()), .RenameWorkspace { id: vault(), name: "The vault" },
         join_as("cy"), grant("cy", vault(), .Participant), .RemoveDevice { id: device("safe") }, grant("vic", root, .None),
         .AddGroupMember { group_id: crew, person_id: core.domain.PersonId.new("mem") }, .RemovePerson { id: core.domain.PersonId.new("cy") },
         put_note("last", vault()),
@@ -75,8 +96,9 @@ test "every replica holds just what its person may see, whatever happens and how
                 clients.push(client)
                 syncs.push(core.wire.ClientSync.new())
             }
-            let runner = join_runner(mut hub, "eve-laptop", "one")
-            let runs = core.wire.ClientSync.new()
+            let boxes = ["eve-laptop", "ed-laptop", "ed-team", "team-box"]
+            let runners = [join_runner(mut hub, id, "one") for id in boxes]
+            let runs = [core.wire.ClientSync.new() for _ in boxes]
             let old: Vec<(u64, core.wire.ClientSync)> = []
             let left = story()
             let done: u64 = 0
@@ -94,8 +116,10 @@ test "every replica holds just what its person may see, whatever happens and how
                     assert syncs[i].snapshot == core.domain.visible_to(truth, core.domain.PersonId.new(people[i]))
                     old.push((i, syncs[i].clone()))
                 }
-                hear_all(mut hub, runner, mut runs)?
-                assert runs.last_seq == seq && runs.snapshot == core.domain.visible_in(truth, core.domain.sight_of_runner(truth, device("eve-laptop")))
+                for i in 0..boxes.len() {
+                    hear_all(mut hub, runners[i], mut runs[i])?
+                    assert runs[i].last_seq == seq && runs[i].snapshot == core.domain.visible_in(truth, core.domain.sight_of_runner(truth, device(boxes[i])))
+                }
             }
             // Each of those replicas comes back after a while away.
             let truth = core.store.load_snapshot()?
@@ -234,6 +258,60 @@ test "a connected runner speaks for its device alone, and its own claim to be a 
     }
 }
 
+test "the runner of a removed device or person is cut off, and nothing that it says counts" {
+    for by_person in [false, true] {
+        provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+            let hub = furnish_vault()?
+            let (eve, gone, stays) = (attach_ok(mut hub, 0), join_runner(mut hub, "ed-laptop", "one"), join_runner(mut hub, "eve-laptop", "two"))
+            tell(mut hub, eve, subscribe_as("eve", 0))
+            let providers: core.wire.ClientMsg = .ReportProviders { device_id: device("ed-laptop"), providers: core.domain.builtin_provider_snapshots() }
+            let versions: core.wire.ClientMsg = .ReportDeviceUpdate { report: report("ed-laptop", .Idle, 1i64) }
+            tell(mut hub, gone, providers)
+            tell(mut hub, gone, versions)
+            let eves = core.wire.ClientSync.new()
+            hear_all(mut hub, eve, mut eves)?
+            assert eves.device_providers.contains(device("ed-laptop")) && eves.device_updates.contains(device("ed-laptop"))
+
+            let cmd: core.domain.Command = if by_person { .RemovePerson { id: core.domain.PersonId.new("ed") } } else { .RemoveDevice { id: device("ed-laptop") } }
+            tell(mut hub, eve, .Command { req_id: "r", cmd })
+            let heard = told(mut hub, eve)?
+            for msg in heard { let _ = eves.receive(msg) }
+            // Whoever could see the device hears that it is gone, also as the answer.
+            assert heard.any({ m => m is .CommandOk { events, .. } && events.any({ e => e.event == .DeviceRemoved { id: device("ed-laptop") } }) })
+            assert heard.any({ m => m is .EventBatch { events } && events.any({ e => e.event == .DeviceRemoved { id: device("ed-laptop") } }) })
+            assert !eves.device_providers.contains(device("ed-laptop")) && !eves.device_updates.contains(device("ed-laptop"))
+            assert close_code(mut hub, gone)? == .Some(http.WS_CLOSE_POLICY_VIOLATION) && close_code(mut hub, stays)?.is_none()
+
+            // Neither the old connection nor a new one gets a word in.
+            let back = join_runner(mut hub, "ed-laptop", "one")
+            assert told(mut hub, back)?[0] is .Snapshot { snapshot, .. } && snapshot == core.domain.Snapshot.empty()
+            for msg in [providers, versions] {
+                tell(mut hub, gone, msg)
+                tell(mut hub, back, msg)
+                let answer = told(mut hub, back)?
+                assert answer.len() == 1 && answer[0] is .ProtocolError { .. }
+            }
+            assert hub.device_providers.is_empty() && hub.device_updates.is_empty()
+            hub.detach(gone)
+            let after = told(mut hub, eve)?
+            assert !after.any({ m => m is .DeviceProvidersUpdated { .. } })
+        }
+    }
+}
+
+test "a connection that goes on as another runner starts over with what that one sees" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        let hub = furnish_vault()?
+        let runner = join_runner(mut hub, "eve-laptop", "one")
+        let _ = told(mut hub, runner)?
+        tell(mut hub, runner, .Subscribe { after_seq: core.store.head_seq()?, person_id: .None, device_id: .Some(device("ed-laptop")), runner_id: .Some("one") })
+        assert told(mut hub, runner)?.any({ m => m is .Snapshot { snapshot, .. } && !snapshot.workspaces.contains(vault()) })
+        // The same one just goes on.
+        tell(mut hub, runner, .Subscribe { after_seq: core.store.head_seq()?, person_id: .None, device_id: .Some(device("ed-laptop")), runner_id: .Some("one") })
+        assert !told(mut hub, runner)?.any({ m => m is .Snapshot { .. } })
+    }
+}
+
 /// The same people and commands over REST, WebSocket and MCP.
 priv fn use_private(port: u16)
     needs { sql.Db, std.Log, http.Client, http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
@@ -250,7 +328,35 @@ priv fn use_private(port: u16)
         remark("m-1", "plot"),
         .CreateChannel { id: core.domain.ChannelId.new("whispers"), workspace_id: vault(), name: "whispers", topic: "", private: false },
     ] { let _ = core.store.apply(cmd)? }
+    for cmd in [
+        new_workspace("team"), enroll("ed-team", "ed", core.domain.WorkspaceId.new("team")), put_agent("spy", vault()),
+        core.domain.Command.EnrollDevice {
+            id: device("ed-phone"), owner_id: .Some(core.domain.PersonId.new("ed")), workspace_id: .None, thing_id: .None, name: "Phone",
+            platform: .IOS, capabilities: core.domain.DeviceCapabilities.mobile(), iroh_endpoint_id: "ed-phone",
+        },
+        .PostChannelMessage {
+            id: core.domain.ChannelMessageId.new("w-1"), channel_id: core.domain.ChannelId.new("whispers"), parent_id: .None,
+            author_id: .Some(core.domain.PersonId.new("eve")), agent_thing_id: .None, content: "At noon", parts: [],
+        },
+    ] { let _ = core.store.apply(cmd)? }
     let head = core.store.head_seq()?
+
+    // Claiming to be a runner of a device of one's own shows no more, and says nothing there.
+    for id in ["ed-laptop", "ed-phone", "ed-team"] {
+        for path in ["workspaces/vault/things", "threads/plot/messages", "channels/whispers/messages"] {
+            assert read_as("$base/api/$path", id, "X-Device-Id")?.status == 404
+        }
+        for path in ["snapshot", "events"] {
+            let text = read_as("$base/api/$path", id, "X-Device-Id")?.text()?
+            assert !text.contains("vault") && !text.contains("heist") && !text.contains("noon") && !text.contains("whispers") && !text.contains("spy")
+        }
+        let post: core.domain.Command = .PostChannelMessage {
+            id: core.domain.ChannelMessageId.new("w-$id"), channel_id: core.domain.ChannelId.new("whispers"), parent_id: .None, author_id: .None,
+            agent_thing_id: .Some(core.domain.ThingId.new("spy")), content: "Hello", parts: [],
+        }
+        assert rest_command(base, post, id, "X-Device-Id")?.status >= 400
+        assert core.store.head_seq()? == head
+    }
 
     for who in ["ed", "vic", "ghost", ""] {
         for path in ["workspaces/vault/things", "threads/plot/messages", "channels/whispers/messages"] {

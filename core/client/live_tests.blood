@@ -296,6 +296,21 @@ priv fn lose_device(url: str) needs { http.Client } fails { LinkError } {
     assert messages_of(net, thread)?.len() == 1
 }
 
+/// An Admin takes a device out, and their own copy knows it at once.
+priv fn remove_device(url: str) needs { http.Client } fails { LinkError } {
+    let (box, spare) = (core.domain.DeviceId.new("box"), core.domain.DeviceId.new("spare"))
+    let net = move_in(url, "token-Acme", "ada", box)?
+    let _ = move_in(url, "token-Acme", "ben", spare)?
+    let (_, reply) = request_command(net, .RemoveDevice { id: spare.clone() })?
+    assert reply is .CommandOk { events, .. } && events.any({ e => e.event == .DeviceRemoved { id: spare.clone() } })
+
+    let _ = move_in(url, "token-Acme", "ben", spare)?
+    let _ = net.receive(fetch_snapshot(url, "token-Acme", .Person(net.person_id.clone()))?)
+    assert net.snapshot().devices.contains(spare)
+    send_command(mut net, .RemoveDevice { id: spare.clone() })?
+    assert !net.snapshot().devices.contains(spare) && net.sync.action() == .Ready
+}
+
 /// A thread with more in it than one answer may hold arrives whole and in order.
 priv fn read_long_thread(url: str) needs { http.Client } fails { LinkError } {
     let (ada, device, thread) = (core.domain.PersonId.new("ada"), core.domain.DeviceId.new("ada-laptop"), core.domain.ThreadId.new("s-1"))
@@ -336,7 +351,7 @@ priv fn keep_a_secret(url: str) needs { http.Client } fails { LinkError } {
 }
 
 @derive(Copy)
-priv enum Scene { Apart, Missed, NewDatabase, LostDevice, Long, Secret }
+priv enum Scene { Apart, Missed, NewDatabase, LostDevice, RemovedDevice, Long, Secret }
 
 /// Waits for both servers, uses them, and stops them whatever happened.
 priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, cache_path: str)
@@ -355,6 +370,7 @@ priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, cache_pat
         .Missed => miss_a_lot(acme)?,
         .NewDatabase => change_database(acme, personal)?,
         .LostDevice => lose_device(acme)?,
+        .RemovedDevice => remove_device(acme)?,
         .Long => read_long_thread(acme)?,
         .Secret => keep_a_secret(acme)?,
     }
@@ -432,6 +448,15 @@ test "a person can't go on using a device that is no longer shared with them" {
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
     } {
         play(.LostDevice)?
+    }
+}
+
+test "an Admin who removes a device sees it go at once" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        play(.RemovedDevice)?
     }
 }
 

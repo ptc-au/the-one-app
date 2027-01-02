@@ -193,7 +193,7 @@ pub fn Hub.publish(mut hub: Hub) needs { sql.Db, std.Log } fails { core.store.St
     for i in 0..hub.peers.len() {
         if hub.peers[i].subscribed { send_events(mut hub, i, before, events, shared) }
     }
-    close_removed_people(mut hub)
+    close_removed(mut hub, before)
     let _ = core.store.mark_outbox_published(last)?
     let _ = core.store.prune_done_outbox(.Some(last))?
 }
@@ -204,7 +204,7 @@ priv fn send_events(mut hub: Hub, i: u64, before: core.domain.Snapshot, events: 
     let old = hub.peers[i].sight.clone()
     let may_differ = events.any { e => hub.peers[i].looks_again_after(e.event) || e.event is .WorkspaceCreated { .. } }
     let now = if may_differ { sight_of(hub.peers[i], hub.snapshot) } else { old.clone() }
-    let shown = core.domain.visible_events(hub.snapshot, now, events)
+    let shown = core.domain.visible_events(hub.snapshot, now, events, old.devices(before))
     let texts = if shown.view_of() == events { shared.to_vec() } else { event_batches(shown) }
     for text in texts { hub.peers[i].ws.send_text(text) }
     if !may_differ { return }
@@ -219,7 +219,9 @@ priv fn send_events(mut hub: Hub, i: u64, before: core.domain.Snapshot, events: 
 priv fn Peer.looks_again_after(p: Peer, event: core.domain.Event) -> bool {
     match event {
         .PersonCreated { id, .. } => p.person_id == .Some(id.clone()),
-        .ThreadCreated { device_id, .. } | .ThreadConfigured { device_id, .. } => p.runs.is_some() && p.runs == device_id.clone(),
+        // A runner sees the threads of its device, and AI Agents that reach its workspace from above.
+        .ThreadCreated { device_id, .. } | .ThreadConfigured { device_id, .. } => p.runs.is_some() && device_id.is_some(),
+        .ThingCreated { .. } => p.runs.is_some(),
         _ => core.domain.changes_sight(event),
     }
 }
@@ -268,10 +270,21 @@ priv fn close_old_invites(mut hub: Hub) needs { sql.Db } fails { core.store.Stor
     for p in mut hub.peers { p.ws.close(http.WS_CLOSE_POLICY_VIOLATION) }
 }
 
-priv fn close_removed_people(mut hub: Hub) {
+/// Ends the connections of people who were removed, and of the runners of devices that were since `before`. Nothing that
+/// those runners said about their devices is kept.
+priv fn close_removed(mut hub: Hub, before: core.domain.Snapshot) {
+    let gone = [id.clone() for id in before.devices.keys_view() if !hub.snapshot.devices.contains(id)]
     for p in mut hub.peers {
-        let was_removed = p.person_id is .Some(id) && hub.snapshot.people.get_view(id) is .Some(person) && !person.active
-        if was_removed { p.ws.close(http.WS_CLOSE_POLICY_VIOLATION) }
+        let is_person_gone = p.person_id is .Some(id) && hub.snapshot.people.get_view(id) is .Some(person) && !person.active
+        let is_device_gone = p.runs is .Some(device) && gone.contains(device)
+        if is_device_gone { p.runs = .None }
+        if is_person_gone || is_device_gone { p.ws.close(http.WS_CLOSE_POLICY_VIOLATION) }
+    }
+    for device in gone {
+        let _ = hub.device_providers.remove(device)
+        let _ = hub.device_updates.remove(device)
+        let _ = hub.runners.remove(device)
+        let _ = hub.lost_at.remove(device)
     }
 }
 
@@ -287,7 +300,7 @@ priv fn recover_corrupt_publish(mut hub: Hub, reason: str) needs { sql.Db, std.L
         send_snapshot(mut hub, i)
         show_live_state(mut hub, i, before, old)
     }
-    close_removed_people(mut hub)
+    close_removed(mut hub, before)
     let _ = core.store.mark_outbox_published(seq)?
     let _ = core.store.prune_done_outbox(.Some(seq))?
 }
@@ -369,11 +382,11 @@ fn Peer.fail_store(mut p: Peer, what: str, e: core.store.StoreError) needs { std
 priv fn handle(mut hub: Hub, i: u64, msg: core.wire.ClientMsg) needs { sql.Db, std.Log, std.sys.Clock } {
     match msg {
         core.wire.ClientMsg.Subscribe { after_seq, person_id, device_id, epoch, runner_id } => {
+            let runs: Option<core.domain.DeviceId> = if runner_id.is_some() { device_id.clone() } else { .None }
             // Events that were left out for who it was before can't be told apart from ones it has.
-            let is_someone_else = hub.peers[i].subscribed && hub.peers[i].person_id != person_id.clone()
+            let is_someone_else = hub.peers[i].subscribed && (hub.peers[i].person_id != person_id.clone() || hub.peers[i].runs != runs)
             hub.peers[i].person_id = person_id.clone()
             hub.peers[i].device_id = device_id.clone()
-            let runs: Option<core.domain.DeviceId> = if runner_id.is_some() { device_id.clone() } else { .None }
             let before = hub.peers[i].runs.clone()
             if before is .Some(left) && before != runs {
                 hub.peers[i].runs = .None
@@ -504,12 +517,13 @@ priv fn event_batches(events: [core.domain.SequencedEvent]) -> Vec<str> {
 }
 
 priv fn run_command(mut hub: Hub, i: u64, req_id: str, cmd: core.domain.Command) needs { sql.Db, std.Log, std.sys.Clock } {
+    let had = hub.peers[i].sight.devices(hub.snapshot)
     match try core.store.apply(cmd, actor_of(hub.peers[i])) {
         .Ok(done) => {
             // Publish first, so events reach the sender in log order before its CommandOk.
             hub.publish() catch { e => log_store_error("publish", e) }
             // What the hub didn't get to publish comes later, because only then is it known who may see it.
-            let events = if hub.seq >= done.seq { core.domain.visible_events(hub.snapshot, hub.peers[i].sight, done.events) } else { [] }
+            let events = if hub.seq >= done.seq { core.domain.visible_events(hub.snapshot, hub.peers[i].sight, done.events, had) } else { [] }
             hub.peers[i].send(core.wire.ServerMsg.CommandOk { req_id: req_id.clone(), seq: done.seq, events })
         },
         .Err(core.store.StoreError.Domain(e)) => hub.peers[i].send(command_err(req_id, e)),
@@ -580,6 +594,10 @@ priv fn report_providers(
     }
     if hub.peers[i].runs != .Some(device_id.clone()) {
         hub.peers[i].send(core.wire.ServerMsg.ProtocolError { message: "Only the device's runner can report its providers" })
+        return
+    }
+    if !hub.snapshot.devices.contains(device_id) {
+        hub.peers[i].send(core.wire.ServerMsg.ProtocolError { message: NOT_ENROLLED })
         return
     }
     if core.domain.validate_provider_list(providers.view_of()) is .Err(why) {

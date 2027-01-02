@@ -129,22 +129,29 @@ fn Coordinator.tidy_archived(mut c: Coordinator, snapshot: core.domain.Snapshot,
             continue
         }
         if c.index_of(thread.id).is_some() || c.tidied.contains(thread.id) || c.tidying.contains(thread.id) { continue }
-        if c.worktree_in_use_by_other(snapshot, thread) { continue }
+        if c.worktree_in_use_by_other(snapshot, thread.id, thread.worktree_path) { continue }
         c.tidying.insert(thread.id.clone(), [])
         out.push(.Tidy { thread_id: thread.id.clone() })
+    }
+    // Those that went to another device and out of this one's sight.
+    for id in c.placed.keys() {
+        if snapshot.threads.contains(id) || c.index_of(id).is_some() || c.tidying.contains(id) { continue }
+        if c.worktree_in_use_by_other(snapshot, id, .None) { continue }
+        c.tidying.insert(id.clone(), [])
+        out.push(.Tidy { thread_id: id.clone() })
     }
 }
 
 /// Whether another active thread on this device still uses `thread`'s owned worktree folder
 /// (even if `thread.worktree_path` was already cleared by a device switch).
-priv fn Coordinator.worktree_in_use_by_other(c: Coordinator, snapshot: core.domain.Snapshot, thread: core.domain.Thread) -> bool {
-    let owned_path: Option<str> = match c.placed.get_cloned(thread.id) {
+priv fn Coordinator.worktree_in_use_by_other(c: Coordinator, snapshot: core.domain.Snapshot, thread: core.domain.ThreadId, saved: Option<str>) -> bool {
+    let owned_path: Option<str> = match c.placed.get_cloned(thread) {
         .Some(p) => .Some(p),
-        .None => thread.worktree_path.clone(),
+        .None => saved.clone(),
     }
-    let suffix = "/${thread.id.as_str()}"
+    let suffix = "/${thread.as_str()}"
     for other in snapshot.threads.values_view() {
-        if other.id == thread.id { continue }
+        if other.id == thread { continue }
         if !(c.runs(snapshot, other.id) || c.index_of(other.id).is_some()) { continue }
         let .Some(other_path) = other.worktree_path else { continue }
         if owned_path == .Some(other_path.clone()) { return true }

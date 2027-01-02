@@ -8,9 +8,15 @@ pub struct Sight {
     pub workspaces: Set<WorkspaceId>,
     /// Shared on their own, wherever they are.
     pub things: Set<ThingId>,
+    /// Given to a runner's device, wherever they are.
+    pub threads: Set<ThreadId>,
+    /// Seen only by name and by who has a role there. What is in them stays out.
+    pub outlines: Set<WorkspaceId>,
 }
 
-pub fn sight_of_nobody() -> Sight { Sight { is_known: false, workspaces: Set.new(), things: Set.new() } }
+pub fn sight_of_nobody() -> Sight {
+    Sight { is_known: false, workspaces: Set.new(), things: Set.new(), threads: Set.new(), outlines: Set.new() }
+}
 
 pub fn sight_of_person(snap: Snapshot, person: PersonId) -> Sight {
     if !is_active(snap, person) { return sight_of_nobody() }
@@ -24,25 +30,42 @@ pub fn sight_of_person(snap: Snapshot, person: PersonId) -> Sight {
     out
 }
 
-/// A runner works for everyone who may use its device, and has to choose devices and agents the same way as the other
-/// runners do. So it sees what those people see, what is below its own workspace, and where its threads are.
+/// A runner sees what its device's owner sees, the device's workspace with what is openly below it, and the threads that
+/// the device was given. Sharing a device with someone doesn't show their private workspaces to it.
+///
+/// It also needs to know who may use the device, which roles in the workspaces above decide, and which AI Agents and other
+/// devices reach down to its workspace from there.
 pub fn sight_of_runner(snap: Snapshot, id: DeviceId) -> Sight {
     let .Some(device) = snap.devices.get_view(id) else { return sight_of_nobody() }
-    let out = Sight { is_known: true, ..sight_of_nobody() }
+    if !device.capabilities.run_harness { return sight_of_nobody() }
+    let owners = if device.owner_id is .Some(owner) { sight_of_person(snap, owner) } else { sight_of_nobody() }
+    let out = Sight { is_known: true, ..owners }
     for ws in snap.workspaces.keys_view() {
-        if workspace_ancestors(snap, ws).contains(device.workspace_id) { let _ = out.workspaces.insert(ws.clone()) }
+        if is_openly_within(snap, ws, device.workspace_id) { let _ = out.workspaces.insert(ws.clone()) }
+    }
+    let above = workspace_ancestors(snap, device.workspace_id)
+    for ws in above { let _ = out.outlines.insert(ws.clone()) }
+    for thing in snap.things.values_view() {
+        if thing.kind == AGENT_KIND && above.contains(thing.workspace_id) { let _ = out.things.insert(thing.id.clone()) }
+    }
+    for other in snap.devices.values_view() {
+        if above.contains(other.workspace_id) { let _ = out.things.insert(other.thing_id.clone()) }
     }
     for thread in snap.threads.values_view() {
-        if thread.device_id == .Some(id.clone()) { let _ = out.workspaces.insert(thread.workspace_id.clone()) }
-    }
-    for person in snap.people.values_view() {
-        if !is_device_offered(snap, device, .Some(person.id.clone())) { continue }
-        if !can_participate(effective_workspace_role(snap, person.id, device.workspace_id)) { continue }
-        let theirs = sight_of_person(snap, person.id)
-        for ws in theirs.workspaces.items_view() { let _ = out.workspaces.insert(ws.clone()) }
-        for thing in theirs.things.items_view() { let _ = out.things.insert(thing.clone()) }
+        if thread.device_id != .Some(id.clone()) { continue }
+        let _ = out.threads.insert(thread.id.clone())
+        for ws in workspace_ancestors(snap, thread.workspace_id) { let _ = out.outlines.insert(ws.clone()) }
     }
     out
+}
+
+/// Whether a workspace is `place`, or below it with nothing private in between.
+priv fn is_openly_within(snap: Snapshot, id: WorkspaceId, place: WorkspaceId) -> bool {
+    for at in workspace_ancestors(snap, id) {
+        if at == place { return true }
+        if snap.workspaces.get_view(at) is .Some(ws) && ws.private { return false }
+    }
+    false
 }
 
 /// The server itself asks for nobody, so it gets nobody's view.
@@ -59,7 +82,7 @@ pub fn Sight.has_thing(s: Sight, snap: Snapshot, id: ThingId) -> bool {
 }
 
 pub fn Sight.has_thread(s: Sight, snap: Snapshot, id: ThreadId) -> bool {
-    snap.threads.get_view(id) is .Some(thread) && s.workspaces.contains(thread.workspace_id)
+    snap.threads.get_view(id) is .Some(thread) && (s.workspaces.contains(thread.workspace_id) || s.threads.contains(id))
 }
 
 pub fn Sight.has_channel(s: Sight, snap: Snapshot, id: ChannelId) -> bool {
@@ -69,6 +92,15 @@ pub fn Sight.has_channel(s: Sight, snap: Snapshot, id: ChannelId) -> bool {
 pub fn Sight.has_device(s: Sight, snap: Snapshot, id: DeviceId) -> bool {
     snap.devices.get_view(id) is .Some(device) && s.has_thing(snap, device.thing_id)
 }
+
+pub fn Sight.devices(s: Sight, snap: Snapshot) -> Set<DeviceId> {
+    let out: Set<DeviceId> = Set.new()
+    for id in snap.devices.keys_view() { if s.has_device(snap, id) { let _ = out.insert(id.clone()) } }
+    out
+}
+
+/// Whether they know that the workspace is there, if not what is in it.
+priv fn Sight.knows_workspace(s: Sight, id: WorkspaceId) -> bool { s.workspaces.contains(id) || s.outlines.contains(id) }
 
 priv fn Sight.has_schedule(s: Sight, snap: Snapshot, target: ScheduleTarget) -> bool {
     match target {
@@ -81,7 +113,7 @@ priv fn Sight.has_schedule(s: Sight, snap: Snapshot, target: ScheduleTarget) -> 
 pub fn visible_in(snap: Snapshot, sight: Sight) -> Snapshot {
     let out = Snapshot.empty()
     for ws in snap.workspaces.values_view() {
-        if sight.workspaces.contains(ws.id) { out.workspaces.insert(ws.id.clone(), ws.clone()) }
+        if sight.knows_workspace(ws.id) { out.workspaces.insert(ws.id.clone(), ws.clone()) }
     }
     for thing in snap.things.values_view() {
         if sight.has_thing(snap, thing.id) { out.things.insert(thing.id.clone(), thing.clone()) }
@@ -95,7 +127,7 @@ pub fn visible_in(snap: Snapshot, sight: Sight) -> Snapshot {
         if sight.has_device(snap, device.id) { out.devices.insert(device.id.clone(), device.clone()) }
     }
     for thread in snap.threads.values_view() {
-        if sight.workspaces.contains(thread.workspace_id) { out.threads.insert(thread.id.clone(), thread.clone()) }
+        if sight.has_thread(snap, thread.id) { out.threads.insert(thread.id.clone(), thread.clone()) }
     }
     for channel in snap.channels.values_view() {
         if sight.workspaces.contains(channel.workspace_id) { out.channels.insert(channel.id.clone(), channel.clone()) }
@@ -114,21 +146,23 @@ pub fn visible_to(snap: Snapshot, person: PersonId) -> Snapshot { visible_in(sna
 
 priv fn Sight.has_target(s: Sight, snap: Snapshot, target: GrantTarget) -> bool {
     match target {
-        .Workspace(id) => s.workspaces.contains(id),
+        .Workspace(id) => s.knows_workspace(id),
         .Thing(id) => s.has_thing(snap, id),
     }
 }
 
-/// Whether `sight` covers what the event is about. `snap` is the state after it.
-pub fn Sight.has_event(s: Sight, snap: Snapshot, event: Event) -> bool {
+/// Whether `sight` covers what the event is about. `snap` is the state after it, where a device that was removed is gone, so
+/// `had` names the devices that they saw before.
+priv fn Sight.has_event(s: Sight, snap: Snapshot, event: Event, had: Set<DeviceId>) -> bool {
     match event {
         .Hidden => true,
         .WorkspaceCreated { id, .. } | .WorkspaceRenamed { id, .. } | .WorkspaceMoved { id, .. } | .WorkspacePrivacyChanged { id, .. }
-        | .WorkspaceArchived { id } | .WorkspaceUnarchived { id } => s.workspaces.contains(id),
+        | .WorkspaceArchived { id } | .WorkspaceUnarchived { id } => s.knows_workspace(id),
         .ThingCreated { id, .. } | .ThingUpdated { id, .. } | .ThingMoved { id, .. } | .ThingArchived { id } | .ThingUnarchived { id } => s.has_thing(snap, id),
         .PersonCreated { .. } | .PersonRemoved { .. } | .GroupCreated { .. } | .GroupMemberAdded { .. } | .GroupMemberRemoved { .. } => s.is_known,
         .RoleGrantSet { target, .. } => s.has_target(snap, target),
-        .DeviceEnrolled { id, .. } | .DeviceRenamed { id, .. } | .DeviceOnlineChanged { id, .. } | .DeviceRemoved { id } => s.has_device(snap, id),
+        .DeviceEnrolled { id, .. } | .DeviceRenamed { id, .. } | .DeviceOnlineChanged { id, .. } => s.has_device(snap, id),
+        .DeviceRemoved { id } => had.contains(id),
         .ThreadCreated { id, .. } | .ThreadMoved { id, .. } | .ThreadArchived { id, .. } | .ThreadUnarchived { id, .. } => s.has_thread(snap, id),
         .ThreadConfigured { thread_id, .. } | .ThreadScheduleSet { thread_id, .. } | .ThreadStatusChanged { thread_id, .. }
         | .ThreadCancelRequested { thread_id } | .ThreadRetried { thread_id, .. } | .ThreadDriverSessionSet { thread_id, .. }
@@ -142,8 +176,9 @@ pub fn Sight.has_event(s: Sight, snap: Snapshot, event: Event) -> bool {
 }
 
 /// The same events, with `Hidden` in place of those that `sight` doesn't cover, so the sequence has no gaps.
-pub fn visible_events(snap: Snapshot, sight: Sight, events: [SequencedEvent]) -> Vec<SequencedEvent> {
-    [if sight.has_event(snap, e.event) { e.clone() } else { SequencedEvent { seq: e.seq, event: .Hidden } } for e in events]
+/// Without the devices that they `had`, removed ones are left out too.
+pub fn visible_events(snap: Snapshot, sight: Sight, events: [SequencedEvent], had: Set<DeviceId> = Set.new()) -> Vec<SequencedEvent> {
+    [if sight.has_event(snap, e.event, had) { e.clone() } else { SequencedEvent { seq: e.seq, event: .Hidden } } for e in events]
 }
 
 /// Whether someone may see more or less because of this event, beyond what the event itself says.

@@ -43,10 +43,11 @@ fn Coordinator.wake_parent(
 }
 
 /// The parent, when it is there, open, in the same workspace, and nobody stopped it. Threads that are each other's parents
-/// would wake each other forever, so they wake nobody.
+/// would wake each other forever, so they wake nobody. When this runner can't see the parent, the server
+/// and the parent's own runner decide.
 priv fn Coordinator.parent_to_wake(c: Coordinator, snapshot: core.domain.Snapshot, child: core.domain.Thread) -> Option<core.domain.ThreadId> {
     let .Some(id) = child.parent_thread_id else { return .None }
-    let .Some(parent) = snapshot.threads.get_view(id) else { return .None }
+    let .Some(parent) = snapshot.threads.get_view(id) else { return if c.halted.contains(id) { .None } else { .Some(id.clone()) } }
     if parent.workspace_id != child.workspace_id || is_own_ancestor(snapshot, child) { return .None }
     if parent.archived || parent.cancel_requested || core.domain.is_effectively_archived(snapshot, parent.workspace_id) || c.halted.contains(id) { return .None }
     .Some(id.clone())
@@ -143,7 +144,8 @@ priv fn stale_blocked_wakeup(snapshot: core.domain.Snapshot, prompt: Prompt) -> 
     let .Some(cid) = child_id else { return false }
     match snapshot.threads.get_view(core.domain.ThreadId.new(cid)) {
         .Some(child) => !(child.status is .NeedsYou { .. }),
-        .None => true,
+        // It runs on another device, out of this one's sight.
+        .None => false,
     }
 }
 

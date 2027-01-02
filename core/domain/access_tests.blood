@@ -356,3 +356,100 @@ test "a snapshot shows only what its reader may read, and a shared Thing without
     ]
     assert visible_events(snap, sight_of_person(snap, who("ed")), events) == [SequencedEvent { seq: 7, event: .Hidden }, events[1].clone()]
 }
+
+test "a workspace leaves a private one only with its Admin, and its Editor moves it around inside" {
+    let snap = staffed()?
+    let (vault, child, other) = (WorkspaceId.new("vault"), WorkspaceId.new("vault-child"), WorkspaceId.new("vault-other"))
+    for cmd in [
+        Command.CreateWorkspace { id: vault.clone(), parent_id: WorkspaceId.global(), name: "Vault", private: true },
+        make_ws("vault-child", "vault"), make_ws("vault-other", "vault"), make_ws("deep", "vault-child"),
+        Command.SetRoleGrant { target: .Workspace(vault.clone()), subject: .Person(who("ed")), role: .Editor },
+    ] { decide_and_apply(mut snap, cmd)? }
+    for id in [child.clone(), WorkspaceId.new("deep")] {
+        for place in [WorkspaceId.global(), in_team()] {
+            let out: Command = .MoveWorkspace { id: id.clone(), new_parent_id: place.clone() }
+            assert run_as(snap, .Person(who("ed")), out) is .Err(.AdminRequired { .. }) && run_as(snap, .Agent(who("ed")), out) is .Err(.AdminRequired { .. })
+            assert run_as(snap, .Person(who("ann")), out).is_ok()
+        }
+    }
+    assert run_as(snap, .Person(who("ed")), .MoveWorkspace { id: child, new_parent_id: other }).is_ok()
+    assert run_as(snap, .Person(who("ed")), .MoveWorkspace { id: WorkspaceId.new("deep"), new_parent_id: vault }).is_ok()
+}
+
+priv fn phone_of(id: str, owner: str) -> Command {
+    .EnrollDevice {
+        id: DeviceId.new(id), owner_id: .Some(who(owner)), workspace_id: .None, thing_id: .None, name: id.clone(),
+        platform: .IOS, capabilities: DeviceCapabilities.mobile(), iroh_endpoint_id: "ep-$id",
+    }
+}
+
+priv fn box_in(id: str, owner: Option<str>, place: WorkspaceId) -> Command {
+    let owner_id: Option<PersonId> = match owner { .Some(name) => .Some(who(name)), .None => .None }
+    .EnrollDevice {
+        id: DeviceId.new(id), owner_id, workspace_id: .Some(place.clone()), thing_id: .None, name: id.clone(),
+        platform: .Linux, capabilities: DeviceCapabilities.desktop(), iroh_endpoint_id: "ep-$id",
+    }
+}
+
+test "a runner sees what its owner does and its own workspace, and a phone is no runner" {
+    let snap = staffed()?
+    let (vault, den) = (WorkspaceId.new("vault"), WorkspaceId.new("den"))
+    for cmd in [
+        Command.CreateWorkspace { id: vault.clone(), parent_id: WorkspaceId.global(), name: "Vault", private: true },
+        Command.CreateWorkspace { id: den.clone(), parent_id: in_team(), name: "Den", private: true }, make_ws("den-child", "den"),
+        make_thing("gem", "vault", .None), make_thing("rug", "den-child", .None), make_thing("sign", "global", .None),
+        Command.CreateChannel { id: ChannelId.new("whispers"), workspace_id: vault.clone(), name: "whispers", topic: "", private: false },
+        Command.CreateThread { id: ThreadId.new("plot"), workspace_id: vault.clone(), actor_id: who("ann"), device_id: .Some(DeviceId.new("box")), title: "Plot" },
+        device_of("ed-laptop", "ed"), phone_of("ed-phone", "ed"), box_in("ed-team", .Some("ed"), in_team()),
+        box_in("shared", .None, WorkspaceId.global()), box_in("shared-team", .None, in_team()),
+    ] { decide_and_apply(mut snap, cmd)? }
+
+    for id in ["ed-laptop", "ed-phone", "ed-team", "shared", "shared-team"] {
+        let sight = sight_of_runner(snap, DeviceId.new(id))
+        let text = std.json.encode(visible_in(snap, sight))
+        for hidden in ["vault", "gem", "whispers", "plot", "\"den", "rug"] { assert !text.contains(hidden) }
+        // Nor can it speak there.
+        let post: Command = .PostChannelMessage {
+            id: ChannelMessageId.new("p"), channel_id: ChannelId.new("whispers"), parent_id: .None, author_id: .None, agent_thing_id: .Some(ThingId.new("gem")),
+            content: "Hi", parts: [],
+        }
+        assert run_as(snap, .Runner(DeviceId.new(id)), post).is_err()
+    }
+    let phone: Actor = .Runner(DeviceId.new("ed-phone"))
+    assert visible_in(snap, sight_of(snap, phone)) == Snapshot.empty()
+    for cmd in [Command.SetDeviceOnline { id: DeviceId.new("ed-phone"), online: true }, post_by(.None, .Some(ThingId.new("note")))] {
+        assert run_as(snap, phone, cmd) is .Err(.Forbidden { .. })
+    }
+    // An Admin's own device sees what the Admin does, and one without an owner stays in its place.
+    assert sight_of_runner(snap, DeviceId.new("box")).workspaces.contains(vault)
+    let team = visible_in(snap, sight_of_runner(snap, DeviceId.new("shared-team")))
+    assert team.things.contains(ThingId.new("note")) && !team.things.contains(ThingId.new("sign"))
+    // It still works out who may use it, from roles in the workspaces above.
+    assert require_device_access(team, DeviceId.new("shared-team"), .Some(who("pat")), in_team()) == .Ok(())
+    assert require_device_access(team, DeviceId.new("shared-team"), .Some(who("vic")), in_team()).is_err()
+
+    // A thread that it is given shows only itself.
+    decide_and_apply(mut snap, .SetDeviceOnline { id: DeviceId.new("shared"), online: true })?
+    decide_and_apply(mut snap, .ConfigureThread { thread_id: ThreadId.new("plot"), actor_id: .None, device_id: .Some(DeviceId.new("shared")), harness: .None, model: .None })?
+    let sight = sight_of_runner(snap, DeviceId.new("shared"))
+    let given = visible_in(snap, sight)
+    assert given.threads.contains(ThreadId.new("plot")) && given.workspaces.contains(vault) && !sight.workspaces.contains(vault)
+    assert given.channels.get_view(ChannelId.new("whispers")).is_none() && !given.things.contains(ThingId.new("gem"))
+}
+
+test "who saw a device sees it removed, and nobody else does" {
+    let snap = staffed()?
+    let vault = WorkspaceId.new("vault")
+    decide_and_apply(mut snap, .CreateWorkspace { id: vault.clone(), parent_id: WorkspaceId.global(), name: "Vault", private: true })?
+    decide_and_apply(mut snap, box_in("safe", .Some("ann"), vault))?
+    let before = snap.clone()
+    let events: Vec<SequencedEvent> = []
+    for id in ["safe", "spare"] {
+        decide_and_apply(mut snap, .RemoveDevice { id: DeviceId.new(id) })?
+        events.push(SequencedEvent { seq: events.len() + 1, event: .DeviceRemoved { id: DeviceId.new(id) } })
+    }
+    for (id, seen) in [("ann", [true, true]), ("ed", [false, true]), ("ghost", [false, false])] {
+        let shown = visible_events(snap, sight_of_person(snap, who(id)), events, sight_of_person(before, who(id)).devices(before))
+        assert [e.event is .DeviceRemoved { .. } for e in shown] == seen
+    }
+}

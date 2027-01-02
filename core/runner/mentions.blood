@@ -85,7 +85,8 @@ priv fn hear_in_channel(
 }
 
 /// The device that an agent runs on. When it has none of its own, every runner has to come to the same one: online before
-/// offline, the workspace's own or inherited before the person's others, then by ID.
+/// offline, the workspace's own or inherited before the person's own elsewhere, then by ID. Only devices whose runner hears
+/// what is said in the workspace count, and someone else's device elsewhere doesn't, because the runners may not see it.
 priv fn device_for(
     snapshot: core.domain.Snapshot,
     workspace: core.domain.WorkspaceId,
@@ -98,7 +99,9 @@ priv fn device_for(
         if !device.capabilities.run_harness { continue }
         if !core.domain.is_device_offered(snapshot, device, actor) { continue }
         if core.domain.require_device_access(snapshot, device.id, actor, workspace) is .Err(_) { continue }
+        if !core.domain.sight_of_runner(snapshot, device.id).workspaces.contains(workspace) { continue }
         let elsewhere = core.domain.require_device_access(snapshot, device.id, .None, workspace) is .Err(_)
+        if elsewhere && device.owner_id != actor { continue }
         let rank: u64 = (if device.online { 0 } else { 2 }) + (if elsewhere { 1 } else { 0 })
         found.push((rank, device.id.clone()))
     }

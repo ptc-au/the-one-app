@@ -303,14 +303,15 @@ priv fn talk(
             desk.latest_providers = .Some(move provs)
             desk.providers_sent = false
         }
-        if desk.caught_up {
+        // The server takes no reports about a device that isn't enrolled yet.
+        if desk.caught_up && desk.sync.snapshot.devices.contains(config.device_id) {
             desk.check_schedules(chores, signals, machine)
             if !desk.providers_sent && desk.latest_providers is .Some(provs) {
                 link.send(.ReportProviders { device_id: config.device_id.clone(), providers: provs.clone() })?
                 desk.providers_sent = true
             }
+            desk.look_after_updates(mut link, updater, machine)?
         }
-        if desk.caught_up { desk.look_after_updates(mut link, updater, machine)? }
         // A thread may have gone to another device in the meantime, so nothing is said before that is known.
         while desk.caught_up && desk.outbox.next() is .Some(msg) { link.send(msg)? }
         if desk.is_done() { return }
