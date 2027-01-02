@@ -1,11 +1,22 @@
 namespace app.ui
 
 priv const CELL: u64 = 28
+priv const MORPH_CELL: u64 = 64
+pub const MORPH_THINGS: u64 = 8
+pub const MORPH_FRAMES: u64 = 33
+/// Milliseconds per animation tick for the Playdoh-to-Things morph loader (~16.7 fps).
+pub const MORPH_TICK_MS: i64 = 60
+/// Ticks per Thing cycle: 14 hold (840ms) + 4 transition frames (240ms) = 1,080ms.
+priv const MORPH_HOLD_TICKS: u64 = 14
+priv const MORPH_CYCLE_TICKS: u64 = 18
+/// Non-repeating order across all 8 clay Things (no Thing repeats within 4 steps, even on wrap).
+priv const MORPH_ORDER: [u64; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 1, 3, 5, 7, 0, 2, 4, 6]
 
 /// The pictures of one window. Empty in a test, where nothing is painted.
 pub struct Art {
     priv ring: ui.ImageId,
     priv ring_small: ui.ImageId,
+    priv morph: Vec<ui.ImageId>,
     priv dark: Marks,
     priv light: Marks,
 }
@@ -14,7 +25,7 @@ priv struct Marks { harnesses: Vec<ui.ImageId> }
 
 pub fn Art.none() -> Art {
     let none = ui.ImageId.none()
-    Art { ring: none, ring_small: none, dark: Marks { harnesses: [] }, light: Marks { harnesses: [] } }
+    Art { ring: none, ring_small: none, morph: [], dark: Marks { harnesses: [] }, light: Marks { harnesses: [] } }
 }
 
 @derive(Eq, Show)
@@ -36,9 +47,16 @@ priv fn load_art_with(upload: |[u8], u64, u64| -> ui.ImageId) -> Art fails { Bad
     let marks = decode(MARKS_PNG)?
     let ring_img = decode(RING_PNG)?
     let ring_small_img = decode(RING_SMALL_PNG)?
+    let morph_img = decode(MORPH_PNG)?
+    let morph: Vec<ui.ImageId> = []
+    for i in 0..MORPH_FRAMES {
+        let pixels = raw_cell_sized(morph_img, i, MORPH_CELL)
+        morph.push(upload(pixels.view_of(), MORPH_CELL, MORPH_CELL))
+    }
     Art {
         ring: upload(ring_img.pixels.view_of(), ring_img.w.to_u64(), ring_img.h.to_u64()),
         ring_small: upload(ring_small_img.pixels.view_of(), ring_small_img.w.to_u64(), ring_small_img.h.to_u64()),
+        morph,
         dark: load_marks_with(marks, .Dark, upload),
         light: load_marks_with(marks, .Light, upload),
     }
@@ -121,19 +139,24 @@ priv fn decode(base64: str) -> image.Image fails { BadArt } {
     image.decode(png, image.Caps.default()) catch { _ => fail BadArt { why: "a picture isn't a PNG" } }
 }
 
-/// One cell of the sprite strip with its original full-color RGBA pixels preserved.
-priv fn raw_cell(marks: image.Image, cell: u64) -> Vec<u8> {
-    let out: Vec<u8> = Vec.with_capacity(CELL * CELL * 4)
-    for y in 0..CELL {
-        for x in 0..CELL {
-            let off = (y * marks.w.to_u64() + cell * CELL + x) * 4
-            out.push(marks.pixels[off])
-            out.push(marks.pixels[off + 1])
-            out.push(marks.pixels[off + 2])
-            out.push(marks.pixels[off + 3])
+/// One cell of a square sprite strip with its original full-color RGBA pixels preserved.
+priv fn raw_cell_sized(sheet: image.Image, cell: u64, side: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(side * side * 4)
+    for y in 0..side {
+        for x in 0..side {
+            let off = (y * sheet.w.to_u64() + cell * side + x) * 4
+            out.push(sheet.pixels[off])
+            out.push(sheet.pixels[off + 1])
+            out.push(sheet.pixels[off + 2])
+            out.push(sheet.pixels[off + 3])
         }
     }
     out
+}
+
+/// One cell of the sprite strip with its original full-color RGBA pixels preserved.
+priv fn raw_cell(marks: image.Image, cell: u64) -> Vec<u8> {
+    raw_cell_sized(marks, cell, CELL)
 }
 
 /// One cell of the white marks, in another color.
@@ -163,4 +186,34 @@ priv fn draw_mark(mut v: ui.View<Msg>, app: App, harness: str, side: f32) {
     }
     v.image("mark", ui.Size.new(side, side), picture)
     if !harness.is_empty() { v.describe_image(harness_name(harness)) }
+}
+
+/// Which of the 8 clay Things is shown at `step` in the non-repeating morph cycle.
+pub fn morph_thing_at(step: u64) -> u64 {
+    MORPH_ORDER[step % 16u64]
+}
+
+/// Sprite frame index (`0..32`) for the Playdoh-to-Things morph loader at `anim_ms`.
+pub fn morph_frame_at(anim_ms: i64, phase_offset: u64 = 0u64) -> u64 {
+    let clamped = if anim_ms < 0i64 { 0u64 } else { (anim_ms / MORPH_TICK_MS).to_u64() }
+    let cycle = clamped / MORPH_CYCLE_TICKS + phase_offset
+    let tick = clamped % MORPH_CYCLE_TICKS
+    let cur = morph_thing_at(cycle)
+    let next = morph_thing_at(cycle + 1u64)
+    if tick < MORPH_HOLD_TICKS { cur * 4u64 }
+    else if tick == MORPH_HOLD_TICKS { cur * 4u64 + 1u64 }
+    else if tick == MORPH_HOLD_TICKS + 1u64 { 32u64 }
+    else if tick == MORPH_HOLD_TICKS + 2u64 { next * 4u64 + 2u64 }
+    else { next * 4u64 + 3u64 }
+}
+
+/// Draws the Playdoh-to-Things morphing loader, falling back to a dot icon when `Art.none()` is used in tests.
+priv fn draw_morph_loader(mut v: ui.View<Msg>, app: App, key: str, side: f32, label: str = "Loading", phase: u64 = 0u64) {
+    let idx = morph_frame_at(app.anim_tick_ms, phase)
+    if idx < app.art.morph.len() {
+        v.image(key, ui.Size.new(side, side), app.art.morph[idx])
+        if !label.is_empty() { v.describe_image(label) }
+    } else {
+        draw_icon(mut v, key, .CircleDot, std.num.min(side, 16.0), palette(app.state.theme).muted_foreground)
+    }
 }

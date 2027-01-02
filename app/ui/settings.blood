@@ -966,7 +966,7 @@ priv const SHORTCUTS: [ShortcutItem; 8] = [
 ]
 
 priv fn draw_settings_shortcuts(mut v: ui.View<Msg>, app: App, p: Palette, pane_w: f32) {
-    settings_header(mut v, p, "Keyboard shortcuts", "Quick actions in the One App")
+    settings_header(mut v, p, "Keyboard shortcuts", "Quick actions in Tohu")
     typed(mut v, p, "filter", "Search shortcuts", app.settings.shortcuts_query, FieldLook { h: 36.0, size: TEXT_SM }) { move text => .SettingsShortcutsQuery(text) }
     let q = app.settings.shortcuts_query.trim().lower()
     let kbd_font = font_for(TEXT_XS, MONO_MEDIUM)

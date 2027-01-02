@@ -256,7 +256,7 @@ fn App.clear_stream_cache_for_network(mut app: App, network: core.client.Network
 
 /// Everything that the look of an item depends on.
 @derive(Copy, Hash)
-priv struct ItemRev { item: u64, open: bool, dark: bool, size: f32, room: f32, tz: i64, copied: u64, sel_active: bool, icons: u64 }
+priv struct ItemRev { item: u64, open: bool, dark: bool, size: f32, room: f32, tz: i64, copied: u64, sel_active: bool, icons: u64, morph_frame: u64 }
 
 priv fn ref_icon(net: core.client.JoinedNetwork, thing_id: core.domain.ThingId, kind: str) -> Icon {
     match net.snapshot().things.get_cloned(thing_id) {
@@ -275,9 +275,11 @@ priv fn ref_icons(net: core.client.JoinedNetwork, item: StreamItem) -> Vec<Icon>
 }
 
 priv fn item_rev(app: App, net: core.client.JoinedNetwork, item: StreamItem, open: bool, room: f32, copied: u64, sel_active: bool) -> u64 {
+    let morph_frame = if item is .Steps { live: true, .. } { morph_frame_at(app.anim_tick_ms, 0u64) } else { 0u64 }
     ItemRev {
         item: item.hash(), open, dark: app.state.theme == .Dark, size: TEXT_BASE, room, tz: app.tz_offset_min, copied, sel_active,
         icons: ref_icons(net, item).hash(),
+        morph_frame,
     }.hash()
 }
 
@@ -841,9 +843,13 @@ priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
                         .Some(k) if app.is_copied(k) => k.hash(),
                         _ => 0u64,
                     }
+                    let has_live_steps = false
                     for i in 0..stream.len() {
                         let step_toggle_key = match stream[i] {
-                            .Steps { key, live, .. } => if live { "live:$key" } else { "done:$key" },
+                            .Steps { key, live, .. } => {
+                                if live { has_live_steps = true }
+                                if live { "live:$key" } else { "done:$key" }
+                            },
                             _ => "",
                         }
                         let open = !step_toggle_key.is_empty() && app.steps_expanded(step_toggle_key)
@@ -851,6 +857,12 @@ priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
                         let sel_active = app.has_active_select_in(item_scope)
                         let rev = item_rev(app, net, stream[i], open, room, copied_hash, sel_active)
                         v.col_rev("item$i", rev, ui.Box {}) { mut v => draw_stream_item(mut v, app, p, net, TEXT_BASE, room, open, app.tz_offset_min, item_scope, stream[i]) }
+                    }
+                    if thread.status == .Working && !has_live_steps {
+                        v.row("thinking", ui.Box { h: .Fixed(28.0), gap: 10.0, align: .Center }) { mut v =>
+                            draw_morph_loader(mut v, app, "morph", 22.0, "Thinking")
+                            say(mut v, "did", "Thinking...", TEXT_SM, MEDIUM, p.muted_foreground)
+                        }
                     }
                     if children.len() > 0 {
                         draw_subagents_card(mut v, app, p, net, thread, children, room)
@@ -945,7 +957,7 @@ priv fn draw_stream_item(mut v: ui.View<Msg>, app: App, p: Palette, net: core.cl
                     v.row("toggle", ui.Box { h: .Fixed(26.0), gap: 8.0, align: .Center, style: row_style(mut v, p, false) }) { mut v =>
                         v.on_click(.ToggleSteps(live_key.clone()))
                         v.describe_label(live_lbl)
-                        draw_icon(mut v, "dot", .CircleDot, 14.0, p.muted_foreground)
+                        draw_morph_loader(mut v, app, "morph", 22.0, "Working")
                         say_within(mut v, "did", live_lbl, std.num.max(60.0, room - 64.0), TEXT_SM, MEDIUM, p.muted_foreground)
                         v.space()
                         draw_icon(mut v, "more", if open { .ChevronDown } else { .ChevronRight }, 16.0, p.muted_foreground)

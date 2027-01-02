@@ -1008,7 +1008,7 @@ test "joining takes a link, says what is wrong with it, and opens the network" {
     for viewport in [core.client.Viewport.Desktop, core.client.Viewport.Phone] {
         let s = showing(App.new(.Dark, viewport, "t"))
         defer s.scene.close()
-        assert s.says("the One App") && s.says("Join") && !s.says("Start a network")
+        assert s.says("Tohu") && s.says("Join") && !s.says("Start a network")
 
         assert s.type_in("Paste an invite link", "not a link")
         assert s.click("Join")
@@ -4419,7 +4419,7 @@ priv fn seed_update_devices_and_reports(
                 components: [
                     core.domain.ComponentVersion {
                         id: core.domain.APP_COMPONENT_ID,
-                        name: "the One App",
+                        name: "Tohu",
                         current: "0.1.0",
                         latest: .Some("0.2.0"),
                         update_available: true,
@@ -4555,7 +4555,7 @@ test "Settings -> Updates Update all on Garden only dispatches to Garden, not Ac
                 components: [
                     core.domain.ComponentVersion {
                         id: core.domain.APP_COMPONENT_ID,
-                        name: "the One App",
+                        name: "Tohu",
                         current: "0.1.0",
                         latest: .Some("0.2.0"),
                         update_available: true,
@@ -4680,7 +4680,7 @@ test "multi-network AllNetworks update modal shows network labels and held Resta
                 components: [
                     core.domain.ComponentVersion {
                         id: core.domain.APP_COMPONENT_ID,
-                        name: "the One App",
+                        name: "Tohu",
                         current: "0.1.0",
                         latest: .Some("0.2.0"),
                         update_available: true,
@@ -5705,4 +5705,104 @@ test "test_stream_cache_invalidates_when_last_message_parts_change_with_same_len
     assert s.app.stream_cache.get_view(scope) is .Some(c2)
         && c2.items[0] is .Steps { steps, .. }
         && steps[0].failed
+}
+
+test "playdoh morph loader cycles all 8 things without repeating and only animates when active" {
+    // 1. Non-repeating cycle across all 8 Things and valid frame indices across the full sequence.
+    let seen = [false, false, false, false, false, false, false, false]
+    let prev = 99u64
+    for step in 0u64..32u64 {
+        let thing = morph_thing_at(step)
+        assert thing < MORPH_THINGS
+        assert thing != prev
+        seen[thing] = true
+        prev = thing
+    }
+    for ok in seen { assert ok }
+
+    // Verify hold -> squash -> fist lump (32) -> emerge -> overshoot -> next Thing rest.
+    let t0 = morph_thing_at(0u64)
+    let t1 = morph_thing_at(1u64)
+    assert morph_frame_at(0i64) == t0 * 4u64
+    assert morph_frame_at(14i64 * MORPH_TICK_MS) == t0 * 4u64 + 1u64
+    assert morph_frame_at(15i64 * MORPH_TICK_MS) == 32u64
+    assert morph_frame_at(16i64 * MORPH_TICK_MS) == t1 * 4u64 + 2u64
+    assert morph_frame_at(17i64 * MORPH_TICK_MS) == t1 * 4u64 + 3u64
+    assert morph_frame_at(18i64 * MORPH_TICK_MS) == t1 * 4u64
+    for tick in 0i64..400i64 {
+        assert morph_frame_at(tick * MORPH_TICK_MS) < MORPH_FRAMES
+    }
+
+    // 2. Join screen: idle by default, animating only while join.busy is true.
+    let j = showing(App.new(.Dark, .Desktop, "t"))
+    defer j.scene.close()
+    assert !j.app.needs_animation()
+    j.app.update(.JoinText("${ACME_URL}/join?token=abc"))
+    j.app.update(.Join)
+    j.redraw()
+    assert j.app.needs_animation()
+    j.app.update(.AnimTick)
+    assert j.app.anim_tick_ms > 0i64
+    j.redraw()
+
+    // 3. Thread view: idle when Idle, animating when Working (both 0-step Thinking and live steps).
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let net_id = acme_id()
+    let t_id = chat("s1")
+    s.app.update(.Show(.Thread { network: net_id.clone(), id: t_id.clone() }))
+    s.redraw()
+    assert !s.app.needs_animation()
+
+    // Mark thread Working with 0 steps -> Thinking... + needs_animation() == true.
+    s.app.fetched(net_id, t_id, [core.domain.Message {
+        id: core.domain.MessageId.new("m-user-only"),
+        thread_id: t_id.clone(),
+        author_id: .None,
+        role: "user",
+        content: "Hello Tohu",
+        parts: [],
+        seq: 1,
+        created_at_ms: 1_000,
+    }])
+    s.device_says("s1", .Working)
+    assert s.app.needs_animation()
+    assert s.says("Thinking...")
+
+    // Adding a running tool step switches to the live steps row with the morph loader.
+    s.app.fetched(net_id, t_id, [
+        core.domain.Message {
+            id: core.domain.MessageId.new("m-user-only"),
+            thread_id: t_id.clone(),
+            author_id: .None,
+            role: "user",
+            content: "Hello Tohu",
+            parts: [],
+            seq: 1,
+            created_at_ms: 1_000,
+        },
+        core.domain.Message {
+            id: core.domain.MessageId.new("m-step-1"),
+            thread_id: t_id.clone(),
+            author_id: .None,
+            role: "assistant",
+            content: "",
+            parts: [.ToolCall { call_id: "c1", name: "Bash", status: "running", summary: "ls", payload_json: "{}" }],
+            seq: 2,
+            created_at_ms: 2_000,
+        },
+    ])
+    s.redraw()
+    assert s.app.needs_animation()
+    assert s.says("Working · 1 step")
+
+    // Special page hides the thread, so animation pauses while Inbox is open.
+    s.app.update(.ShowInbox)
+    assert !s.app.needs_animation()
+    s.app.update(.Show(.Thread { network: net_id.clone(), id: t_id.clone() }))
+    assert s.app.needs_animation()
+
+    // Back to Idle -> needs_animation() == false.
+    s.device_says("s1", .Idle)
+    assert !s.app.needs_animation()
 }

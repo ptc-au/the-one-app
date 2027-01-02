@@ -142,7 +142,7 @@ priv fn draw_device_form(mut v: ui.View<Msg>, app: App, p: Palette) {
                 v.row("link", ui.Box { style, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
                     v.text_box("val", link, .Fill, .Hug, ink(mut v, TEXT_XS, MONO_REGULAR, p.foreground))
                 }
-                say(mut v, "how", "Paste this link in the One App on the other device.", TEXT_XS, REGULAR, p.muted_foreground)
+                say(mut v, "how", "Paste this link in Tohu on the other device.", TEXT_XS, REGULAR, p.muted_foreground)
             }
         }
     }

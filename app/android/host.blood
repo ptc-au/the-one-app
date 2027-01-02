@@ -742,7 +742,9 @@ priv fn step_event(
     app.links.trim_logs(mut host.state.app)
     let _ = app.links.follow_scroll(mut host.state.app, mut host.surface.inner.window, android_base_id(host.state), now_ns)
 
+    let animating = host.state.app.needs_animation()
     if kind == ui.engine.EV_TICK {
+        if animating { host.surface.inner.window.invalidate() }
         host.surface.frame_with(host.state, handle, draw_android)
         let base = android_base_id(host.state)
         let focused = host.surface.inner.window.focused()
@@ -757,6 +759,6 @@ priv fn step_event(
     }
 
     let editor_bytes = if host.active_field_id.is_none() { 0u32 } else { EDITOR_BYTE_BUDGET }
-    let flags = host.surface.view_requests(handle, editor_bytes, false)
+    let flags = host.surface.view_requests(handle, editor_bytes, animating)
     if can_go_back(host.state.app) { flags | ui.android.REQ_BACK } else { flags }
 }

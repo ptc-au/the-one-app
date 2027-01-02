@@ -432,7 +432,7 @@ priv fn render(shot: Shot, path: str)
     if shot.select_range is .Some((lo, hi)) {
         model.select_active_range(lo, hi)
     }
-    let window = ui.Window.open(w, h, "the One App", ui_theme(shot.theme), .Headless { scale: .Retina2x })
+    let window = ui.Window.open(w, h, "Tohu", ui_theme(shot.theme), .Headless { scale: .Retina2x })
     if !window.is_open() { fail BadRender { why: "this computer can't draw off screen (wgpu-native and a graphics driver are needed)" } }
     defer window.close()
     load_fonts(mut window)?
@@ -687,7 +687,7 @@ priv fn seed_sample_10c(mut model: app.ui.App) {
                 components: [
                     core.domain.ComponentVersion {
                         id: core.domain.APP_COMPONENT_ID,
-                        name: "the One App",
+                        name: "Tohu",
                         current: "0.1.0",
                         latest: .Some("0.2.0"),
                         update_available: true,
@@ -718,7 +718,7 @@ priv fn seed_sample_10c(mut model: app.ui.App) {
                 components: [
                     core.domain.ComponentVersion {
                         id: core.domain.APP_COMPONENT_ID,
-                        name: "the One App",
+                        name: "Tohu",
                         current: "0.2.0",
                         latest: .None,
                         update_available: false,
@@ -742,7 +742,7 @@ priv fn seed_sample_10c(mut model: app.ui.App) {
                 components: [
                     core.domain.ComponentVersion {
                         id: core.domain.APP_COMPONENT_ID,
-                        name: "the One App",
+                        name: "Tohu",
                         current: "0.1.0",
                         latest: .Some("0.2.0"),
                         update_available: true,

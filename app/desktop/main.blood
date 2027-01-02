@@ -1,7 +1,7 @@
 namespace app.desktop
 
 @derive(Eq, Show, cli.Command)
-@cli.Command(about: "The One App")
+@cli.Command(about: "Tohu")
 priv struct Args {
     @cli.Command(value_name: "URL", help: "server to join when it isn't joined yet") priv server: Option<str>,
     @cli.Command(value_name: "ID", help: "who you are on servers you join, in place of this install's own ID") priv person: Option<str>,

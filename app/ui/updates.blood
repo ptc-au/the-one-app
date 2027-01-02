@@ -15,7 +15,7 @@ pub enum UpdateScope {
 @derive(Eq, Show)
 pub struct UpdateModal {
     pub scope: UpdateScope = .AllNetworks,
-    /// Whether coding agent CLIs should be updated alongside the One App.
+    /// Whether coding agent CLIs should be updated alongside Tohu.
     pub include_clis: bool = true,
 }
 
@@ -147,7 +147,7 @@ priv fn filtered_update_components(report: core.domain.DeviceUpdateReport, inclu
 }
 
 priv fn component_display_name(c: core.domain.ComponentVersion) -> str {
-    if c.id == core.domain.APP_COMPONENT_ID { "the One App" } else { c.name.clone() }
+    if c.id == core.domain.APP_COMPONENT_ID { "Tohu" } else { c.name.clone() }
 }
 
 /// Collects targeted updatable devices, ordered so the current device (`device.id == net.device_id`) is always last.
@@ -383,9 +383,9 @@ priv fn draw_update_modal(mut v: ui.View<Msg>, app: App, p: Palette) {
         "Update devices"
     }
     let subtitle = if multi_net_targets {
-        "the One App & coding agent CLIs · Updates per network"
+        "Tohu & coding agent CLIs · Updates per network"
     } else {
-        "the One App & coding agent CLIs"
+        "Tohu & coding agent CLIs"
     }
     let phone = app.state.viewport == .Phone
     let visible_h = app.visible_h(v.vp().h)

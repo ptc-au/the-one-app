@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <application
-        android:label="the One App"
+        android:label="Tohu"
         android:icon="@mipmap/ic_launcher"
         android:theme="@style/One"
         android:allowBackup="false"

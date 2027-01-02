@@ -100,8 +100,10 @@ pub fn Phone.event(mut phone: Phone, handle: u64, ev: ui.engine.HostEvent, text:
     if phone.model.take_reveal_scroll(phone.surface.window.focused()) is .Some((scroll_id, target_id)) {
         let _ = app.ui.apply_reveal_scroll(mut phone.surface.window, scroll_id, target_id, ev.t_ns)
     }
+    let animating = phone.model.needs_animation()
+    if animating { phone.surface.window.invalidate() }
     phone.surface.frame_with(phone.model, handle) { model, mut v => if !waiting { app.ui.draw(model, mut v) } }
-    phone.surface.requests(if phone.is_typing() { EDITOR_BYTES } else { 0 }, false)
+    phone.surface.requests(if phone.is_typing() { EDITOR_BYTES } else { 0 }, animating)
 }
 
 priv fn Phone.is_typing(phone: Phone) -> bool {

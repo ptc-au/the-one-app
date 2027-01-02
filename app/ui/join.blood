@@ -26,9 +26,13 @@ priv fn draw_join(mut v: ui.View<Msg>, app: App, p: Palette) {
 }
 
 priv fn brand(mut v: ui.View<Msg>, app: App, p: Palette, size: f32) {
-    v.image("ring", ui.Size.new(120.0, 120.0), app.art.ring)
-    v.decorative()
-    say(mut v, "title", "the One App", size, SEMIBOLD, p.foreground)
+    if app.join.busy {
+        draw_morph_loader(mut v, app, "morph", 120.0, "Joining")
+    } else {
+        v.image("ring", ui.Size.new(120.0, 120.0), app.art.ring)
+        v.decorative()
+    }
+    say(mut v, "title", "Tohu", size, SEMIBOLD, p.foreground)
     v.describe_heading()
 }
 

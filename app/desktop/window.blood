@@ -121,13 +121,16 @@ priv fn run(args: Args, dir: str, workdir: str)
             while runner.next(
                 mut model,
                 { s, mut sh =>
-                    sh.window_with(.Main, "the One App", ui.app.WindowSpec {
+                    sh.window_with(.Main, "Tohu", ui.app.WindowSpec {
                         kind: .Standard { initial_size: ui.Size.new(1280.0, 800.0), min: .Some(ui.Size.new(360.0, 480.0)) },
                         theme: ui_theme(s.state.theme),
                         capacity: 4096,
                     })
                     sh.on_change { info => app.ui.Msg.Resized { w: info.w, h: info.h } }
                     sh.fd(bell.fd, .Ignore)
+                    if s.needs_animation() {
+                        sh.every("anim", std.time.millis(app.ui.MORPH_TICK_MS), app.ui.Msg.AnimTick)
+                    }
                 },
                 { _, s, mut v => app.ui.draw(s, mut v) },
                 { mut s, move msg, mut cmds =>

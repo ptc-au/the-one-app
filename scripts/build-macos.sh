@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the One App for macOS (arm64 by default) and packages a minimal .app bundle with fonts.
+# Builds Tohu for macOS (arm64 by default) and packages a minimal .app bundle with fonts.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
@@ -11,7 +11,7 @@ case "$RUST_TARGET" in
     x86_64-apple-darwin) BLOOD_TARGET="${BLOOD_TARGET:-macos-x64}" ;;
     *) echo "unsupported macOS RUST_TARGET: $RUST_TARGET" >&2; exit 2 ;;
 esac
-OUT_DIR="${OUT_DIR:-$root/dist/macos/the One App.app}"
+OUT_DIR="${OUT_DIR:-$root/dist/macos/Tohu.app}"
 
 ./core/native/build.sh --target "$RUST_TARGET"
 mkdir -p "$OUT_DIR/Contents/MacOS" "$OUT_DIR/Contents/Resources/fonts"
@@ -35,7 +35,7 @@ cat > "$OUT_DIR/Contents/Info.plist" << 'EOF'
 <plist version="1.0">
 <dict>
     <key>CFBundleDisplayName</key>
-    <string>the One App</string>
+    <string>Tohu</string>
     <key>CFBundleExecutable</key>
     <string>the-one-app</string>
     <key>CFBundleIconFile</key>
@@ -43,7 +43,7 @@ cat > "$OUT_DIR/Contents/Info.plist" << 'EOF'
     <key>CFBundleIdentifier</key>
     <string>app.theone.macos</string>
     <key>CFBundleName</key>
-    <string>the One App</string>
+    <string>Tohu</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

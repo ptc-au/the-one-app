@@ -147,7 +147,7 @@ priv fn page_name(app: App, page: core.client.ActiveView) -> str {
     let gone = "Not available"
     if !app.exists(page) { return gone }
     let name: Option<str> = match page {
-        .Home => .Some("the One App"),
+        .Home => .Some("Tohu"),
         .JoinNetwork => .Some("Join a network"),
         .Settings => .Some("Settings"),
         .Tool { tool, .. } => .Some(tool_name(tool)),

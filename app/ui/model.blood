@@ -101,6 +101,8 @@ pub enum Msg {
     CloseFloating,
     /// A click on a popover itself, which must not reach what is behind it.
     Ignore,
+    /// Advances active loading/working animations when `App.needs_animation()` is true.
+    AnimTick,
 
     JoinText(str),
     Join,
@@ -607,6 +609,7 @@ pub struct App {
     priv select_drag_node: ui.Id = ui.Id.none(),
     priv pending_select_focus: Option<ui.Id> = .None,
     pub now_ms: i64,
+    pub anim_tick_ms: i64 = 0i64,
     pub tz_offset_min: i64,
     pub win_w: f32,
     pub win_h: f32,
@@ -777,11 +780,28 @@ priv fn draft_of(page: core.client.ActiveView) -> str { "$page" }
 pub fn App.set_clock(mut app: App, now_ms: i64, tz_offset_min: i64 = 0i64) {
     app.now_ms = now_ms
     app.tz_offset_min = tz_offset_min
+    if app.needs_animation() { app.anim_tick_ms = now_ms }
     if app.copied_key.is_some() && app.copied_at_ms > 0i64 && now_ms >= app.copied_at_ms + 1500i64 {
         app.copied_key = .None
         app.copied_at_ms = 0i64
     }
     app.expire_unanswered()
+}
+
+priv fn view_is_working(state: core.client.MultiNetworkState, view: core.client.ActiveView) -> bool {
+    let .Thread { network, id } = view else { return false }
+    let .Some(net) = state.network(network) else { return false }
+    let .Some(thread) = net.snapshot().threads.get_view(id) else { return false }
+    thread.status == .Working
+}
+
+/// True only while a visible screen is actively loading or an open AI Thread is `.Working`.
+pub fn App.needs_animation(app: App) -> bool {
+    if app.join.busy { return true }
+    if app.special_page != .None { return false }
+    if view_is_working(app.state, app.state.view) { return true }
+    if app.has_active_split() && app.split is .Some(sv) && view_is_working(app.state, sv) { return true }
+    false
 }
 
 /// How long a request may go without an answer on a connection that still works.
@@ -1796,6 +1816,13 @@ pub fn App.update(mut app: App, move msg: Msg) {
         },
         .CloseFloating => app.close_floating(),
         .Ignore => {},
+        .AnimTick => {
+            if app.now_ms > app.anim_tick_ms {
+                app.anim_tick_ms = app.now_ms
+            } else {
+                app.anim_tick_ms += MORPH_TICK_MS
+            }
+        },
 
         .JoinText(text) => {
             app.join.text = text
