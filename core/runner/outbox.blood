@@ -26,24 +26,29 @@ pub fn Outbox.in_flight(o: Outbox) -> u64 {
     n
 }
 
-/// If `cmd` is an assistant `AppendMessage` carrying a single `ToolCall` part, returns its `(thread_id, call_id)`.
-priv fn single_tool_call(cmd: core.domain.Command) -> Option<(core.domain.ThreadId, str)> {
+/// If `cmd` is an assistant `AppendMessage` carrying a single `ToolCall` part with a non-empty `call_id`,
+/// returns its `(thread_id, call_id, status)`.
+priv fn single_tool_call(cmd: core.domain.Command) -> Option<(core.domain.ThreadId, str, str)> {
     let .AppendMessage { id, thread_id, role: "assistant", parts, .. } = cmd else { return .None }
     if is_wakeup(id) || parts.len() != 1 { return .None }
-    if parts[0] is .ToolCall { call_id, .. } {
-        return .Some((thread_id.clone(), call_id.clone()))
+    if parts[0] is .ToolCall { call_id, status, .. } && !call_id.is_empty() {
+        return .Some((thread_id.clone(), call_id.clone(), status.clone()))
     }
     .None
 }
 
 pub fn Outbox.push(mut o: Outbox, move cmd: core.domain.Command) {
-    // Only coalesce an older unsent single-ToolCall update when a newer update arrives for the exact same
-    // `(thread_id, call_id)`. Finished text messages, distinct tool steps, and terminal commands are never dropped.
-    if single_tool_call(cmd) is .Some((thread_id, call_id)) {
+    // Only coalesce an older unsent, non-terminal single-ToolCall update when a newer update arrives for the
+    // exact same `(thread_id, non-empty call_id)`. Finished text messages, completed/failed tool steps, empty
+    // call_ids, and terminal commands are never dropped.
+    if single_tool_call(cmd) is .Some((thread_id, call_id, _)) {
         o.letters.retain { one =>
             if one.sent { return true }
             match single_tool_call(one.cmd) {
-                .Some((t, cid)) => !(t == thread_id && cid == call_id),
+                .Some((t, cid, old_status)) => {
+                    let terminal = old_status == "completed" || old_status == "failed"
+                    !(t == thread_id && cid == call_id && !terminal)
+                },
                 .None => true,
             }
         }

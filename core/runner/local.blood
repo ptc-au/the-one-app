@@ -98,12 +98,13 @@ pub fn keep_runners(move runners: Vec<LocalRunner>, urls: Vec<str>, wait_ms: i64
     let kept = Vec.new_linear<LocalRunner>()
     let waiting = Vec.new_linear<LocalRunner>()
     for runner in move runners {
-        let wanted_url = runner.job.with { job =>
-            let in_urls = urls.contains(job.config.base_url)
-            if !in_urls { job.stopping.store(true, .Release) }
-            in_urls
+        let newly_stopped = runner.job.with { job =>
+            if urls.contains(job.config.base_url) { return false }
+            let was_stopping = job.stopping.load(.Acquire)
+            if !was_stopping { job.stopping.store(true, .Release) }
+            !was_stopping
         }
-        if !wanted_url {
+        if newly_stopped {
             waiting.push_linear(move runner)
         } else {
             kept.push_linear(move runner)

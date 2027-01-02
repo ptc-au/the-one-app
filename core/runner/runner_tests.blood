@@ -1698,3 +1698,77 @@ test "Outbox preserves finished text chunks and completed tool steps while coale
     assert saw_chunk1 && saw_chunk2 && saw_call1_done && saw_call2_done && saw_call3_done
     assert saw_t2_texts == 80 && saw_status == 2 && saw_session && saw_fire && saw_wakeup && saw_channel
 }
+
+test "Outbox never coalesces empty call_ids or completed/failed tool steps reused on later turns" {
+    let outbox = Outbox.new("boot-2")
+    let thread_a = core.domain.ThreadId.new("thread-a")
+
+    // (a) Two unsent tool steps with empty call_id must both be kept.
+    outbox.push(.AppendMessage {
+        id: core.domain.MessageId.new("empty-1"),
+        thread_id: thread_a.clone(),
+        author_id: .None,
+        role: "assistant",
+        content: "",
+        parts: [.ToolCall { call_id: "", name: "bash", status: "in_progress", summary: "first", payload_json: "{}" }],
+    })
+    outbox.push(.AppendMessage {
+        id: core.domain.MessageId.new("empty-2"),
+        thread_id: thread_a.clone(),
+        author_id: .None,
+        role: "assistant",
+        content: "",
+        parts: [.ToolCall { call_id: "", name: "bash", status: "completed", summary: "second", payload_json: "{}" }],
+    })
+    assert outbox.len() == 2
+
+    // (b) A completed (or failed) call_1 from turn 1 must NOT be dropped when turn 2 reuses call_1.
+    outbox.push(.AppendMessage {
+        id: core.domain.MessageId.new("turn1-call1"),
+        thread_id: thread_a.clone(),
+        author_id: .None,
+        role: "assistant",
+        content: "",
+        parts: [.ToolCall { call_id: "call_1", name: "read", status: "completed", summary: "turn 1", payload_json: "{}" }],
+    })
+    outbox.push(.AppendMessage {
+        id: core.domain.MessageId.new("turn1-call2-fail"),
+        thread_id: thread_a.clone(),
+        author_id: .None,
+        role: "assistant",
+        content: "",
+        parts: [.ToolCall { call_id: "call_2", name: "exec", status: "failed", summary: "turn 1 fail", payload_json: "{}" }],
+    })
+    outbox.push(.AppendMessage {
+        id: core.domain.MessageId.new("turn2-call1-run"),
+        thread_id: thread_a.clone(),
+        author_id: .None,
+        role: "assistant",
+        content: "",
+        parts: [.ToolCall { call_id: "call_1", name: "write", status: "in_progress", summary: "turn 2 run", payload_json: "{}" }],
+    })
+    outbox.push(.AppendMessage {
+        id: core.domain.MessageId.new("turn2-call1-done"),
+        thread_id: thread_a.clone(),
+        author_id: .None,
+        role: "assistant",
+        content: "",
+        parts: [.ToolCall { call_id: "call_1", name: "write", status: "completed", summary: "turn 2 done", payload_json: "{}" }],
+    })
+    outbox.push(.AppendMessage {
+        id: core.domain.MessageId.new("turn2-call2-done"),
+        thread_id: thread_a.clone(),
+        author_id: .None,
+        role: "assistant",
+        content: "",
+        parts: [.ToolCall { call_id: "call_2", name: "exec", status: "completed", summary: "turn 2 ok", payload_json: "{}" }],
+    })
+
+    // Expected: empty-1, empty-2, turn1-call1, turn1-call2-fail, turn2-call1-done (coalesced turn2-call1-run), turn2-call2-done = 6.
+    assert outbox.len() == 6
+    let ids: Vec<str> = []
+    while outbox.next() is .Some(.Command { cmd: .AppendMessage { id, .. }, .. }) {
+        ids.push(id.as_str().to_owned())
+    }
+    assert ids == ["empty-1", "empty-2", "turn1-call1", "turn1-call2-fail", "turn2-call1-done", "turn2-call2-done"]
+}

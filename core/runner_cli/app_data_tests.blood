@@ -171,3 +171,45 @@ test "reap_runners is scope-safe beside a slow stopping runner, and Replaced run
         }
     }
 }
+
+test "keep_runners does not re-wait for a runner that was already stopping on a previous pass" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let jobs = std.sync.Channel.unbounded<std.sync.Shared<core.runner.Job>>()
+        defer std.sync.Channel.close_drain(move jobs) { move job => std.sync.Shared.release(move job) }
+        let hold = std.sync.Channel.unbounded<()>()
+        defer std.sync.Channel.release(move hold)
+        scope {
+            let runners = Vec.new_linear<core.runner.LocalRunner>()
+            defer {
+                hold.close()
+                core.runner.stop_runners(move runners, 500i64)
+            }
+            let cfg = core.runner.RunnerConfig {
+                base_url: "https://left.example.com",
+                token: "tok",
+                device_id: core.domain.DeviceId.new("laptop"),
+                workdir: "/work",
+                data_dir: "",
+            }
+            let job = core.runner.post_job(jobs, cfg)
+            let task = fork {
+                if (try jobs.recv()) is .Ok(got) {
+                    match try hold.recv() { .Ok(_) | .Err(_) => {} }
+                    std.sync.Shared.release(move got)
+                }
+            }
+            runners.push_linear(core.runner.LocalRunner.new(move job, move task))
+
+            // First call marks the removed network stopping and waits up to 50ms.
+            runners = core.runner.keep_runners(move runners, [], 50i64)
+            assert runners.len() == 1
+
+            // Second call sees it is already stopping and returns immediately without waiting 5s.
+            let began = std.sys.Clock.now()
+            runners = core.runner.keep_runners(move runners, [], 5_000i64)
+            let elapsed_ns = std.sys.Clock.now() - began
+            assert runners.len() == 1
+            assert elapsed_ns < 500_000_000u64
+        }
+    }
+}
