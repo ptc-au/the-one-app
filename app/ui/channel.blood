@@ -111,6 +111,7 @@ fn App.send_channel_message(mut app: App, page: core.client.ActiveView) {
         parts,
     }) is .Some(req_id) {
         app.set_draft(key.clone(), "")
+        let _ = app.flush_drafts()
         app.sent_channel.push(SentChannel {
             network: network.clone(),
             channel: channel_id.clone(),

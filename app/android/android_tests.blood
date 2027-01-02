@@ -1233,3 +1233,84 @@ test "a job whose thread can't start tells the app, and the network's link can b
         assert host.state.app.state.network(net) is .Some(now) && !now.connected && now.last_error == .Some("Could not start connecting")
     }
 }
+
+test "android flushes unsent drafts on blur, restores from cache, deletes on clear and forget_network" {
+    provide { ui.WindowHost, ui.AndroidViewHost, std.sys.Host, Bridge, TestPhone, sql.sqlite.Memory } {
+        let owner = TestPhone.open()
+        let hub = one_android_configure(owner, b"", b"", b"ada", false, b"ada-phone", false, true)
+        defer one_android_drop_hub(hub)
+        TestPhone.set_hub(owner, hub)
+
+        let model = app.ui.sample_app(.Dark, .Phone)?
+        let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+        let net = model.state.networks[0].clone()
+        let page = core.client.ActiveView.Thread { network: acme.clone(), id: core.domain.ThreadId.new("s1") }
+        let host = AndroidHost {
+            owner,
+            surface: ui.android.Surface.new<app.ui.Msg>(4096u64, .Dark),
+            state: AndroidModel { app: move model },
+            demo: true,
+        }
+        host.state.app.update(.Show(page.clone()))
+        let _ = host.state.app.take_effects()
+        host.state.app.update(.ThreadDraft { page: page.clone(), text: "android unsent draft" })
+        assert host.state.app.has_dirty_drafts()
+
+        // Blur flushes SaveDraft BEFORE Flush so the worker writes it atomically.
+        left(mut host, 5_000i64)
+        assert !host.state.app.has_dirty_drafts()
+        let drained: Vec<NetCmd> = []
+        with_hub_blocking(owner) { h => if h.cmds_rx is .Some(rx) { let _ = rx.drain(mut drained) } }
+        assert drained.len() == 2
+        assert drained[0] is .SaveDraft { network, body, .. } && network == acme && body == "android unsent draft"
+        assert drained[1] is .Flush
+
+        // Run worker DB with SaveNetwork + SaveDraft -> then reopen worker DB and verify RestoredDrafts!
+        let cmds1 = std.sync.Channel.unbounded<NetCmd>()
+        defer std.sync.Channel.release(move cmds1)
+        let _ = cmds1.send(.SaveNetwork(net))
+        for cmd in drained { let _ = cmds1.send(cmd.clone()) }
+        cmds1.close()
+        run_worker_db(owner, "", "", cmds1)?
+
+        let cmds2 = std.sync.Channel.unbounded<NetCmd>()
+        defer std.sync.Channel.release(move cmds2)
+        cmds2.close()
+        run_worker_db(owner, "", "", cmds2)?
+
+        let heard: Vec<Said> = []
+        with_hub_blocking(owner) { h => let _ = h.said_rx.drain(mut heard) }
+        let restored_host = AndroidHost {
+            owner,
+            surface: ui.android.Surface.new<app.ui.Msg>(4096u64, .Dark),
+            state: AndroidModel { app: app.ui.App.new(.Dark, .Phone, "reopen") },
+            demo: false,
+        }
+        Vec.drain_with(move heard) { move news => apply_news(mut restored_host, move news) }
+        restored_host.state.app.update(.Show(page.clone()))
+        let _ = restored_host.state.app.take_effects()
+        assert restored_host.state.app.draft() == "android unsent draft"
+
+        // Clear draft -> blur -> worker deletes it from SQLite.
+        restored_host.state.app.update(.ThreadDraft { page: page.clone(), text: "" })
+        left(mut restored_host, 6_000i64)
+        let clear_cmds: Vec<NetCmd> = []
+        with_hub_blocking(owner) { h => if h.cmds_rx is .Some(rx) { let _ = rx.drain(mut clear_cmds) } }
+        assert clear_cmds.len() == 2 && clear_cmds[0] is .DeleteDraft { .. } && clear_cmds[1] is .Flush
+        let cmds3 = std.sync.Channel.unbounded<NetCmd>()
+        defer std.sync.Channel.release(move cmds3)
+        for cmd in clear_cmds { let _ = cmds3.send(cmd.clone()) }
+        cmds3.close()
+        run_worker_db(owner, "", "", cmds3)?
+        assert core.client.load_drafts(acme)?.is_empty()
+
+        // ForgetNetwork deletes any persisted drafts for that network.
+        assert core.client.save_draft(acme, "scope-android", "gone on forget", 7_000i64)?
+        let cmds4 = std.sync.Channel.unbounded<NetCmd>()
+        defer std.sync.Channel.release(move cmds4)
+        let _ = cmds4.send(.ForgetNetwork(acme.clone()))
+        cmds4.close()
+        run_worker_db(owner, "", "", cmds4)?
+        assert core.client.load_drafts(acme)?.is_empty()
+    }
+}

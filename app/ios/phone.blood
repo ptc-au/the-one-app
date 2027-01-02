@@ -66,7 +66,19 @@ priv fn open_phone(move start: Start, data: str, ca_path: str = "") -> (Phone, D
 
 /// Closes the window, and has its worker stop.
 pub fn Phone.close(move phone: Phone) needs { std.os.Libc } {
-    let Phone { bell, jobs, said, cached, .. } = move phone
+    let Phone { model, bell, jobs, said, cached, .. } = move phone
+    let _ = model.flush_drafts()
+    for effect in model.take_effects() {
+        match effect {
+            .SaveDraft { network, scope_key, body, updated_at_ms } => {
+                let _ = jobs.send(.SaveDraft { network: network.clone(), scope_key: scope_key.clone(), body: body.clone(), updated_at_ms })
+            },
+            .DeleteDraft { network, scope_key } => {
+                let _ = jobs.send(.DeleteDraft { network: network.clone(), scope_key: scope_key.clone() })
+            },
+            _ => {},
+        }
+    }
     bell.close()
     jobs.close()
     std.sync.Sink.release(move jobs)
@@ -104,6 +116,7 @@ pub fn Phone.event(mut phone: Phone, handle: u64, ev: ui.engine.HostEvent, text:
         let _ = app.ui.apply_reveal_scroll(mut phone.surface.window, scroll_id, target_id, ev.t_ns)
     }
     sync_ios_anim_timer(mut phone, ev.t_ns)
+    sync_ios_draft_timer(mut phone, ev.t_ns)
     phone.surface.frame_with(phone.model, handle) { model, mut v => if !waiting { app.ui.draw(model, mut v) } }
     phone.surface.requests(if phone.is_typing() { EDITOR_BYTES } else { 0 }, false)
 }
@@ -129,6 +142,25 @@ priv fn sync_ios_anim_timer(mut phone: Phone, now_ns: u64) {
         .None => {
             phone.last_anim_frame = .None
             phone.surface.window.later.retain { item => !(item.msg is .AnimTick) }
+        },
+    }
+}
+
+priv fn sync_ios_draft_timer(mut phone: Phone, now_ns: u64) {
+    match phone.model.next_draft_flush_delay_ms() {
+        .Some(delay_ms) => {
+            let has_flush = for i in 0..phone.surface.window.later.len() {
+                if phone.surface.window.later[i].msg is .FlushDrafts { break true }
+            } else { false }
+            if !has_flush {
+                phone.surface.window.later.push(ui.engine.Later<app.ui.Msg> {
+                    due_ns: now_ns + delay_ms * 1_000_000u64,
+                    msg: .FlushDrafts,
+                })
+            }
+        },
+        .None => {
+            phone.surface.window.later.retain { item => !(item.msg is .FlushDrafts) }
         },
     }
 }
@@ -165,6 +197,11 @@ priv fn Phone.listen(mut phone: Phone) needs { std.os.Libc } {
             .Ok(networks) => restore(mut phone.model, networks.clone()),
             .Err(why) => { phone.model.join.error = .Some(why.clone()) },
         }
+        for nid in found.drafts.keys() {
+            if found.drafts.get_view(nid) is .Some(saved_drafts) {
+                phone.model.restore_drafts(nid, saved_drafts)
+            }
+        }
     }
     let heard: Vec<app.links.Said> = []
     if phone.said.drain(mut heard) > 0 { phone.surface.window.invalidate() }
@@ -185,7 +222,7 @@ priv fn restore(mut model: app.ui.App, move networks: Vec<core.client.JoinedNetw
 priv fn Phone.route(mut phone: Phone, ev: ui.engine.HostEvent, text: [u8]) {
     match ev.kind {
         ui.ios.EV_WAKE => {},
-        ui.ios.EV_FOREGROUND => if ev.a == 1 { phone.ask(.Reconnect) },
+        ui.ios.EV_FOREGROUND => if ev.a == 1 { phone.ask(.Reconnect) } else { let _ = phone.model.flush_drafts() },
         ui.ios.EV_NAV_BACK => {
             if ui.ios.NavPhase.from_raw(ev.mods) == .Some(.Committed) && phone.model.back() { phone.surface.window.invalidate() }
         },
@@ -199,6 +236,7 @@ priv fn Phone.route(mut phone: Phone, ev: ui.engine.HostEvent, text: [u8]) {
             )
         },
         _ => {
+            if ev.kind == ui.engine.EV_BLUR { let _ = phone.model.flush_drafts() }
             if ev.kind == ui.engine.EV_RESIZE {
                 let w = ev.a.to_f32() / 16.0
                 let h = ev.b.to_f32() / 16.0
@@ -342,6 +380,12 @@ priv fn Phone.carry_out(mut phone: Phone, handle: u64) needs { ui.WindowHost } {
             },
             .SetThreadPin { network, thread_id, pinned, pinned_at_ms } => {
                 phone.ask(.SetThreadPin { network: network.clone(), thread_id: thread_id.clone(), pinned, pinned_at_ms })
+            },
+            .SaveDraft { network, scope_key, body, updated_at_ms } => {
+                phone.ask(.SaveDraft { network: network.clone(), scope_key: scope_key.clone(), body: body.clone(), updated_at_ms })
+            },
+            .DeleteDraft { network, scope_key } => {
+                phone.ask(.DeleteDraft { network: network.clone(), scope_key: scope_key.clone() })
             },
             .CopyText { text } => {
                 if handle != 0u64 { let _ = ui.engine.host_clipboard_write(handle, text) }

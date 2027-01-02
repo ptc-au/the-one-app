@@ -1180,3 +1180,42 @@ test "a clipboard that is too much for a terminal isn't handed on, and the termi
         }
     }
 }
+
+test "desktop persists unsent drafts on quit/blur, restores on reopen, deletes on clear and forget" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        core.client.migrate_cache()?
+        let model = app.ui.sample_app(.Dark, .Desktop)?
+        let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+        let net = model.state.networks[0].clone()
+        core.client.save_network(net)?
+        let page = core.client.ActiveView.Thread { network: acme.clone(), id: core.domain.ThreadId.new("s1") }
+        model.set_clock(5_000i64)
+        model.update(.Show(page.clone()))
+        model.update(.ThreadDraft { page: page.clone(), text: "desktop unsent draft" })
+        assert model.has_dirty_drafts()
+
+        // Quit flush writes the unsent draft to SQLite.
+        flush_pending_drafts(mut model)?
+        assert !model.has_dirty_drafts()
+
+        // Reopen from cache: draft is restored.
+        let reopened = app.ui.App.new(.Dark, .Desktop, "reopen")
+        reopened.restore(core.client.load_networks()?)
+        reopened.restore_drafts(acme.clone(), core.client.load_drafts(acme)?)
+        reopened.update(.Show(page.clone()))
+        assert reopened.draft() == "desktop unsent draft"
+
+        // Clear draft + blur -> flush deletes it from SQLite.
+        reopened.update(.ThreadDraft { page: page.clone(), text: "" })
+        reopened.update(.Resized { w: 1280.0, h: 800.0, focused: false })
+        flush_pending_drafts(mut reopened)?
+        assert core.client.load_drafts(acme)?.is_empty()
+
+        // Save another draft, then forget network -> zero rows left in SQLite.
+        reopened.update(.ThreadDraft { page: page.clone(), text: "secret draft" })
+        flush_pending_drafts(mut reopened)?
+        assert !core.client.load_drafts(acme)?.is_empty()
+        core.client.forget_network(acme)?
+        assert core.client.load_drafts(acme)?.is_empty()
+    }
+}

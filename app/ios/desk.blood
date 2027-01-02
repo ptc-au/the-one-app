@@ -18,6 +18,8 @@ priv enum Job {
     SaveTheme(core.client.ThemeMode),
     SaveProviderPrefs(core.client.ProviderPrefs),
     SetThreadPin { network: core.client.NetworkId, thread_id: core.domain.ThreadId, pinned: bool, pinned_at_ms: i64 },
+    SaveDraft { network: core.client.NetworkId, scope_key: str, body: str, updated_at_ms: i64 },
+    DeleteDraft { network: core.client.NetworkId, scope_key: str },
 }
 
 /// The networks joined before, or why they can't be read.
@@ -26,6 +28,7 @@ priv struct Cached {
     theme: Option<core.client.ThemeMode> = .None,
     provider_prefs: Option<core.client.ProviderPrefs> = .None,
     pinned: Map<core.client.NetworkId, Vec<core.domain.ThreadId>> = Map.new(),
+    drafts: Map<core.client.NetworkId, Map<str, str>> = Map.new(),
 }
 
 /// The worker's side of a window. It stops once the window closes `jobs`.
@@ -242,11 +245,14 @@ priv fn keep_on_disk(desk: Desk)
         }
         let loaded = core.client.load_networks()?
         let pinned: Map<core.client.NetworkId, Vec<core.domain.ThreadId>> = Map.new()
+        let drafts: Map<core.client.NetworkId, Map<str, str>> = Map.new()
         for net in loaded {
             let pins = core.client.load_pinned_threads(net.id)?
             pinned.insert(net.id.clone(), move pins)
+            let saved_drafts = core.client.load_drafts(net.id)?
+            if !saved_drafts.is_empty() { drafts.insert(net.id.clone(), move saved_drafts) }
         }
-        let _ = desk.cached.send(Cached { networks: .Ok(move loaded), theme, provider_prefs, pinned })
+        let _ = desk.cached.send(Cached { networks: .Ok(move loaded), theme, provider_prefs, pinned, drafts })
         app.links.Wake.wake()
         serve(desk.jobs, desk.said)
     }
@@ -284,6 +290,10 @@ priv fn save(job: Job) needs { sql.Db } fails { core.client.CacheError } {
                 core.client.unpin_thread(network, thread_id)?
             }
         },
+        .SaveDraft { network, scope_key, body, updated_at_ms } => {
+            let _ = core.client.save_draft(network, scope_key, body, updated_at_ms)?
+        },
+        .DeleteDraft { network, scope_key } => core.client.delete_draft(network, scope_key)?,
         .Connect { .. } | .Ask { .. } | .Reconnect | .Join(_) => {},
     }
 }
@@ -361,7 +371,7 @@ priv fn serve(jobs: std.sync.Channel<Job>, said: std.sync.Sink<app.links.Said>)
                     workers = stop_worker_for_network(move workers, id)
                     save(.ForgetNetwork(id.clone())) catch { core.client.CacheError.Sql(e) => std.sys.Stdio.eprintln("one: couldn't save to the cache: $e") }
                 },
-                .SaveNetwork(_) | .SaveMessages { .. } | .SaveLog { .. } | .SaveChannelMessages { .. } | .SaveChannelLog { .. } | .SaveChannelRead { .. } | .SaveTheme(_) | .SaveProviderPrefs(_) | .SetThreadPin { .. } => {
+                .SaveNetwork(_) | .SaveMessages { .. } | .SaveLog { .. } | .SaveChannelMessages { .. } | .SaveChannelLog { .. } | .SaveChannelRead { .. } | .SaveTheme(_) | .SaveProviderPrefs(_) | .SetThreadPin { .. } | .SaveDraft { .. } | .DeleteDraft { .. } => {
                     save(job) catch { core.client.CacheError.Sql(e) => std.sys.Stdio.eprintln("one: couldn't save to the cache: $e") }
                 },
             }

@@ -204,8 +204,11 @@ priv const AWAY_MS: i64 = 3_000
 
 /// The window lost the focus. `BloodView` says the same when a touch is cut short, so this only notes the time. Android may
 /// stop the app from here on without another word.
-priv fn left(mut host: AndroidHost, now_ms: i64) needs { Bridge } {
+priv fn left(mut host: AndroidHost, now_ms: i64) needs { Bridge, ui.WindowHost } {
     host.left_ms = .Some(now_ms)
+    if host.state.app.flush_drafts() {
+        carry_out_effects(mut host, 0u64)
+    }
     send_cmd(host.owner, .Flush)
 }
 
@@ -276,6 +279,7 @@ priv fn apply_news(mut host: AndroidHost, move news: Said) needs { Bridge } {
         .RestoredTheme(mode) => { host.state.app.state.theme = mode },
         .RestoredProviderPrefs(prefs) => host.state.app.restore_provider_prefs(prefs),
         .RestoredPinned { network, threads } => { host.state.app.restore_pinned_threads(network, move threads) },
+        .RestoredDrafts { network, drafts } => { host.state.app.restore_drafts(network, drafts) },
         .Joined(result) => {
             // Joining again may bring a new token, which the network's link gets with the next Connect.
             if result is .Ok(net) { host.connected_nets.retain { id => id != net.id } }
@@ -514,6 +518,20 @@ priv fn carry_out_effects(mut host: AndroidHost, handle: u64) needs { Bridge, ui
                     pinned_at_ms,
                 })
             },
+            .SaveDraft { network, scope_key, body, updated_at_ms } => {
+                send_cmd(host.owner, .SaveDraft {
+                    network: network.clone(),
+                    scope_key: scope_key.clone(),
+                    body: body.clone(),
+                    updated_at_ms,
+                })
+            },
+            .DeleteDraft { network, scope_key } => {
+                send_cmd(host.owner, .DeleteDraft {
+                    network: network.clone(),
+                    scope_key: scope_key.clone(),
+                })
+            },
             .CopyText { text } => {
                 if handle != 0u64 { let _ = ui.engine.host_clipboard_write(handle, text) }
             },
@@ -745,6 +763,7 @@ priv fn step_event(
     let _ = app.links.follow_scroll(mut host.state.app, mut host.surface.inner.window, android_base_id(host.state), now_ns)
 
     sync_android_anim_timer(mut host, now_ns)
+    sync_android_draft_timer(mut host, now_ns)
     if kind == ui.engine.EV_TICK {
         host.surface.frame_with(host.state, handle, draw_android)
         let base = android_base_id(host.state)
@@ -785,6 +804,25 @@ priv fn sync_android_anim_timer(mut host: AndroidHost, now_ns: u64) {
         .None => {
             host.last_anim_frame = .None
             host.surface.inner.window.later.retain { item => !(item.msg is .AnimTick) }
+        },
+    }
+}
+
+priv fn sync_android_draft_timer(mut host: AndroidHost, now_ns: u64) {
+    match host.state.app.next_draft_flush_delay_ms() {
+        .Some(delay_ms) => {
+            let has_flush = for i in 0..host.surface.inner.window.later.len() {
+                if host.surface.inner.window.later[i].msg is .FlushDrafts { break true }
+            } else { false }
+            if !has_flush {
+                host.surface.inner.window.later.push(ui.engine.Later<app.ui.Msg> {
+                    due_ns: now_ns + delay_ms * 1_000_000u64,
+                    msg: .FlushDrafts,
+                })
+            }
+        },
+        .None => {
+            host.surface.inner.window.later.retain { item => !(item.msg is .FlushDrafts) }
         },
     }
 }

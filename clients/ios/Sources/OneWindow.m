@@ -156,6 +156,7 @@ static bool closePhone(uint64_t phone) {
     dispatch_source_cancel(bell.source);
     // A paused source never gets to its cancel handler.
     pauseBell(bell, NO);
+    bell.source = nil;
     return true;
 }
 

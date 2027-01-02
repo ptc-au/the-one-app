@@ -64,7 +64,7 @@ pub struct SidebarDrag {
 pub struct Spot { pub x: f32, pub y: f32, pub h: f32 = 0.0 }
 
 pub enum Msg {
-    Resized { w: f32, h: f32 = 0.0 },
+    Resized { w: f32, h: f32 = 0.0, focused: bool = true },
     Show(core.client.ActiveView),
     /// Opens a page in a tab of its own.
     Open(core.client.ActiveView),
@@ -103,6 +103,8 @@ pub enum Msg {
     Ignore,
     /// Advances active loading/working animations when `App.needs_animation()` is true.
     AnimTick,
+    /// Flushes debounced unsent composer drafts to the local client cache.
+    FlushDrafts,
 
     JoinText(str),
     Join,
@@ -379,6 +381,10 @@ pub enum Effect {
     },
     /// Persist a pinned/unpinned AI Thread locally in the cache DB.
     SetThreadPin { network: core.client.NetworkId, thread_id: core.domain.ThreadId, pinned: bool, pinned_at_ms: i64 },
+    /// Persist an unsent composer draft locally in the cache DB.
+    SaveDraft { network: core.client.NetworkId, scope_key: str, body: str, updated_at_ms: i64 },
+    /// Delete a persisted composer draft from the local cache DB.
+    DeleteDraft { network: core.client.NetworkId, scope_key: str },
     /// Desktop-only: list directory entries in the workspace's local checkout.
     LoadFiles { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, path: str },
     /// Desktop-only: read a local file in the workspace checkout.
@@ -511,6 +517,8 @@ pub struct App {
     /// Unsent text, by the page it was typed on.
     pub drafts: Map<str, str>,
     priv draft_docs: Map<str, BodyDoc>,
+    priv dirty_drafts: Map<str, (core.client.NetworkId, str)> = Map.new(),
+    priv dirty_drafts_at_ms: i64 = 0i64,
     pub harness: str,
     /// The model to run the next thread with, if chosen.
     pub model: Option<str>,
@@ -785,6 +793,13 @@ pub fn App.set_clock(mut app: App, now_ms: i64, tz_offset_min: i64 = 0i64) {
     if app.copied_key.is_some() && app.copied_at_ms > 0i64 && now_ms >= app.copied_at_ms + 1500i64 {
         app.copied_key = .None
         app.copied_at_ms = 0i64
+    }
+    if !app.dirty_drafts.is_empty() && now_ms > 0i64 {
+        if needs_stamp(app.dirty_drafts_at_ms, now_ms) {
+            app.dirty_drafts_at_ms = now_ms
+        } else if now_ms - app.dirty_drafts_at_ms >= DRAFT_DEBOUNCE_MS {
+            let _ = app.flush_drafts()
+        }
     }
     app.expire_unanswered()
 }
@@ -1088,6 +1103,73 @@ priv fn App.apply_select_text(mut app: App, key: str, change: ui.EditorChange) {
 }
 
 priv const MAX_DRAFT_DOCS: u64 = 16u64
+pub const DRAFT_DEBOUNCE_MS: i64 = 600i64
+
+priv fn App.draft_network_for_key(app: App, key: str) -> Option<core.client.NetworkId> {
+    if key == draft_of(app.state.view) { return app.state.view.network() }
+    if app.split is .Some(side) && key == draft_of(side) { return side.network() }
+    for net in app.state.networks {
+        let needle_comma = "network: ${net.id},"
+        let needle_space = "network: ${net.id} "
+        if key.contains(needle_comma) || key.contains(needle_space) {
+            return .Some(net.id.clone())
+        }
+    }
+    .None
+}
+
+priv fn App.mark_draft_dirty(mut app: App, key: str, text: str) {
+    if app.draft_network_for_key(key) is .Some(nid) {
+        app.dirty_drafts.insert(key.clone(), (nid, text.clone()))
+        app.dirty_drafts_at_ms = app.now_ms
+    }
+}
+
+pub fn App.has_dirty_drafts(app: App) -> bool { !app.dirty_drafts.is_empty() }
+
+/// Milliseconds until pending unsent drafts should be flushed to cache, or `.None` when clean.
+pub fn App.next_draft_flush_delay_ms(app: App) -> Option<u64> {
+    if app.dirty_drafts.is_empty() { return .None }
+    if app.now_ms <= 0i64 || app.dirty_drafts_at_ms <= 0i64 || app.now_ms < app.dirty_drafts_at_ms {
+        return .Some(DRAFT_DEBOUNCE_MS.to_u64())
+    }
+    let elapsed = app.now_ms - app.dirty_drafts_at_ms
+    if elapsed >= DRAFT_DEBOUNCE_MS { .Some(0u64) } else { .Some((DRAFT_DEBOUNCE_MS - elapsed).to_u64()) }
+}
+
+/// Flushes all pending unsent composer draft edits into `SaveDraft`/`DeleteDraft` effects immediately.
+pub fn App.flush_drafts(mut app: App) -> bool {
+    if app.dirty_drafts.is_empty() { return false }
+    let keys: Vec<str> = [k.clone() for k in app.dirty_drafts.keys()]
+    let flushed = false
+    for key in keys {
+        if app.dirty_drafts.remove(key) is .Some((network, body)) {
+            flushed = true
+            if body.trim().is_empty() {
+                app.effects.push(.DeleteDraft { network, scope_key: key.clone() })
+            } else if body.len() <= core.client.MAX_DRAFT_BYTES {
+                app.effects.push(.SaveDraft { network, scope_key: key.clone(), body, updated_at_ms: app.now_ms })
+            }
+        }
+    }
+    app.dirty_drafts_at_ms = 0i64
+    flushed
+}
+
+/// Restores persisted unsent composer drafts for a network without overwriting any draft already typed in this session.
+pub fn App.restore_drafts(mut app: App, network: core.client.NetworkId, drafts: Map<str, str>) {
+    let _ = network
+    for key in drafts.keys() {
+        if app.drafts.contains(key) || app.dirty_drafts.contains(key) { continue }
+        if drafts.get_cloned(key) is .Some(body) {
+            if body.trim().is_empty() || body.len() > core.client.MAX_DRAFT_BYTES { continue }
+            app.drafts.insert(key.clone(), body.clone())
+            if app.is_active_draft_key(key) {
+                app.reset_draft_doc(key, body)
+            }
+        }
+    }
+}
 
 priv fn App.is_active_draft_key(app: App, key: str) -> bool {
     if key == draft_of(app.state.view) { return true }
@@ -1120,6 +1202,13 @@ fn App.clear_drafts_for_network(mut app: App, network: core.client.NetworkId) {
     for k in dkeys { let _ = app.drafts.remove(k) }
     let doc_keys: Vec<str> = [k.clone() for k in app.draft_docs.keys() if k.contains(needle_comma) || k.contains(needle_space)]
     for k in doc_keys { let _ = app.draft_docs.remove(k) }
+    let dirty_keys: Vec<str> = [k.clone() for k in app.dirty_drafts.keys()]
+    for k in dirty_keys {
+        if app.dirty_drafts.get_view(k) is .Some(pair) && pair.0 == network {
+            let _ = app.dirty_drafts.remove(k)
+        }
+    }
+    if app.dirty_drafts.is_empty() { app.dirty_drafts_at_ms = 0i64 }
 }
 
 fn App.ensure_draft_doc(mut app: App, key: str, text: str) {
@@ -1139,6 +1228,7 @@ fn App.reset_draft_doc(mut app: App, key: str, text: str) {
 }
 
 fn App.set_draft(mut app: App, key: str, text: str) {
+    let prev = app.drafts.get_cloned(key) ?? ""
     if text.is_empty() {
         let _ = app.drafts.remove(key)
         if app.is_active_draft_key(key) {
@@ -1150,11 +1240,13 @@ fn App.set_draft(mut app: App, key: str, text: str) {
         app.drafts.insert(key.clone(), text.clone())
         app.reset_draft_doc(key, text)
     }
+    if prev != text { app.mark_draft_dirty(key, text) }
     app.prune_draft_docs()
 }
 
 priv fn App.apply_draft_change_for(mut app: App, key: str, change: ui.EditorChange) {
-    if !app.draft_docs.contains(key) { app.ensure_draft_doc(key, app.drafts.get_cloned(key) ?? "") }
+    let prev = app.drafts.get_cloned(key) ?? ""
+    if !app.draft_docs.contains(key) { app.ensure_draft_doc(key, prev) }
     let .Some(entry) = app.draft_docs.remove(key) else { return }
     let _ = entry.doc.apply_change(change)
     let text = entry.doc.text().to_owned()
@@ -1163,8 +1255,9 @@ priv fn App.apply_draft_change_for(mut app: App, key: str, change: ui.EditorChan
     if text.is_empty() {
         let _ = app.drafts.remove(key)
     } else {
-        app.drafts.insert(key.clone(), text)
+        app.drafts.insert(key.clone(), text.clone())
     }
+    if prev != text { app.mark_draft_dirty(key, text) }
 }
 
 priv fn App.apply_draft_change(mut app: App, change: ui.EditorChange) {
@@ -1716,7 +1809,10 @@ pub fn App.mount(
 
 pub fn App.update(mut app: App, move msg: Msg) {
     match move msg {
-        .Resized { w, h } => app.resize(w, h),
+        .Resized { w, h, focused } => {
+            app.resize(w, h)
+            if !focused { let _ = app.flush_drafts() }
+        },
         .Show(page) => app.go(page),
         .Open(page) => app.go(page, true),
         .OpenTool(tool) => app.open_tool(tool),
@@ -1836,6 +1932,7 @@ pub fn App.update(mut app: App, move msg: Msg) {
                 app.anim_tick_ms += MORPH_TICK_MS
             }
         },
+        .FlushDrafts => { let _ = app.flush_drafts() },
 
         .JoinText(text) => {
             app.join.text = text
@@ -3839,7 +3936,10 @@ priv fn App.submit_for(
         let .Some(req_id) = app.run(network, cmd.clone()) else { return [] }
         req_ids.push(req_id)
     }
-    if clear_draft { app.set_draft(draft, "") }
+    if clear_draft {
+        app.set_draft(draft, "")
+        let _ = app.flush_drafts()
+    }
     app.sent.push(Sent {
         network: network.clone(),
         thread: thread.clone(),

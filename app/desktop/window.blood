@@ -49,6 +49,8 @@ priv fn run(args: Args, dir: str, workdir: str)
         let nid = model.state.networks[i].id.clone()
         let pins = core.client.load_pinned_threads(nid)?
         model.restore_pinned_threads(nid, move pins)
+        let drafts = core.client.load_drafts(nid)?
+        model.restore_drafts(nid, drafts)
     }
     if args.server is .Some(url) { join_from_args(mut model, url) }
 
@@ -126,11 +128,15 @@ priv fn run(args: Args, dir: str, workdir: str)
                         theme: ui_theme(s.state.theme),
                         capacity: 4096,
                     })
-                    sh.on_change { info => app.ui.Msg.Resized { w: info.w, h: info.h } }
+                    sh.on_change { info => app.ui.Msg.Resized { w: info.w, h: info.h, focused: info.focused } }
                     sh.fd(bell.fd, .Ignore)
                     if s.next_anim_delay_ms() is .Some(delay_ms) {
                         let now_ns = ui.WindowHost.now_ns()
                         sh.at("anim", now_ns + delay_ms * 1_000_000u64, app.ui.Msg.AnimTick)
+                    }
+                    if s.next_draft_flush_delay_ms() is .Some(delay_ms) {
+                        let now_ns = ui.WindowHost.now_ns()
+                        sh.at("draft-flush", now_ns + delay_ms * 1_000_000u64, app.ui.Msg.FlushDrafts)
                     }
                 },
                 { _, s, mut v => app.ui.draw(s, mut v) },
@@ -197,6 +203,22 @@ priv fn run(args: Args, dir: str, workdir: str)
                 cache_res?
                 app.links.trim_logs(mut model)
             }
+            flush_pending_drafts(mut model)?
+        }
+    }
+}
+
+priv fn flush_pending_drafts(mut model: app.ui.App) needs { sql.Db } fails { core.client.CacheError } {
+    let _ = model.flush_drafts()
+    for effect in model.take_effects() {
+        match effect {
+            .SaveDraft { network, scope_key, body, updated_at_ms } => {
+                let _ = core.client.save_draft(network, scope_key, body, updated_at_ms)?
+            },
+            .DeleteDraft { network, scope_key } => {
+                core.client.delete_draft(network, scope_key)?
+            },
+            _ => {},
         }
     }
 }
@@ -444,6 +466,17 @@ priv fn carry_out(
                         try core.client.unpin_thread(network, thread_id)
                     }
                 }
+            },
+            .SaveDraft { network, scope_key, body, updated_at_ms } => {
+                if err.is_ok() {
+                    err = match try core.client.save_draft(network, scope_key, body, updated_at_ms) {
+                        .Ok(_) => .Ok(()),
+                        .Err(e) => .Err(e),
+                    }
+                }
+            },
+            .DeleteDraft { network, scope_key } => {
+                if err.is_ok() { err = try core.client.delete_draft(network, scope_key) }
             },
             .LoadFiles { network, workspace, path } => {
                 let _ = files_git_asks.send(.LoadFiles {

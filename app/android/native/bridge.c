@@ -515,6 +515,7 @@ static jlong jni_configure(
     pinned = jbytes_pin(env, person, &p) && pinned;
     pinned = jbytes_pin(env, device, &dev) && pinned;
     OwnerSlot *slot = pinned ? activate_owner() : NULL;
+    uint64_t owner_id = 0;
     if (slot) {
         uint64_t hub = one_android_configure(
             slot->owner_id,
@@ -527,7 +528,13 @@ static jlong jni_configure(
             is_phone == JNI_TRUE
         );
         log_trap("configure");
-        atomic_store_explicit(&slot->hub_id, hub, memory_order_release);
+        if (hub != 0) {
+            atomic_store_explicit(&slot->hub_id, hub, memory_order_release);
+            owner_id = slot->owner_id;
+        } else {
+            __android_log_print(ANDROID_LOG_ERROR, ONE_LOG_TAG, "can't configure: Blood returned no hub");
+            retire_active(env, slot->owner_id);
+        }
     } else {
         __android_log_print(ANDROID_LOG_ERROR, ONE_LOG_TAG, "can't configure: %s",
                             pinned ? "no memory, or old jobs hold every owner slot" : "no memory for its arguments");
@@ -536,7 +543,7 @@ static jlong jni_configure(
     jbytes_unpin(env, p);
     jbytes_unpin(env, s);
     jbytes_unpin(env, d);
-    return slot ? (jlong)slot->owner_id : 0;
+    return (jlong)owner_id;
 }
 
 static void jni_start_worker(JNIEnv *env, jclass cls, jlong owner_id, jobject view) {

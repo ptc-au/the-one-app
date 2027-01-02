@@ -126,6 +126,9 @@ priv struct ChannelReadRow { channel_id: str, last_read_seq: i64 }
 priv struct PinnedThreadRow { thread_id: str }
 
 @derive(sql.Row)
+priv struct DraftRow { scope_key: str, body: str }
+
+@derive(sql.Row)
 priv struct SavedNetworkRow {
     network_id: str,
     position: i64,
@@ -212,6 +215,19 @@ pub fn migrate_cache() needs { sql.Db } fails { CacheError } {
     }
     let set_aside = sql"SELECT COUNT(*) FROM sqlite_master WHERE name = '_one_recovery_networks'".scalar<i64>() catch { e => fail CacheError.Sql(e) }
     if set_aside > 0i64 { sql.tx_write { mut tx => restore_cache(mut tx)? } catch { e => fail CacheError.Sql(e) } }
+    ensure_drafts_table()?
+}
+
+priv fn ensure_drafts_table() needs { sql.Db } fails { CacheError } {
+    let _ = sql"""
+        CREATE TABLE IF NOT EXISTS drafts (
+            network_id TEXT NOT NULL,
+            scope_key TEXT NOT NULL,
+            body TEXT NOT NULL,
+            updated_at_ms INTEGER NOT NULL,
+            PRIMARY KEY (network_id, scope_key)
+        )
+    """.exec() catch { e => fail CacheError.Sql(e) }
 }
 
 /// Empties a cache whose migration checksums changed (e.g. an alpha schema rename), after copying what no server can
@@ -467,6 +483,7 @@ priv fn drop_logs(mut tx: sql.Tx, network: str) needs { sql.Db } fails { sql.Err
     let _ = tx.exec(sql"DELETE FROM channel_messages WHERE network_id = ${network}")?
     let _ = tx.exec(sql"DELETE FROM channel_reads WHERE network_id = ${network}")?
     let _ = tx.exec(sql"DELETE FROM pinned_threads WHERE network_id = ${network}")?
+    let _ = tx.exec(sql"DELETE FROM drafts WHERE network_id = ${network}")?
 }
 
 pub fn forget_network(id: NetworkId) needs { sql.Db } fails { CacheError } {
@@ -498,6 +515,82 @@ pub fn unpin_thread(network: NetworkId, thread: core.domain.ThreadId) needs { sq
     let _ = sql"""
         DELETE FROM pinned_threads WHERE network_id = ${network.as_str().to_owned()} AND thread_id = ${thread.as_str().to_owned()}
     """.exec() catch { e => fail CacheError.Sql(e) }
+}
+
+/// Maximum UTF-8 byte length for a single persisted composer draft (128 KiB).
+pub const MAX_DRAFT_BYTES: u64 = 131_072u64
+
+/// Maximum number of persisted composer drafts kept per network.
+pub const MAX_DRAFTS_PER_NETWORK: u64 = 100u64
+
+priv const MAX_DRAFT_SCOPE_BYTES: u64 = 1024u64
+
+/// Persists an unsent composer draft for `(network, scope_key)`.
+/// Empty or whitespace-only bodies delete any existing draft for that scope.
+/// Oversized bodies (> `MAX_DRAFT_BYTES`) or invalid scope keys are skipped and return `false`.
+/// Enforces at most `MAX_DRAFTS_PER_NETWORK` drafts per network by pruning the oldest `updated_at_ms`.
+pub fn save_draft(network: NetworkId, scope_key: str, body: str, updated_at_ms: i64) -> bool needs { sql.Db } fails { CacheError } {
+    if scope_key.is_empty() || scope_key.len() > MAX_DRAFT_SCOPE_BYTES { return false }
+    if body.trim().is_empty() {
+        delete_draft(network, scope_key)?
+        return true
+    }
+    if body.len() > MAX_DRAFT_BYTES { return false }
+    let net = network.as_str().to_owned()
+    let keep = MAX_DRAFTS_PER_NETWORK.to_i64()
+    sql.tx_write { mut tx =>
+        let _ = tx.exec(sql"""
+            INSERT INTO drafts (network_id, scope_key, body, updated_at_ms)
+            VALUES (${net}, ${scope_key}, ${body}, ${updated_at_ms})
+            ON CONFLICT (network_id, scope_key) DO UPDATE SET
+                body = excluded.body,
+                updated_at_ms = excluded.updated_at_ms
+        """)?
+        let _ = tx.exec(sql"""
+            DELETE FROM drafts
+            WHERE network_id = ${net}
+              AND scope_key NOT IN (
+                  SELECT scope_key FROM drafts
+                  WHERE network_id = ${net}
+                  ORDER BY updated_at_ms DESC, scope_key DESC
+                  LIMIT ${keep}
+              )
+        """)?
+    } catch { e => fail CacheError.Sql(e) }
+    true
+}
+
+/// Removes one persisted composer draft from the local cache.
+pub fn delete_draft(network: NetworkId, scope_key: str) needs { sql.Db } fails { CacheError } {
+    let _ = sql"""
+        DELETE FROM drafts WHERE network_id = ${network.as_str().to_owned()} AND scope_key = ${scope_key}
+    """.exec() catch { e => fail CacheError.Sql(e) }
+}
+
+/// Removes all persisted composer drafts for a network from the local cache.
+pub fn delete_network_drafts(network: NetworkId) needs { sql.Db } fails { CacheError } {
+    let _ = sql"""
+        DELETE FROM drafts WHERE network_id = ${network.as_str().to_owned()}
+    """.exec() catch { e => fail CacheError.Sql(e) }
+}
+
+/// Loads persisted composer drafts for a network, bounded by `MAX_DRAFTS_PER_NETWORK` and `MAX_DRAFT_BYTES`.
+pub fn load_drafts(network: NetworkId) -> Map<str, str> needs { sql.Db } fails { CacheError } {
+    let keep = MAX_DRAFTS_PER_NETWORK.to_i64()
+    let rows = sql"""
+        SELECT scope_key, body
+        FROM drafts
+        WHERE network_id = ${network.as_str().to_owned()}
+        ORDER BY updated_at_ms DESC, scope_key DESC
+        LIMIT ${keep}
+    """.query_as<DraftRow>() catch { e => fail CacheError.Sql(e) }
+    let out: Map<str, str> = Map.new()
+    for row in rows {
+        if row.scope_key.is_empty() || row.scope_key.len() > MAX_DRAFT_SCOPE_BYTES { continue }
+        if row.body.trim().is_empty() || row.body.len() > MAX_DRAFT_BYTES { continue }
+        out.insert(row.scope_key.clone(), row.body.clone())
+    }
+    out
 }
 
 /// How to reach a joined network, without anything that was kept of it.

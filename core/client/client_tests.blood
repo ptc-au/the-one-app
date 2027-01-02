@@ -986,3 +986,75 @@ test "a connected network keeps the logs that were open last, and always those o
     }
     assert !net.needs_messages(chat("t-3")) && net.messages.len() == MAX_CACHED_LOGS
 }
+
+test "persisted unsent drafts respect size/count bounds, delete on clear, and vanish on forget_network" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        migrate_cache()?
+        let net_a = sample("https://a.example", "Acme", "ada")?
+        let net_b = sample("https://b.example", "Beta", "ben")?
+        let id_a = net_a.id.clone()
+        let id_b = net_b.id.clone()
+        save_network(net_a)?
+        save_network(net_b)?
+
+        // Save and reload.
+        assert save_draft(id_a, "scope-1", "hello draft", 1_000i64)?
+        assert save_draft(id_b, "scope-b", "other net draft", 1_000i64)?
+        let loaded_a = load_drafts(id_a)?
+        assert loaded_a.get_cloned("scope-1") == .Some("hello draft")
+
+        // Empty or whitespace-only body deletes the draft.
+        assert save_draft(id_a, "scope-1", "   \n\t ", 2_000i64)?
+        assert load_drafts(id_a)?.is_empty()
+
+        // Size cap: exact MAX_DRAFT_BYTES succeeds; MAX_DRAFT_BYTES + 1 is refused.
+        let exact = "a".repeat(MAX_DRAFT_BYTES)
+        let too_big = "a".repeat(MAX_DRAFT_BYTES + 1u64)
+        assert save_draft(id_a, "scope-max", exact.clone(), 3_000i64)?
+        assert !save_draft(id_a, "scope-over", too_big, 3_001i64)?
+        assert !save_draft(id_a, "", "nope", 3_002i64)?
+        let after_size = load_drafts(id_a)?
+        assert after_size.get_cloned("scope-max") == .Some(exact)
+        assert !after_size.contains("scope-over")
+        delete_draft(id_a, "scope-max")?
+        assert load_drafts(id_a)?.is_empty()
+
+        // Count bound: inserting 115 drafts keeps the 100 newest updated_at_ms and prunes the 15 oldest.
+        for i in 0u64..115u64 {
+            assert save_draft(id_a, "k-$i", "body-$i", 10_000i64 + i.to_i64())?
+        }
+        let bounded = load_drafts(id_a)?
+        assert bounded.len() == MAX_DRAFTS_PER_NETWORK
+        for i in 0u64..15u64 { assert !bounded.contains("k-$i") }
+        for i in 15u64..115u64 { assert bounded.get_cloned("k-$i") == .Some("body-$i") }
+
+        // forget_network deletes all drafts for that network, leaving other networks untouched.
+        forget_network(id_a)?
+        assert load_drafts(id_a)?.is_empty()
+        let raw_count = sql"SELECT COUNT(*) FROM drafts WHERE network_id = ${id_a.as_str().to_owned()}".scalar<i64>()?
+        assert raw_count == 0i64
+        assert load_drafts(id_b)?.get_cloned("scope-b") == .Some("other net draft")
+
+        // delete_network_drafts clears remaining network drafts cleanly.
+        delete_network_drafts(id_b)?
+        assert load_drafts(id_b)?.is_empty()
+    }
+}
+
+test "migrate_cache adds drafts table additively to an existing v10 cache without resetting head_seq" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        migrate_cache()?
+        let net = sample("https://a.example", "Acme", "ada")?
+        save_network(net)?
+        let seq_before = sql"SELECT head_seq FROM networks WHERE network_id = 'https://a.example'".scalar<i64>()?
+        assert seq_before > 0i64
+
+        // Simulate an existing pre-Wave-8D cache that has v1..v10 applied but no drafts table yet.
+        let _ = sql"DROP TABLE drafts".exec()?
+        migrate_cache()?
+        let seq_after = sql"SELECT head_seq FROM networks WHERE network_id = 'https://a.example'".scalar<i64>()?
+        assert seq_after == seq_before
+        assert save_draft(NetworkId.new("https://a.example"), "scope-x", "still works", 5_000i64)?
+        assert load_drafts(NetworkId.new("https://a.example"))?.get_cloned("scope-x") == .Some("still works")
+    }
+}

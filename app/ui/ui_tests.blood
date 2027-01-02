@@ -5908,3 +5908,69 @@ test "morph animation delay, reduced motion, split pane, join navigation, multi-
     assert r_text_0 == r_text_1
     assert r_live_0 != r_live_1
 }
+
+test "unsent composer drafts debounce, flush on blur/send/clear, restore, and clear on network leave" {
+    let app = sample_app(.Dark, .Desktop)?
+    let acme = core.client.NetworkId.new(ACME_URL)
+    let thread_page = core.client.ActiveView.Thread { network: acme.clone(), id: core.domain.ThreadId.new("s1") }
+    let channel_page = core.client.ActiveView.Channel { network: acme.clone(), id: core.domain.ChannelId.new("general") }
+    app.set_clock(1_000i64)
+    app.update(.Show(thread_page.clone()))
+    let _ = app.take_effects()
+
+    // Typing marks draft dirty without flushing immediately.
+    app.update(.ThreadDraft { page: thread_page.clone(), text: "unfinished thought" })
+    assert app.has_dirty_drafts()
+    assert app.next_draft_flush_delay_ms() == .Some(DRAFT_DEBOUNCE_MS.to_u64())
+    assert app.take_effects().is_empty()
+
+    // Advancing clock past debounce threshold flushes SaveDraft.
+    app.set_clock(1_000i64 + DRAFT_DEBOUNCE_MS)
+    assert !app.has_dirty_drafts()
+    let effs = app.take_effects()
+    assert effs.any(|e| e is .SaveDraft { network, body, .. } && network == acme && body == "unfinished thought")
+
+    // Blur (Resized with focused: false) flushes immediately without waiting for debounce.
+    app.update(.ChannelDraft { page: channel_page.clone(), text: "channel wip" })
+    assert app.has_dirty_drafts()
+    app.update(.Resized { w: 1280.0, h: 800.0, focused: false })
+    assert !app.has_dirty_drafts()
+    let blur_effs = app.take_effects()
+    assert blur_effs.any(|e| e is .SaveDraft { network, body, .. } && network == acme && body == "channel wip")
+
+    // Clearing composer to whitespace flushes DeleteDraft.
+    app.update(.ChannelDraft { page: channel_page.clone(), text: "   " })
+    assert app.flush_drafts()
+    let clear_effs = app.take_effects()
+    assert clear_effs.any(|e| e is .DeleteDraft { network, scope_key } && network == acme && scope_key == draft_of(channel_page))
+
+    // Sending a thread message clears the draft and immediately flushes DeleteDraft.
+    app.update(.ThreadDraft { page: thread_page.clone(), text: "ship it" })
+    let _ = app.take_effects()
+    app.update(.ThreadSend(thread_page.clone()))
+    assert !app.has_dirty_drafts()
+    let send_effs = app.take_effects()
+    assert send_effs.any(|e| e is .DeleteDraft { network, scope_key } && network == acme && scope_key == draft_of(thread_page))
+
+    // Restoring persisted drafts populates App.drafts without marking dirty or overwriting fresh edits.
+    let fresh = sample_app(.Dark, .Desktop)?
+    fresh.update(.Show(thread_page.clone()))
+    let saved: Map<str, str> = Map.new()
+    saved.insert(draft_of(thread_page), "restored thread draft")
+    saved.insert(draft_of(channel_page), "restored channel draft")
+    fresh.restore_drafts(acme, saved)
+    assert !fresh.has_dirty_drafts()
+    assert fresh.drafts.get_cloned(draft_of(thread_page)) == .Some("restored thread draft")
+    assert fresh.drafts.get_cloned(draft_of(channel_page)) == .Some("restored channel draft")
+
+    // Leaving/forgetting a network clears in-memory drafts and pending dirty drafts.
+    fresh.update(.ThreadDraft { page: thread_page.clone(), text: "will be forgotten" })
+    assert fresh.has_dirty_drafts()
+    fresh.leave_network(acme)
+    assert !fresh.has_dirty_drafts()
+    assert fresh.drafts.get_cloned(draft_of(thread_page)).is_none()
+    assert fresh.drafts.get_cloned(draft_of(channel_page)).is_none()
+    let forget_effs = fresh.take_effects()
+    assert forget_effs.any(|e| e is .ForgetNetwork { network } && network == acme)
+    assert !forget_effs.any(|e| e is .SaveDraft { network, .. } && network == acme)
+}

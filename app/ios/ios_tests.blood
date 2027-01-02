@@ -574,3 +574,67 @@ test "a tall new message keeps the thread at the bottom, and leaves someone who 
         assert third.most >= second.most + 200.0 && phone.surface.window.scroll_of(log) == up
     }
 }
+
+test "ios persists unsent drafts across close/reopen, clears on empty, and deletes on forget_network" {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let dir = std.test.TempDir.with_prefix("one-ios-drafts")?
+        defer dir.close_quiet()
+        let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+        let page = core.client.ActiveView.Thread { network: acme.clone(), id: core.domain.ThreadId.new("s1") }
+
+        // Seed a joined network on disk so Desk restores it.
+        let seeded = app.ui.sample_app(.Dark, .Phone)?
+        let net = seeded.state.networks[0].clone()
+        provide { sql.sqlite.Open("${dir.path()}/networks.db", .{}) } {
+            core.client.migrate_cache()?
+            core.client.save_network(net)?
+        }
+
+        // 1. Open Phone + Desk, type a draft, and close Phone (which flushes drafts to Desk before closing jobs).
+        let (phone1, desk1) = open_phone(Start {
+            fonts: "", person: "ada", person_explicit: false, device: "ios-1", invite: "", id_seed: "d1",
+        }, dir.path())?
+        phone1.model.restore([seeded.state.networks[0].clone()])
+        phone1.model.update(.Show(page.clone()))
+        phone1.model.update(.ThreadDraft { page: page.clone(), text: "ios unsent draft" })
+        assert phone1.model.has_dirty_drafts()
+        phone1.close()
+        provide { NoWake } { run_desk(move desk1) }
+
+        // 2. Reopen Phone + Desk from the same directory: draft is restored!
+        let (phone2_check, desk2_check) = open_phone(Start {
+            fonts: "", person: "ada", person_explicit: false, device: "ios-1", invite: "", id_seed: "d2c",
+        }, dir.path())?
+        desk2_check.jobs.close()
+        provide { NoWake } { run_desk(move desk2_check) }
+        let found_res = try phone2_check.cached.recv()
+        phone2_check.close()
+        let found = found_res?
+        assert found.drafts.get_cloned(acme) is .Some(dmap) && dmap.get_cloned("${page}") == .Some("ios unsent draft")
+
+        let (phone2, desk2) = open_phone(Start {
+            fonts: "", person: "ada", person_explicit: false, device: "ios-1", invite: "", id_seed: "d2",
+        }, dir.path())?
+        if found.networks is .Ok(nets) { restore(mut phone2.model, nets) }
+        for nid in found.drafts.keys() {
+            if found.drafts.get_cloned(nid) is .Some(saved_map) { phone2.model.restore_drafts(nid, saved_map) }
+        }
+        phone2.model.update(.Show(page.clone()))
+        assert phone2.model.draft() == "ios unsent draft"
+
+        // 3. Clear draft and blur -> flushed to Desk and removed from SQLite.
+        phone2.model.update(.ThreadDraft { page: page.clone(), text: "" })
+        let _ = phone2.send(ui.engine.EV_BLUR, 0.0, 0.0)
+        assert !phone2.model.has_dirty_drafts()
+        phone2.close()
+        provide { NoWake } { run_desk(move desk2) }
+
+        provide { sql.sqlite.Open("${dir.path()}/networks.db", .{}) } {
+            assert core.client.load_drafts(acme)?.is_empty()
+            // 4. Save a draft then ForgetNetwork -> deleted from SQLite.
+            assert core.client.save_draft(acme, "scope-ios", "will vanish", 10_000i64)?
+            core.client.forget_network(acme)?
+            assert core.client.load_drafts(acme)?.is_empty()
+        }
+    }
+}

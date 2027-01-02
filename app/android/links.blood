@@ -48,6 +48,16 @@ priv enum NetCmd {
         pinned: bool,
         pinned_at_ms: i64,
     },
+    SaveDraft {
+        network: core.client.NetworkId,
+        scope_key: str,
+        body: str,
+        updated_at_ms: i64,
+    },
+    DeleteDraft {
+        network: core.client.NetworkId,
+        scope_key: str,
+    },
 }
 
 /// What background worker threads report back to the UI thread.
@@ -57,6 +67,7 @@ priv enum Said {
     RestoredTheme(core.client.ThemeMode),
     RestoredProviderPrefs(core.client.ProviderPrefs),
     RestoredPinned { network: core.client.NetworkId, threads: Vec<core.domain.ThreadId> },
+    RestoredDrafts { network: core.client.NetworkId, drafts: Map<str, str> },
     Joined(Result<core.client.JoinedNetwork, str>),
     Up { network: core.client.NetworkId, conn_id: u64 },
     Down { network: core.client.NetworkId, conn_id: u64, why: Option<str> },
@@ -687,13 +698,20 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
     // The networks that are saved, and how each was joined. One that isn't here yet was joined just now.
     let joined: Map<core.client.NetworkId, (str, core.domain.PersonId)> = Map.new()
     if (try core.client.load_networks()) is .Ok(saved) && !saved.is_empty() {
+        let restored_drafts: Vec<(core.client.NetworkId, Map<str, str>)> = []
         for net in saved {
             joined.insert(net.id.clone(), (net.invite_token.clone(), net.person_id.clone()))
             if (try core.client.load_pinned_threads(net.id)) is .Ok(pins) && !pins.is_empty() {
                 tell(owner, .RestoredPinned { network: net.id.clone(), threads: move pins })
             }
+            if (try core.client.load_drafts(net.id)) is .Ok(drafts) && !drafts.is_empty() {
+                restored_drafts.push((net.id.clone(), move drafts))
+            }
         }
         tell(owner, .Restored(saved))
+        Vec.drain_with(move restored_drafts) { move pair =>
+            tell(owner, .RestoredDrafts { network: pair.0, drafts: pair.1 })
+        }
     }
 
     let sinks = Vec.new_linear<NetSinkEntry>()
@@ -891,6 +909,20 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
                     match res {
                         .Ok(_) => timer.changed(true),
                         .Err(e) => log_warn("set_thread_pin failed: $e"),
+                    }
+                },
+                .Ok(.SaveDraft { network, scope_key, body, updated_at_ms }) => {
+                    got_any = true
+                    match try core.client.save_draft(network, scope_key, body, updated_at_ms) {
+                        .Ok(_) => timer.changed(false),
+                        .Err(e) => log_warn("save_draft failed: $e"),
+                    }
+                },
+                .Ok(.DeleteDraft { network, scope_key }) => {
+                    got_any = true
+                    match try core.client.delete_draft(network, scope_key) {
+                        .Ok(_) => timer.changed(false),
+                        .Err(e) => log_warn("delete_draft failed: $e"),
                     }
                 },
                 .Err(.Empty) => break,
