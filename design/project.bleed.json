@@ -2,7 +2,7 @@
   "format": "blood-design",
   "format_version": 1,
   "id": "proj_1",
-  "name": "the One App",
+  "name": "Tohu",
   "folder_name": "Drafts",
   "peer_id": 1,
   "next_seq": 60540,
@@ -23,8 +23,10 @@
     {"id":"n_1:48084","name":"AI Agents","order_key":"a0Q1F","file":"pages/12-ai-agents.jsonl"}
   ],
   "active_modes": [],
-  "assets": {},
+  "assets": {
+    "f088ae288f0f03bf8703e9a3936faca77360b1ed1d336ad4940acbc8f53e1e0e": {"hash":"f088ae288f0f03bf8703e9a3936faca77360b1ed1d336ad4940acbc8f53e1e0e","name":"tohu-mark.png","width":480,"height":480,"bytes_len":94383}
+  },
   "snapshots": [],
   "created_ms": 1798768038676,
-  "updated_ms": 1798854540730
+  "updated_ms": 1798901584508
 }
