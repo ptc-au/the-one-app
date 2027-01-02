@@ -6368,20 +6368,31 @@ test "Wave 12B P1-1: approval card, prompt title, and primary buttons stay stric
         "Reject",
         "Allow once",
     ]
-    // (viewport, w, h, top_bar, bottom_bar, options)
-    let cases: Vec<(core.client.Viewport, f32, f32, f32, f32, Vec<str>)> = [
-        (.Desktop, 800.0, 160.0, 0.0, 0.0, opts3.clone()),
-        (.Desktop, 750.0, 181.0, 0.0, 0.0, opts3.clone()),
-        (.Phone, 750.0, 181.0, 0.0, 0.0, opts3.clone()),
-        (.Phone, 667.0, 213.0, 0.0, 0.0, opts3.clone()),
-        (.Phone, 390.0, 324.0, 52.0, 20.0, opts3.clone()),
-        (.Phone, 320.0, 295.0, 0.0, 0.0, opts3.clone()),
-        (.Phone, 390.0, 324.0, 52.0, 20.0, opts4.clone()),
-        (.Phone, 390.0, 324.0, 52.0, 20.0, opts5.clone()),
-        (.Phone, 390.0, 844.0, 0.0, 0.0, opts4.clone()),
-        (.Phone, 390.0, 844.0, 0.0, 0.0, opts5.clone()),
+    let opts_two_reject: Vec<str> = [
+        "Allow once for this command",
+        "Always allow kubectl commands",
+        "Always allow in this project",
+        "Reject and tell the agent why",
+        "Reject and stop",
     ]
-    for (vp, w, h, top_bar, bot_bar, options) in cases {
+    // (viewport, w, h, top_bar, bottom_bar, options, required_reject, required_once)
+    let cases: Vec<(core.client.Viewport, f32, f32, f32, f32, Vec<str>, str, str)> = [
+        (.Desktop, 800.0, 160.0, 0.0, 0.0, opts3.clone(), "Reject", "Allow once"),
+        (.Desktop, 750.0, 181.0, 0.0, 0.0, opts3.clone(), "Reject", "Allow once"),
+        (.Phone, 750.0, 181.0, 0.0, 0.0, opts3.clone(), "Reject", "Allow once"),
+        (.Phone, 667.0, 213.0, 0.0, 0.0, opts3.clone(), "Reject", "Allow once"),
+        (.Phone, 390.0, 324.0, 52.0, 20.0, opts3.clone(), "Reject", "Allow once"),
+        (.Phone, 320.0, 295.0, 0.0, 0.0, opts3.clone(), "Reject", "Allow once"),
+        (.Phone, 390.0, 324.0, 52.0, 20.0, opts4.clone(), "Reject", "Allow once"),
+        (.Phone, 390.0, 324.0, 52.0, 20.0, opts5.clone(), "Reject", "Allow once"),
+        (.Phone, 390.0, 844.0, 0.0, 0.0, opts4.clone(), "Reject", "Allow once"),
+        (.Phone, 390.0, 844.0, 0.0, 0.0, opts5.clone(), "Reject", "Allow once"),
+        (.Phone, 390.0, 324.0, 52.0, 20.0, opts_two_reject.clone(), "Reject and tell the agent why", "Allow once for this command"),
+        (.Phone, 750.0, 181.0, 0.0, 0.0, opts_two_reject.clone(), "Reject and tell the agent why", "Allow once for this command"),
+        (.Phone, 667.0, 213.0, 0.0, 0.0, opts_two_reject.clone(), "Reject and tell the agent why", "Allow once for this command"),
+        (.Desktop, 800.0, 160.0, 0.0, 0.0, opts_two_reject.clone(), "Reject and tell the agent why", "Allow once for this command"),
+    ]
+    for (vp, w, h, top_bar, bot_bar, options, req_reject, req_once) in cases {
         let app = sample_app(.Dark, vp)?
         app.win_w = w
         app.win_h = h
@@ -6442,7 +6453,7 @@ test "Wave 12B P1-1: approval card, prompt title, and primary buttons stay stric
         assert s.find("Run 30-line deployment script?").is_some()
 
         // Primary actions (Reject and Allow once) must ALWAYS lie strictly inside card and visible viewport.
-        for must_opt in ["Reject", "Allow once"] {
+        for must_opt in [req_reject.clone(), req_once.clone()] {
             let br = find_approval_btn_rect(s, page_root, must_opt) ?? { assert false; return }
             assert br.w > 0.0 && br.h >= 30.0
             assert br.y >= card.y - 0.5 && br.y + br.h <= card.y + card.h + 0.5

@@ -26,8 +26,14 @@ priv fn split_pinned_approvals(options: [str]) -> (Vec<str>, Vec<str>) {
     let order = ordered_approval_options(options)
     let pinned: Vec<str> = []
     let extras: Vec<str> = []
+    let has_reject = false
+    let has_once = false
     for o in order {
-        if !allows_always(o) && pinned.len() < 2u64 {
+        if !allows(o) && !has_reject {
+            has_reject = true
+            pinned.push(o.clone())
+        } else if allows(o) && !allows_always(o) && !has_once {
+            has_once = true
             pinned.push(o.clone())
         } else {
             extras.push(o.clone())
