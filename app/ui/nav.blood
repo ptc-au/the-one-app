@@ -184,7 +184,7 @@ priv fn tabs_height(app: App, vp_h: f32) -> f32 {
     if app.state.viewport == .Phone && app.visible_h(vp_h) <= 240.0 { 30.0 } else { TABS_H }
 }
 
-/// The tabs on top of the page. Those that don't fit beside the front one are left out.
+/// The tabs on top of the page (Phone). Those that don't fit beside the front one are left out.
 priv fn draw_tabs(mut v: ui.View<Msg>, app: App, p: Palette, width: f32) {
     let phone = app.state.viewport == .Phone
     let pad_l: f32 = if phone { app.bars.left } else { 0.0 }
@@ -201,7 +201,7 @@ priv fn draw_tabs(mut v: ui.View<Msg>, app: App, p: Palette, width: f32) {
     let h = tabs_height(app, v.vp().h)
     v.row("tabs", ui.Box { h: .Fixed(h), style: v.style(ui.Style { bg: .Some(p.sidebar) }), pad: ui.Insets { left: pad_l, right: pad_r } }) { mut v =>
         for i in first..last {
-            let on = tabs[i] == app.state.view
+            let on = app.special_page == .None && tabs[i] == app.state.view
             let closes = tabs.len() > 1 && (on || !phone)
             tab(mut v, app, p, i, on, closes, if i == front { front_most } else { most })
         }
@@ -210,10 +210,70 @@ priv fn draw_tabs(mut v: ui.View<Msg>, app: App, p: Palette, width: f32) {
                 opener(mut v, "add", ui.Box { h: .Fill, align: .Center, justify: .Center }, "Add a tab", .Add) { mut v =>
                     draw_icon(mut v, "icon", .Plus, 16.0, p.foreground)
                 }
-                rule(mut v, "under", p.border)
+                rule(mut v, "under", p.sidebar_border)
             }
         }
-        v.col("rest", ui.Box { h: .Fill, justify: .End }) { mut v => rule(mut v, "under", p.border) }
+        v.col("rest", ui.Box { h: .Fill, justify: .End }) { mut v => rule(mut v, "under", p.sidebar_border) }
+    }
+}
+
+/// Desktop tabs integrated directly into the single 44px top chrome row.
+/// Empty space beside `+` has no click/drag handler so it acts as the native window drag region.
+priv fn draw_desktop_tabs(mut v: ui.View<Msg>, app: App, p: Palette, width: f32, include_user: bool) {
+    let tabs = app.nav.tabs
+    let user_reserve: f32 = if include_user { desktop_user_menu_reserve(mut v, app) } else { 0.0 }
+    let room = std.num.max(80.0, width - 40.0 - user_reserve)
+    let fit = tabs_that_fit(room, false)
+    let first = if app.nav.front >= fit { app.nav.front + 1 - fit } else { 0u64 }
+    let last = std.num.min(tabs.len(), first + fit)
+    let front = app.nav.front
+    let front_most = front_tab_most(room, false, last - first)
+    let front_w = if front < tabs.len() { tab_width(mut v, app, tabs[front], tabs.len() > 1, front_most) } else { 0.0 }
+    let most = (room - front_w) / (std.num.max(last - first, 2u64) - 1).to_f32()
+    v.row("tabs", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(p.sidebar) }) }) { mut v =>
+        for i in first..last {
+            let on = app.special_page == .None && tabs[i] == app.state.view
+            let closes = tabs.len() > 1
+            tab(mut v, app, p, i, on, closes, if i == front { front_most } else { most })
+        }
+        if app.open_workspace_or_thread().is_some() || app.state.networks.len() > 0 {
+            v.col("more", ui.Box { w: .Fixed(40.0), h: .Fill }) { mut v =>
+                v.spacer("top-bal", .Fill, .Fixed(1.0))
+                opener(mut v, "add", ui.Box { h: .Fill, align: .Center, justify: .Center }, "Add a tab", .Add) { mut v =>
+                    draw_icon(mut v, "icon", .Plus, 16.0, p.foreground)
+                }
+                rule(mut v, "under", p.sidebar_border)
+            }
+        }
+        // Native window drag region: intentionally no on_click / on_drag / on_input handler.
+        v.col("rest", ui.Box { h: .Fill, justify: .End }) { mut v => rule(mut v, "under", p.sidebar_border) }
+        if include_user {
+            let person = person_name(app)
+            if !person.is_empty() {
+                v.col("user-wrap", ui.Box { w: .Hug, h: .Fill }) { mut v =>
+                    v.spacer("top-bal", .Fill, .Fixed(1.0))
+                    v.row("user-inner", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: 8.0, right: std.num.max(12.0, app.bars.right) } }) { mut v =>
+                        desktop_user_menu(mut v, app, p, person)
+                    }
+                    rule(mut v, "under", p.sidebar_border)
+                }
+            }
+        }
+    }
+}
+
+priv fn desktop_user_menu_reserve(mut v: ui.View<Msg>, app: App) -> f32 {
+    let person = person_name(app)
+    if person.is_empty() { return 0.0 }
+    let text_w = std.f32.ceil(v.measure_text(person, font_for(TEXT_SM, MEDIUM)))
+    text_w + 56.0 + std.num.max(12.0, app.bars.right)
+}
+
+priv fn desktop_user_menu(mut v: ui.View<Msg>, app: App, p: Palette, person: str) {
+    let user_style = row_style(mut v, p, app.picker == .Some(.User))
+    opener(mut v, "user-menu", ui.Box { w: .Hug, h: .Fixed(30.0), gap: 6.0, align: .Center, style: user_style, pad: ui.Insets.xy(10.0, 0.0) }, "Account menu", .User) { mut v =>
+        say(mut v, "person", person, TEXT_SM, MEDIUM, p.foreground)
+        draw_icon(mut v, "chev", .ChevronDown, 12.0, p.muted_foreground)
     }
 }
 
@@ -266,9 +326,9 @@ priv fn tab(mut v: ui.View<Msg>, app: App, p: Palette, i: u64, on: bool, closes:
                     }
                 }
             }
-            rule(mut v, "under", if on { p.background } else { p.border })
+            rule(mut v, "under", if on { p.background } else { p.sidebar_border })
         }
-        upright(mut v, "side", 1.0, p.border)
+        upright(mut v, "side", 1.0, p.sidebar_border)
     }
 }
 

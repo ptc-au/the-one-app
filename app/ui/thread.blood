@@ -323,34 +323,87 @@ pub fn format_duration(seconds: u64) -> str {
     if rem == 0 { "${mins}m" } else { "${mins}m ${rem}s" }
 }
 
-priv fn step_tool_display(raw: str) -> Option<str> {
+priv fn step_tool_kind(raw: str) -> str {
     let trimmed = raw.trim()
-    if trimmed.is_empty() { return .None }
+    if trimmed.is_empty() { return "" }
     let low = std.text.lower(trimmed)
-    if low == "other" { return .None }
-    if low == "execute" || low == "bash" || low == "shell" { return .Some("Commands") }
-    if low == "read" { return .Some("Read") }
-    if low == "edit" || low == "write" { return .Some("Edit") }
-    if low == "search" || low == "grep" || low == "glob" { return .Some("Search") }
-    if low == "fetch" || low == "web" { return .Some("Web") }
-    if low == "think" { return .Some("Thinking") }
-    if low == "delete" { return .Some("Delete") }
-    if low == "move" { return .Some("Move") }
-    .Some(trimmed.clone())
+    if low == "other" { return "" }
+    if low == "execute" || low == "bash" || low == "shell" || low == "run" { return "cmd" }
+    if low == "read" { return "read" }
+    if low == "edit" || low == "write" { return "edit" }
+    if low == "search" || low == "grep" || low == "glob" { return "search" }
+    if low == "fetch" || low == "web" { return "web" }
+    if low == "think" { return "think" }
+    if low == "delete" { return "delete" }
+    if low == "move" { return "move" }
+    "custom:$trimmed"
 }
 
-/// What a folded group of steps did: its tools, and how many steps it took.
+priv fn step_phrase(kind: str, n: u64, first: bool) -> str {
+    if kind == "cmd" {
+        let verb = if first { "Ran" } else { "ran" }
+        return if n == 1 { "$verb 1 command" } else { "$verb $n commands" }
+    }
+    if kind == "read" {
+        let verb = if first { "Read" } else { "read" }
+        return if n == 1 { "$verb 1 file" } else { "$verb $n files" }
+    }
+    if kind == "edit" {
+        let verb = if first { "Edited" } else { "edited" }
+        return if n == 1 { "$verb 1 file" } else { "$verb $n files" }
+    }
+    if kind == "search" {
+        let verb = if first { "Searched" } else { "searched" }
+        return if n == 1 { "$verb 1 time" } else { "$verb $n times" }
+    }
+    if kind == "web" {
+        let verb = if first { "Fetched" } else { "fetched" }
+        return if n == 1 { "$verb 1 page" } else { "$verb $n pages" }
+    }
+    if kind == "delete" {
+        let verb = if first { "Deleted" } else { "deleted" }
+        return if n == 1 { "$verb 1 file" } else { "$verb $n files" }
+    }
+    if kind == "move" {
+        let verb = if first { "Moved" } else { "moved" }
+        return if n == 1 { "$verb 1 file" } else { "$verb $n files" }
+    }
+    if kind == "think" {
+        return if first { "Thought" } else { "thought" }
+    }
+    if kind.starts_with("custom:") {
+        let name = kind[7..kind.len()].clone()
+        return if n == 1 { name } else { "$name ×$n" }
+    }
+    ""
+}
+
+/// Natural summary for a folded group of tool steps (e.g. `Ran 2 commands`, `Read 3 files, edited 1 file · 4 steps`).
 priv fn steps_label(steps: [StepEntry]) -> str {
-    let tools: Vec<str> = []
+    let order: Vec<str> = []
+    let counts: Map<str, u64> = Map.new()
+    let categorized: u64 = 0u64
     for step in steps {
-        if step_tool_display(step.tool) is .Some(name) && !tools.contains(name) {
-            tools.push(name)
-        }
+        let kind = step_tool_kind(step.tool)
+        if kind.is_empty() { continue }
+        categorized += 1u64
+        if !order.contains(kind) { order.push(kind.clone()) }
+        let cur = counts.get_cloned(kind) ?? 0u64
+        counts.insert(kind, cur + 1u64)
     }
     let count = if steps.len() == 1 { "1 step" } else { "${steps.len()} steps" }
-    if tools.len() == 0 { return count }
-    let names = std.text.join(tools, ", ")
-    "$names · $count"
+    if order.len() == 0 { return count }
+    let phrases: Vec<str> = []
+    for i in 0..order.len() {
+        let kind = order[i]
+        let n = counts.get_cloned(kind) ?? 1u64
+        let p = step_phrase(kind, n, i == 0)
+        if !p.is_empty() { phrases.push(p) }
+    }
+    if phrases.len() == 0 { return count }
+    if phrases.len() == 1 && categorized == steps.len() { return phrases[0].clone() }
+    let joined = std.text.join(phrases, ", ")
+    "$joined · $count"
 }
 
 /// Formats a thread's worktree/branch chip label (`wt: <branch>` or `wt: <dir>`), if either is set.
@@ -784,14 +837,14 @@ priv fn draw_stream_item(mut v: ui.View<Msg>, app: App, p: Palette, size: f32, r
             v.col("item", ui.Box { gap: 8.0 }) { mut v =>
                 let label = steps_label(steps)
                 let failed = steps.find_index({ step => step.failed }).is_some()
-                v.row("toggle", ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center, style: row_style(mut v, p, false) }) { mut v =>
+                v.row("toggle", ui.Box { h: .Fixed(28.0), gap: 6.0, align: .Center, style: row_style(mut v, p, false), pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
                     v.on_click(.ToggleSteps(done_key.clone()))
                     v.describe_label(label)
                     let took = format_duration(duration_s)
-                    say_within(mut v, "did", label, std.num.max(60.0, room - 80.0), TEXT_SM, REGULAR, if failed { p.destructive } else { p.muted_foreground })
+                    say_within(mut v, "did", label, std.num.max(60.0, room - 88.0), TEXT_SM, REGULAR, if failed { p.destructive } else { p.muted_foreground })
                     v.space()
                     if !took.is_empty() { say(mut v, "took", took, TEXT_XS, MEDIUM, p.muted_foreground) }
-                    draw_icon(mut v, "more", if open { .ChevronDown } else { .ChevronRight }, 16.0, p.muted_foreground)
+                    draw_icon(mut v, "more", if open { .ChevronDown } else { .ChevronRight }, 14.0, p.muted_foreground)
                 }
                 if open {
                     v.col("expanded", ui.Box { gap: 6.0, pad: ui.Insets { left: 12.0 } }) { mut v => step_lines(mut v, app, p, key, steps, 0u64, room - 12.0, false, true) }

@@ -519,15 +519,15 @@ test "a thread folds completed steps by real created_at_ms and expands on click,
     s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
     s.redraw()
     assert s.says("OpenCode") && s.says("This device")
-    assert s.says("Read, Test · 2 steps")
+    assert s.says("Read 1 file, Test · 2 steps")
     assert !s.says("Read: thread_store.blood")
     assert s.says("+18") && s.says("-4")
 
-    assert s.click("Read, Test · 2 steps")
+    assert s.click("Read 1 file, Test · 2 steps")
     assert s.says("Read: thread_store.blood") && s.says("Test: Verified token refresh path")
 
-    assert s.click("Read, Test · 2 steps")
-    assert s.says("Read, Test · 2 steps")
+    assert s.click("Read 1 file, Test · 2 steps")
+    assert s.says("Read 1 file, Test · 2 steps")
     assert !s.says("Read: thread_store.blood")
 
     // Zero elapsed time shows no time, rather than a fake "<1s".
@@ -557,14 +557,14 @@ test "a thread folds completed steps by real created_at_ms and expands on click,
         core.domain.SequencedEvent { seq: seq + 1, event: no_ts_tool },
     ] })
     s.redraw()
-    assert s.says("Check · 1 step") && !s.says("0s")
+    assert s.says("Check") && !s.says("0s")
 
     // Live steps on a Working turn are shown directly without folding.
     s.app.update(.Show(.Thread { network: acme_id(), id: chat("s2") }))
     s.redraw()
     assert s.says("Codex")
     assert s.says("Read: pricing.tsx") && s.says("Edit: Updating tier comparison table")
-    assert !s.says("Read, Edit · 2 steps")
+    assert !s.says("Read 1 file, edited 1 file · 2 steps")
 }
 
 test "NeedsYou shows options, dismisses once answered, preserves draft on option click, and handles empty options" {
@@ -698,7 +698,7 @@ test "Failed thread Retry checks online device, preserves ThingRef parts, preser
     s.redraw()
     let _ = s.app.take_effects()
     assert s.says("Cursor is signed out on Ada's laptop. Sign in there, then try again.")
-    assert s.says("Run · 1 step")
+    assert s.says("Ran 1 command")
 
     let before_count = s.app.state.networks[0].messages_of(chat("s5")).len()
     assert s.click("Retry")
@@ -1505,7 +1505,7 @@ test "Slice 11B: channels lifecycle — create, unread to read, post, reactions,
     s.app.update(.OpenChannelThread { network: acme_id(), channel: general_ch.clone(), root: root_msg.clone() })
     s.redraw()
     assert s.app.split == .Some(.ChannelThread { network: acme_id(), channel_id: general_ch.clone(), root_id: root_msg.clone() })
-    assert s.says("Read, Check · 2 steps")
+    assert s.says("Read 1 file, Check · 2 steps")
     let step_key = "ch:${ACME_URL}:cm-4"
     s.app.update(.ToggleSteps(step_key.clone()))
     assert s.app.steps_expanded(step_key)
@@ -2992,7 +2992,13 @@ test "Design sync 0f73485 review fixes: same-workspace split picker, Garden Sett
         StepEntry { call_id: "c1", tool: "other", label: "x", raw_label: "x", failed: false },
         StepEntry { call_id: "c2", tool: "execute", label: "y", raw_label: "y", failed: false },
     ]
-    assert steps_label(s1) == "Commands · 2 steps"
+    assert steps_label(s1) == "Ran 1 command · 2 steps"
+    let s_mixed: Vec<StepEntry> = [
+        StepEntry { call_id: "m1", tool: "execute", label: "a", raw_label: "a", failed: false },
+        StepEntry { call_id: "m2", tool: "bash", label: "b", raw_label: "b", failed: false },
+        StepEntry { call_id: "m3", tool: "edit", label: "c", raw_label: "c", failed: false },
+    ]
+    assert steps_label(s_mixed) == "Ran 2 commands, edited 1 file · 3 steps"
     let s2 = [
         StepEntry { call_id: "c3", tool: "other", label: "z", raw_label: "z", failed: false },
     ]
@@ -3462,9 +3468,9 @@ test "Tool steps sanitize multi-line commands to 1 line, cap live view to 3 step
         events: [core.domain.SequencedEvent { seq: seq2, event: .ThreadStatusChanged { thread_id: t, status: .Idle, at_ms: 8_024_000i64 } }],
     })
     s.redraw()
-    assert s.says("Commands · 5 steps") && !s.says("execute: echo step-five")
+    assert s.says("Ran 5 commands") && !s.says("execute: echo step-five")
     // Expanding the finished summary reveals all steps + Copy buttons for full raw commands.
-    assert s.click("Commands · 5 steps")
+    assert s.click("Ran 5 commands")
     assert s.says("execute: echo step-one echo line-two")
 }
 
@@ -3683,10 +3689,10 @@ test "Post-review P1-3, P1-4, P2-1, P2-3: Claude Bash payload copy, split-pane d
         events: [core.domain.SequencedEvent { seq: seq2, event: .ThreadStatusChanged { thread_id: t.clone(), status: .Idle, at_ms: 8_510_000i64 } }],
     })
     s.redraw()
-    assert s.says("Commands · 1 step") && !s.says("Bash: cargo test --workspace")
+    assert s.says("Ran 1 command") && !s.says("Bash: cargo test --workspace")
 
     // Expand finished summary and click its Copy button -> emits Effect.CopyText with "cargo test --workspace"!
-    assert s.click("Commands · 1 step")
+    assert s.click("Ran 1 command")
     assert s.says("Bash: cargo test --workspace")
     let _ = s.app.take_effects()
     let step_copy_id = ui.Id.root()
@@ -3934,4 +3940,175 @@ test "New AI thread from Settings targets the selected Settings network, and nar
         let .Some(r) = phone.scene.rect_of(lbl.id) else { assert false }
         assert r.h < 28.0
     }
+}
+
+test "merged single-row 44px desktop top bar aligns history, tabs, split header, and user menu in one row" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
+    s.app.update(.Open(.Thing { network: acme_id(), id: core.domain.ThingId.new("roadmap") }))
+    s.redraw()
+
+    let title_id = ui.Id.root().child("root").child("window").child("title")
+    let body_id = ui.Id.root().child("root").child("window").child("body")
+    let page_id = body_id.child("page")
+    let .Some(title_r) = s.scene.rect_of(title_id) else { assert false; return }
+    let .Some(page_r) = s.scene.rect_of(page_id) else { assert false; return }
+    assert title_r.y == 0.0 && title_r.h == 44.0
+    // Body/page starts immediately below the single 44px top bar (no second stacked 40px tab bar!).
+    assert page_r.y == 44.0
+
+    // History pill sits in the left column over the sidebar (x < 240), vertically centered at y == 22.
+    let .Some(back) = s.find("Back") else { assert false; return }
+    assert back.x < 240.0 && back.y == 22.0
+
+    // Open tabs and '+' live in the exact same 44px top row, to the right of the sidebar edge.
+    let .Some(add) = s.find("Add a tab") else { assert false; return }
+    assert add.x > 240.0 && add.y > 0.0 && add.y < 44.0
+
+    // User menu is pinned on the far right of the same 44px top row.
+    let .Some(user) = s.find("Account menu") else { assert false; return }
+    assert user.x > 1100.0 && user.y > 0.0 && user.y < 44.0
+
+    // With split pane open, the split header & close button integrate into the exact same 44px top row.
+    s.app.update(.OpenSplit(.Thing { network: acme_id(), id: core.domain.ThingId.new("roadmap") }))
+    s.redraw()
+    let .Some(close_split) = s.find("Close split pane") else { assert false; return }
+    assert close_split.y > 0.0 && close_split.y < 44.0
+    let panes_id = page_id.child("panes")
+    let .Some(panes_r) = s.scene.rect_of(panes_id) else { assert false; return }
+    assert panes_r.y == 44.0
+
+    // Collapsing the sidebar keeps Expand sidebar + Back/Forward + tabs in the same 44px top row.
+    s.app.update(.ToggleRail)
+    s.redraw()
+    let .Some(expand) = s.find("Expand sidebar") else { assert false; return }
+    assert expand.y > 0.0 && expand.y < 44.0
+    let .Some(add_collapsed) = s.find("Add a tab") else { assert false; return }
+    assert add_collapsed.y > 0.0 && add_collapsed.y < 44.0 && add_collapsed.x < add.x
+
+    // Phone layout keeps its own separate mobile bar + tab strip untouched.
+    let phone = screen(.Dark, .Phone)?
+    defer phone.scene.close()
+    phone.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
+    phone.redraw()
+    let .Some(phone_add) = phone.find("Add a tab") else { assert false; return }
+    assert phone_add.y > 52.0
+}
+
+test "sidebar drag threshold preserves clicks (<5px) and activates drag (>=5px) with Escape cancel" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Show(.Workspace { network: acme_id(), id: ws("product") }))
+    s.redraw()
+
+    // Small movement (<5px) on a workspace row acts as a normal click and navigates to it.
+    let .Some(web) = s.find("Website") else { assert false; return }
+    s.point(.Down { x: web.x, y: web.y }, .Left)
+    s.point(.Move { x: web.x + 2.0, y: web.y + 1.0 }, .Left)
+    s.point(.Up { x: web.x + 2.0, y: web.y + 1.0 }, .Left)
+    assert s.app.sidebar_drag.is_none()
+    assert s.app.state.view == page(acme_id(), "website")
+    assert s.asked().is_empty()
+
+    // Dragging >=5px activates drag; pressing Escape cancels cleanly without navigating or emitting commands.
+    let .Some(mob) = s.find("Mobile app") else { assert false; return }
+    s.point(.Down { x: mob.x, y: mob.y }, .Left)
+    s.point(.Move { x: mob.x, y: mob.y + 12.0 }, .Left)
+    assert s.app.sidebar_drag is .Some(d) && d.active
+    s.point(.Key { key: .Escape, mods: ui.Mods {} }, .Left)
+    assert s.app.sidebar_drag.is_none()
+    s.point(.Up { x: mob.x, y: mob.y + 12.0 }, .Left)
+    assert s.app.state.view == page(acme_id(), "website")
+    assert s.asked().is_empty()
+}
+
+test "sidebar drag-and-drop moves Workspace into target Workspace and guards cycles and cross-network" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.redraw()
+
+    // Drag Website onto the middle of Mobile app -> emits MoveWorkspace { id: website, new_parent_id: mobile }.
+    let .Some(web) = s.find("Website") else { assert false; return }
+    let .Some(mob) = s.find("Mobile app") else { assert false; return }
+    s.point(.Down { x: web.x, y: web.y }, .Left)
+    s.point(.Move { x: mob.x, y: mob.y }, .Left)
+    assert s.app.sidebar_drag is .Some(d) && d.drop == .Some(.WorkspaceInto { network: acme_id(), target: ws("mobile") })
+    s.point(.Up { x: mob.x, y: mob.y }, .Left)
+    assert s.asked() == [(acme_id(), core.domain.Command.MoveWorkspace { id: ws("website"), new_parent_id: ws("mobile") })]
+
+    // Cycle guard: dragging parent Product onto its descendant Mobile app emits 0 commands.
+    s.app.update(.Show(.Settings))
+    s.redraw()
+    let .Some(prod) = s.find("Product") else { assert false; return }
+    let .Some(mob2) = s.find("Mobile app") else { assert false; return }
+    assert prod.x < 240.0 && mob2.x < 240.0
+    s.point(.Down { x: prod.x, y: prod.y }, .Left)
+    s.point(.Move { x: mob2.x, y: mob2.y }, .Left)
+    assert s.app.sidebar_drag is .Some(d2) && d2.drop.is_none()
+    s.point(.Up { x: mob2.x, y: mob2.y }, .Left)
+    assert s.asked().is_empty()
+
+    // Same-parent guard: dragging Mobile app onto its current parent Product emits 0 commands.
+    s.point(.Down { x: mob2.x, y: mob2.y }, .Left)
+    s.point(.Move { x: prod.x, y: prod.y }, .Left)
+    assert s.app.sidebar_drag is .Some(d3) && d3.drop.is_none()
+    s.point(.Up { x: prod.x, y: prod.y }, .Left)
+    assert s.asked().is_empty()
+}
+
+test "sidebar drag-and-drop reorders sibling Workspaces via top/bottom edge band" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    // Fold Mobile app and Website so they are compact adjacent siblings under Product.
+    s.app.update(.Fold { network: acme_id(), id: ws("mobile") })
+    s.app.update(.Fold { network: acme_id(), id: ws("website") })
+    s.redraw()
+
+    let .Some(mob_before) = s.find("Mobile app") else { assert false; return }
+    let .Some(web_before) = s.find("Website") else { assert false; return }
+    assert mob_before.y < web_before.y
+
+    // Drag Website onto the top 25% edge of sibling Mobile app (center - 13px -> ~3px from top of 32px row).
+    let target_y = mob_before.y - 13.0
+    s.point(.Down { x: web_before.x, y: web_before.y }, .Left)
+    s.point(.Move { x: mob_before.x, y: target_y }, .Left)
+    assert s.app.sidebar_drag is .Some(d) && d.drop == .Some(.WorkspaceSlot {
+        network: acme_id(),
+        parent: ws("product"),
+        target: ws("mobile"),
+        after: false,
+    })
+    s.point(.Up { x: mob_before.x, y: target_y }, .Left)
+    assert s.asked().is_empty()
+
+    let .Some(mob_after) = s.find("Mobile app") else { assert false; return }
+    let .Some(web_after) = s.find("Website") else { assert false; return }
+    assert web_after.y < mob_after.y
+}
+
+test "sidebar drag-and-drop reorders Pinned threads and persists via SetThreadPin" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.redraw()
+    assert s.app.pinned_threads.get_cloned(acme_id()) == .Some([chat("s1"), chat("s3")])
+
+    let .Some(pin1) = s.find("Pinned: Plan the spring release") else { assert false; return }
+    let .Some(pin2) = s.find("Pinned: Fix the login crash") else { assert false; return }
+    assert pin1.y < pin2.y
+
+    // Drag first pinned thread below second pinned thread (bottom half of pin2 row).
+    let drop_y = pin2.y + 10.0
+    s.point(.Down { x: pin1.x, y: pin1.y }, .Left)
+    s.point(.Move { x: pin2.x, y: drop_y }, .Left)
+    assert s.app.sidebar_drag is .Some(d) && d.drop == .Some(.PinnedSlot {
+        network: acme_id(),
+        target: chat("s3"),
+        after: true,
+    })
+    s.point(.Up { x: pin2.x, y: drop_y }, .Left)
+
+    assert s.app.pinned_threads.get_cloned(acme_id()) == .Some([chat("s3"), chat("s1")])
+    let pin_effects: Vec<Effect> = [e.clone() for e in s.app.take_effects() if e is .SetThreadPin { .. }]
+    assert pin_effects.len() == 4
 }

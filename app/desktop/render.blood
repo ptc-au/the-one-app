@@ -274,6 +274,48 @@ priv fn shots() -> Vec<Shot> {
             w: 320.0,
             h: 680.0,
         },
+        Shot {
+            name: "desktop-dark-merged-topbar",
+            theme: .Dark,
+            phone: false,
+            msgs: [
+                thread("s3"),
+                thing("roadmap"),
+                .OpenSettings(.Profile),
+                thread("s3"),
+            ],
+        },
+        Shot {
+            name: "desktop-dark-merged-split",
+            theme: .Dark,
+            phone: false,
+            msgs: [
+                thread("s3"),
+                thing("roadmap"),
+                thread("s3"),
+                .OpenSplit(.Thing { network: on(app.ui.ACME_URL), id: core.domain.ThingId.new("roadmap") }),
+            ],
+        },
+        Shot {
+            name: "desktop-dark-sidebar-dnd",
+            theme: .Dark,
+            phone: false,
+            msgs: [
+                .Fold { network: on(app.ui.ACME_URL), id: core.domain.WorkspaceId.new("mobile") },
+                .Fold { network: on(app.ui.ACME_URL), id: core.domain.WorkspaceId.new("website") },
+                .SidebarDragStart {
+                    item: .Workspace { network: on(app.ui.ACME_URL), id: core.domain.WorkspaceId.new("website"), label: "Website" },
+                    click_page: .Workspace { network: on(app.ui.ACME_URL), id: core.domain.WorkspaceId.new("website") },
+                    x: 100.0,
+                    y: 44.0 + 380.0,
+                    tree_x: 8.0,
+                    tree_y: 44.0,
+                    tree_w: 223.0,
+                },
+                // Hover middle of Mobile app workspace row (local_y ~ 560 -> window y ~ 604).
+                .SidebarDragMove { x: 112.0, y: 44.0 + 560.0 },
+            ],
+        },
     ]
 }
 

@@ -25,6 +25,40 @@ pub enum ContextTarget {
     Thing { network: core.client.NetworkId, id: core.domain.ThingId },
 }
 
+@derive(Eq, Show)
+pub enum SidebarDragItem {
+    PinnedThread { network: core.client.NetworkId, id: core.domain.ThreadId, label: str },
+    Workspace { network: core.client.NetworkId, id: core.domain.WorkspaceId, label: str },
+    Thread { network: core.client.NetworkId, id: core.domain.ThreadId, label: str },
+    Thing { network: core.client.NetworkId, id: core.domain.ThingId, label: str },
+}
+
+@derive(Eq, Show)
+pub enum SidebarDropTarget {
+    PinnedSlot { network: core.client.NetworkId, target: core.domain.ThreadId, after: bool },
+    WorkspaceSlot {
+        network: core.client.NetworkId,
+        parent: core.domain.WorkspaceId,
+        target: core.domain.WorkspaceId,
+        after: bool,
+    },
+    WorkspaceInto { network: core.client.NetworkId, target: core.domain.WorkspaceId },
+}
+
+pub struct SidebarDrag {
+    pub item: SidebarDragItem,
+    pub click_page: core.client.ActiveView,
+    pub start_x: f32,
+    pub start_y: f32,
+    pub cur_x: f32,
+    pub cur_y: f32,
+    pub tree_x: f32,
+    pub tree_y: f32,
+    pub tree_w: f32,
+    pub active: bool,
+    pub drop: Option<SidebarDropTarget>,
+}
+
 /// Where a menu opens: under a control that is `h` high, or over it near the bottom of the window.
 @derive(Copy, Eq, Show)
 pub struct Spot { pub x: f32, pub y: f32, pub h: f32 = 0.0 }
@@ -132,6 +166,18 @@ pub enum Msg {
     DocCommentResolve { network: core.client.NetworkId, comment_id: core.domain.ThingCommentId, resolved: bool },
 
     TogglePinThread { network: core.client.NetworkId, thread: core.domain.ThreadId },
+    SidebarDragStart {
+        item: SidebarDragItem,
+        click_page: core.client.ActiveView,
+        x: f32,
+        y: f32,
+        tree_x: f32,
+        tree_y: f32,
+        tree_w: f32,
+    },
+    SidebarDragMove { x: f32, y: f32 },
+    SidebarDragEnd { x: f32, y: f32 },
+    SidebarDragCancel,
 
     ThingEdit { network: core.client.NetworkId, id: core.domain.ThingId },
     ThingCancel { network: core.client.NetworkId, id: core.domain.ThingId },
@@ -459,6 +505,10 @@ pub struct App {
     pub open_comments: Set<str> = Set.new(),
     pub comment_drafts: Map<str, CommentDraft> = Map.new(),
     pub pinned_threads: Map<core.client.NetworkId, Vec<core.domain.ThreadId>> = Map.new(),
+    /// Client-side sibling display order per `(network, parent_workspace)` key.
+    pub workspace_order: Map<str, Vec<core.domain.WorkspaceId>> = Map.new(),
+    /// Active desktop sidebar drag-and-drop gesture, if any.
+    pub sidebar_drag: Option<SidebarDrag> = .None,
     priv thing_pending: Map<str, PendingThing> = Map.new(),
     priv thread_config_pending: Map<str, PendingThreadConfig> = Map.new(),
     /// Per-model option selections for the next new AI Thread.
@@ -1508,6 +1558,12 @@ pub fn App.update(mut app: App, move msg: Msg) {
             app.close_floating()
             app.toggle_pin_thread(network, thread)
         },
+        .SidebarDragStart { item, click_page, x, y, tree_x, tree_y, tree_w } => {
+            app.sidebar_drag_start(item, click_page, x, y, tree_x, tree_y, tree_w)
+        },
+        .SidebarDragMove { x, y } => app.sidebar_drag_move(x, y),
+        .SidebarDragEnd { x, y } => app.sidebar_drag_end(x, y),
+        .SidebarDragCancel => { app.sidebar_drag = .None },
 
         .ThingEdit { network, id } => {
             app.clear_terminal_focus()
@@ -1987,6 +2043,7 @@ priv fn App.resize(mut app: App, w: f32, h: f32) {
         }
     } else {
         app.clear_active_select()
+        app.sidebar_drag = .None
     }
     if !app.has_active_split() {
         app.split_focused = false
@@ -2019,6 +2076,7 @@ fn App.close_floating(mut app: App) {
     app.search = .None
     app.form = .None
     app.drawer = false
+    app.sidebar_drag = .None
     app.mention.hidden = true
     app.mark_visible_channels_read()
 }
@@ -2364,6 +2422,160 @@ fn App.toggle_pin_thread(mut app: App, network: core.client.NetworkId, thread_id
         pinned: now_pinned,
         pinned_at_ms: app.now_ms,
     })
+}
+
+priv const SIDEBAR_DRAG_THRESHOLD_SQ: f32 = 25.0
+
+priv fn App.sidebar_drag_start(
+    mut app: App,
+    move item: SidebarDragItem,
+    move click_page: core.client.ActiveView,
+    x: f32,
+    y: f32,
+    tree_x: f32,
+    tree_y: f32,
+    tree_w: f32,
+) {
+    if app.state.viewport == .Phone { return }
+    app.sidebar_drag = .Some(SidebarDrag {
+        item,
+        click_page,
+        start_x: x,
+        start_y: y,
+        cur_x: x,
+        cur_y: y,
+        tree_x,
+        tree_y,
+        tree_w,
+        active: false,
+        drop: .None,
+    })
+}
+
+priv fn App.sidebar_drag_move(mut app: App, x: f32, y: f32) {
+    let .Some(drag) = app.sidebar_drag.clone() else { return }
+    let dx = x - drag.start_x
+    let dy = y - drag.start_y
+    let now_active = drag.active || (dx * dx + dy * dy >= SIDEBAR_DRAG_THRESHOLD_SQ)
+    let drop: Option<SidebarDropTarget> = if now_active {
+        resolve_sidebar_drop(app, drag.item, drag.tree_x, drag.tree_y, drag.tree_w, x, y)
+    } else {
+        .None
+    }
+    app.sidebar_drag = .Some(SidebarDrag {
+        cur_x: x,
+        cur_y: y,
+        active: now_active,
+        drop,
+        ..drag
+    })
+}
+
+priv fn App.sidebar_drag_end(mut app: App, x: f32, y: f32) {
+    let .Some(drag) = std.mem.replace(mut app.sidebar_drag, .None) else { return }
+    if !drag.active {
+        app.update(.Show(drag.click_page))
+        return
+    }
+    let drop = resolve_sidebar_drop(app, drag.item, drag.tree_x, drag.tree_y, drag.tree_w, x, y)
+    match (drag.item, drop) {
+        (.PinnedThread { network, id, .. }, .Some(.PinnedSlot { network: tn, target, after })) if network == tn => {
+            app.reorder_pinned_threads(network, id, target, after)
+        },
+        (.Thread { network, id, .. }, .Some(.PinnedSlot { network: tn, target, after })) if network == tn => {
+            app.reorder_pinned_threads(network, id, target, after)
+        },
+        (.Workspace { network, id, .. }, .Some(.WorkspaceSlot { network: tn, parent, target, after })) if network == tn => {
+            app.reorder_workspace_sibling(network, parent, id, target, after)
+        },
+        (.Workspace { network, id, .. }, .Some(.WorkspaceInto { network: tn, target })) if network == tn => {
+            if can_move_workspace_into(app, network, id, target) {
+                let _ = app.run(network, .MoveWorkspace { id, new_parent_id: target })
+            }
+        },
+        _ => {},
+    }
+}
+
+priv fn App.persist_pinned_order(mut app: App, network: core.client.NetworkId, list: [core.domain.ThreadId]) {
+    let base = if app.now_ms > 0i64 { app.now_ms } else { 1_000i64 }
+    for tid in list {
+        app.effects.push(.SetThreadPin {
+            network: network.clone(),
+            thread_id: tid.clone(),
+            pinned: false,
+            pinned_at_ms: 0i64,
+        })
+    }
+    for i in 0..list.len() {
+        app.effects.push(.SetThreadPin {
+            network: network.clone(),
+            thread_id: list[i].clone(),
+            pinned: true,
+            pinned_at_ms: base + i.to_i64(),
+        })
+    }
+}
+
+priv fn App.reorder_pinned_threads(
+    mut app: App,
+    network: core.client.NetworkId,
+    moved_id: core.domain.ThreadId,
+    target_id: core.domain.ThreadId,
+    after: bool,
+) {
+    if moved_id == target_id { return }
+    let list = app.pinned_threads.remove(network) ?? []
+    let before_list = list.clone()
+    list.retain { one => one != moved_id }
+    let insert_at: u64 = list.len()
+    for i in 0..list.len() {
+        if list[i] == target_id {
+            insert_at = if after { i + 1 } else { i }
+            break
+        }
+    }
+    let next: Vec<core.domain.ThreadId> = []
+    for i in 0..list.len() {
+        if i == insert_at { next.push(moved_id.clone()) }
+        next.push(list[i].clone())
+    }
+    if insert_at >= list.len() { next.push(moved_id.clone()) }
+    if next == before_list {
+        app.pinned_threads.insert(network.clone(), move next)
+        return
+    }
+    app.persist_pinned_order(network, next.view_of())
+    app.pinned_threads.insert(network.clone(), move next)
+}
+
+priv fn App.reorder_workspace_sibling(
+    mut app: App,
+    network: core.client.NetworkId,
+    parent: core.domain.WorkspaceId,
+    moved_id: core.domain.WorkspaceId,
+    target_id: core.domain.WorkspaceId,
+    after: bool,
+) {
+    if moved_id == target_id { return }
+    let .Some(net) = app.state.network(network) else { return }
+    let siblings = sibling_workspace_ids(app, net, parent)
+    if !siblings.contains(moved_id) || !siblings.contains(target_id) { return }
+    let remaining: Vec<core.domain.WorkspaceId> = [id.clone() for id in siblings if id != moved_id]
+    let insert_at: u64 = remaining.len()
+    for i in 0..remaining.len() {
+        if remaining[i] == target_id {
+            insert_at = if after { i + 1 } else { i }
+            break
+        }
+    }
+    let next: Vec<core.domain.WorkspaceId> = []
+    for i in 0..remaining.len() {
+        if i == insert_at { next.push(moved_id.clone()) }
+        next.push(remaining[i].clone())
+    }
+    if insert_at >= remaining.len() { next.push(moved_id.clone()) }
+    app.workspace_order.insert(workspace_order_key(network, parent), move next)
 }
 
 pub fn App.is_subagents_card_collapsed(app: App, network: core.client.NetworkId, thread_id: core.domain.ThreadId) -> bool {

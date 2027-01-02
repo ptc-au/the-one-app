@@ -24,14 +24,17 @@ priv fn draw_rail(mut v: ui.View<Msg>, app: App, p: Palette, w: f32) {
                     draw_icon(mut v, "icon", .Search, 16.0, p.muted_foreground)
                     say(mut v, "text", "Search", TEXT_SM, REGULAR, p.muted_foreground)
                 }
+                let slots = if !phone { sidebar_layout_slots(app) } else { [] }
                 for i in 0..app.state.networks.len() {
                     v.col_at("net", i, ui.Box { pad: ui.Insets { top: 10.0 } }) { mut v =>
                         let net = app.state.networks[i]
                         network_row(mut v, app, p, net, w - 16.0)
-                        draw_pinned_section(mut v, app, p, net, w - 16.0)
+                        draw_pinned_section(mut v, app, p, net, w - 16.0, slots.view_of())
                         let children_by_parent = index_child_threads(net.snapshot())
-                        let rows = core.client.sidebar_rows(net, app.state.all_things)
-                        for n in 0..rows.len() { tree_row(mut v, app, p, net, n, rows[n], w - 16.0, children_by_parent) }
+                        let rows = ordered_sidebar_rows(app, net)
+                        for n in 0..rows.len() {
+                            tree_row(mut v, app, p, net, n, rows[n], w - 16.0, children_by_parent, slots.view_of())
+                        }
                     }
                 }
                 v.spacer("arch-gap", .Fill, .Fixed(10.0))
@@ -90,12 +93,14 @@ priv fn draw_foot(mut v: ui.View<Msg>, app: App, p: Palette) {
 priv fn network_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, w: f32) {
     let page = core.client.ActiveView.Workspace { network: net.id.clone(), id: core.domain.WorkspaceId.global() }
     let on = app.special_page == .None && app.state.view == page
-    let box = ui.Box { h: .Fixed(rail_row_h(app)), align: .Center, style: row_style(mut v, p, on), pad: ui.Insets.xy(8.0, 0.0) }
+    let drop_into = is_drop_workspace_into(app, net.id, core.domain.WorkspaceId.global())
+    let style = if drop_into { drop_ring_style(mut v, p) } else { row_style(mut v, p, on) }
+    let box = ui.Box { h: .Fixed(rail_row_h(app)), align: .Center, style, pad: ui.Insets.xy(8.0, 0.0) }
     v.row("network", box) { mut v =>
         v.on_click(.Show(page.clone()))
         v.describe_label(if net.connected { net.info.name.clone() } else { "${net.info.name} (Offline)" })
         let off_room = if net.connected { 0.0 } else { side_room(mut v, "Offline") }
-        say_within(mut v, "name", net.info.name, std.num.max(60.0, w - 16.0 - off_room), TEXT_SM, if on { MEDIUM } else { REGULAR }, if on { p.sidebar_foreground } else { p.muted_foreground })
+        say_within(mut v, "name", net.info.name, std.num.max(60.0, w - 16.0 - off_room), TEXT_SM, if on || drop_into { MEDIUM } else { REGULAR }, if on || drop_into { p.sidebar_foreground } else { p.muted_foreground })
         v.space()
         if !net.connected { say(mut v, "offline", "Offline", TEXT_XS, REGULAR, p.muted_foreground) }
     }
@@ -163,6 +168,7 @@ priv fn tree_row(
     row: core.client.TreeRow,
     w: f32,
     children_by_parent: Map<core.domain.ThreadId, Vec<core.domain.Thread>>,
+    slots: [SidebarHitRow],
 ) {
     let phone = app.state.viewport == .Phone
     match row {
@@ -171,26 +177,42 @@ priv fn tree_row(
             let page = core.client.ActiveView.Workspace { network: net.id.clone(), id: id.clone() }
             let on = app.special_page == .None && app.state.view == page
             let target = ContextTarget.Workspace { network: net.id.clone(), id: id.clone() }
-            v.row_ix(ix, rail_box(mut v, app, p, depth, on)) { mut v =>
-                v.on_click(.Show(page.clone()))
-                v.describe_label(name)
-                draw_icon(mut v, "icon", if open && !empty { .FolderOpen } else { .Folder }, 16.0, tint(p, on))
-                let extra = if phone { 38.0 } else { 0.0 }
-                let fold_w = if empty { 0.0 } else { 26.0 }
-                let room = std.num.max(32.0, w - indent(depth) - 44.0 - fold_w - extra - side_room(mut v, side))
-                say_within(mut v, "name", name, room, rail_size(app), if on { MEDIUM } else { REGULAR }, tint(p, on))
-                v.space()
-                if private { say(mut v, "private", side, TEXT_XS, REGULAR, p.muted_foreground) }
-                if phone { phone_more_button(mut v, p, name, target.clone()) }
-                if !empty {
-                    v.row("fold", ui.Box { w: .Fixed(16.0), h: .Fill, align: .Center }) { mut v =>
-                        v.on_click(.Fold { network: net.id.clone(), id: id.clone() })
-                        v.describe_label(if open { "Fold $name" } else { "Unfold $name" })
-                        draw_icon(mut v, "icon", if open { .ChevronDown } else { .ChevronRight }, 14.0, p.muted_foreground)
+            let drag_item = SidebarDragItem.Workspace { network: net.id.clone(), id: id.clone(), label: name.clone() }
+            let dimmed = is_drag_source(app, drag_item)
+            let drop_into = is_drop_workspace_into(app, net.id, id)
+            let drop_line = drop_workspace_slot_line(app, net.id, id)
+            let row_h = rail_row_h(app)
+            let local_y = find_workspace_local_y(slots, net.id, id)
+            let row_box = if drop_into {
+                ui.Box { h: .Fill, gap: 10.0, align: .Center, style: drop_ring_style(mut v, p), pad: ui.Insets { left: indent(depth), right: 8.0 } }
+            } else {
+                ui.Box { h: .Fill, gap: 10.0, align: .Center, style: row_style(mut v, p, on), pad: ui.Insets { left: indent(depth), right: 8.0 } }
+            }
+            let fg = if dimmed { p.muted_foreground.with_alpha(0.45) } else if drop_into { p.sidebar_foreground } else { tint(p, on) }
+            v.stack_at("ws", ix, ui.Box { h: .Fixed(row_h) }) { mut v =>
+                v.row("row", row_box) { mut v =>
+                    v.on_click(.Show(page.clone()))
+                    if !phone { attach_sidebar_drag(mut v, drag_item, page.clone(), local_y) }
+                    v.describe_label(name)
+                    draw_icon(mut v, "icon", if open && !empty { .FolderOpen } else { .Folder }, 16.0, fg)
+                    let extra = if phone { 38.0 } else { 0.0 }
+                    let fold_w = if empty { 0.0 } else { 26.0 }
+                    let room = std.num.max(32.0, w - indent(depth) - 44.0 - fold_w - extra - side_room(mut v, side))
+                    say_within(mut v, "name", name, room, rail_size(app), if on || drop_into { MEDIUM } else { REGULAR }, fg)
+                    v.space()
+                    if private { say(mut v, "private", side, TEXT_XS, REGULAR, p.muted_foreground) }
+                    if phone { phone_more_button(mut v, p, name, target.clone()) }
+                    if !empty {
+                        v.row("fold", ui.Box { w: .Fixed(16.0), h: .Fill, align: .Center }) { mut v =>
+                            v.on_click(.Fold { network: net.id.clone(), id: id.clone() })
+                            v.describe_label(if open { "Fold $name" } else { "Unfold $name" })
+                            draw_icon(mut v, "icon", if open { .ChevronDown } else { .ChevronRight }, 14.0, p.muted_foreground)
+                        }
                     }
                 }
+                if !phone { attach_context_right_click(mut v, target) }
+                if drop_line is .Some(after) { draw_drop_line_overlay(mut v, p, indent(depth), after) }
             }
-            if !phone { attach_context_right_click(mut v, target) }
         },
         .Channel { channel, depth } => {
             let page = core.client.ActiveView.Channel { network: net.id.clone(), id: channel.id.clone() }
@@ -221,12 +243,17 @@ priv fn tree_row(
             let on = app.special_page == .None && app.state.view == page
             let target = ContextTarget.Thing { network: net.id.clone(), id: thing.id.clone() }
             let display = if thing.kind == core.domain.AGENT_KIND { "@${agent_handle_label(thing)}" } else { thing.name.clone() }
+            let drag_item = SidebarDragItem.Thing { network: net.id.clone(), id: thing.id.clone(), label: display.clone() }
+            let dimmed = is_drag_source(app, drag_item)
+            let fg = if dimmed { p.muted_foreground.with_alpha(0.45) } else { tint(p, on) }
+            let local_y = find_thing_local_y(slots, net.id, thing.id)
             v.row_ix(ix, rail_box(mut v, app, p, depth, on)) { mut v =>
                 v.on_click(.Show(page.clone()))
+                if !phone { attach_sidebar_drag(mut v, drag_item, page.clone(), local_y) }
                 v.describe_label(display)
-                draw_icon(mut v, "icon", thing_icon(thing.kind), 16.0, tint(p, on))
+                draw_icon(mut v, "icon", thing_icon(thing.kind), 16.0, fg)
                 let extra = if phone { 38.0 } else { 0.0 }
-                say_within(mut v, "name", display, std.num.max(32.0, w - indent(depth) - 44.0 - extra), rail_size(app), if on { MEDIUM } else { REGULAR }, tint(p, on))
+                say_within(mut v, "name", display, std.num.max(32.0, w - indent(depth) - 44.0 - extra), rail_size(app), if on { MEDIUM } else { REGULAR }, fg)
                 if phone {
                     v.space()
                     phone_more_button(mut v, p, display, target.clone())
@@ -244,7 +271,7 @@ priv fn tree_row(
                 return
             }
             let visited: Set<core.domain.ThreadId> = Set.new()
-            draw_thread_subtree(mut v, app, p, net, ix, thread, depth, w, children_by_parent, mut visited)
+            draw_thread_subtree(mut v, app, p, net, ix, thread, depth, w, children_by_parent, mut visited, slots)
         },
         .Inherited { workspace, count, depth, open } => {
             v.row_ix(ix, rail_box(mut v, app, p, depth, false)) { mut v =>
@@ -280,20 +307,21 @@ priv fn draw_thread_subtree(
     w: f32,
     children_by_parent: Map<core.domain.ThreadId, Vec<core.domain.Thread>>,
     mut visited: Set<core.domain.ThreadId>,
+    slots: [SidebarHitRow],
 ) {
     if !visited.insert(thread.id.clone()) { return }
     let capped_depth = std.num.min(depth, MAX_SUBAGENT_INDENT)
     let children = children_by_parent.get_cloned(thread.id) ?? []
     if children.len() == 0 {
-        thread_row(mut v, app, p, net, ix, thread, capped_depth, w, false, false)
+        thread_row(mut v, app, p, net, ix, thread, capped_depth, w, false, false, find_thread_local_y(slots, net.id, thread.id))
         return
     }
     let open = !app.is_thread_folded(net.id, thread.id)
     v.col_at("tgrp", ix, ui.Box {}) { mut v =>
-        thread_row(mut v, app, p, net, 0u64, thread, capped_depth, w, true, open)
+        thread_row(mut v, app, p, net, 0u64, thread, capped_depth, w, true, open, find_thread_local_y(slots, net.id, thread.id))
         if open {
             for c_ix in 0..children.len() {
-                draw_thread_subtree(mut v, app, p, net, c_ix + 1u64, children[c_ix], depth + 1u64, w, children_by_parent, mut visited)
+                draw_thread_subtree(mut v, app, p, net, c_ix + 1u64, children[c_ix], depth + 1u64, w, children_by_parent, mut visited, slots)
             }
         }
     }
@@ -310,15 +338,20 @@ priv fn thread_row(
     w: f32,
     has_children: bool,
     children_open: bool,
+    local_y: f32,
 ) {
     let phone = app.state.viewport == .Phone
     let page = core.client.ActiveView.Thread { network: net.id.clone(), id: thread.id.clone() }
     let on = app.special_page == .None && app.state.view == page
     let target = ContextTarget.Thread { network: net.id.clone(), id: thread.id.clone() }
+    let drag_item = SidebarDragItem.Thread { network: net.id.clone(), id: thread.id.clone(), label: thread.title.clone() }
+    let dimmed = is_drag_source(app, drag_item)
+    let fg = if dimmed { p.muted_foreground.with_alpha(0.45) } else { tint(p, on) }
     v.row_ix(ix, rail_box(mut v, app, p, depth, on)) { mut v =>
         v.on_click(.Show(page.clone()))
+        if !phone { attach_sidebar_drag(mut v, drag_item, page.clone(), local_y) }
         v.describe_label(thread.title)
-        thread_mark(mut v, app, thread.harness, tint(p, on))
+        thread_mark(mut v, app, thread.harness, fg)
         let word = status_word(thread.status)
         let sched_lbl = if word.is_empty() && thread.schedule_cron is .Some(cron) {
             if thread.schedule_paused { "Paused" } else { cron.clone() }
@@ -341,7 +374,7 @@ priv fn thread_row(
         let extra = if phone { 38.0 } else { 0.0 }
         let fold_w = if has_children { 24.0 } else { 0.0 }
         let room = std.num.max(52.0, w - indent(depth) - 42.0 - fold_w - extra - trail_room)
-        say_within(mut v, "title", thread.title, room, rail_size(app), if on { MEDIUM } else { REGULAR }, tint(p, on))
+        say_within(mut v, "title", thread.title, room, rail_size(app), if on { MEDIUM } else { REGULAR }, fg)
         v.space()
         if !trailing.is_empty() { say_within(mut v, "status", trailing, max_trail_w, TEXT_XS, face, color) }
         if phone { phone_more_button(mut v, p, thread.title, target.clone()) }
@@ -365,8 +398,7 @@ priv fn status_word(status: core.domain.ThreadStatus) -> str {
     }
 }
 
-/// Renders the `Pinned` section at the top of a network's sidebar when it has active (non-archived) pinned AI Threads.
-priv fn draw_pinned_section(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, w: f32) {
+priv fn active_pinned_threads(app: App, net: core.client.JoinedNetwork) -> Vec<core.domain.Thread> {
     let pins = app.pinned_threads.get_cloned(net.id) ?? []
     let active: Vec<core.domain.Thread> = []
     for tid in pins {
@@ -377,8 +409,15 @@ priv fn draw_pinned_section(mut v: ui.View<Msg>, app: App, p: Palette, net: core
             active.push(t)
         }
     }
+    active
+}
+
+/// Renders the `Pinned` section at the top of a network's sidebar when it has active (non-archived) pinned AI Threads.
+priv fn draw_pinned_section(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, w: f32, slots: [SidebarHitRow]) {
+    let active = active_pinned_threads(app, net)
     if active.len() == 0 { return }
     let phone = app.state.viewport == .Phone
+    let row_h: f32 = if phone { 46.0 } else { 40.0 }
     v.col("pinned", ui.Box { pad: ui.Insets { top: 4.0, bottom: 6.0 } }) { mut v =>
         v.row("phead", ui.Box { h: .Fixed(22.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
             draw_icon(mut v, "ic", .Pin, 11.0, p.muted_foreground)
@@ -389,28 +428,441 @@ priv fn draw_pinned_section(mut v: ui.View<Msg>, app: App, p: Palette, net: core
             let page = core.client.ActiveView.Thread { network: net.id.clone(), id: thread.id.clone() }
             let on = app.special_page == .None && app.state.view == page
             let target = ContextTarget.Thread { network: net.id.clone(), id: thread.id.clone() }
+            let drag_item = SidebarDragItem.PinnedThread { network: net.id.clone(), id: thread.id.clone(), label: thread.title.clone() }
+            let dimmed = is_drag_source(app, drag_item)
+            let drop_line = drop_pinned_slot_line(app, net.id, thread.id)
+            let fg = if dimmed { p.muted_foreground.with_alpha(0.45) } else { tint(p, on) }
             let ws_name = core.client.workspace_name(net, thread.workspace_id)
             let word = status_word(thread.status)
             let age = if app.now_ms > 0i64 { core.client.format_relative_age(app.now_ms, thread.updated_at_ms) } else { "" }
             let right_meta = if !word.is_empty() { word.clone() } else { age.clone() }
             let sub = if right_meta.is_empty() { ws_name } else { "$ws_name · $right_meta" }
-            let row_h: f32 = if phone { 46.0 } else { 40.0 }
             let extra = if phone { 32.0 } else { 0.0 }
             let room = std.num.max(60.0, w - 44.0 - extra)
-            v.row_at("pin", i, ui.Box { h: .Fixed(row_h), gap: 10.0, align: .Center, style: row_style(mut v, p, on), pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-                v.on_click(.Show(page.clone()))
-                v.describe_label("Pinned: ${thread.title}")
-                thread_mark(mut v, app, thread.harness, tint(p, on))
-                v.col("txt", ui.Box { gap: 1.0 }) { mut v =>
-                    say_within(mut v, "title", thread.title, room, rail_size(app), if on { MEDIUM } else { REGULAR }, tint(p, on))
-                    say_within(mut v, "sub", sub, room, TEXT_2XS, REGULAR, p.muted_foreground)
+            let pin_y = find_pinned_local_y(slots, net.id, thread.id)
+            v.stack_at("pin", i, ui.Box { h: .Fixed(row_h) }) { mut v =>
+                v.row("row", ui.Box { h: .Fill, gap: 10.0, align: .Center, style: row_style(mut v, p, on), pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                    v.on_click(.Show(page.clone()))
+                    if !phone { attach_sidebar_drag(mut v, drag_item, page.clone(), pin_y) }
+                    v.describe_label("Pinned: ${thread.title}")
+                    thread_mark(mut v, app, thread.harness, fg)
+                    v.col("txt", ui.Box { gap: 1.0 }) { mut v =>
+                        say_within(mut v, "title", thread.title, room, rail_size(app), if on { MEDIUM } else { REGULAR }, fg)
+                        say_within(mut v, "sub", sub, room, TEXT_2XS, REGULAR, if dimmed { p.muted_foreground.with_alpha(0.45) } else { p.muted_foreground })
+                    }
+                    if phone {
+                        v.space()
+                        phone_more_button(mut v, p, thread.title, target.clone())
+                    }
                 }
-                if phone {
-                    v.space()
-                    phone_more_button(mut v, p, thread.title, target.clone())
+                if !phone { attach_context_right_click(mut v, target) }
+                if drop_line is .Some(after) { draw_drop_line_overlay(mut v, p, 10.0, after) }
+            }
+        }
+    }
+}
+
+priv fn workspace_order_key(network: core.client.NetworkId, parent: core.domain.WorkspaceId) -> str {
+    "${network.as_str()}:${parent.as_str()}"
+}
+
+priv fn row_depth(row: core.client.TreeRow) -> u64 {
+    match row {
+        .Workspace { depth, .. } => depth,
+        .Channel { depth, .. } => depth,
+        .Thing { depth, .. } => depth,
+        .Thread { depth, .. } => depth,
+        .Inherited { depth, .. } => depth,
+    }
+}
+
+/// Applies client-side sibling workspace display order (`app.workspace_order`) on top of `core.client.sidebar_rows`.
+priv fn ordered_sidebar_rows(app: App, net: core.client.JoinedNetwork) -> Vec<core.client.TreeRow> {
+    let rows = core.client.sidebar_rows(net, app.state.all_things)
+    if app.workspace_order.len() == 0 { return rows }
+    reorder_tree_level(app, net.id, rows.view_of(), core.domain.WorkspaceId.global(), 0u64)
+}
+
+priv fn reorder_tree_level(
+    app: App,
+    network: core.client.NetworkId,
+    rows: [core.client.TreeRow],
+    parent: core.domain.WorkspaceId,
+    depth: u64,
+) -> Vec<core.client.TreeRow> {
+    let leading: Vec<core.client.TreeRow> = []
+    let blocks: Vec<(core.domain.WorkspaceId, Vec<core.client.TreeRow>)> = []
+    let trailing: Vec<core.client.TreeRow> = []
+    let i: u64 = 0u64
+    while i < rows.len() {
+        match rows[i] {
+            .Workspace { id, depth: d, .. } if d == depth => {
+                let block_end = i + 1
+                while block_end < rows.len() && row_depth(rows[block_end]) > depth {
+                    block_end += 1
+                }
+                let inner: Vec<core.client.TreeRow> = [rows[k].clone() for k in (i + 1)..block_end]
+                let reordered_inner = reorder_tree_level(app, network, inner.view_of(), id, depth + 1)
+                let block: Vec<core.client.TreeRow> = [rows[i].clone()]
+                block.append_move(move reordered_inner)
+                blocks.push((id.clone(), move block))
+                i = block_end
+            },
+            _ => {
+                if blocks.len() == 0 { leading.push(rows[i].clone()) } else { trailing.push(rows[i].clone()) }
+                i += 1
+            },
+        }
+    }
+    if blocks.len() > 1 {
+        if app.workspace_order.get_cloned(workspace_order_key(network, parent)) is .Some(order) {
+            let ordered: Vec<(core.domain.WorkspaceId, Vec<core.client.TreeRow>)> = []
+            for wanted in order {
+                for b in blocks {
+                    if b.0 == wanted {
+                        ordered.push((b.0.clone(), b.1.clone()))
+                        break
+                    }
                 }
             }
-            if !phone { attach_context_right_click(mut v, target) }
+            for b in blocks {
+                let already = for o in ordered {
+                    if o.0 == b.0 { break true }
+                } else { false }
+                if !already { ordered.push((b.0.clone(), b.1.clone())) }
+            }
+            blocks = move ordered
+        }
+    }
+    let out: Vec<core.client.TreeRow> = leading
+    for b in blocks {
+        for r in b.1 { out.push(r.clone()) }
+    }
+    for r in trailing { out.push(r.clone()) }
+    out
+}
+
+priv fn sibling_workspace_ids(app: App, net: core.client.JoinedNetwork, parent: core.domain.WorkspaceId) -> Vec<core.domain.WorkspaceId> {
+    let out: Vec<core.domain.WorkspaceId> = []
+    let stack: Vec<(u64, core.domain.WorkspaceId)> = []
+    for row in ordered_sidebar_rows(app, net) {
+        if row is .Workspace { id, depth, .. } {
+            while stack.len() > 0 && stack[stack.len() - 1].0 >= depth {
+                stack.truncate(stack.len() - 1)
+            }
+            let cur_parent = if stack.len() > 0 { stack[stack.len() - 1].1.clone() } else { core.domain.WorkspaceId.global() }
+            if cur_parent == parent { out.push(id.clone()) }
+            stack.push((depth, id.clone()))
+        }
+    }
+    out
+}
+
+priv enum SidebarHitKind {
+    NetworkRoot { network: core.client.NetworkId },
+    PinnedThread { network: core.client.NetworkId, id: core.domain.ThreadId },
+    Workspace { network: core.client.NetworkId, id: core.domain.WorkspaceId, parent: core.domain.WorkspaceId },
+    Thread { network: core.client.NetworkId, id: core.domain.ThreadId },
+    Thing { network: core.client.NetworkId, id: core.domain.ThingId },
+}
+
+priv struct SidebarHitRow {
+    y: f32,
+    h: f32,
+    kind: SidebarHitKind,
+}
+
+priv fn push_thread_subtree_slots(
+    mut slots: Vec<SidebarHitRow>,
+    app: App,
+    net: core.client.JoinedNetwork,
+    thread: core.domain.Thread,
+    children_by_parent: Map<core.domain.ThreadId, Vec<core.domain.Thread>>,
+    mut visited: Set<core.domain.ThreadId>,
+    y: f32,
+) -> f32 {
+    if !visited.insert(thread.id.clone()) { return y }
+    slots.push(SidebarHitRow { y, h: 32.0, kind: .Thread { network: net.id.clone(), id: thread.id.clone() } })
+    let next_y = y + 32.0
+    let children = children_by_parent.get_cloned(thread.id) ?? []
+    if children.len() > 0 && !app.is_thread_folded(net.id, thread.id) {
+        for child in children {
+            next_y = push_thread_subtree_slots(mut slots, app, net, child, children_by_parent, mut visited, next_y)
+        }
+    }
+    next_y
+}
+
+priv fn find_workspace_local_y(slots: [SidebarHitRow], network: core.client.NetworkId, id: core.domain.WorkspaceId) -> f32 {
+    for slot in slots {
+        if slot.kind is .Workspace { network: sn, id: sid, .. } && sn == network && sid == id { return slot.y }
+    }
+    0.0
+}
+
+priv fn find_pinned_local_y(slots: [SidebarHitRow], network: core.client.NetworkId, id: core.domain.ThreadId) -> f32 {
+    for slot in slots {
+        if slot.kind is .PinnedThread { network: sn, id: sid } && sn == network && sid == id { return slot.y }
+    }
+    0.0
+}
+
+priv fn find_thread_local_y(slots: [SidebarHitRow], network: core.client.NetworkId, id: core.domain.ThreadId) -> f32 {
+    for slot in slots {
+        if slot.kind is .Thread { network: sn, id: sid } && sn == network && sid == id { return slot.y }
+    }
+    0.0
+}
+
+priv fn find_thing_local_y(slots: [SidebarHitRow], network: core.client.NetworkId, id: core.domain.ThingId) -> f32 {
+    for slot in slots {
+        if slot.kind is .Thing { network: sn, id: sid } && sn == network && sid == id { return slot.y }
+    }
+    0.0
+}
+
+priv fn sidebar_layout_slots(app: App) -> Vec<SidebarHitRow> {
+    let slots: Vec<SidebarHitRow> = []
+    let y: f32 = 68.0
+    for net in app.state.networks {
+        y += 10.0
+        slots.push(SidebarHitRow { y, h: 32.0, kind: .NetworkRoot { network: net.id.clone() } })
+        y += 32.0
+        let pins = active_pinned_threads(app, net)
+        if pins.len() > 0 {
+            y += 4.0 + 22.0
+            for pin in pins {
+                slots.push(SidebarHitRow { y, h: 40.0, kind: .PinnedThread { network: net.id.clone(), id: pin.id.clone() } })
+                y += 40.0
+            }
+            y += 6.0
+        }
+        let children_by_parent = index_child_threads(net.snapshot())
+        let stack: Vec<(u64, core.domain.WorkspaceId)> = []
+        for row in ordered_sidebar_rows(app, net) {
+            match row {
+                .Workspace { id, depth, .. } => {
+                    while stack.len() > 0 && stack[stack.len() - 1].0 >= depth {
+                        stack.truncate(stack.len() - 1)
+                    }
+                    let parent = if stack.len() > 0 { stack[stack.len() - 1].1.clone() } else { core.domain.WorkspaceId.global() }
+                    slots.push(SidebarHitRow {
+                        y,
+                        h: 32.0,
+                        kind: .Workspace { network: net.id.clone(), id: id.clone(), parent },
+                    })
+                    stack.push((depth, id.clone()))
+                    y += 32.0
+                },
+                .Thread { thread, .. } => {
+                    if thread.parent_thread_id is .Some(pid)
+                        && net.snapshot().threads.get_view(pid) is .Some(parent_t)
+                        && !parent_t.archived
+                        && parent_t.workspace_id == thread.workspace_id
+                    {
+                        continue
+                    }
+                    let visited: Set<core.domain.ThreadId> = Set.new()
+                    y = push_thread_subtree_slots(mut slots, app, net, thread, children_by_parent, mut visited, y)
+                },
+                .Thing { thing, .. } => {
+                    slots.push(SidebarHitRow { y, h: 32.0, kind: .Thing { network: net.id.clone(), id: thing.id.clone() } })
+                    y += 32.0
+                },
+                .Channel { .. } | .Inherited { .. } => { y += 32.0 },
+            }
+        }
+    }
+    slots
+}
+
+priv fn workspace_listed_parent(slots: [SidebarHitRow], network: core.client.NetworkId, id: core.domain.WorkspaceId) -> Option<core.domain.WorkspaceId> {
+    for slot in slots {
+        if slot.kind is .Workspace { network: sn, id: sid, parent } && sn == network && sid == id {
+            return .Some(parent.clone())
+        }
+    }
+    .None
+}
+
+priv fn can_move_workspace_into(
+    app: App,
+    network: core.client.NetworkId,
+    ws_id: core.domain.WorkspaceId,
+    target_parent: core.domain.WorkspaceId,
+) -> bool {
+    if ws_id.is_global() || ws_id == target_parent { return false }
+    let .Some(net) = app.state.network(network) else { return false }
+    if !net.connected { return false }
+    let snap = net.snapshot()
+    let .Some(ws) = snap.workspaces.get_view(ws_id) else { return false }
+    if ws.archived || core.domain.is_effectively_archived(snap, ws_id) { return false }
+    if ws.parent_id == .Some(target_parent.clone()) { return false }
+    if !target_parent.is_global() && (!snap.workspaces.contains(target_parent) || core.domain.is_effectively_archived(snap, target_parent)) {
+        return false
+    }
+    if core.domain.workspace_ancestors(snap, target_parent).contains(ws_id) { return false }
+    core.domain.can_write(core.domain.effective_workspace_role(snap, net.person_id, ws_id))
+        && core.domain.can_write(core.domain.effective_workspace_role(snap, net.person_id, target_parent))
+}
+
+priv fn resolve_sidebar_drop(
+    app: App,
+    item: SidebarDragItem,
+    tree_x: f32,
+    tree_y: f32,
+    tree_w: f32,
+    x: f32,
+    y: f32,
+) -> Option<SidebarDropTarget> {
+    if x < tree_x - 16.0 || x > tree_x + tree_w + 16.0 { return .None }
+    let local_y = y - tree_y
+    let slots = sidebar_layout_slots(app)
+    for slot in slots {
+        if local_y < slot.y || local_y >= slot.y + slot.h { continue }
+        match (item, slot.kind) {
+            (.PinnedThread { network, id, .. }, .PinnedThread { network: tn, id: tid }) if network == tn && id != tid => {
+                let after = (local_y - slot.y) >= slot.h * 0.5
+                return .Some(.PinnedSlot { network: tn.clone(), target: tid.clone(), after })
+            },
+            (.Thread { network, id, .. }, .PinnedThread { network: tn, id: tid }) if network == tn && id != tid => {
+                let after = (local_y - slot.y) >= slot.h * 0.5
+                return .Some(.PinnedSlot { network: tn.clone(), target: tid.clone(), after })
+            },
+            (.Workspace { network, id, .. }, .Workspace { network: tn, id: tid, parent: target_parent }) if network == tn && id != tid => {
+                let rel = (local_y - slot.y) / slot.h
+                if workspace_listed_parent(slots.view_of(), network, id) == .Some(target_parent.clone()) {
+                    if rel < 0.25 {
+                        return .Some(.WorkspaceSlot { network: tn.clone(), parent: target_parent.clone(), target: tid.clone(), after: false })
+                    }
+                    if rel > 0.75 {
+                        return .Some(.WorkspaceSlot { network: tn.clone(), parent: target_parent.clone(), target: tid.clone(), after: true })
+                    }
+                }
+                if can_move_workspace_into(app, tn, id, tid) {
+                    return .Some(.WorkspaceInto { network: tn.clone(), target: tid.clone() })
+                }
+                return .None
+            },
+            (.Workspace { network, id, .. }, .NetworkRoot { network: tn }) if network == tn => {
+                if can_move_workspace_into(app, tn, id, core.domain.WorkspaceId.global()) {
+                    return .Some(.WorkspaceInto { network: tn.clone(), target: core.domain.WorkspaceId.global() })
+                }
+                return .None
+            },
+            _ => { return .None },
+        }
+    }
+    .None
+}
+
+priv fn attach_sidebar_drag(
+    mut v: ui.View<Msg>,
+    move item: SidebarDragItem,
+    move click_page: core.client.ActiveView,
+    local_y: f32,
+) {
+    v.on_drag { ev =>
+        match ev.kind {
+            .Start => .Some(.SidebarDragStart {
+                item: item.clone(),
+                click_page: click_page.clone(),
+                x: ev.x,
+                y: ev.y,
+                tree_x: ev.rect.x,
+                tree_y: ev.rect.y - local_y,
+                tree_w: ev.rect.w,
+            }),
+            .Move => .Some(.SidebarDragMove { x: ev.x, y: ev.y }),
+            .End => .Some(.SidebarDragEnd { x: ev.x, y: ev.y }),
+            .Cancel => .Some(.SidebarDragCancel),
+        }
+    }
+}
+
+priv fn is_drag_source(app: App, item: SidebarDragItem) -> bool {
+    app.sidebar_drag is .Some(d) && d.active && d.item == item
+}
+
+priv fn is_drop_workspace_into(app: App, network: core.client.NetworkId, target: core.domain.WorkspaceId) -> bool {
+    app.sidebar_drag is .Some(d)
+        && d.active
+        && d.drop == .Some(.WorkspaceInto { network: network.clone(), target: target.clone() })
+}
+
+priv fn drop_workspace_slot_line(app: App, network: core.client.NetworkId, target: core.domain.WorkspaceId) -> Option<bool> {
+    if app.sidebar_drag is .Some(d) && d.active {
+        if d.drop is .Some(.WorkspaceSlot { network: dn, target: dt, after, .. }) && dn == network && dt == target {
+            return .Some(after)
+        }
+    }
+    .None
+}
+
+priv fn drop_pinned_slot_line(app: App, network: core.client.NetworkId, target: core.domain.ThreadId) -> Option<bool> {
+    if app.sidebar_drag is .Some(d) && d.active {
+        if d.drop is .Some(.PinnedSlot { network: dn, target: dt, after }) && dn == network && dt == target {
+            return .Some(after)
+        }
+    }
+    .None
+}
+
+priv fn drop_ring_style(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.accent),
+        border: .Some(p.foreground.with_alpha(0.7)),
+        border_w: 1.5,
+        radius: 6.0,
+    })
+}
+
+priv fn draw_drop_line_overlay(mut v: ui.View<Msg>, p: Palette, left_pad: f32, after: bool) {
+    v.col("drop-line", ui.Box {
+        w: .Fill,
+        h: .Fill,
+        justify: if after { .End } else { .Start },
+        pad: ui.Insets { left: left_pad, right: 8.0 },
+    }) { mut v =>
+        v.rect("bar", ui.Box { w: .Fill, h: .Fixed(2.0), style: v.style(ui.Style { bg: .Some(p.foreground), radius: 1.0 }) })
+    }
+}
+
+priv fn drag_item_icon(item: SidebarDragItem) -> Icon {
+    match item {
+        .PinnedThread { .. } => .Pin,
+        .Workspace { .. } => .Folder,
+        .Thread { .. } => .MessageSquare,
+        .Thing { .. } => .FileText,
+    }
+}
+
+priv fn drag_item_label(item: SidebarDragItem) -> str {
+    match item {
+        .PinnedThread { label, .. } => label.clone(),
+        .Workspace { label, .. } => label.clone(),
+        .Thread { label, .. } => label.clone(),
+        .Thing { label, .. } => label.clone(),
+    }
+}
+
+priv fn draw_sidebar_drag_ghost(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let .Some(drag) = app.sidebar_drag else { return }
+    if !drag.active { return }
+    let x = std.num.clamp(drag.cur_x + 14.0, 8.0, std.num.max(8.0, v.vp().w - 220.0))
+    let y = std.num.clamp(drag.cur_y - 14.0, 8.0, std.num.max(8.0, v.vp().h - 44.0))
+    v.col("drag-ghost-layer", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y }, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .SidebarDragCancel)
+        v.row("drag-ghost", ui.Box {
+            w: .Hug, h: .Fixed(30.0), gap: 8.0, align: .Center,
+            style: v.style(ui.Style {
+                overlay: true, bg: .Some(p.popover), border: .Some(p.ring), border_w: 1.0, radius: 6.0,
+                shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.35,
+            }),
+            pad: ui.Insets.xy(10.0, 0.0),
+        }) { mut v =>
+            draw_icon(mut v, "ic", drag_item_icon(drag.item), 14.0, p.popover_foreground)
+            say_within(mut v, "lbl", drag_item_label(drag.item), 180.0, TEXT_XS, MEDIUM, p.popover_foreground)
         }
     }
 }

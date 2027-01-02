@@ -482,12 +482,12 @@ test "steps opened in a thread stay folded in another network's thread with the 
     defer s.scene.close()
     s.app.update(.Show(thread_page("s1")))
     s.redraw()
-    assert s.click("Read, Check · 2 steps") && s.app.expanded_steps.len() == 1
+    assert s.click("Read 1 file, Check · 2 steps") && s.app.expanded_steps.len() == 1
 
     s.app.update(.Show(.Thread { network: garden_id(), id: chat("s1") }))
     s.redraw()
-    assert s.says("Read · 1 step") && !s.says("Read: Autumn notes")
-    assert s.click("Read · 1 step") && s.says("Read: Autumn notes")
+    assert s.says("Read 1 file") && !s.says("Read: Autumn notes")
+    assert s.click("Read 1 file") && s.says("Read: Autumn notes")
     assert s.app.expanded_steps.len() == 2
 }
 
