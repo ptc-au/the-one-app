@@ -41,8 +41,7 @@ priv struct CodexTurnParams {
     input: Vec<CodexInput>,
     @std.Json(omit_empty)
     effort: Option<str> = .None,
-    @std.Json(omit_empty)
-    service_tier: Option<str> = .None,
+    service_tier: str,
 }
 
 @derive(std.Json)
@@ -90,14 +89,23 @@ priv fn codex_turn_params(config: AcpThreadConfig, thread_id: str, prompt: str) 
     }
 }
 
-/// Returns `"fast"` when fast mode / fast service tier is enabled for Codex, or `.None` for standard tier.
-pub fn codex_service_tier(config: AcpThreadConfig) -> Option<str> {
+/// Returns `"fast"` when fast mode / fast service tier is enabled for Codex, or `"default"` when off.
+/// Codex persists `serviceTier: "fast"` across turns and `thread/resume` if omitted, so `"default"` must be sent explicitly.
+pub fn codex_service_tier(config: AcpThreadConfig) -> str {
     if filled_text(config.model_options.get_cloned("serviceTier")) is .Some(tier) {
-        if std.text.lower(tier) == "fast" { return .Some("fast") }
-        return .None
+        if std.text.lower(tier) == "fast" { return "fast" }
+        return "default"
     }
-    if config.model_options.get_cloned("fastMode") == .Some("true") { return .Some("fast") }
-    .None
+    if config.model_options.get_cloned("fastMode") == .Some("true") { return "fast" }
+    "default"
+}
+
+/// Extracts `codexErrorInfo.httpStatusCode` from a Codex error payload when present.
+priv fn codex_error_status(err: std.json.Value) -> Option<i64> {
+    match try std.json.decode<i64>(std.json.encode(json_at(json_at(err, "codexErrorInfo"), "httpStatusCode"))) {
+        .Ok(code) if code > 0 => .Some(code),
+        _ => .None,
+    }
 }
 
 /// How hard the thread's model should think.
@@ -219,6 +227,7 @@ priv struct CodexTurn {
     interrupt_at_ns: u64,
     // The messages that came in pieces, which are whole when they end.
     streamed: Set<str>,
+    last_error_status: Option<i64> = .None,
 }
 
 /// Runs one turn with `codex app-server`.
@@ -357,7 +366,9 @@ priv fn CodexTurn.notice(mut t: CodexTurn, method: str, params: std.json.Value, 
             }
         },
         "error" => {
-            t.log.last_error = json_str(json_at(params, "error"), "message")
+            let err = json_at(params, "error")
+            t.log.last_error = json_str(err, "message")
+            t.last_error_status = codex_error_status(err)
         },
         "turn/completed" => {
             let ended = json_at(params, "turn")
@@ -365,8 +376,13 @@ priv fn CodexTurn.notice(mut t: CodexTurn, method: str, params: std.json.Value, 
                 "completed" => { t.log.completed = true },
                 "interrupted" => t.log.start_cancel(),
                 _ => {
-                    let why = json_str(json_at(ended, "error"), "message") ?? t.log.last_error.clone() ?? "Codex turn failed"
-                    t.log.error = .Some(classify_auth_error("Codex", why))
+                    let err = json_at(ended, "error")
+                    let why = json_str(err, "message") ?? t.log.last_error.clone() ?? "Codex turn failed"
+                    let status: Option<i64> = match codex_error_status(err) {
+                        .Some(code) => .Some(code),
+                        .None => t.last_error_status,
+                    }
+                    t.log.error = .Some(classify_auth_error("Codex", why, status))
                 },
             }
             t.log.over = true
@@ -375,14 +391,16 @@ priv fn CodexTurn.notice(mut t: CodexTurn, method: str, params: std.json.Value, 
     }
 }
 
-/// Asks a person about a Codex approval request while draining stdout so a matching `serverRequest/resolved`
-/// (with exact JSON-typed ID equality) withdraws the prompt immediately. Returns `(choice, withdrawn)`.
+/// Asks a person about a Codex approval request while draining stdout (bounded per tick and in total bytes)
+/// so a matching `serverRequest/resolved` (with exact JSON-typed ID equality) withdraws the prompt immediately.
+/// Returns `(choice, withdrawn)`.
 priv fn ask_codex_person(
     mut log: TurnLog,
     mut child: std.sys.IoChild,
     mut pending: LineBuffer,
     mut stderr_buf: StderrTail,
     mut queued: Vec<CodexMessage>,
+    mut queued_bytes: u64,
     max_held: u64,
     request_id: str,
     summary: str,
@@ -392,22 +410,27 @@ priv fn ask_codex_person(
     let withdrawn = false
     let choice = log.ask_until(summary, allow_or_deny(), on_event, on_permission, { =>
         if withdrawn { return true }
-        while true {
+        for _ in 0..MAX_APPROVAL_DRAIN_LINES {
+            if queued_bytes >= MAX_APPROVAL_QUEUE_BYTES { return has_exited(mut child) }
             match try codex_poll_now(mut child, mut pending, mut stderr_buf, max_held) {
-                .Ok(.Message(.Notice { method: n_method, params: n_params })) if n_method == "serverRequest/resolved" => {
+                .Ok((.Message(.Notice { method: n_method, params: n_params }), bytes)) if n_method == "serverRequest/resolved" => {
                     if json_field(n_params, "requestId") is .Some(rid) && std.json.encode(rid) == request_id {
                         withdrawn = true
                         return true
                     }
                     queued.push(.Notice { method: n_method, params: n_params })
+                    queued_bytes += bytes
                 },
-                .Ok(.Message(msg)) => queued.push(msg),
-                .Ok(.Quiet) => return has_exited(mut child),
-                .Ok(.Gone) => return true,
+                .Ok((.Message(msg), bytes)) => {
+                    queued.push(msg)
+                    queued_bytes += bytes
+                },
+                .Ok((.Quiet, _)) => return has_exited(mut child),
+                .Ok((.Gone, _)) => return true,
                 .Err(_) => return true,
             }
         }
-        false
+        has_exited(mut child)
     })
     (choice, withdrawn)
 }
@@ -431,7 +454,7 @@ priv fn CodexTurn.answer(
             if server.take_resolved(id) { return }
             let (choice, withdrawn) = ask_codex_person(
                 mut t.log, mut server.child, mut server.pending, mut server.stderr_buf, mut server.queued,
-                server.max_held, id, summary, on_event, on_permission,
+                mut server.queued_bytes, server.max_held, id, summary, on_event, on_permission,
             )
             if withdrawn { return }
             "{\"id\":$id,\"result\":${if choice == .Some("allow") { allow } else { deny }}}"

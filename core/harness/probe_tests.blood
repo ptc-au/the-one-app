@@ -212,7 +212,7 @@ for line in sys.stdin:
             print(json.dumps({"id": mid, "result": {"account": {"email": "ada@example.com"}, "requiresOpenaiAuth": True}}), flush=True)
     elif m == "model/list":
         data = [] if mode == "empty" else [
-            {"model": "gpt-live", "displayName": "GPT Live", "isDefault": True, "supportedReasoningEfforts": [{"reasoningEffort": "high"}], "supportsFastMode": True}
+            {"model": "gpt-live", "displayName": "GPT Live", "isDefault": True, "supportedReasoningEfforts": [{"reasoningEffort": "high"}], "serviceTiers": [{"id": "priority", "name": "Fast"}]}
         ]
         print(json.dumps({"id": mid, "result": {"data": data, "nextCursor": None}}), flush=True)
 "#
@@ -264,12 +264,15 @@ test "Codex and OpenCode probes report signed-in, signed-out, broken, and empty 
         let (codex, _) = probe_codex_and_opencode(temp.path(), "no auth required")?
         assert codex.state == .Ready && codex.auth_status == .Unknown && [m.slug.clone() for m in codex.models] == ["gpt-live"]
 
+        let curated_codex = (builtin_provider_snapshot("codex") ?? { assert false; return }).models
+        let curated_oc = (builtin_provider_snapshot("opencode") ?? { assert false; return }).models
+
         let (codex, oc) = probe_codex_and_opencode(temp.path(), "broken")?
-        assert codex.state == .Error && codex.models.is_empty() && codex.message is .Some(m) && m.contains("codex app-server crashed")
-        assert oc.state == .Error && oc.models.is_empty() && oc.message is .Some(m) && m.contains("opencode models failed")
+        assert codex.state == .Error && codex.models == curated_codex && codex.message is .Some(m) && m.contains("codex app-server crashed")
+        assert oc.state == .Error && oc.models == curated_oc && oc.message is .Some(m) && m.contains("opencode models failed")
 
         let (codex, oc) = probe_codex_and_opencode(temp.path(), "empty")?
-        assert codex.state == .Warning && codex.models.is_empty() && codex.message == .Some("codex didn't list its models")
-        assert oc.state == .Error && oc.models.is_empty() && oc.message == .Some("OpenCode could not load its model list.")
+        assert codex.state == .Warning && codex.models == curated_codex && codex.message == .Some("codex didn't list its models")
+        assert oc.state == .Error && oc.models == curated_oc && oc.message == .Some("OpenCode could not load its model list.")
     }
 }

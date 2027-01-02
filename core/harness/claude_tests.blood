@@ -115,6 +115,15 @@ test "a Claude turn that failed says why, in whichever field that is" {
             "\"subtype\":\"success\",\"is_error\":true,\"api_error_status\":403,\"result\":\"Failed to authenticate. API Error: 403 Your organization does not have access to this model.\",\"terminal_reason\":\"api_error\"",
             .Some("Failed to authenticate. API Error: 403 Your organization does not have access to this model."),
         ),
+        // Non-API endings whose assistant text mentions HTTP 401 must NOT be classified as auth failures.
+        (
+            "\"subtype\":\"success\",\"is_error\":false,\"terminal_reason\":\"budget_exhausted\",\"result\":\"The server returned HTTP 401 Unauthorized in the example.\"",
+            .Some("The turn used up its token budget"),
+        ),
+        (
+            "\"subtype\":\"error_max_turns\",\"is_error\":false,\"result\":\"Saw HTTP 401 in the log\"",
+            .Some("Saw HTTP 401 in the log"),
+        ),
     ] {
         let frames = decode_claude_line("{\"type\":\"result\",$fields}")?
         assert frames[frames.len() - 1] is .TurnResult { is_error, error_message, .. } && is_error == why.is_some() && error_message == why

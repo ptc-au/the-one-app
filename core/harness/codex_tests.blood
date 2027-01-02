@@ -32,6 +32,9 @@ for line in sys.stdin:
         send(id=mid, result={"userAgent": "codex/0.180.0"})
     elif method == "initialized":
         greeted = True
+    elif method == "account/read":
+        assert greeted
+        send(id=mid, result={"account": {"email": "ada@example.com"}, "requiresOpenaiAuth": True})
     elif method == "model/list":
         assert greeted
         first = {"model": "gpt-a", "displayName": "GPT A", "isDefault": True, "defaultReasoningEffort": "medium",
@@ -96,6 +99,17 @@ for line in sys.stdin:
             note("withdraw_answers", json.dumps([ans1]))
             item("completed", id="m-w", type="agentMessage", text="Resumed after withdraw.")
             done()
+        elif mode == "flood_withdraw":
+            send(id="f-1", method="item/commandExecution/requestApproval", params={"threadId": "t-1", "turnId": "turn-1", "itemId": "c-1", "command": "echo flood"})
+            # Emit 40,000 notices during approval wait, then withdraw the request.
+            chunk = "\\n".join(json.dumps({"method": "codex/noise", "params": {"n": i}}) for i in range(40000))
+            sys.stdout.write(chunk + "\\n")
+            sys.stdout.flush()
+            send(method="serverRequest/resolved", params={"threadId": "t-1", "requestId": "f-1"})
+            item("completed", id="m-f", type="agentMessage", text="Survived flood.")
+            done()
+        elif mode == "codex_err_401":
+            done("failed", {"message": "Request failed", "codexErrorInfo": {"httpStatusCode": 401}})
         elif mode == "auth401":
             done("failed", {"message": "API Error: 401 Unauthorized"})
         elif mode == "auth403":
@@ -247,10 +261,12 @@ test "Codex's own list has every model, with the efforts that a thread can be sa
         defer temp.close_quiet()
         let driver = mock_codex(temp.path())?
         let server = CodexServer.start(driver.command, driver.args, temp.path(), merged_env([("NOTES", temp.path().clone())]))?
-        let listed = try list_codex_models(mut server, { => false })
+        let probed = try read_codex_probe(mut server, { => false })
         let (code, _) = server.stop(false, 1_000_000_000)
         assert code == .Some(0)
-        let models = codex_models(listed?)
+        let found = probed?
+        assert found.auth_status == .Authenticated
+        let models = found.models
         assert [m.slug.clone() for m in models] == ["gpt-a", "gpt-b"]
         assert models[0].name == "GPT A" && models[0].is_default && !models[1].is_default && models[1].options.is_empty()
         assert reasoning_option_of(models[0]) is .Some(.Select { id: "effort", options, current_value, .. })
@@ -334,41 +350,71 @@ test "Codex withdraws a pending approval on exact-typed serverRequest/resolved a
     }
 }
 
-test "Codex supports fast service tier in turn params and model option descriptors" {
-    // Unit checks for codex_service_tier (standard, fastMode legacy boolean, explicit serviceTier).
+test "Codex buffers 40,000 messages during an approval wait in O(n) time" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-codex")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let began = std.perf.now_ns()
+        let withdrawn = false
+        let done = run_prompt_stream(
+            mock_codex(dir)?, codex_config(dir), "flood_withdraw", { _ev => true },
+            { _summary, _opts, gone =>
+                if wait_until(gone, std.perf.now_ns() + 5_000_000_000) {
+                    withdrawn = true
+                    return .None
+                }
+                .Some("allow")
+            },
+            { => false },
+        )?
+        assert withdrawn && ending(done) == .TurnCompleted && texts(done) == ["Survived flood."]
+        assert std.perf.now_ns() < began + 5_000_000_000
+    }
+}
+
+test "Codex supports fast service tier in turn params, sends default when off across resume, and parses real tiers" {
+    // Unit checks for codex_service_tier (default when off, fast when enabled).
     let base = AcpThreadConfig { cwd: "/work", mcp_url: .None, thread_id: .None, extra_env: [] }
-    assert codex_service_tier(base).is_none()
+    assert codex_service_tier(base) == "default"
     let legacy_fast = AcpThreadConfig { cwd: "/work", mcp_url: .None, thread_id: .None, extra_env: [] }
     legacy_fast.model_options.insert("fastMode", "true")
-    assert codex_service_tier(legacy_fast) == .Some("fast")
+    assert codex_service_tier(legacy_fast) == "fast"
     let explicit_fast = AcpThreadConfig { cwd: "/work", mcp_url: .None, thread_id: .None, extra_env: [] }
     explicit_fast.model_options.insert("serviceTier", "fast")
-    assert codex_service_tier(explicit_fast) == .Some("fast")
+    assert codex_service_tier(explicit_fast) == "fast"
     let explicit_std = AcpThreadConfig { cwd: "/work", mcp_url: .None, thread_id: .None, extra_env: [] }
     explicit_std.model_options.insert("serviceTier", "standard")
     explicit_std.model_options.insert("fastMode", "true")
-    assert codex_service_tier(explicit_std).is_none()
+    assert codex_service_tier(explicit_std) == "default"
 
-    // Model descriptor parsing exposes fastMode when advertised.
-    let raw = std.json.Value.parse("[{\"model\":\"gpt-fast\",\"displayName\":\"GPT Fast\",\"isDefault\":true,\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"high\"}],\"supportedServiceTiers\":[\"standard\",\"fast\"]}]")?
+    // Model descriptor parsing recognizes real Codex 0.180.0 `serviceTiers` and legacy `additionalSpeedTiers`.
+    let raw = std.json.Value.parse("[{\"model\":\"gpt-fast\",\"displayName\":\"GPT Fast\",\"isDefault\":true,\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"high\"}],\"serviceTiers\":[{\"id\":\"priority\",\"name\":\"Fast\"}]},{\"model\":\"gpt-legacy\",\"displayName\":\"GPT Legacy\",\"additionalSpeedTiers\":[\"fast\"]}]")?
     let std.json.Value.List { items } = raw else { assert false; return }
-    let parsed = codex_models([items[0].clone()])
-    assert parsed.len() == 1 && parsed[0].options.len() == 2 && parsed[0].options[1] == fast_mode_option_descriptor()
+    let parsed = codex_models([items[0].clone(), items[1].clone()])
+    assert parsed.len() == 2
+    assert parsed[0].options.len() == 2 && parsed[0].options[1] == fast_mode_option_descriptor()
+    assert parsed[1].options.len() == 1 && parsed[1].options[0] == fast_mode_option_descriptor()
 
-    // Live mock Codex turn sends serviceTier="fast" when enabled and omits it when standard.
+    // Live mock Codex turn: Fast on sends "fast", then resumed turn with Fast off explicitly sends "default".
     provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
         let temp = std.test.TempDir.with_prefix("one-codex")?
         defer temp.close_quiet()
         let dir = temp.path().clone()
         let driver = mock_codex(dir)?
-        let std_done = run_acp_prompt(driver, codex_config(dir), "refuse")?
-        assert ending(std_done) is .TurnFailed { .. } && json_str(noted(dir, "turn"), "serviceTier").is_none()
         let fast_cfg = codex_config(dir)
         fast_cfg.model_options.insert("fastMode", "true")
         let fast_done = run_acp_prompt(driver, fast_cfg, "refuse")?
         assert ending(fast_done) is .TurnFailed { .. } && json_str(noted(dir, "turn"), "serviceTier") == .Some("fast")
 
-        // Auth classification: 401 becomes sign-in prompt, 403 stays verbatim.
+        let off_cfg = AcpThreadConfig { resume_driver_id: .Some("t-1"), ..codex_config(dir) }
+        off_cfg.model_options.insert("fastMode", "false")
+        let off_done = run_acp_prompt(driver, off_cfg, "refuse")?
+        assert ending(off_done) is .TurnFailed { .. } && json_str(noted(dir, "turn"), "serviceTier") == .Some("default")
+
+        // Auth classification: codexErrorInfo.httpStatusCode=401 and text 401 -> sign-in prompt; 403 stays verbatim.
+        let r_info = run_acp_prompt(driver, codex_config(dir), "codex_err_401")?
+        assert ending(r_info) == .TurnFailed { reason: "Authentication required. Run `codex login` and try again." }
         let r401 = run_acp_prompt(driver, codex_config(dir), "auth401")?
         assert ending(r401) == .TurnFailed { reason: "Authentication required. Run `codex login` and try again." }
         let r403 = run_acp_prompt(driver, codex_config(dir), "auth403")?

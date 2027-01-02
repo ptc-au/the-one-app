@@ -6,6 +6,9 @@ priv const FLOOD_POLL_NS: u64 = 1_000_000
 /// Longer than any message of an agent, such as one with a screenshot in it.
 priv const MAX_LINE_BYTES: u64 = 8_388_608
 priv const STDERR_TAIL_BYTES: u64 = 65_536
+/// Memory and per-poll-tick caps for draining stdout while waiting on a human approval.
+priv const MAX_APPROVAL_QUEUE_BYTES: u64 = 16_777_216
+priv const MAX_APPROVAL_DRAIN_LINES: u64 = 256
 priv const SIGTERM: i32 = 15i32
 
 /// What an agent printed that nobody has taken yet.
@@ -207,9 +210,10 @@ priv fn poll_line_now(
         .Ok(n) => n,
         .Err(std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. }) => {
             if !has_exited(mut child) { return .Quiet }
-            return match pending.take_tail() {
-                .Some(text) => .Line { text },
-                .None => .Gone,
+            // What it printed on its way out may still be there.
+            child.read_stdout_within(mut pending.bytes, 0) catch {
+                std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => 0,
+                e => fail HarnessError.Process("read stdout: $e"),
             }
         },
         .Err(e) => fail HarnessError.Process("read stdout: $e"),

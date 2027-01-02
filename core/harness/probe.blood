@@ -307,16 +307,6 @@ priv fn read_codex_probe(mut server: CodexServer, give_up: || -> bool) -> CodexP
     if auth_status == .Unauthenticated {
         return CodexProbeResult { auth_status: .Unauthenticated, models: [] }
     }
-    let entries = list_codex_models_after_greet(mut server, give_up)?
-    CodexProbeResult { auth_status, models: codex_models(entries) }
-}
-
-priv fn list_codex_models(mut server: CodexServer, give_up: || -> bool) -> Vec<std.json.Value> fails { HarnessError } {
-    if server.greet(give_up)? is .Err(why) { fail HarnessError.Protocol(why) }
-    list_codex_models_after_greet(mut server, give_up)?
-}
-
-priv fn list_codex_models_after_greet(mut server: CodexServer, give_up: || -> bool) -> Vec<std.json.Value> fails { HarnessError } {
     let out: Vec<std.json.Value> = []
     let cursor: Map<str, str> = Map.new()
     while true {
@@ -329,7 +319,7 @@ priv fn list_codex_models_after_greet(mut server: CodexServer, give_up: || -> bo
             .Err(why) => fail HarnessError.Protocol(why),
         }
     }
-    out
+    CodexProbeResult { auth_status, models: codex_models(out) }
 }
 
 priv fn codex_provider(move base: core.domain.ServerProvider, probed: Result<CodexProbeResult, HarnessError>) -> core.domain.ServerProvider {
@@ -339,7 +329,6 @@ priv fn codex_provider(move base: core.domain.ServerProvider, probed: Result<Cod
             state: .Error,
             auth_status: .Unknown,
             message: .Some(clip_provider_str(redact_secrets("codex doesn't work: ${e.why()}"))),
-            models: [],
             ..base
         },
     }
@@ -356,7 +345,6 @@ priv fn codex_provider(move base: core.domain.ServerProvider, probed: Result<Cod
             state: .Warning,
             auth_status: found.auth_status,
             message: .Some("codex didn't list its models"),
-            models: [],
             ..base
         }
     }
@@ -379,7 +367,6 @@ priv fn opencode_provider(
                 core.domain.ServerProvider {
                     state: .Error,
                     message: .Some("OpenCode could not load its model list."),
-                    models: [],
                     ..base
                 }
             } else {
@@ -389,7 +376,6 @@ priv fn opencode_provider(
         .Err(why) => core.domain.ServerProvider {
             state: .Error,
             message: .Some(clip_provider_str(redact_secrets("opencode doesn't work: $why"))),
-            models: [],
             ..base
         },
     }

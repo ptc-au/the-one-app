@@ -79,9 +79,7 @@ priv fn codex_models(entries: [std.json.Value]) -> Vec<core.domain.ServerProvide
         }
         let options: Vec<core.domain.ProviderOptionDescriptor> = []
         if !efforts.is_empty() { options.push(reasoning_option("effort", efforts, json_str(entry, "defaultReasoningEffort") ?? "")) }
-        let has_fast = json_bool(entry, "supportsFastMode") == .Some(true)
-            || json_texts(entry, "supportedServiceTiers").contains("fast")
-        if has_fast { options.push(fast_mode_option_descriptor()) }
+        if codex_has_fast_tier(entry) { options.push(fast_mode_option_descriptor()) }
         out.push(core.domain.ServerProviderModel {
             slug,
             short_name: .Some(name.clone()),
@@ -91,6 +89,22 @@ priv fn codex_models(entries: [std.json.Value]) -> Vec<core.domain.ServerProvide
         })
     }
     out
+}
+
+/// Whether a Codex `model/list` entry advertises Fast mode via `serviceTiers` (`id: "priority"` / `"fast"`
+/// or `name: "Fast"`) or legacy `additionalSpeedTiers: ["fast"]`.
+priv fn codex_has_fast_tier(entry: std.json.Value) -> bool {
+    for tier in json_list(entry, "serviceTiers") {
+        if json_str(tier, "id") is .Some(id) {
+            let low = std.text.lower(id)
+            if low == "priority" || low == "fast" { return true }
+        }
+        if json_str(tier, "name") is .Some(name) && std.text.lower(name) == "fast" { return true }
+    }
+    for speed in json_texts(entry, "additionalSpeedTiers") {
+        if std.text.lower(speed) == "fast" { return true }
+    }
+    false
 }
 
 /// Classifies Codex's `account/read` response into an honest authentication status.

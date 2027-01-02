@@ -81,19 +81,68 @@ priv fn keep_end(line: str) -> str {
 
 priv const ACP_AUTH_REQUIRED: i32 = -32000
 
-/// Whether `low` (already lowercased) contains `code` as a standalone HTTP status code,
-/// not as a port number (`:401`) or part of a longer number (`4010`).
-priv fn has_http_status_code(low: str, code: str) -> bool {
+priv const HTTP_STATUS_PREFIXES: [str; 13] = [
+    "http", "http/1.0", "http/1.1", "http/2", "http/2.0",
+    "status", "status code", "status_code", "statuscode",
+    "httpstatuscode", "http_status_code", "api error", "code",
+]
+
+priv const HTTP_401_SUFFIXES: [str; 5] = [
+    "unauthorized", "unauthenticated", "authentication", "invalid", "credentials",
+]
+
+priv const HTTP_403_SUFFIXES: [str; 4] = [
+    "forbidden", "permission", "access denied", "your organization",
+]
+
+/// Whether `low` (already lowercased) contains `code` (`"401"` or `"403"`) in a real HTTP status context
+/// (such as `HTTP 401`, `status: 401`, `{"status":401}`, `statusCode:401`, `API Error: 401`, `401 Unauthorized`),
+/// rejecting unrelated numbers such as `"line 401"`, `:401`, or `:4010`.
+priv fn has_http_status_context(low: str, code: str) -> bool {
+    let trimmed = low.trim()
+    if trimmed == code { return true }
     let n = code.len()
     if low.len() < n { return false }
     let i = 0u64
     while i + n <= low.len() {
         if low.matches_at(i, code) {
-            let before_ok = i == 0 || (!is_digit(low.byte(i - 1)) && low.byte(i - 1) != 58u8)
-            let after_ok = i + n == low.len() || !is_digit(low.byte(i + n))
-            if before_ok && after_ok { return true }
+            let before_digit = i > 0 && is_digit(low.byte(i - 1))
+            let after_digit = i + n < low.len() && is_digit(low.byte(i + n))
+            if !before_digit && !after_digit {
+                if has_status_prefix(low, i) || has_status_suffix(low, i + n, code) { return true }
+            }
         }
         i += 1
+    }
+    false
+}
+
+priv fn has_status_prefix(low: str, at: u64) -> bool {
+    let end = at
+    while end > 0 && (low.byte(end - 1) == 32u8 || low.byte(end - 1) == 9u8 || low.byte(end - 1) == 34u8 || low.byte(end - 1) == 39u8 || low.byte(end - 1) == 58u8 || low.byte(end - 1) == 61u8 || low.byte(end - 1) == 40u8) {
+        end -= 1
+    }
+    let before = low[0..end]
+    for prefix in HTTP_STATUS_PREFIXES {
+        if !before.ends_with(prefix) { continue }
+        let start = end - prefix.len()
+        if start == 0 || !is_word_byte(low.byte(start - 1)) { return true }
+    }
+    false
+}
+
+priv fn has_status_suffix(low: str, after: u64, code: str) -> bool {
+    let start = after
+    while start < low.len() && (low.byte(start) == 32u8 || low.byte(start) == 9u8 || low.byte(start) == 58u8 || low.byte(start) == 45u8) {
+        start += 1
+    }
+    if start == after { return false }
+    let rest = low[start..low.len()]
+    if code == "401" {
+        return HTTP_401_SUFFIXES.any({ s => rest.starts_with(s) })
+    }
+    if code == "403" {
+        return HTTP_403_SUFFIXES.any({ s => rest.starts_with(s) })
     }
     false
 }
@@ -104,8 +153,11 @@ pub fn is_auth_required_error(message: str, http_status: Option<i64> = .None) ->
     if http_status == .Some(403) { return false }
     if http_status == .Some(401) { return true }
     let low = std.text.lower(message)
-    if has_http_status_code(low, "403") { return false }
-    has_http_status_code(low, "401") || low.contains("auth_required")
+    if has_http_status_context(low, "403") { return false }
+    has_http_status_context(low, "401")
+        || low.contains("auth_required")
+        || low.contains("authentication_error")
+        || low.contains("invalid_api_key")
 }
 
 /// Actionable sign-in message for an authentication failure.

@@ -29,18 +29,18 @@ test "driver registry exposes honest built-in drivers and rejects unknown IDs" {
     let all = builtin_drivers()
     assert all.len() == 7
 
-    let expected: [(str, str, ProtocolKind, HarnessCapabilities); 7] = [
-        ("claude-code", "claude", .ClaudeStreamJson, HarnessCapabilities { fork: false, rollback: false, steer: false, plan: true, checkpoints: true }),
-        ("codex", "codex", .CodexJson, HarnessCapabilities.minimal()),
-        ("antigravity", "agy", .AcpStdio, HarnessCapabilities.minimal()),
-        ("pi", "pi", .PiRpc, HarnessCapabilities.minimal()),
-        ("opencode", "opencode", .OpenCodeHttp, HarnessCapabilities.minimal()),
-        ("cursor", "cursor-agent", .AcpStdio, HarnessCapabilities.minimal()),
-        ("acp", "acp", .AcpStdio, HarnessCapabilities.minimal()),
+    let expected: [(str, str, Vec<str>, ProtocolKind, HarnessCapabilities); 7] = [
+        ("claude-code", "claude", [], .ClaudeStreamJson, HarnessCapabilities { fork: false, rollback: false, steer: false, plan: true, checkpoints: true }),
+        ("codex", "codex", [], .CodexJson, HarnessCapabilities.minimal()),
+        ("antigravity", "agy", ["acp"], .AcpStdio, HarnessCapabilities.minimal()),
+        ("pi", "pi", ["--mode", "rpc"], .PiRpc, HarnessCapabilities.minimal()),
+        ("opencode", "opencode", [], .OpenCodeHttp, HarnessCapabilities.minimal()),
+        ("cursor", "cursor-agent", ["acp"], .AcpStdio, HarnessCapabilities.minimal()),
+        ("acp", "acp", [], .AcpStdio, HarnessCapabilities.minimal()),
     ]
-    for (id, cmd, proto, caps) in expected {
+    for (id, cmd, args, proto, caps) in expected {
         let spec = lookup_driver(id)?
-        assert spec.command == cmd && spec.protocol == proto && spec.capabilities == caps
+        assert spec.command == cmd && spec.args == args && spec.protocol == proto && spec.capabilities == caps
     }
 
     assert lookup_driver("nonexistent") is .Err(HarnessError.UnknownDriver { .. })

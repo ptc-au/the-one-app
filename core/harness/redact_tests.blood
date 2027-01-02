@@ -90,6 +90,8 @@ test "secrets and home folders come out of what people see" {
         ("{\\\"token\\\":\\\"in a string\\\",\\\"n\\\":1}", "{\\\"token\\\":\\\"[REDACTED]\\\",\\\"n\\\":1}"),
         ("{\\\"token\\\":\\\"a\\\\🔥b\\\"}", "{\\\"token\\\":\\\"[REDACTED]\\\"}"),
         ("{\\\"token\\\":\\\"a\\nb\\u0041\\\"}", "{\\\"token\\\":\\\"[REDACTED]\\\"}"),
+        ("{\\\"token\\\":\\\"ab\\\\\\\"SECRETTAIL\\\"}", "{\\\"token\\\":\\\"[REDACTED]\\\"}"),
+        ("{\\\"token\\\":\\\"a\\\\\\\\\\\"}", "{\\\"token\\\":\\\"[REDACTED]\\\"}"),
         ("password = 'two words' next", "password = '[REDACTED]' next"),
         ("bad config at /Users/ada/.cursor/cli.json", "bad config at ~/.cursor/cli.json"),
         ("open '/home/ada': denied, file:///home/ada/x", "open '~': denied, file://~/x"),
@@ -113,9 +115,20 @@ test "why a turn failed comes without secrets" {
     }
 }
 
-test "auth failure classification distinguishes 401 and ACP auth_required from 403 and port numbers" {
-    // HTTP 401 and ACP auth_required (-32000) produce an actionable sign-in message with no em-dash.
-    for msg in ["API Error: 401 Credentials expired.", "HTTP 401 Unauthorized", "status=401", "auth_required"] {
+test "auth failure classification distinguishes 401 and ACP auth_required from 403, line numbers, and ports" {
+    // HTTP 401 (including JSON status / statusCode / explicit auth errors) and ACP auth_required (-32000) produce an actionable sign-in message with no em-dash.
+    for msg in [
+        "API Error: 401 Credentials expired.",
+        "HTTP 401 Unauthorized",
+        "HTTP/1.1 401",
+        "status=401",
+        "{\"status\":401}",
+        "statusCode:401",
+        "Response status code: 401",
+        "auth_required",
+        "authentication_error: token expired",
+        "invalid_api_key",
+    ] {
         assert is_auth_required_error(msg)
         let classified = classify_auth_error("Claude", msg)
         assert classified.starts_with("Authentication required. ") && classified.contains("claude auth login") && !classified.contains("—")
@@ -128,12 +141,19 @@ test "auth failure classification distinguishes 401 and ACP auth_required from 4
     let err_403 = "Failed to authenticate. API Error: 403 Your organization does not have access to this model."
     assert !is_auth_required_error(err_403)
     assert !is_auth_required_error(err_403, .Some(403))
+    assert !is_auth_required_error("403 Forbidden")
+    assert !is_auth_required_error("{\"status\":403}")
     assert classify_auth_error("Claude", err_403, .Some(403)) == err_403
     assert classify_auth_error("ACP", "Internal error", .None, .Some(-32603)) == "Internal error"
 
-    // Port numbers like :401 or :4010 are not HTTP 401 status codes.
-    for conn in ["connect ECONNREFUSED 127.0.0.1:401", "connect ECONNREFUSED 127.0.0.1:4010", "request id 40123 failed"] {
-        assert !is_auth_required_error(conn)
-        assert classify_auth_error("OpenCode", conn) == conn
+    // Unrelated numbers (line numbers, port numbers, request IDs) are NEVER classified as HTTP 401.
+    for non_auth in [
+        "Error at line 401: syntax error",
+        "connect ECONNREFUSED 127.0.0.1:401",
+        "connect ECONNREFUSED 127.0.0.1:4010",
+        "request id 40123 failed",
+    ] {
+        assert !is_auth_required_error(non_auth)
+        assert classify_auth_error("OpenCode", non_auth) == non_auth
     }
 }
