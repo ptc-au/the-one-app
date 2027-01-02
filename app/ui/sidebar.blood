@@ -450,7 +450,6 @@ priv fn draw_pinned_section(mut v: ui.View<Msg>, app: App, p: Palette, net: core
                         say_within(mut v, "sub", sub, room, TEXT_2XS, REGULAR, if dimmed { p.muted_foreground.with_alpha(0.45) } else { p.muted_foreground })
                     }
                     if phone {
-                        v.space()
                         phone_more_button(mut v, p, thread.title, target.clone())
                     }
                 }

@@ -28,11 +28,13 @@ priv enum TermAsk {
         workdir: str,
         rows: u16,
         cols: u16,
+        theme: core.client.ThemeMode = .Dark,
     },
     Input { term_id: u64, data: str },
     /// Something was pasted that no terminal would take.
     PasteTooBig { term_id: u64 },
     Resize { term_id: u64, rows: u16, cols: u16 },
+    SetTheme(core.client.ThemeMode),
     Close { term_id: u64 },
 }
 
@@ -78,6 +80,7 @@ priv enum TermCmd {
     Input(str),
     PasteTooBig,
     Resize { rows: u16, cols: u16 },
+    SetTheme(core.client.ThemeMode),
     Close,
 }
 
@@ -174,6 +177,7 @@ priv linear struct TermStart {
     workdir: str,
     rows: u16,
     cols: u16,
+    theme: core.client.ThemeMode,
     cmds: std.sync.Channel<TermCmd>,
 }
 
@@ -235,7 +239,7 @@ priv fn term_loop(asks: std.sync.Channel<TermAsk>, out: std.sync.Channel<CodingE
         while (try asks.recv()) is .Ok(ask) {
             terms = reap_finished_terms(move terms)
             match ask {
-                .Open { key, term_id, workdir, rows, cols } => {
+                .Open { key, term_id, workdir, rows, cols, theme } => {
                     terms = remove_terms_at(move terms, key)
                     let cmd_ch = std.sync.Channel.unbounded<TermCmd>()
                     let cmd_sink = cmd_ch.sink()
@@ -245,6 +249,7 @@ priv fn term_loop(asks: std.sync.Channel<TermAsk>, out: std.sync.Channel<CodingE
                         workdir: workdir.clone(),
                         rows,
                         cols,
+                        theme,
                         cmds: move cmd_ch,
                     }
                     match term_starts.try_send(move start) {
@@ -262,6 +267,11 @@ priv fn term_loop(asks: std.sync.Channel<TermAsk>, out: std.sync.Channel<CodingE
                 .Input { term_id, data } => send_term_cmd_by_id(terms.view_linear(), term_id, .Input(data.clone())),
                 .PasteTooBig { term_id } => send_term_cmd_by_id(terms.view_linear(), term_id, .PasteTooBig),
                 .Resize { term_id, rows, cols } => send_term_cmd_by_id(terms.view_linear(), term_id, .Resize { rows, cols }),
+                .SetTheme(theme) => {
+                    for t in terms.view_linear() {
+                        let _ = t.cmds.send(.SetTheme(theme))
+                    }
+                },
                 .Close { term_id } => { terms = remove_term_by_id(move terms, term_id) },
             }
         }
@@ -824,10 +834,55 @@ priv fn parse_unified_diff(diff_text: str) -> Vec<app.ui.ChangedFile> {
 
 // --- Local PTY + VT Terminal Worker ---
 
-priv fn resolve_vt_color(term: vt.Terminal, color: vt.Color) -> Option<u32> {
+priv fn ansi16_color(idx: u8, theme: core.client.ThemeMode) -> Option<u32> {
+    if idx >= 16u8 { return .None }
+    match theme {
+        .Dark => match idx {
+            0u8 => .Some(0x18181bu32),
+            1u8 => .Some(0xf87171u32),
+            2u8 => .Some(0x4ade80u32),
+            3u8 => .Some(0xfacc15u32),
+            4u8 => .Some(0x60a5fau32),
+            5u8 => .Some(0xc084fcu32),
+            6u8 => .Some(0x22d3eeu32),
+            7u8 => .Some(0xe4e4e7u32),
+            8u8 => .Some(0x71717au32),
+            9u8 => .Some(0xfca5a5u32),
+            10u8 => .Some(0x86efacu32),
+            11u8 => .Some(0xfde047u32),
+            12u8 => .Some(0x93c5fdu32),
+            13u8 => .Some(0xd8b4feu32),
+            14u8 => .Some(0x67e8f9u32),
+            15u8 => .Some(0xffffffu32),
+            _ => .None,
+        },
+        .Light => match idx {
+            0u8 => .Some(0x18181bu32),
+            1u8 => .Some(0xdc2626u32),
+            2u8 => .Some(0x15803du32),
+            3u8 => .Some(0x9a6700u32),
+            4u8 => .Some(0x1d4ed8u32),
+            5u8 => .Some(0x7e22ceu32),
+            6u8 => .Some(0x0e7490u32),
+            7u8 => .Some(0x52525bu32),
+            8u8 => .Some(0x71717au32),
+            9u8 => .Some(0xb91c1cu32),
+            10u8 => .Some(0x166534u32),
+            11u8 => .Some(0x854d0eu32),
+            12u8 => .Some(0x2563ebu32),
+            13u8 => .Some(0x9333eau32),
+            14u8 => .Some(0x0f766eu32),
+            15u8 => .Some(0x18181bu32),
+            _ => .None,
+        },
+    }
+}
+
+priv fn resolve_vt_color(term: vt.Terminal, color: vt.Color, theme: core.client.ThemeMode = .Dark) -> Option<u32> {
     match color {
         .Default => .None,
         .Indexed(idx) => {
+            if ansi16_color(idx, theme) is .Some(hex) { return .Some(hex) }
             let rgb = term.palette_color(.Palette(idx))
             .Some((rgb.r.to_u32() << 16u32) | (rgb.g.to_u32() << 8u32) | rgb.b.to_u32())
         },
@@ -835,14 +890,29 @@ priv fn resolve_vt_color(term: vt.Terminal, color: vt.Color) -> Option<u32> {
     }
 }
 
-priv fn snapshot_vt(term: vt.Terminal, workdir: str) -> app.ui.TermSnapshot {
+priv fn snapshot_vt(term: vt.Terminal, workdir: str, theme: core.client.ThemeMode = .Dark) -> app.ui.TermSnapshot {
     let snap = term.snapshot()
     let lines: Vec<app.ui.TermRow> = []
     for row in snap.rows {
         let runs: Vec<app.ui.TermRun> = []
         for run in row.runs {
-            let fg = resolve_vt_color(term, run.style.fg())
-            let bg = resolve_vt_color(term, run.style.bg())
+            let raw_fg = run.style.fg()
+            let raw_bg = run.style.bg()
+            let has_bg = !(raw_bg is .Default)
+            let fg: Option<u32> = if theme == .Light && has_bg {
+                match raw_fg {
+                    .Indexed(15u8) => .Some(0xffffffu32),
+                    .Indexed(7u8) => .Some(0xf4f4f5u32),
+                    _ => resolve_vt_color(term, raw_fg, theme),
+                }
+            } else {
+                resolve_vt_color(term, raw_fg, theme)
+            }
+            let bg: Option<u32> = if theme == .Light && raw_bg is .Indexed(2u8) && raw_fg is .Indexed(0u8) {
+                .Some(0x4ade80u32)
+            } else {
+                resolve_vt_color(term, raw_bg, theme)
+            }
             let bold = (run.style.attrs & vt.ATTR_BOLD) != 0u16
             let reverse = (run.style.attrs & vt.ATTR_REVERSE) != 0u16
             let hidden = (run.style.attrs & vt.ATTR_HIDDEN) != 0u16
@@ -927,8 +997,8 @@ priv fn flush_pty_writes(mut p: pty.Pty, mut q: Vec<u8>, mut off: u64) -> Result
 /// Which terminal an event is about.
 priv struct TermAt { key: app.ui.WorkspaceKey, term_id: u64, workdir: str }
 
-priv fn TermAt.show(at: TermAt, term: vt.Terminal, out: std.sync.Channel<CodingEvent>) needs { app.links.Wake } {
-    let _ = out.send(.TermSnap { key: at.key.clone(), term_id: at.term_id, snap: snapshot_vt(term, at.workdir) })
+priv fn TermAt.show(at: TermAt, term: vt.Terminal, theme: core.client.ThemeMode, out: std.sync.Channel<CodingEvent>) needs { app.links.Wake } {
+    let _ = out.send(.TermSnap { key: at.key.clone(), term_id: at.term_id, snap: snapshot_vt(term, at.workdir, theme) })
     app.links.Wake.wake()
 }
 
@@ -980,7 +1050,7 @@ priv fn run_terminal_worker(starts: std.sync.Channel<TermStart>, out: std.sync.C
     needs { std.tasks.Tasks, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, app.links.Wake }
 {
     let .Ok(start) = try starts.recv() else { return }
-    let TermStart { key, term_id, workdir, rows, cols, cmds } = move start
+    let TermStart { key, term_id, workdir, rows, cols, theme, cmds } = move start
     defer std.sync.Channel.release(move cmds)
     let at = TermAt { key, term_id, workdir }
     let p = match spawn_shell(at.workdir, rows, cols) {
@@ -993,7 +1063,7 @@ priv fn run_terminal_worker(starts: std.sync.Channel<TermStart>, out: std.sync.C
     defer close_pty(move p)
     set_pty_nonblocking(p)
     let term = vt.Terminal.new(rows.to_u64(), cols.to_u64())
-    at.show(term, out)
+    at.show(term, theme, out)
 
     let buf = std.bytes.Bytes.with_capacity(4096u64)
     let out_q: Vec<u8> = []
@@ -1021,6 +1091,11 @@ priv fn run_terminal_worker(starts: std.sync.Channel<TermStart>, out: std.sync.C
                         std.sys.IoError { kind, .. } => at.complain("Terminal resize failed: ${kind.message()}", out),
                     }
                     term.resize(r.to_u64(), c.to_u64())
+                    dirty = true
+                    last_snap_ns = 0u64
+                },
+                .SetTheme(next_theme) => {
+                    theme = next_theme
                     dirty = true
                     last_snap_ns = 0u64
                 },
@@ -1053,10 +1128,10 @@ priv fn run_terminal_worker(starts: std.sync.Channel<TermStart>, out: std.sync.C
         if dirty && out.len() < MAX_UNREAD_EVENTS && (n == 0u64 || now_ns.saturating_sub(last_snap_ns) >= TERM_SNAP_MIN_NS) {
             dirty = false
             last_snap_ns = now_ns
-            at.show(term, out)
+            at.show(term, theme, out)
         }
         if p.try_wait() is .Some(status) {
-            if dirty { at.show(term, out) }
+            if dirty { at.show(term, theme, out) }
             let _ = out.send(.TermExited { key: at.key.clone(), term_id: at.term_id, code: status.code() })
             app.links.Wake.wake()
             return

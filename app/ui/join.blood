@@ -37,9 +37,8 @@ priv fn form(mut v: ui.View<Msg>, app: App, p: Palette, h: f32, size: f32) {
     v.key(.Enter, ui.Mods {}, .Join)
     let label = if app.join.busy { "Joining..." } else { "Join" }
     let style = v.style(ui.Style {
-        bg: .Some(p.primary),
+        bg: .Some(if app.join.busy { p.primary.with_alpha(0.85) } else { p.primary }),
         radius: if h > 44.0 { 10.0 } else { 8.0 },
-        opacity: if app.join.busy { 0.6 } else { 1.0 },
     })
     v.row("go", ui.Box { h: .Fixed(h), gap: 8.0, align: .Center, justify: .Center, style }) { mut v =>
         v.on_click(.Join)

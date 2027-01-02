@@ -188,7 +188,7 @@ priv fn light() -> Palette {
         sidebar_primary_foreground: rgb(0xfafafa),
         sidebar_ring: rgb(0x9f9fa9),
         success: rgb(0x15803d),
-        warning: rgb(0xd97706),
+        warning: rgb(0xb45309),
         provider_claude: rgb(0xd97757),
         provider_codex: rgb(0x000000),
         provider_antigravity: rgb(0x5b87bf),

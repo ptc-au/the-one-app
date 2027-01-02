@@ -1267,3 +1267,35 @@ test "Audit I-13: safe_join and is_within_root support Windows separators and dr
     assert !is_within_root("C:\\", "D:\\repo\\a.txt")
     assert base_name("C:\\work\\my-repo\\") == "my-repo"
 }
+
+test "Audit J P1-3: resolve_vt_color and snapshot_vt produce distinct accessible dark and light ANSI palettes" {
+    let term = vt.Terminal.new(24u64, 80u64)
+    let dark_yellow = resolve_vt_color(term, .Indexed(3u8), .Dark) ?? { assert false; return }
+    let light_yellow = resolve_vt_color(term, .Indexed(3u8), .Light) ?? { assert false; return }
+    let dark_blue = resolve_vt_color(term, .Indexed(4u8), .Dark) ?? { assert false; return }
+    let light_blue = resolve_vt_color(term, .Indexed(4u8), .Light) ?? { assert false; return }
+    let dark_bright_white = resolve_vt_color(term, .Indexed(15u8), .Dark) ?? { assert false; return }
+    let light_bright_white = resolve_vt_color(term, .Indexed(15u8), .Light) ?? { assert false; return }
+
+    // Dark vs light ANSI colors must resolve to distinct accessible values.
+    assert dark_yellow != light_yellow
+    assert dark_blue != light_blue
+    assert dark_bright_white != light_bright_white
+    // Light yellow and light bright-white must be darkened for contrast on white backgrounds.
+    let ly_g = (light_yellow >> 8u32) & 0xffu32
+    let lbw_r = (light_bright_white >> 16u32) & 0xffu32
+    assert ly_g < 150u32 && lbw_r < 80u32
+    // Dark blue must be brightened for contrast on black backgrounds.
+    let db_b = dark_blue & 0xffu32
+    let db_g = (dark_blue >> 8u32) & 0xffu32
+    assert db_b >= 200u32 && db_g >= 120u32
+
+    // Snapshot preserves non-default bg for FAIL/PASS and crisp white-on-red FAIL in light mode.
+    term.feed_str("\u{001b}[97;41m FAIL \u{001b}[0m \u{001b}[30;42m PASS \u{001b}[0m")
+    let light_snap = snapshot_vt(term, "/tmp", .Light)
+    assert light_snap.lines.len() >= 1 && light_snap.lines[0].runs.len() >= 3
+    let fail_run = light_snap.lines[0].runs[0]
+    let pass_run = light_snap.lines[0].runs[2]
+    assert fail_run.bg.is_some() && fail_run.fg == .Some(0xffffffu32)
+    assert pass_run.bg.is_some() && pass_run.fg.is_some()
+}

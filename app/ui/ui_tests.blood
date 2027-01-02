@@ -6076,8 +6076,8 @@ test "Audit I-8: mentioned uses longest handle match and treats - and _ as ident
     assert ops_hits.len() == 1 && ops_hits[0].id == ops_id
     let dash_hits = mentioned(net, ws("product"), "@ops- please look")
     assert dash_hits.len() == 1 && dash_hits[0].id == ops_id
-    // Hyphenated or underscored extensions must not partially match @ops.
-    assert mentioned(net, ws("product"), "Ignore @ops_v2 and @ops-other").is_empty()
+    // Hyphenated or underscored extensions (including repeated dashes/underscores) must not partially match @ops.
+    assert mentioned(net, ws("product"), "Ignore @ops_v2, @ops-other, @ops--other, and @ops__x").is_empty()
 }
 
 test "Audit I-11: search dialog clamps max_h on short phone viewport with keyboard open" {
@@ -6097,7 +6097,7 @@ test "Audit I-11: search dialog clamps max_h on short phone viewport with keyboa
     for node in nodes {
         if node.id == found_id.bits { found_h = node.h }
     }
-    assert found_h > 0.0
+    assert found_h > 0.0 && found_h <= std.num.max(80.0, s.app.visible_h(s.app.win_h) - 180.0)
 }
 
 test "Audit I-12: desktop terminal_grid_size does not double-subtract TABS_H" {
@@ -6138,4 +6138,152 @@ test "Audit I-14: focused terminal on Linux/Windows suppresses Cmd+Shift+E and C
     s.redraw()
     s.scene.input_with(mut s.app, ui.Input.Key { key: .Char { ch: 'e' }, mods: ui.Mods { cmd: true, shift: true } }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
     assert s.app.state.view is .Tool { tool: .Files, .. }
+}
+
+test "Audit J P1-3: terminal wraps non-default bg and reversed runs in background containers" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.local_coding = true
+    s.app.update(.Show(.Thread { network: acme_id(), id: core.domain.ThreadId.new("s3") }))
+    s.app.update(.Open(.Tool { network: acme_id(), workspace: ws("mobile"), thread: .Some(core.domain.ThreadId.new("s3")), tool: .Terminal }))
+    let key = changes_key(s.app, acme_id(), ws("mobile"), .Some(core.domain.ThreadId.new("s3")))
+    let tid = match s.app.coding.terms.get_view(key) { .Some(st) => st.term_id, .None => 0u64 }
+    assert tid > 0u64
+    let snap = TermSnapshot {
+        rows: 24,
+        cols: 80,
+        lines: [
+            TermRow { runs: [
+                TermRun { start_col: 0, end_col: 6, text: " FAIL ", fg: .Some(0xffffffu32), bg: .Some(0xf87171u32) },
+                TermRun { start_col: 7, end_col: 13, text: "plain ", fg: .None, bg: .None },
+                TermRun { start_col: 14, end_col: 22, text: " NORMAL ", fg: .None, bg: .None, reverse: true },
+            ] },
+        ],
+        cursor_row: 0,
+        cursor_col: 23,
+        cursor_visible: true,
+        cwd: "~/acme-mobile",
+    }
+    s.app.terminal_snapshot(key.network, key.workspace, tid, move snap, key.worktree)
+    s.redraw()
+
+    let row0 = ui.Id.root().child("root").child("window").child("body").child("page").child("term-tab").child("viewport").index(0u64)
+    let bg_fail = s.scene.rect_of(row0.child("rb0")) ?? { assert false; return }
+    let bg_rev = s.scene.rect_of(row0.child("rb2")) ?? { assert false; return }
+    assert bg_fail.w > 0.0 && bg_fail.h == CODE_LINE_H
+    assert bg_rev.w > 0.0 && bg_rev.h == CODE_LINE_H
+    // Default-bg plain run is not wrapped in an `rb1` background container.
+    assert s.scene.rect_of(row0.child("rb1")).is_none()
+    let plain = s.scene.rect_of(row0.child("r1")) ?? { assert false; return }
+    assert plain.w > 0.0 && plain.h == CODE_LINE_H
+    assert bg_fail.x + bg_fail.w <= plain.x + 1.0
+    assert plain.x + plain.w <= bg_rev.x + 1.0
+}
+
+test "Audit J P1-4: pinned sidebar titles do not overlap vertically on 390x844 phone viewport" {
+    let s = screen(.Dark, .Phone)?
+    defer s.scene.close()
+    s.app.win_w = 390.0
+    s.app.win_h = 844.0
+    let s1 = core.domain.ThreadId.new("s1")
+    let s2 = core.domain.ThreadId.new("s2")
+    let s3 = core.domain.ThreadId.new("s3")
+    s.app.restore_pinned_threads(acme_id(), [s1.clone(), s2.clone(), s3.clone()])
+    s.app.update(.Show(.Home))
+    s.redraw()
+
+    let pinned_base = ui.Id.root()
+        .child("root").child("window").child("rail").child("scroll").child("tree")
+        .child("net-${acme_id().as_str()}").child("pinned")
+    let r1 = s.scene.rect_of(pinned_base.child("pin-s1").child("row").child("txt").child("title")) ?? { assert false; return }
+    let r2 = s.scene.rect_of(pinned_base.child("pin-s2").child("row").child("txt").child("title")) ?? { assert false; return }
+    let r3 = s.scene.rect_of(pinned_base.child("pin-s3").child("row").child("txt").child("title")) ?? { assert false; return }
+    let row1 = s.scene.rect_of(pinned_base.child("pin-s1").child("row")) ?? { assert false; return }
+    let row2 = s.scene.rect_of(pinned_base.child("pin-s2").child("row")) ?? { assert false; return }
+    let row3 = s.scene.rect_of(pinned_base.child("pin-s3").child("row")) ?? { assert false; return }
+
+    assert r1.h > 0.0 && r2.h > 0.0 && r3.h > 0.0
+    // Each title must stay inside its own row and never overlap the next pinned row's title.
+    assert r1.y + r1.h <= row1.y + row1.h + 0.5
+    assert r2.y + r2.h <= row2.y + row2.h + 0.5
+    assert r3.y + r3.h <= row3.y + row3.h + 0.5
+    assert r1.y + r1.h <= r2.y
+    assert r2.y + r2.h <= r3.y
+}
+
+test "Audit J P1-5: long 30-line approval command keeps all action buttons unclipped on desktop and phone" {
+    let long_cmd = "Run 30-line deployment script?\n"
+    for line_n in 1..31 {
+        long_cmd.push("kubectl --context staging apply -f deploy/service-$line_n.yaml && echo step-$line_n-ok\n")
+    }
+    let tid = core.domain.ThreadId.new("s-p15-long")
+    let options = ["Allow once", "Always allow", "Reject"]
+
+    for (vp, w, h) in [
+        (core.client.Viewport.Desktop, 1280.0f32, 800.0f32),
+        (core.client.Viewport.Phone, 390.0f32, 844.0f32),
+    ] {
+        let s = screen(.Dark, vp)?
+        defer s.scene.close()
+        s.app.win_w = w
+        s.app.win_h = h
+        let .Some(idx) = s.app.state.index_of(acme_id()) else { assert false; return }
+        let seq = s.app.state.networks[idx].sync.last_seq
+        let _ = s.app.state.networks[idx].receive(.EventBatch { events: [
+            core.domain.SequencedEvent {
+                seq: seq + 1,
+                event: .ThreadCreated {
+                    id: tid.clone(),
+                    workspace_id: ws("mobile"),
+                    device_id: .Some(core.domain.DeviceId.new("ada-laptop")),
+                    title: "Deploy staging cluster",
+                    at_ms: 9_000_000i64,
+                },
+            },
+            core.domain.SequencedEvent {
+                seq: seq + 2,
+                event: .ThreadStatusChanged {
+                    thread_id: tid.clone(),
+                    status: .NeedsYou { summary: "Run deployment script?" },
+                    at_ms: 9_000_001i64,
+                },
+            },
+            core.domain.SequencedEvent {
+                seq: seq + 3,
+                event: .MessageAppended {
+                    id: core.domain.MessageId.new("p15-m1"),
+                    thread_id: tid.clone(),
+                    author_id: .None,
+                    role: "assistant",
+                    content: "",
+                    parts: [.Question { prompt: long_cmd.clone(), options: options.to_vec() }],
+                    seq: 1,
+                    created_at_ms: 9_000_002i64,
+                },
+            },
+        ] })
+        s.app.update(.Show(.Thread { network: acme_id(), id: tid.clone() }))
+        s.redraw()
+
+        let page_root = if vp == .Phone {
+            ui.Id.root().child("root").child("window").child("page").child("thread").child("bottom").child("column").child("question")
+        } else {
+            ui.Id.root().child("root").child("window").child("body").child("page").child("thread").child("bottom").child("column").child("question")
+        }
+        let card = s.scene.rect_of(page_root) ?? { assert false; return }
+        assert card.h > 0.0 && card.y >= 0.0 && card.y + card.h <= h + 0.5
+
+        let answers_id = if s.scene.rect_of(page_root.child("approvals-scroll").child("answers")).is_some() {
+            page_root.child("approvals-scroll").child("answers")
+        } else {
+            page_root.child("answers")
+        }
+        for opt in options {
+            let br = s.scene.rect_of(answers_id.child(opt)) ?? { assert false; return }
+            assert br.w > 0.0 && br.h >= 30.0
+            assert br.y >= card.y - 0.5
+            assert br.y + br.h <= card.y + card.h + 0.5
+            assert br.y + br.h <= h + 0.5
+        }
+    }
 }

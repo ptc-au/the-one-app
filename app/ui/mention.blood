@@ -110,8 +110,14 @@ fn App.start_mention_for(mut app: App, page: core.client.ActiveView) {
 priv fn is_handle_continuation(tail: str) -> bool {
     let .Some(c) = first_letter(tail) else { return false }
     if std.text.is_alphanumeric(c) { return true }
-    if (c == '-' || c == '_') && tail.len() > 1u64 {
-        return first_letter(tail[1u64..tail.len()]) is .Some(next) && std.text.is_alphanumeric(next)
+    if c == '-' || c == '_' {
+        let idx: u64 = 1u64
+        while idx < tail.len() {
+            let .Some(next) = first_letter(tail[idx..tail.len()]) else { return false }
+            if std.text.is_alphanumeric(next) { return true }
+            if next != '-' && next != '_' { return false }
+            idx += 1u64
+        }
     }
     false
 }

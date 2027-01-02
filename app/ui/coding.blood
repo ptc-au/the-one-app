@@ -1212,7 +1212,8 @@ priv fn draw_changes_file_list(mut v: ui.View<Msg>, p: Palette, key: WorkspaceKe
 }
 
 priv fn draw_diff_pane(mut v: ui.View<Msg>, p: Palette, file: ChangedFile) {
-    let add_bg = p.success.with_alpha(0.14)
+    let light = p.background.r > 0.5
+    let add_bg = if light { ui.Color.from_rgb(0xdaf4e0, 1.0) } else { p.success.with_alpha(0.14) }
     let del_bg = p.destructive.with_alpha(0.14)
     v.scroll("diff", ui.Box { h: .Fill }) { mut v =>
         v.col("body", ui.Box { pad: ui.Insets.all(16.0), gap: 12.0 }) { mut v =>
@@ -1333,13 +1334,21 @@ priv fn draw_terminal_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: Worksp
                         }
                         let final_fg = if run.hidden { bg ?? p.background } else { fg }
                         let face = if run.bold { MONO_MEDIUM } else { MONO_REGULAR }
-                        let style = match bg {
-                            .Some(bg_col) => v.style(ui.Style { font: font_for(TEXT_XS, face), color: .Some(final_fg), bg: .Some(bg_col) }),
-                            .None => ink(mut v, TEXT_XS, face, final_fg),
-                        }
                         let w_cols = std.num.max(1u64, run.end_col.saturating_sub(run.start_col))
-                        v.text_box("r$k", run.text, .Fixed(w_cols.to_f32() * col_w), .Fixed(CODE_LINE_H), style)
-                        v.decorative()
+                        let run_w = w_cols.to_f32() * col_w
+                        let text_style = ink(mut v, TEXT_XS, face, final_fg)
+                        match bg {
+                            .Some(bg_col) => {
+                                v.row("rb$k", ui.Box { w: .Fixed(run_w), h: .Fixed(CODE_LINE_H), align: .Center, style: v.style(ui.Style { bg: .Some(bg_col) }) }) { mut v =>
+                                    v.text_box("r$k", run.text, .Fixed(run_w), .Fixed(CODE_LINE_H), text_style)
+                                    v.decorative()
+                                }
+                            },
+                            .None => {
+                                v.text_box("r$k", run.text, .Fixed(run_w), .Fixed(CODE_LINE_H), text_style)
+                                v.decorative()
+                            },
+                        }
                         at = run.end_col
                     }
                     if cursor_here {

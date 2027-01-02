@@ -433,6 +433,7 @@ priv fn carry_out(
             },
             .SaveTheme { mode } => {
                 if err.is_ok() { err = try core.client.save_theme(mode) }
+                let _ = term_asks.send(.SetTheme(mode))
             },
             .SaveProviderPrefs { prefs } => {
                 if err.is_ok() { err = try core.client.save_provider_prefs(prefs) }
@@ -503,7 +504,7 @@ priv fn carry_out(
                 let _ = git_asks.send(GitAsk { key: key.clone(), step: step.clone(), workdir: changes_dir(model, key, dir, workdir) })
             },
             .TerminalOpen { key, term_id, rows, cols } => {
-                let _ = term_asks.send(.Open { key: key.clone(), term_id, workdir: changes_dir(model, key, dir, workdir), rows, cols })
+                let _ = term_asks.send(.Open { key: key.clone(), term_id, workdir: changes_dir(model, key, dir, workdir), rows, cols, theme: model.state.theme })
             },
             .TerminalInput { term_id, data, .. } => {
                 let _ = term_asks.send(.Input { term_id, data: data.clone() })
