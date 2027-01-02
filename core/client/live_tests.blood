@@ -68,6 +68,10 @@ priv fn create(id: str, name: str) -> core.domain.Command {
     .CreateWorkspace { id: core.domain.WorkspaceId.new(id), parent_id: core.domain.WorkspaceId.global(), name: name.clone(), private: false }
 }
 
+priv fn let_in(who: core.domain.PersonId) -> core.domain.Command {
+    .SetRoleGrant { target: .Workspace(core.domain.WorkspaceId.global()), subject: .Person(who.clone()), role: .Editor }
+}
+
 priv fn enroll(me: core.domain.PersonId, device: core.domain.DeviceId) -> core.domain.Command {
     .EnrollDevice {
         id: device.clone(),
@@ -100,6 +104,7 @@ priv fn use_two_servers(acme_url: str, personal_url: str, cache_path: str)
     for i in 0..2 {
         send_command(mut state.networks[i], create("design", "Design"))?
         send_command(mut state.networks[i], .CreatePerson { id: me.clone(), name: "Ada", email: "ada@example.com" })?
+        send_command(mut state.networks[i], let_in(me))?
         send_command(mut state.networks[i], enroll(me, device))?
         send_command(mut state.networks[i], .SetDeviceOnline { id: device.clone(), online: true })?
         send_command(mut state.networks[i], .CreateThread { id: thread.clone(), workspace_id: same.clone(), actor_id: me.clone(), device_id: .None, title: "Plan" })?
@@ -230,6 +235,7 @@ priv fn miss_a_lot(url: str)
     let thread = core.domain.ThreadId.new("s-1")
     let busy = join_network(url, "token-Acme", ada, device)?
     send_command(mut busy, .CreatePerson { id: ada.clone(), name: "Ada", email: "ada@example.com" })?
+    send_command(mut busy, let_in(ada))?
     send_command(mut busy, enroll(ada, device))?
     send_command(mut busy, .SetDeviceOnline { id: device.clone(), online: true })?
     send_command(mut busy, .CreateThread { id: thread.clone(), workspace_id: core.domain.WorkspaceId.global(), actor_id: ada.clone(), device_id: .None, title: "Plan" })?
@@ -268,20 +274,25 @@ priv fn change_database(old_url: str, new_url: str)
     assert net.snapshot().workspaces.len() == 13
 }
 
-/// Someone loses a shared device while they have a thread on it.
-priv fn unshare(url: str) needs { http.Client } fails { LinkError } {
-    let (ben, box, root) = (core.domain.PersonId.new("ben"), core.domain.DeviceId.new("box"), core.domain.WorkspaceId.global())
-    let thread = core.domain.ThreadId.new("s-1")
-    let net = join_network(url, "token-Acme", ben, core.domain.DeviceId.new("ben-phone"))?
-    for who in ["ada", "ben"] {
-        send_command(mut net, .CreatePerson { id: core.domain.PersonId.new(who), name: who.clone(), email: "$who@example.com" })?
+/// Someone loses a device while they have a thread on it, because it moves to a workspace that they aren't in.
+priv fn lose_device(url: str) needs { http.Client } fails { LinkError } {
+    let (ada, ben, box, root) = (core.domain.PersonId.new("ada"), core.domain.PersonId.new("ben"), core.domain.DeviceId.new("box"), core.domain.WorkspaceId.global())
+    let (thread, home) = (core.domain.ThreadId.new("s-1"), core.domain.WorkspaceId.new("ada-home"))
+    let owner = join_network(url, "token-Acme", ada, core.domain.DeviceId.new("ada-phone"))?
+    for (who, role) in [(ada.clone(), core.domain.Role.Editor), (ben.clone(), .Participant)] {
+        send_command(mut owner, .CreatePerson { id: who.clone(), name: who.as_str().to_owned(), email: "${who.as_str()}@example.com" })?
+        send_command(mut owner, .SetRoleGrant { target: .Workspace(root.clone()), subject: .Person(who.clone()), role })?
     }
-    send_command(mut net, enroll(core.domain.PersonId.new("ada"), box))?
-    send_command(mut net, .SetDeviceOnline { id: box.clone(), online: true })?
-    send_command(mut net, .ShareDevice { device_id: box.clone(), workspace_id: root.clone(), thing_id: core.domain.ThingId.new("t-box") })?
-    send_command(mut net, .CreateThread { id: thread.clone(), workspace_id: root, actor_id: ben, device_id: .Some(box.clone()), title: "Plan" })?
+    send_command(mut owner, .CreateWorkspace { id: home.clone(), parent_id: root.clone(), name: "Private", private: true })?
+    send_command(mut owner, enroll(ada, box))?
+    send_command(mut owner, .SetDeviceOnline { id: box.clone(), online: true })?
+
+    let net = join_network(url, "token-Acme", ben, core.domain.DeviceId.new("ben-phone"))?
+    send_command(mut net, .CreateThread { id: thread.clone(), workspace_id: root.clone(), actor_id: ben, device_id: .Some(box.clone()), title: "Plan" })?
     send_command(mut net, write("m-1", thread, "ben", "Hello"))?
-    send_command(mut net, .UnshareDevice { device_id: box })?
+    let take_home: core.domain.Command = .MoveThing { id: core.domain.ThingId.for_device(box), workspace_id: home }
+    assert (try send_command(mut net, take_home)) is .Err(.Refused { status: 403, .. })
+    send_command(mut owner, take_home)?
     assert (try send_command(mut net, write("m-2", thread, "ben", "Still there?"))) is .Err(.Refused { status: 403, .. })
     assert fetch_messages(url, "token-Acme", thread)?.len() == 1
 }
@@ -291,6 +302,7 @@ priv fn read_long_thread(url: str) needs { http.Client } fails { LinkError } {
     let (ada, device, thread) = (core.domain.PersonId.new("ada"), core.domain.DeviceId.new("ada-laptop"), core.domain.ThreadId.new("s-1"))
     let net = join_network(url, "token-Acme", ada, device)?
     send_command(mut net, .CreatePerson { id: ada.clone(), name: "Ada", email: "ada@example.com" })?
+    send_command(mut net, let_in(ada))?
     send_command(mut net, enroll(ada, device))?
     send_command(mut net, .SetDeviceOnline { id: device, online: true })?
     send_command(mut net, .CreateThread { id: thread.clone(), workspace_id: core.domain.WorkspaceId.global(), actor_id: ada, device_id: .None, title: "Plan" })?
@@ -332,7 +344,7 @@ priv fn keep_a_secret(url: str) needs { http.Client } fails { LinkError } {
 }
 
 @derive(Copy)
-priv enum Scene { Apart, Missed, NewDatabase, Unshared, Long, Secret }
+priv enum Scene { Apart, Missed, NewDatabase, LostDevice, Long, Secret }
 
 /// Waits for both servers, uses them, and stops them whatever happened.
 priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, cache_path: str)
@@ -350,7 +362,7 @@ priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, cache_pat
         .Apart => use_two_servers(acme, personal, cache_path)?,
         .Missed => miss_a_lot(acme)?,
         .NewDatabase => change_database(acme, personal)?,
-        .Unshared => unshare(acme)?,
+        .LostDevice => lose_device(acme)?,
         .Long => read_long_thread(acme)?,
         .Secret => keep_a_secret(acme)?,
     }
@@ -427,7 +439,7 @@ test "a person can't go on using a device that is no longer shared with them" {
         std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
     } {
-        play(.Unshared)?
+        play(.LostDevice)?
     }
 }
 

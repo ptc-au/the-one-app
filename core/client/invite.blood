@@ -6,6 +6,8 @@ pub struct Invite {
     pub base_url: str,
     pub token: str,
     pub as_person: Option<core.domain.PersonId> = .None,
+    /// Where the device that joins goes.
+    pub workspace: Option<core.domain.WorkspaceId> = .None,
 }
 
 @derive(Copy, Eq, Show)
@@ -29,18 +31,24 @@ pub fn parse_invite(text: str, default_server: Option<str>) -> Invite fails { Ba
     let address = trim_slashes(parts[0])
     let query = if parts.len() > 1 { parts[1].clone() } else { "" }
     let token = query_value(query, "token")? ?? ""
-    let as_person: Option<core.domain.PersonId> = match query_value(query, "as")? {
-        .Some(raw) => {
-            let pid = raw.trim().clone()
-            if pid.is_empty() { .None } else { .Some(core.domain.PersonId.new(pid)) }
-        },
-        .None => .None,
-    }
+    let as_person: Option<core.domain.PersonId> = match id_value(query, "as")? { .Some(id) => .Some(core.domain.PersonId.new(id)), .None => .None }
+    let workspace: Option<core.domain.WorkspaceId> = match id_value(query, "workspace")? { .Some(id) => .Some(core.domain.WorkspaceId.new(id)), .None => .None }
     if address == "one://join" {
         let .Some(server) = default_server else { fail BadInvite.NoServer }
-        return Invite { base_url: normal_base(server)?, token, as_person }
+        return Invite { base_url: normal_base(server)?, token, as_person, workspace }
     }
-    Invite { base_url: normal_base(address)?, token, as_person }
+    Invite { base_url: normal_base(address)?, token, as_person, workspace }
+}
+
+/// The link that one more device of a person joins with, in a workspace of their choice.
+pub fn device_link(net: JoinedNetwork, workspace: core.domain.WorkspaceId) -> str {
+    "${net.base_url}/join?token=${encoded(net.invite_token)}&as=${encoded(net.person_id.as_str())}&workspace=${encoded(workspace.as_str())}"
+}
+
+priv fn id_value(query: str, name: str) -> Option<str> fails { BadInvite } {
+    let .Some(raw) = query_value(query, name)? else { return .None }
+    let id = raw.trim()
+    if id.is_empty() { .None } else { .Some(id) }
 }
 
 /// One spelling per server, so the same one is never joined twice.

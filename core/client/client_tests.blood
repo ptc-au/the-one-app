@@ -146,15 +146,15 @@ test "the sidebar lists a workspace's Things, its threads, then the workspaces i
 
 test "all Things adds what is inherited, and the network's own" {
     let net = furnished()?
-    assert tree(net, true) == ["0 Design", "1 *Brand guide", "1 #Logo", "1 +1", "1 Ada's room", "2 +2", "0 *House style"]
+    assert tree(net, true) == ["0 Design", "1 *Brand guide", "1 #Logo", "1 +2", "1 Ada's room", "2 +3", "0 *House style", "0 *Laptop"]
     let _ = net.inherited_open.insert(ws("design"))
-    assert tree(net, true) == ["0 Design", "1 *Brand guide", "1 #Logo", "1 +1", "2 *House style", "1 Ada's room", "2 +2", "0 *House style"]
+    assert tree(net, true) == ["0 Design", "1 *Brand guide", "1 #Logo", "1 +2", "2 *Laptop", "2 *House style", "1 Ada's room", "2 +3", "0 *House style", "0 *Laptop"]
 }
 
 test "a search is forgiving, and never finds what a private workspace hides" {
     let net = furnished()?
     let all = search([net.clone()], "", 10)
-    assert names_of(all.threads) == ["Logo"] && names_of(all.things) == ["House style", "Brand guide"]
+    assert names_of(all.threads) == ["Logo"] && names_of(all.things) == ["House style", "Laptop", "Brand guide"]
     assert names_of(search([net.clone()], "brgu", 10).things) == ["Brand guide"]
     assert names_of(search([net.clone()], "design", 10).workspaces) == ["Design"]
     assert search([net.clone()], "budget", 10).things.len() == 0
@@ -164,7 +164,7 @@ test "a search is forgiving, and never finds what a private workspace hides" {
 
 test "a mention offers the Things that reach the workspace" {
     let net = furnished()?
-    assert [t.name.clone() for t in mentionable(net, ws("design"), "", 10)] == ["House style", "Brand guide"]
+    assert [t.name.clone() for t in mentionable(net, ws("design"), "", 10)] == ["Laptop", "House style", "Brand guide"]
     assert [t.name.clone() for t in mentionable(net, ws("design"), "house", 10)] == ["House style"]
 }
 
@@ -206,6 +206,9 @@ test "invite links lead to one address per server" {
         base_url: "https://one.example.com",
         token: "abc",
         as_person: .Some(person("p-admin")),
+    }
+    assert parse_invite("one://join?token=abc&as=ada&workspace=ada%20home", .Some("https://one.example.com"))? == Invite {
+        base_url: "https://one.example.com", token: "abc", as_person: .Some(person("ada")), workspace: .Some(ws("ada home")),
     }
     assert parse_invite("https://one.example.com/join?token=abc&as=%20%20", .None)? == Invite {
         base_url: "https://one.example.com",
@@ -388,11 +391,11 @@ priv fn open_chat(id: str, place: str) -> core.domain.Command {
 
 priv fn asks(id: str) -> core.domain.Command { .SetThreadStatus { thread_id: chat(id), status: .NeedsYou { summary: "Deploy?" } } }
 
-priv fn device(id: str, owner: Option<str>) -> core.domain.Command {
+priv fn device(id: str, owner: Option<str>, place: core.domain.WorkspaceId = core.domain.WorkspaceId.global()) -> core.domain.Command {
     .EnrollDevice {
         id: core.domain.DeviceId.new(id),
         owner_id: match owner { .Some(who) => .Some(person(who)), .None => .None },
-        workspace_id: .None, thing_id: .None, name: id.clone(), platform: .Linux,
+        workspace_id: .Some(place.clone()), thing_id: .None, name: id.clone(), platform: .Linux,
         capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "iroh-$id",
     }
 }
@@ -432,15 +435,17 @@ test "the inbox has what waits for someone on every network, latest first" {
     assert [i.thread.id.as_str().to_owned() for i in inbox_threads([a])] == ["s-5", "s-4", "s-1"]
 }
 
-test "the archive lists what was archived itself, and not what a device left" {
+test "the archive lists what was archived itself, and not what a device left before v13" {
     let net = furnished()?
     commit(mut net, [
         new_ws("attic", "design", "Attic", false), new_ws("box", "attic", "Box", false), document("t-9", "design", "A plan"), open_chat("s-2", "design"),
-        .ShareDevice { device_id: core.domain.DeviceId.new("d-1"), workspace_id: ws("design"), thing_id: core.domain.ThingId.new("t-d") },
-        .UnshareDevice { device_id: core.domain.DeviceId.new("d-1") },
         .ArchiveThing { id: core.domain.ThingId.new("t-1") }, .ArchiveThing { id: core.domain.ThingId.new("t-9") },
         .ArchiveWorkspace { id: ws("attic") },
     ])?
+    let left = core.domain.ThingId.new("t-left")
+    net.sync.snapshot.things.insert(left.clone(), core.domain.Thing {
+        id: left, workspace_id: ws("design"), kind: "device", name: "Old Mac", payload_json: "{}", override_of: .None, disabled: false, archived: true,
+    })
     commit_at(mut net, 100i64, .ArchiveThread { id: chat("s-1") })?
     commit_at(mut net, 200i64, .ArchiveThread { id: chat("s-2") })?
     assert [w.name.clone() for w in archived_workspaces(net)] == ["Attic", "Old"]
@@ -644,6 +649,23 @@ CREATE TABLE messages (
         assert kept.person_id == person("p-admin")
         assert kept.device_id == core.domain.DeviceId.new("desktop-1")
         assert kept.opened() is .Subscribe { after_seq: 0, .. }
+    }
+}
+
+test "what was seen of a network from before every device was a Thing still opens offline, and a whole snapshot is asked for" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate_cache()?
+        let net = furnished()?
+        commit(mut net, [device("lab", .None, ws("design"))])?
+        save_network(net)?
+        let saved = sql"SELECT snapshot_json FROM networks".scalar<str>()?
+        let old = saved.replace("\"workspace_id\":{\"raw\":\"global\"},\"thing_id\":{\"raw\":\"device-d-1\"}", "\"workspace_id\":null,\"thing_id\":null")
+        assert old != saved
+        sql"UPDATE networks SET snapshot_json = $old, head_seq = 7".exec()?
+        sql"DELETE FROM schema_migrations WHERE version >= 9".exec()?
+        migrate_cache()?
+        let back = load_networks()?[0].clone()
+        assert back.last_error.is_none() && back.snapshot() == net.snapshot() && back.opened() is .Subscribe { after_seq: 0, .. }
     }
 }
 

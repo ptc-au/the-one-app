@@ -1,0 +1,105 @@
+namespace core.domain
+
+/// `lived_in`, with Ben, who is an Editor of "team" and only reads "lab", and Ada's private "home".
+priv fn movers() -> Snapshot fails { DomainError } {
+    let snap = lived_in()?
+    for cmd in [
+        Command.CreatePerson { id: PersonId.new("ben"), name: "Ben", email: "ben@example.com" },
+        make_ws("lab", "global"),
+        Command.CreateWorkspace { id: WorkspaceId.new("home"), parent_id: WorkspaceId.global(), name: "Private", private: true },
+        role_in("home", "ada", .Admin),
+        role_in("team", "ben", .Editor),
+        role_in("lab", "ben", .Viewer),
+        make_thing("note", "room", .None),
+    ] { decide_and_apply(mut snap, cmd)? }
+    snap
+}
+
+priv fn role_in(place: str, who: str, role: Role) -> Command {
+    .SetRoleGrant { target: .Workspace(WorkspaceId.new(place)), subject: .Person(PersonId.new(who)), role }
+}
+
+priv fn as_person(snap: Snapshot, who: str, cmd: Command) -> Result<Decision, DomainError> {
+    decide_with_message_context(snap, cmd, .None, 7, .None, .Some(PersonId.new(who)))
+}
+
+priv fn note_to(place: str) -> Command { .MoveThing { id: ThingId.new("note"), workspace_id: WorkspaceId.new(place) } }
+
+priv fn chat_to(place: str) -> Command { .MoveThread { id: ThreadId.new("chat"), workspace_id: WorkspaceId.new(place) } }
+
+test "a Thing moves for an Editor of both workspaces, and for nobody else" {
+    let snap = movers()?
+    let (room, team, lab) = (WorkspaceId.new("room"), WorkspaceId.new("team"), WorkspaceId.new("lab"))
+    let .Ok(done) = as_person(snap, "ben", note_to("team")) else { assert false }
+    assert done.events == [Event.ThingMoved { id: ThingId.new("note"), workspace_id: team.clone(), at_ms: 7 }]
+    assert done.effects == [OutboxEffect.NotifyWorkspaceChanged { workspace_id: room.clone() }, OutboxEffect.NotifyWorkspaceChanged { workspace_id: team.clone() }]
+    // Where it already is, nothing happens.
+    assert as_person(snap, "ben", note_to("room")) is .Ok(same) && same.events.is_empty()
+
+    // Ben only reads the lab, and can't tell that Ada's private workspace exists.
+    assert as_person(snap, "ben", note_to("lab")) == .Err(.EditorRequired { workspace_id: lab.clone() })
+    assert as_person(snap, "ben", note_to("home")) == .Err(.WorkspaceNotFound { id: WorkspaceId.new("home") })
+    assert as_person(snap, "ada", note_to("nowhere")) is .Err(.WorkspaceNotFound { .. })
+    assert as_person(snap, "ada", .MoveThing { id: ThingId.new("none"), workspace_id: team.clone() }) is .Err(.ThingNotFound { .. })
+
+    // Editor where it goes is not enough.
+    decide_and_apply(mut snap, note_to("home"))?
+    assert as_person(snap, "ben", note_to("team")) == .Err(.ThingNotFound { id: ThingId.new("note") })
+    decide_and_apply(mut snap, note_to("lab"))?
+    assert as_person(snap, "ben", note_to("team")) == .Err(.EditorRequired { workspace_id: lab })
+}
+
+test "an archived Thing stays, and nothing moves to an archived workspace" {
+    let snap = movers()?
+    decide_and_apply(mut snap, .ArchiveWorkspace { id: WorkspaceId.new("lab") })?
+    assert decide(snap, note_to("lab")) is .Err(.WorkspaceArchived { .. })
+    assert decide(snap, chat_to("lab")) is .Err(.WorkspaceArchived { .. })
+    decide_and_apply(mut snap, .ArchiveThing { id: ThingId.new("note") })?
+    assert decide(snap, note_to("team")) is .Err(_)
+    decide_and_apply(mut snap, .ArchiveThread { id: ThreadId.new("chat") })?
+    assert decide(snap, chat_to("team")) is .Err(.ThreadArchived { .. })
+}
+
+test "a device moves with its Thing, and a Thing with its comments" {
+    let snap = movers()?
+    let laptop = DeviceId.new("laptop")
+    decide_and_apply(mut snap, .AddThingComment { id: ThingCommentId.new("c"), thing_id: ThingId.new("note"), actor_id: PersonId.new("ada"), body: "Yes" })?
+    decide_and_apply(mut snap, note_to("home"))?
+    assert snap.thing_comments.get_cloned(ThingCommentId.new("c")) is .Some(c) && c.workspace_id == WorkspaceId.new("home")
+
+    let id = ThingId.for_device(laptop)
+    decide_and_apply(mut snap, .MoveThing { id: id.clone(), workspace_id: WorkspaceId.new("home") })?
+    assert snap.things.get_cloned(id) is .Some(t) && t.workspace_id == WorkspaceId.new("home") && t.kind == "device"
+    assert snap.devices.get_cloned(laptop) is .Some(d) && d.workspace_id == WorkspaceId.new("home") && d.online
+}
+
+test "no move leaves an override without what it changes" {
+    let snap = movers()?
+    decide_and_apply(mut snap, make_thing("base", "team", .None))?
+    decide_and_apply(mut snap, make_thing("over", "room", .Some("base")))?
+    assert decide(snap, .MoveThing { id: ThingId.new("base"), workspace_id: WorkspaceId.new("lab") }) is .Err(_)
+    assert decide(snap, .MoveThing { id: ThingId.new("over"), workspace_id: WorkspaceId.new("lab") }) is .Err(_)
+    // Higher up, the override still reaches it.
+    assert decide(snap, .MoveThing { id: ThingId.new("base"), workspace_id: WorkspaceId.global() }) is .Ok(_)
+}
+
+test "an AI Thread moves with the ones it delegated, for who takes part in both workspaces" {
+    let snap = movers()?
+    let ada = PersonId.new("ada")
+    for (id, parent) in [("kid", "chat"), ("grandkid", "kid")] {
+        decide_and_apply(mut snap, .CreateThread {
+            id: ThreadId.new(id), workspace_id: WorkspaceId.new("room"), actor_id: ada.clone(), device_id: .Some(DeviceId.new("laptop")),
+            title: id.clone(), parent_thread_id: .Some(ThreadId.new(parent)),
+        })?
+    }
+    assert as_person(snap, "ben", chat_to("lab")) == .Err(.ParticipantRequired { workspace_id: WorkspaceId.new("lab") })
+    assert as_person(snap, "ben", chat_to("home")) is .Err(.WorkspaceNotFound { .. })
+    assert as_person(snap, "ben", chat_to("room")) is .Ok(same) && same.events.is_empty()
+    assert as_person(snap, "ada", .MoveThread { id: ThreadId.new("kid"), workspace_id: WorkspaceId.new("lab") }) is .Err(.DelegatedThreadStays { .. })
+
+    let .Ok(done) = as_person(snap, "ben", chat_to("team")) else { assert false }
+    apply_events(mut snap, done.events)
+    for id in ["chat", "kid", "grandkid"] {
+        assert snap.threads.get_cloned(ThreadId.new(id)) is .Some(t) && t.workspace_id == WorkspaceId.new("team") && t.device_id == .Some(DeviceId.new("laptop"))
+    }
+}

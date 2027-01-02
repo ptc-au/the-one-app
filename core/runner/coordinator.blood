@@ -201,14 +201,12 @@ pub fn Coordinator.observe(
                 c.tidy_archived(snapshot, mut out)
             },
             .ThreadUnarchived { .. } | .WorkspaceUnarchived { .. } => c.tidy_archived(snapshot, mut out),
-            .WorkspaceMoved { .. } => {
+            .WorkspaceMoved { .. } | .ThingMoved { .. } | .ThreadMoved { .. } => {
                 c.cancel_strays(snapshot, mut out)
                 c.cancel_locked_out(snapshot, mut out)
                 c.tidy_archived(snapshot, mut out)
             },
-            .DeviceUnshared { device_id, .. } => {
-                if device_id == c.device_id { c.cancel_locked_out(snapshot, mut out) }
-            },
+            .RoleGrantSet { .. } | .GroupMemberRemoved { .. } | .WorkspacePrivacyChanged { .. } => c.cancel_locked_out(snapshot, mut out),
             .ThreadCreated { id, device_id, .. } => { let _ = c.note_owner(id, device_id) },
             .ThreadConfigured { thread_id, device_id, .. } => {
                 c.cancel_strays(snapshot, mut out)

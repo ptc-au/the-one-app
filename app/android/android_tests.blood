@@ -162,7 +162,7 @@ test "bootstrap_identity checks person, global role, and device independently an
     assert(repair_cmds.len() == 2u64)
 
     // 3. Partial transport failure must fail the join instead of silently succeeding
-    let failed = bootstrap_identity_with(mut net) { mut _, cmd =>
+    let failed = bootstrap_identity_with(mut net, .None) { mut _, cmd =>
         match cmd {
             .SetRoleGrant { .. } => .Err(.Unreachable { why: "connection reset" }),
             _ => .Ok(()),
@@ -171,7 +171,7 @@ test "bootstrap_identity checks person, global role, and device independently an
     assert(failed is .Err(_))
 
     // 4. Idempotent "already exists" refusal is tolerated cleanly
-    let ok = bootstrap_identity_with(mut net) { mut _, _ =>
+    let ok = bootstrap_identity_with(mut net, .None) { mut _, _ =>
         .Err(.Refused { status: 409u16, why: "PersonAlreadyExists: already exists" })
     }
     assert(ok is .Ok(()))
@@ -227,7 +227,7 @@ test "bootstrap_commands for existing p-admin enrolls only the device and preser
         device,
     )
     other_net.sync.snapshot = net.snapshot().to_owned()
-    let mismatch = bootstrap_identity_with(mut other_net) { mut _, _ => .Ok(()) }
+    let mismatch = bootstrap_identity_with(mut other_net, .None) { mut _, _ => .Ok(()) }
     assert(mismatch is .Err(_))
 }
 

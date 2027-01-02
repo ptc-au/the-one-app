@@ -304,7 +304,7 @@ test "a thread starts on a usable device, and opens once the server has it" {
     assert s.says("Codex") && s.says("Antigravity") && s.says("Pi") && s.says("OpenCode") && s.says("Cursor")
     assert s.click("GPT-6.3-Astra")
     assert s.click("This device")
-    assert s.says("Yours")
+    assert !s.says("Yours")
     assert s.click("Studio Mac mini")
 
     assert s.click("Send")
@@ -2422,7 +2422,7 @@ test "Slice 13B: Document comments toggle, add, offline/refusal draft retention,
     assert resolved_cmd
 }
 
-test "Slice 13B: Pinned sidebar section, pin/unpin persistence effect, and Org-Scale Settings filters & devices split" {
+test "Slice 13B: Pinned sidebar section, pin/unpin persistence effect, and Org-Scale Settings filters" {
     let s = screen(.Dark, .Desktop)?
     let s1 = core.domain.ThreadId.new("s1")
     let s2 = core.domain.ThreadId.new("s2")
@@ -2446,14 +2446,7 @@ test "Slice 13B: Pinned sidebar section, pin/unpin persistence effect, and Org-S
     let unpin_effs = s.app.take_effects()
     assert unpin_effs.len() == 1 && unpin_effs[0] is .SetThreadPin { pinned: false, .. }
 
-    // Org-Scale Settings: Devices split into Your devices / Shared devices
     s.app.update(.Show(.Settings))
-    s.app.update(.SettingsSection(.Devices))
-    s.redraw()
-    assert s.says("Your devices (2)")
-    assert s.says("Shared devices (1)")
-    assert s.says("Ada's iPhone")
-    assert s.says("Studio Mac mini")
 
     // Org-Scale Settings: People and groups search + filter pills
     s.app.update(.SettingsSection(.People))
@@ -3323,8 +3316,8 @@ test "Presence bar hides current user and shows other viewers' first names on th
                 event: .DeviceEnrolled {
                     id: core.domain.DeviceId.new("ben-mac"),
                     owner_id: .Some(who("ben")),
-                    workspace_id: .None,
-                    thing_id: .None,
+                    workspace_id: core.domain.WorkspaceId.global(),
+                    thing_id: core.domain.ThingId.new("device-ben-mac"),
                     name: "Ben's Mac",
                     platform: .MacOS,
                     capabilities: core.domain.DeviceCapabilities.desktop(),
@@ -3353,8 +3346,8 @@ test "Presence bar hides current user and shows other viewers' first names on th
                 event: .DeviceEnrolled {
                     id: core.domain.DeviceId.new("carol-mac"),
                     owner_id: .Some(p2.clone()),
-                    workspace_id: .None,
-                    thing_id: .None,
+                    workspace_id: core.domain.WorkspaceId.global(),
+                    thing_id: core.domain.ThingId.new("device-third"),
                     name: "Carol's Mac",
                     platform: .MacOS,
                     capabilities: core.domain.DeviceCapabilities.desktop(),
@@ -3369,8 +3362,8 @@ test "Presence bar hides current user and shows other viewers' first names on th
                 event: .DeviceEnrolled {
                     id: core.domain.DeviceId.new("dave-mac"),
                     owner_id: .Some(p3.clone()),
-                    workspace_id: .None,
-                    thing_id: .None,
+                    workspace_id: core.domain.WorkspaceId.global(),
+                    thing_id: core.domain.ThingId.new("device-fourth"),
                     name: "Dave's Mac",
                     platform: .MacOS,
                     capabilities: core.domain.DeviceCapabilities.desktop(),
@@ -3928,8 +3921,7 @@ test "New AI thread from Settings targets the selected Settings network, and nar
     phone.app.update(.SettingsSection(.Devices))
     phone.redraw()
     assert phone.says("Ada's laptop")
-    assert phone.says("This device · Online · macOS · Runner")
-    assert phone.says("Usable")
+    assert phone.says("Private · Online · macOS · This device")
 
     // 3. P2-1: Narrow Settings Shortcuts keeps "Changes" and keycap pills intact without mid-word wrapping.
     phone.app.update(.SettingsSection(.Shortcuts))
@@ -4000,6 +3992,8 @@ test "sidebar drag threshold preserves clicks (<5px) and activates drag (>=5px) 
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
     s.app.update(.Show(.Workspace { network: acme_id(), id: ws("product") }))
+    s.app.update(.Fold { network: acme_id(), id: ws("ada-home") })
+    s.app.update(.Fold { network: acme_id(), id: ws("mobile") })
     s.redraw()
 
     // Small movement (<5px) on a workspace row acts as a normal click and navigates to it.
@@ -4026,6 +4020,8 @@ test "sidebar drag threshold preserves clicks (<5px) and activates drag (>=5px) 
 test "sidebar drag-and-drop moves Workspace into target Workspace and guards cycles and cross-network" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
+    s.app.update(.Fold { network: acme_id(), id: ws("ada-home") })
+    s.app.update(.Fold { network: acme_id(), id: ws("mobile") })
     s.redraw()
 
     // Drag Website onto the middle of Mobile app -> emits MoveWorkspace { id: website, new_parent_id: mobile }.

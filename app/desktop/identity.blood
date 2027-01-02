@@ -33,12 +33,13 @@ priv fn own_identity(dir: str) -> Identity needs { std.sys.Fs, std.sys.Random } 
 }
 
 /// What a server is told when it doesn't know them yet. Mail to `.invalid` can't reach anyone.
-priv fn newcomer(who: Identity, platform: core.domain.DevicePlatform) -> core.client.Newcomer {
+priv fn newcomer(who: Identity, platform: core.domain.DevicePlatform, workspace: Option<core.domain.WorkspaceId> = .None) -> core.client.Newcomer {
     core.client.Newcomer {
         name: match tag_of(who.person, PERSON_PREFIX) { .Some(four) => "New member ($four)", .None => who.person.clone() },
         email: "${who.person}@desktop.invalid",
         device_name: match tag_of(who.device, DEVICE_PREFIX) { .Some(four) => if platform == .MacOS { "Mac" } else { "Desktop ($four)" }, .None => who.device.clone() },
         platform,
+        workspace: workspace.clone(),
     }
 }
 

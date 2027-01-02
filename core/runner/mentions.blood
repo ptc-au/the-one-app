@@ -72,7 +72,7 @@ priv fn hear_in_channel(
         // Another device took it while this one was away.
         if was_answered(events, work) { continue }
         if core.domain.require_device_access(snapshot, device, said.author_id, channel.workspace_id) is .Err(_) {
-            work.parts.push(.Text { text: "I can't run on ${device_name(snapshot, device)}, because it isn't shared with this workspace." })
+            work.parts.push(.Text { text: "I can't run on ${device_name(snapshot, device)}, because you don't have access to it." })
             post_reply(mut work, mut out)
             continue
         }
@@ -82,7 +82,7 @@ priv fn hear_in_channel(
 }
 
 /// The device that an agent runs on. When it has none of its own, every runner has to come to the same one: online before
-/// offline, shared before personal, then by ID.
+/// offline, the workspace's own or inherited before the person's others, then by ID.
 priv fn device_for(
     snapshot: core.domain.Snapshot,
     workspace: core.domain.WorkspaceId,
@@ -93,9 +93,10 @@ priv fn device_for(
     let found: Vec<(u64, core.domain.DeviceId)> = []
     for device in snapshot.devices.values_view() {
         if !device.capabilities.run_harness { continue }
+        if !core.domain.is_device_offered(snapshot, device, actor) { continue }
         if core.domain.require_device_access(snapshot, device.id, actor, workspace) is .Err(_) { continue }
-        let personal = core.domain.require_device_access(snapshot, device.id, .None, workspace) is .Err(_)
-        let rank: u64 = (if device.online { 0 } else { 2 }) + (if personal { 1 } else { 0 })
+        let elsewhere = core.domain.require_device_access(snapshot, device.id, .None, workspace) is .Err(_)
+        let rank: u64 = (if device.online { 0 } else { 2 }) + (if elsewhere { 1 } else { 0 })
         found.push((rank, device.id.clone()))
     }
     found.sort()

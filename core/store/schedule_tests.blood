@@ -8,6 +8,7 @@ priv fn furnish_schedules() needs { sql.Db, std.Log } fails { StoreError } {
     let bo = core.domain.PersonId.new("bo")
     let root = core.domain.WorkspaceId.global()
     let _ = apply_at(.CreatePerson { id: bo.clone(), name: "Bo", email: "bo@example.com" }, 1)?
+    let _ = apply_at(.SetRoleGrant { target: .Workspace(root.clone()), subject: .Person(bo.clone()), role: .Editor }, 1)?
     for name in ["pc-1", "pc-2"] {
         let id = core.domain.DeviceId.new(name)
         let _ = apply_at(.EnrollDevice {

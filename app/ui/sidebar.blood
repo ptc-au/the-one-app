@@ -706,6 +706,25 @@ priv fn can_move_workspace_into(
         && core.domain.can_write(core.domain.effective_workspace_role(snap, net.person_id, target_parent))
 }
 
+priv fn drag_network(item: SidebarDragItem) -> core.client.NetworkId {
+    match item { .Workspace { network, .. } | .Thread { network, .. } | .PinnedThread { network, .. } | .Thing { network, .. } => network.clone() }
+}
+
+/// What moves to the workspace that it is dropped on. A workspace has rules of its own.
+priv fn dragged(item: SidebarDragItem) -> Option<Movable> {
+    match item {
+        .Thing { id, .. } => .Some(.Thing(id.clone())),
+        .Thread { id, .. } | .PinnedThread { id, .. } => .Some(.Thread(id.clone())),
+        .Workspace { .. } => .None,
+    }
+}
+
+priv fn resolve_move_into(app: App, item: SidebarDragItem, network: core.client.NetworkId, target: core.domain.WorkspaceId) -> Option<SidebarDropTarget> {
+    let .Some(what) = dragged(item) else { return .None }
+    if drag_network(item) != network || !app.can_move(network, what, target) { return .None }
+    .Some(.WorkspaceInto { network: network.clone(), target: target.clone() })
+}
+
 priv fn resolve_sidebar_drop(
     app: App,
     item: SidebarDragItem,
@@ -750,6 +769,8 @@ priv fn resolve_sidebar_drop(
                 }
                 return .None
             },
+            (_, .Workspace { network: tn, id: tid, .. }) => { return resolve_move_into(app, item, tn, tid) },
+            (_, .NetworkRoot { network: tn }) => { return resolve_move_into(app, item, tn, core.domain.WorkspaceId.global()) },
             _ => { return .None },
         }
     }

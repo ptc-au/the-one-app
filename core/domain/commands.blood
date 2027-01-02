@@ -22,8 +22,6 @@ pub enum DomainError {
     GroupAlreadyExists { id: GroupId },
     DeviceNotFound { id: DeviceId },
     DeviceAlreadyExists { id: DeviceId },
-    DeviceAlreadyShared { id: DeviceId },
-    DeviceNotShared { id: DeviceId },
     DeviceCannotRunHarness { id: DeviceId },
     DeviceOffline { id: DeviceId },
     DeviceNotAccessible { id: DeviceId, workspace_id: WorkspaceId },
@@ -47,6 +45,8 @@ pub enum DomainError {
     ScheduleNotFound,
     ScheduleAlreadyFired { window_minute: i64 },
     EditorRequired { workspace_id: WorkspaceId },
+    ParticipantRequired { workspace_id: WorkspaceId },
+    DelegatedThreadStays { id: ThreadId },
     SecretNotSet { id: ThingId },
     ThingCommentNotFound { id: ThingCommentId },
     ThingCommentAlreadyExists { id: ThingCommentId },
@@ -74,8 +74,6 @@ pub fn DomainError.describe(e: DomainError) -> str {
         .GroupAlreadyExists { id } => "Group ${id.as_str()} already exists",
         .DeviceNotFound { id } => "Device ${id.as_str()} doesn't exist",
         .DeviceAlreadyExists { id } => "Device ${id.as_str()} already exists",
-        .DeviceAlreadyShared { id } => "Device ${id.as_str()} is already shared in a workspace",
-        .DeviceNotShared { id } => "Device ${id.as_str()} isn't shared in a workspace",
         .DeviceCannotRunHarness { id } => "Device ${id.as_str()} can't run coding harnesses",
         .DeviceOffline { id } => "Device ${id.as_str()} is offline",
         .DeviceNotAccessible { id, workspace_id } => "Device ${id.as_str()} isn't accessible in workspace ${workspace_id.as_str()}",
@@ -99,6 +97,8 @@ pub fn DomainError.describe(e: DomainError) -> str {
         .ScheduleNotFound => "This schedule doesn't exist or is off",
         .ScheduleAlreadyFired { .. } => "Another device already took this run",
         .EditorRequired { workspace_id } => "Only an Editor or Admin of workspace ${workspace_id.as_str()} can do this",
+        .ParticipantRequired { workspace_id } => "You can't start AI Threads in workspace ${workspace_id.as_str()}",
+        .DelegatedThreadStays { id } => "AI thread ${id.as_str()} moves with the one that delegated it",
         .SecretNotSet { id } => "Secret ${id.as_str()} has no value yet",
         .ThingCommentNotFound { id } => "Comment ${id.as_str()} doesn't exist",
         .ThingCommentAlreadyExists { id } => "Comment ${id.as_str()} already exists",
@@ -124,6 +124,8 @@ pub enum Command {
         disabled: bool,
     },
     UpdateThing { id: ThingId, name: str, payload_json: str, disabled: Option<bool> },
+    /// Moving a device's Thing moves the device.
+    MoveThing { id: ThingId, workspace_id: WorkspaceId },
     ArchiveThing { id: ThingId },
     UnarchiveThing { id: ThingId },
 
@@ -134,6 +136,7 @@ pub enum Command {
     // Setting `role` to `Role.None` revokes the grant.
     SetRoleGrant { target: GrantTarget, subject: GrantSubject, role: Role },
 
+    /// Without a `workspace_id` the device goes in the network's root workspace.
     EnrollDevice {
         id: DeviceId,
         owner_id: Option<PersonId>,
@@ -143,14 +146,6 @@ pub enum Command {
         platform: DevicePlatform,
         capabilities: DeviceCapabilities,
         iroh_endpoint_id: str,
-    },
-    ShareDevice {
-        device_id: DeviceId,
-        workspace_id: WorkspaceId,
-        thing_id: ThingId,
-    },
-    UnshareDevice {
-        device_id: DeviceId,
     },
     RenameDevice { id: DeviceId, name: str },
     /// The busy threads of a device that goes offline fail, unless `keep_threads` says that it may be back soon.
@@ -204,6 +199,8 @@ pub enum Command {
         content: str,
         parts: Vec<MessagePart>,
     },
+    /// The threads that it delegated move with it.
+    MoveThread { id: ThreadId, workspace_id: WorkspaceId },
     ArchiveThread { id: ThreadId },
     UnarchiveThread { id: ThreadId },
 
@@ -247,6 +244,7 @@ pub enum Event {
         disabled: bool,
     },
     ThingUpdated { id: ThingId, name: str, payload_json: str, disabled: bool },
+    ThingMoved { id: ThingId, workspace_id: WorkspaceId, at_ms: i64 },
     ThingArchived { id: ThingId },
     ThingUnarchived { id: ThingId },
 
@@ -256,26 +254,18 @@ pub enum Event {
     GroupMemberRemoved { group_id: GroupId, person_id: PersonId },
     RoleGrantSet { target: GrantTarget, subject: GrantSubject, role: Role },
 
+    /// Makes the device and its Thing.
     DeviceEnrolled {
         id: DeviceId,
         owner_id: Option<PersonId>,
-        workspace_id: Option<WorkspaceId>,
-        thing_id: Option<ThingId>,
+        workspace_id: WorkspaceId,
+        thing_id: ThingId,
         name: str,
         platform: DevicePlatform,
         capabilities: DeviceCapabilities,
         iroh_endpoint_id: str,
     },
-    DeviceShared {
-        device_id: DeviceId,
-        workspace_id: WorkspaceId,
-        thing_id: ThingId,
-    },
-    DeviceUnshared {
-        device_id: DeviceId,
-        thing_id: ThingId,
-    },
-    DeviceRenamed { id: DeviceId, thing_id: Option<ThingId>, name: str },
+    DeviceRenamed { id: DeviceId, name: str },
     DeviceOnlineChanged { id: DeviceId, online: bool },
 
     ThreadCreated {
@@ -330,6 +320,7 @@ pub enum Event {
         seq: u64,
         created_at_ms: i64 = 0i64,
     },
+    ThreadMoved { id: ThreadId, workspace_id: WorkspaceId, at_ms: i64 },
     ThreadArchived { id: ThreadId, at_ms: i64 = 0i64 },
     ThreadUnarchived { id: ThreadId, at_ms: i64 = 0i64 },
 

@@ -5,29 +5,11 @@ priv const MAX_NAME_BYTES: u64 = 4_096
 priv const MAX_EMOJI_BYTES: u64 = 64
 
 @derive(std.Json)
-priv struct DeviceThingPayload {
-    device_id: str,
-    owner_id: Option<str>,
-    platform: str,
-    iroh_endpoint_id: str,
-}
+priv struct DeviceThingPayload { device_id: str }
 
-priv fn make_device_thing_payload(
-    id: DeviceId,
-    owner_id: Option<PersonId>,
-    platform: DevicePlatform,
-    iroh_endpoint_id: str,
-) -> str {
-    let owner: Option<str> = match owner_id {
-        .Some(p) => .Some(p.as_str().to_owned()),
-        .None => .None,
-    }
-    std.json.encode(DeviceThingPayload {
-        device_id: id.as_str().to_owned(),
-        owner_id: move owner,
-        platform: platform.as_str(),
-        iroh_endpoint_id: iroh_endpoint_id.clone(),
-    })
+/// What the Thing of a device holds. Everything else about it is in the `Device`.
+pub fn device_thing_payload(id: DeviceId) -> str {
+    std.json.encode(DeviceThingPayload { device_id: id.as_str().to_owned() })
 }
 
 priv fn require_non_empty(value: str, field: str) -> Result<(), DomainError> {
@@ -193,10 +175,8 @@ priv fn is_strict_ancestor(snap: Snapshot, ancestor_id: WorkspaceId, ws_id: Work
 }
 
 priv fn is_device_thing(snap: Snapshot, thing_id: ThingId) -> bool {
-    for did in snap.devices.keys_view() {
-        if snap.devices.get_view(did) is .Some(dev) && dev.thing_id is .Some(tid) && tid == thing_id {
-            return true
-        }
+    for dev in snap.devices.values_view() {
+        if dev.thing_id == thing_id { return true }
     }
     false
 }
@@ -277,7 +257,7 @@ priv fn require_overrides_in_reach(after: Snapshot) -> Result<(), DomainError> {
     .Ok(())
 }
 
-/// A device Thing whose device is no longer shared. Sharing the device again makes a new one.
+/// A Thing that a device had before it was taken out of a workspace, when that was still possible.
 pub fn is_left_by_device(snap: Snapshot, thing_id: ThingId) -> bool {
     let root = root_thing_id(snap, thing_id)
     snap.things.get_view(root) is .Some(t) && t.kind == "device" && !is_device_thing(snap, root)
@@ -338,6 +318,10 @@ pub fn decide_with_message_context(
                     private,
                 },
             ]
+            // Nobody else gives its maker a role in a private workspace, because it inherits none but Admin.
+            if private && actor is .Some(maker) && snap.people.contains(maker) {
+                events.push(Event.RoleGrantSet { target: .Workspace(id.clone()), subject: .Person(maker.clone()), role: .Admin })
+            }
             let effects: Vec<OutboxEffect> = [
                 OutboxEffect.NotifyWorkspaceChanged { workspace_id: id.clone() },
             ]
@@ -438,7 +422,7 @@ pub fn decide_with_message_context(
                 return .Err(DomainError.ThingAlreadyExists { id: id.clone() })
             }
             require_secret_payload(kind, payload_json)?
-            // Only sharing or enrolling a device makes one.
+            // Only enrolling a device makes one.
             if kind == "device" { return .Err(DomainError.ReservedDeviceThing { id: id.clone() }) }
             require_active_workspace(snap, workspace_id)?
             if override_of is .Some(base_id) {
@@ -509,6 +493,8 @@ pub fn decide_with_message_context(
             ]
             .Ok(decision_new(move events, move effects))
         },
+
+        Command.MoveThing { id, workspace_id } => move_thing(snap, id, workspace_id, actor, now_ms),
 
         Command.ArchiveThing { id } => {
             let .Some(existing) = snap.things.get_view(id) else {
@@ -685,123 +671,29 @@ pub fn decide_with_message_context(
                     })
                 }
             }
-            let events: Vec<Event> = []
-            let effects: Vec<OutboxEffect> = []
-            match workspace_id {
-                .Some(ws_id) => {
-                    require_active_workspace(snap, ws_id)?
-                    let .Some(tid) = thing_id else {
-                        return .Err(DomainError.EmptyField { field: "thing_id" })
-                    }
-                    require_id(tid.as_str(), "thing_id")?
-                    if snap.things.contains(tid) {
-                        return .Err(DomainError.ThingAlreadyExists { id: tid.clone() })
-                    }
-                    let payload_json = make_device_thing_payload(id, owner_id, platform, iroh_endpoint_id)
-                    events.push(Event.ThingCreated {
-                        id: tid.clone(),
-                        workspace_id: ws_id.clone(),
-                        kind: "device",
-                        name: name.clone(),
-                        payload_json: move payload_json,
-                        override_of: .None,
-                        disabled: false,
-                    })
-                    effects.push(OutboxEffect.NotifyWorkspaceChanged { workspace_id: ws_id.clone() })
+            let ws_id = workspace_id.clone() ?? WorkspaceId.global()
+            if workspace_id.is_some() && actor is .Some(person) {
+                require_participant(snap, person, ws_id, .WorkspaceNotFound { id: ws_id.clone() })?
+            }
+            require_active_workspace(snap, ws_id)?
+            if thing_id is .Some(tid) { require_id(tid.as_str(), "thing_id")? }
+            let tid = thing_id.clone() ?? ThingId.for_device(id)
+            if snap.things.contains(tid) { return .Err(DomainError.ThingAlreadyExists { id: tid }) }
+            .Ok(decision_new([
+                Event.DeviceEnrolled {
+                    id: id.clone(),
+                    owner_id: owner_id.clone(),
+                    workspace_id: ws_id.clone(),
+                    thing_id: tid,
+                    name: name.clone(),
+                    platform,
+                    capabilities,
+                    iroh_endpoint_id: iroh_endpoint_id.clone(),
                 },
-                .None => {
-                    if thing_id.is_some() {
-                        return .Err(DomainError.InvalidPayload {
-                            reason: "personal device cannot specify thing_id without workspace_id",
-                        })
-                    }
-                },
-            }
-            events.push(Event.DeviceEnrolled {
-                id: id.clone(),
-                owner_id: owner_id.clone(),
-                workspace_id: workspace_id.clone(),
-                thing_id: thing_id.clone(),
-                name: name.clone(),
-                platform,
-                capabilities,
-                iroh_endpoint_id: iroh_endpoint_id.clone(),
-            })
-            effects.push(OutboxEffect.NotifyDeviceEnrolled {
-                device_id: id.clone(),
-                iroh_endpoint_id: iroh_endpoint_id.clone(),
-            })
-            .Ok(decision_new(move events, move effects))
-        },
-
-        Command.ShareDevice { device_id, workspace_id, thing_id } => {
-            require_id(thing_id.as_str(), "thing_id")?
-            let .Some(dev) = snap.devices.get_view(device_id) else {
-                return .Err(DomainError.DeviceNotFound { id: device_id.clone() })
-            }
-            if dev.workspace_id.is_some() || dev.thing_id.is_some() {
-                return .Err(DomainError.DeviceAlreadyShared { id: device_id.clone() })
-            }
-            if snap.things.contains(thing_id) {
-                return .Err(DomainError.ThingAlreadyExists { id: thing_id.clone() })
-            }
-            require_active_workspace(snap, workspace_id)?
-            let payload_json = make_device_thing_payload(device_id, dev.owner_id, dev.platform, dev.iroh_endpoint_id)
-            let events: Vec<Event> = [
-                Event.ThingCreated {
-                    id: thing_id.clone(),
-                    workspace_id: workspace_id.clone(),
-                    kind: "device",
-                    name: dev.name.clone(),
-                    payload_json: move payload_json,
-                    override_of: .None,
-                    disabled: false,
-                },
-                Event.DeviceShared {
-                    device_id: device_id.clone(),
-                    workspace_id: workspace_id.clone(),
-                    thing_id: thing_id.clone(),
-                },
-            ]
-            let effects: Vec<OutboxEffect> = [
-                OutboxEffect.NotifyWorkspaceChanged { workspace_id: workspace_id.clone() },
-            ]
-            .Ok(decision_new(move events, move effects))
-        },
-
-        Command.UnshareDevice { device_id } => {
-            let .Some(dev) = snap.devices.get_view(device_id) else {
-                return .Err(DomainError.DeviceNotFound { id: device_id.clone() })
-            }
-            let (.Some(ws_id), .Some(tid)) = (dev.workspace_id.clone(), dev.thing_id.clone()) else {
-                return .Err(DomainError.DeviceNotShared { id: device_id.clone() })
-            }
-            let events: Vec<Event> = []
-            if snap.things.get_view(tid) is .Some(t) && !t.archived {
-                events.push(Event.ThingArchived { id: tid.clone() })
-            }
-            // Archive any active override Things targeting this Device Thing so no stale
-            // overrides or ghost devices survive unsharing.
-            let override_ids: Vec<ThingId> = []
-            for other_id in snap.things.keys_view() {
-                if other_id == tid { continue }
-                let .Some(other) = snap.things.get_view(other_id) else { continue }
-                if !other.archived && root_thing_id(snap, other_id) == tid {
-                    override_ids.push(other_id.clone())
-                }
-            }
-            override_ids.sort()
-            for ov_id in move override_ids {
-                events.push(Event.ThingArchived { id: move ov_id })
-            }
-            events.push(Event.DeviceUnshared {
-                device_id: device_id.clone(),
-                thing_id: move tid,
-            })
-            let effects: Vec<OutboxEffect> = [
-                OutboxEffect.NotifyWorkspaceChanged { workspace_id: move ws_id },
-            ]
-            .Ok(decision_new(move events, move effects))
+            ], [
+                OutboxEffect.NotifyWorkspaceChanged { workspace_id: ws_id },
+                OutboxEffect.NotifyDeviceEnrolled { device_id: id.clone(), iroh_endpoint_id: iroh_endpoint_id.clone() },
+            ]))
         },
 
         Command.RenameDevice { id, name } => {
@@ -809,19 +701,9 @@ pub fn decide_with_message_context(
             let .Some(dev) = snap.devices.get_view(id) else {
                 return .Err(DomainError.DeviceNotFound { id: id.clone() })
             }
-            let thing_id = dev.thing_id.clone()
-            let effects: Vec<OutboxEffect> = []
-            if dev.workspace_id is .Some(ws_id) {
-                effects.push(OutboxEffect.NotifyWorkspaceChanged { workspace_id: ws_id.clone() })
-            }
-            let events: Vec<Event> = [
-                Event.DeviceRenamed {
-                    id: id.clone(),
-                    thing_id: move thing_id,
-                    name: name.clone(),
-                },
-            ]
-            .Ok(decision_new(move events, move effects))
+            .Ok(decision_new([Event.DeviceRenamed { id: id.clone(), name: name.clone() }], [
+                OutboxEffect.NotifyWorkspaceChanged { workspace_id: dev.workspace_id.clone() },
+            ]))
         },
 
         Command.SetDeviceOnline { id, online, keep_threads } => {
@@ -1078,7 +960,7 @@ pub fn decide_with_message_context(
             if author_id is .Some(pid) && !snap.people.contains(pid) {
                 return .Err(DomainError.PersonNotFound { id: pid.clone() })
             }
-            // What a person says starts a turn, so the device may have been unshared since the thread got it. One that is
+            // What a person says starts a turn, so the device may have moved out of reach since the thread got it. One that is
             // only offline takes the message up when it is back.
             if role == "user" && thread.device_id is .Some(did) {
                 require_device_access(snap, did, author_id, thread.workspace_id)?
@@ -1109,6 +991,8 @@ pub fn decide_with_message_context(
             ]
             .Ok(decision_new(move events, move effects))
         },
+
+        Command.MoveThread { id, workspace_id } => move_thread(snap, id, workspace_id, actor, now_ms),
 
         Command.ArchiveThread { id } => {
             let .Some(thread) = snap.threads.get_view(id) else {

@@ -40,18 +40,22 @@ priv fn box_id() -> DeviceId { DeviceId.new("box") }
 
 priv fn chat_id() -> ThreadId { ThreadId.new("chat") }
 
-/// The channel world with an online computer of Bo's, a second one that is shared, and a thread on the first.
+/// The channel world with a computer in Bo's private workspace, a second one in the team, and a thread on the first.
 priv fn schedule_world() -> Snapshot fails { DomainError } {
     let snap = channel_world()?
-    for name in ["box", "shared"] {
+    let home = WorkspaceId.new("home")
+    decide_and_apply(mut snap, .CreateWorkspace { id: home.clone(), parent_id: WorkspaceId.global(), name: "Private", private: true })?
+    for (ws, role) in [(WorkspaceId.global(), Role.Editor), (home, .Admin)] {
+        decide_and_apply(mut snap, .SetRoleGrant { target: .Workspace(ws.clone()), subject: .Person(bo()), role })?
+    }
+    for (name, ws) in [("box", "home"), ("shared", "team")] {
         let id = DeviceId.new(name)
         decide_and_apply(mut snap, .EnrollDevice {
-            id: id.clone(), owner_id: .Some(bo()), workspace_id: .None, thing_id: .None, name: name.clone(), platform: .Linux,
+            id: id.clone(), owner_id: .Some(bo()), workspace_id: .Some(WorkspaceId.new(ws)), thing_id: .None, name: name.clone(), platform: .Linux,
             capabilities: DeviceCapabilities.desktop(), iroh_endpoint_id: name.clone(),
         })?
         decide_and_apply(mut snap, .SetDeviceOnline { id, online: true })?
     }
-    decide_and_apply(mut snap, .ShareDevice { device_id: DeviceId.new("shared"), workspace_id: WorkspaceId.new("team"), thing_id: ThingId.new("pc") })?
     decide_and_apply(mut snap, .CreateThread {
         id: chat_id(), workspace_id: WorkspaceId.new("room"), actor_id: bo(), device_id: .Some(box_id()), title: "Chat", schedule_cron: .Some("Every hour"),
     })?

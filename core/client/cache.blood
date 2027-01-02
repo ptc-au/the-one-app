@@ -80,6 +80,20 @@ UPDATE networks SET head_seq = 0;
 // Snapshots from before threads carried per-model options refetch a fresh copy.
 priv const MIGRATION_V8: str = "UPDATE networks SET head_seq = 0;"
 
+// Snapshots from before every device was a Thing can have devices in no workspace. They go in the top one, where the server
+// put them, so what was seen last still opens offline.
+priv const MIGRATION_V9: str = """
+UPDATE networks SET snapshot_json = json_set(snapshot_json, '$.devices', json((
+    SELECT '[' || COALESCE(group_concat(json_set(value,
+        '$.workspace_id', json(COALESCE(json_extract(value, '$.workspace_id'), '{"raw":"global"}')),
+        '$.thing_id', json(COALESCE(json_extract(value, '$.thing_id'), json_object('raw', 'device-' || json_extract(value, '$.id.raw'))))
+    )), '') || ']' FROM json_each(snapshot_json, '$.devices')
+)))
+WHERE json_valid(snapshot_json) AND json_type(snapshot_json, '$.devices') = 'array';
+
+UPDATE networks SET head_seq = 0;
+"""
+
 @derive(Copy, Eq, Show)
 pub enum CacheError { Sql(sql.Error) }
 
@@ -150,6 +164,7 @@ pub fn migrate_cache() needs { sql.Db } fails { CacheError } {
         sql.Migration { version: 6i64, name: "refetch_thread_schedules", up: MIGRATION_V6 },
         sql.Migration { version: 7i64, name: "comments_and_pinned_threads", up: MIGRATION_V7 },
         sql.Migration { version: 8i64, name: "refetch_thread_model_options", up: MIGRATION_V8 },
+        sql.Migration { version: 9i64, name: "devices_are_things", up: MIGRATION_V9 },
     ]
     match try sql.migrate(migrations.view_of()) {
         .Ok(_) => (),

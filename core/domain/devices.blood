@@ -1,8 +1,7 @@
 namespace core.domain
 
 /// Validates whether `device_id` can run a coding harness for `actor` in `thread_ws`.
-/// Requires `run_harness` capability, `online == true`, and either personal ownership or
-/// visibility as an active (non-disabled) shared Device Thing in `effective_things`.
+/// Requires `run_harness` capability, `online == true`, and access to the device.
 pub fn is_device_usable(
     snap: Snapshot,
     device_id: DeviceId,
@@ -27,7 +26,8 @@ pub fn is_device_usable(
     require_device_access(snap, device_id, actor, thread_ws)
 }
 
-/// Whether `actor` may use the device in `thread_ws`: it is their own, or shared there. It may be offline.
+/// Whether `actor` may use the device: they take part in the workspace that it is in. What nobody asked for, such as a
+/// schedule of an AI Agent, runs on the devices of its own workspace and the ones above it. The device may be offline.
 pub fn require_device_access(
     snap: Snapshot,
     device_id: DeviceId,
@@ -37,24 +37,22 @@ pub fn require_device_access(
     let .Some(dev) = snap.devices.get_view(device_id) else {
         return .Err(DomainError.DeviceNotFound { id: device_id.clone() })
     }
-    if actor is .Some(p) && dev.owner_id is .Some(owner) && owner == p {
-        return .Ok(())
+    let has_access = match actor {
+        .Some(person) => can_participate(effective_workspace_role(snap, person, dev.workspace_id)),
+        .None => workspace_ancestors(snap, thread_ws).contains(dev.workspace_id),
     }
-    if dev.thing_id is .Some(tid) {
-        let visible = effective_things(snap, thread_ws)
-        for t in visible {
-            if t.id == tid || root_thing_id(snap, t.id) == tid {
-                return .Ok(())
-            }
-        }
-    }
-    .Err(DomainError.DeviceNotAccessible {
-        id: device_id.clone(),
-        workspace_id: thread_ws.clone(),
-    })
+    if has_access && !is_effectively_archived(snap, dev.workspace_id) { return .Ok(()) }
+    .Err(DomainError.DeviceNotAccessible { id: device_id.clone(), workspace_id: thread_ws.clone() })
 }
 
-/// Returns all online, harness-capable devices accessible to `actor` in `thread_ws`,
+/// Whether a device comes up when `actor` doesn't name one. An Admin may use the devices in everyone's private workspaces,
+/// but only ends up on them by asking.
+pub fn is_device_offered(snap: Snapshot, device: Device, actor: Option<PersonId>) -> bool {
+    let .Some(person) = actor else { return true }
+    device.owner_id == .Some(person.clone()) || !is_inherited_admin_only(snap, person, device.workspace_id)
+}
+
+/// Returns all online, harness-capable devices offered to `actor` in `thread_ws`,
 /// sorted deterministically by `DeviceId`.
 pub fn usable_devices(
     snap: Snapshot,
@@ -62,12 +60,8 @@ pub fn usable_devices(
     thread_ws: WorkspaceId,
 ) -> Vec<Device> {
     let out: Vec<Device> = []
-    for did in snap.devices.keys_view() {
-        if is_device_usable(snap, did, actor, thread_ws) is .Ok(()) {
-            if snap.devices.get_cloned(did) is .Some(dev) {
-                out.push(move dev)
-            }
-        }
+    for dev in snap.devices.values_view() {
+        if is_device_offered(snap, dev, actor) && is_device_usable(snap, dev.id, actor, thread_ws) is .Ok(()) { out.push(dev.clone()) }
     }
     out.sort_by { (a: Device, b: Device) -> std.Ordering => a.id.cmp(b.id) }
     out

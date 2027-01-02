@@ -125,8 +125,5 @@ priv fn thing_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.Jo
 }
 
 priv fn device_is_online(net: core.client.JoinedNetwork, thing: core.domain.Thing) -> bool {
-    for device in net.snapshot().devices.values_view() {
-        if device.thing_id == .Some(thing.id.clone()) { return device.online }
-    }
-    false
+    core.client.device_of(net, thing.id) is .Some(device) && device.online
 }

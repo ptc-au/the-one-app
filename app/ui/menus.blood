@@ -16,6 +16,7 @@ priv fn draw_menu(mut v: ui.View<Msg>, app: App, p: Palette) {
             (if who.is_empty() { "Account" } else { who }, 224.0)
         },
         .Workspace => ("Switch workspace", 264.0),
+        .Move => ("Move to", 264.0),
         .New => ("New", 224.0),
         .Add => ("Add", 224.0),
     }
@@ -34,6 +35,7 @@ priv fn menu_body(mut v: ui.View<Msg>, app: App, p: Palette, picker: Picker) {
         .AgentDevice => agent_device_rows(mut v, app, p),
         .User => user_menu_rows(mut v, app, p),
         .Workspace => workspace_picker_rows(mut v, app, p),
+        .Move => move_rows(mut v, app, p),
         .New => {
             action_row(mut v, app, p, 0, .Plus, "New AI thread", .NewThread)
             action_row(mut v, app, p, 1, .Hash, "Channel", .NewChannel)
@@ -508,41 +510,18 @@ priv fn device_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
             },
         },
     }
-    let yours: Vec<core.domain.Device> = []
-    let shared: Vec<core.domain.Device> = []
-    for device in core.client.usable_devices_for_workspace(net, id) {
-        if device.owner_id == .Some(net.person_id.clone()) { yours.push(device.clone()) } else { shared.push(device.clone()) }
-    }
-    if yours.len() + shared.len() == 0 { menu_label(mut v, p, "No usable device online") }
-    device_group(mut v, app, p, net, "yours", "Yours", yours, chosen, target)
-    device_group(mut v, app, p, net, "shared", core.client.workspace_name(net, id), shared, chosen, target)
-}
-
-priv fn device_group(
-    mut v: ui.View<Msg>,
-    app: App,
-    p: Palette,
-    net: core.client.JoinedNetwork,
-    key: str,
-    label: str,
-    devices: [core.domain.Device],
-    chosen: Option<core.domain.DeviceId>,
-    target: Option<PickerTarget>,
-) {
-    if devices.len() == 0 { return }
-    v.col(key, ui.Box {}) { mut v =>
-        menu_label(mut v, p, label)
-        for i in 0..devices.len() {
-            let name = device_display_name(net, devices[i])
-            let side = if devices[i].id == net.device_id { devices[i].name.clone() } else { "" }
-            let msg: Msg = match target {
-                .Some(.Existing { network, thread }) => .PickThreadDevice { network: network.clone(), thread: thread.clone(), device: devices[i].id.clone() },
-                .Some(.NewInWorkspace { .. }) => .PickNewDevice(devices[i].id.clone()),
-                .None => .PickDevice(devices[i].id.clone()),
-            }
-            menu_row(mut v, app, p, i, name, side, chosen == .Some(devices[i].id.clone()), msg) { mut v =>
-                draw_icon(mut v, "mark", .Laptop, 14.0, p.muted_foreground)
-            }
+    let devices = core.client.usable_devices_for_workspace(net, id)
+    if devices.is_empty() { menu_label(mut v, p, "No usable device online") }
+    for i in 0..devices.len() {
+        let device = devices[i].id.clone()
+        let msg: Msg = match target {
+            .Some(.Existing { network, thread }) => .PickThreadDevice { network: network.clone(), thread: thread.clone(), device },
+            .Some(.NewInWorkspace { .. }) => .PickNewDevice(device),
+            .None => .PickDevice(device),
+        }
+        let side = core.client.workspace_name(net, devices[i].workspace_id)
+        menu_row(mut v, app, p, i, device_display_name(net, devices[i]), side, chosen == .Some(devices[i].id.clone()), msg) { mut v =>
+            draw_icon(mut v, "mark", .Laptop, 14.0, p.muted_foreground)
         }
     }
 }
@@ -632,6 +611,25 @@ priv fn collect_workspace_children(
     }
 }
 
+/// One workspace to choose, as deep as it is in the tree.
+priv fn workspace_row(mut v: ui.View<Msg>, app: App, p: Palette, ix: u64, item: WorkspacePickItem, on: bool, label: str, move msg: Msg) {
+    let phone = app.state.viewport == .Phone
+    let pad_left = 8.0 + std.num.min(item.depth, 4u64).to_f32() * 14.0
+    let look = ui.Style { radius: 6.0, hover_bg: .Some(p.accent), pressed_bg: .Some(p.accent) }
+    if on { look.bg = .Some(p.accent) }
+    v.row_ix(ix, ui.Box { h: .Fixed(if phone { 44.0 } else { 32.0 }), gap: 8.0, align: .Center, style: v.style(look), pad: ui.Insets { left: pad_left, right: 8.0 } }) { mut v =>
+        v.on_click(msg)
+        v.describe_label(label)
+        v.row("chk", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), align: .Center, justify: .Center }) { mut v =>
+            if on { draw_icon(mut v, "ic", .Check, 14.0, p.popover_foreground) }
+            else { draw_icon(mut v, "ic", .Folder, 14.0, p.muted_foreground) }
+        }
+        say_within(mut v, "name", item.name, if phone { 200.0 } else { 180.0 }, body_size(app.state.viewport), if on { MEDIUM } else { REGULAR }, p.popover_foreground)
+        v.space()
+        if item.private { say(mut v, "priv", "Private", TEXT_XS, REGULAR, p.muted_foreground) }
+    }
+}
+
 priv fn draw_workspace_picker_list(mut v: ui.View<Msg>, app: App, p: Palette) {
     let active_page: Option<core.client.ActiveView> = if app.workspace_picker_in_split && app.has_active_split() {
         app.split.clone()
@@ -659,25 +657,10 @@ priv fn draw_workspace_picker_list(mut v: ui.View<Msg>, app: App, p: Palette) {
                 say(mut v, "off", "Offline", TEXT_XS, REGULAR, p.muted_foreground)
             }
         }
-        let phone = app.state.viewport == .Phone
         for i in 0..items.len() {
             let item = items[i]
             let on = active_ws == .Some((net.id.clone(), item.id.clone()))
-            let pad_left = 8.0 + std.num.min(item.depth, 4u64).to_f32() * 14.0
-            let row_style_obj = ui.Style { radius: 6.0, hover_bg: .Some(p.accent), pressed_bg: .Some(p.accent) }
-            if on { row_style_obj.bg = .Some(p.accent) }
-            let row_ix = n_ix * 1024 + i
-            v.row_ix(row_ix, ui.Box { h: .Fixed(if phone { 44.0 } else { 32.0 }), gap: 8.0, align: .Center, style: v.style(row_style_obj), pad: ui.Insets { left: pad_left, right: 8.0 } }) { mut v =>
-                v.on_click(.PickWorkspace { network: net.id.clone(), workspace: item.id.clone() })
-                v.describe_label("Work on ${item.name} in ${net.info.name}")
-                v.row("chk", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), align: .Center, justify: .Center }) { mut v =>
-                    if on { draw_icon(mut v, "ic", .Check, 14.0, p.popover_foreground) }
-                    else { draw_icon(mut v, "ic", .Folder, 14.0, p.muted_foreground) }
-                }
-                say_within(mut v, "name", item.name, if phone { 200.0 } else { 180.0 }, body_size(app.state.viewport), if on { MEDIUM } else { REGULAR }, p.popover_foreground)
-                v.space()
-                if item.private { say(mut v, "priv", "Private", TEXT_XS, REGULAR, p.muted_foreground) }
-            }
+            workspace_row(mut v, app, p, n_ix * 1024 + i, item, on, "Work on ${item.name} in ${net.info.name}", .PickWorkspace { network: net.id.clone(), workspace: item.id.clone() })
         }
     }
     if shown_nets == 0 {
@@ -731,7 +714,8 @@ priv fn context_menu_body(mut v: ui.View<Msg>, app: App, p: Palette, target: Con
                 action_row(mut v, app, p, 1, .UserPlus, "Share...", .ShareWorkspace { network: network.clone(), workspace: ws })
             }
             action_row(mut v, app, p, 2, .Clock, "Schedule...", .OpenThreadSchedule { network: network.clone(), thread: id.clone() })
-            action_row(mut v, app, p, 3, .Archive, "Archive", .ArchiveThread { network: network.clone(), id: id.clone() })
+            action_row(mut v, app, p, 3, .Folder, "Move to...", .OpenMoveHere { network: network.clone(), what: .Thread(id.clone()) })
+            action_row(mut v, app, p, 4, .Archive, "Archive", .ArchiveThread { network: network.clone(), id: id.clone() })
         },
         .Channel { network, id } => {
             action_row(mut v, app, p, 0, .Archive, "Archive", .ArchiveChannel { network: network.clone(), id: id.clone() })
@@ -749,10 +733,11 @@ priv fn context_menu_body(mut v: ui.View<Msg>, app: App, p: Palette, target: Con
         },
         .Thing { network, id } => {
             action_row(mut v, app, p, 0, .Columns, "Open beside chat", .OpenSplit(.Thing { network: network.clone(), id: id.clone() }))
+            action_row(mut v, app, p, 1, .Folder, "Move to...", .OpenMoveHere { network: network.clone(), what: .Thing(id.clone()) })
             if app.state.network(network) is .Some(net) && net.snapshot().things.get_cloned(id) is .Some(thing) && thing.kind != "device" {
                 let toggle_lbl = if thing.disabled { "Enable" } else { "Disable" }
-                action_row(mut v, app, p, 1, .Layers, toggle_lbl, .ToggleThingDisabled { network: network.clone(), id: id.clone() })
-                action_row(mut v, app, p, 2, .Archive, "Archive", .ArchiveThing { network: network.clone(), id: id.clone() })
+                action_row(mut v, app, p, 2, .Layers, toggle_lbl, .ToggleThingDisabled { network: network.clone(), id: id.clone() })
+                action_row(mut v, app, p, 3, .Archive, "Archive", .ArchiveThing { network: network.clone(), id: id.clone() })
             }
         },
     }

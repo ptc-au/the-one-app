@@ -110,7 +110,7 @@ test "without a device of its own, an agent runs on one that is online and may b
     let _ = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new("desktop"), online: false })?
     assert only_start(w.post("m-2", "", "@Campus hi")?).is_some()
     let _ = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new("desktop"), online: true })?
-    let _ = w.run(.ShareDevice { device_id: core.domain.DeviceId.new(LAPTOP), workspace_id: den(), thing_id: core.domain.ThingId.new("pc") })?
+    let _ = w.run(share(LAPTOP))?
     assert only_start(w.post("m-3", "", "@Campus hi")?).is_some()
 }
 
@@ -118,12 +118,13 @@ test "nobody gets to use someone's own computer through an agent" {
     let w = World.with_agent(campus())?
     let cy = core.domain.PersonId.new("cy")
     let _ = w.run(.CreatePerson { id: cy.clone(), name: "Cy", email: "cy@example.com" })?
+    let _ = w.run(let_in(cy))?
     let refused = w.run(posting("m-1", "", cy, "@Campus hi"))?
-    assert refused.len() == 1 && refused[0] is .Post(.PostChannelMessage { content, .. }) && content.contains("isn't shared with this workspace")
+    assert refused.len() == 1 && refused[0] is .Post(.PostChannelMessage { content, .. }) && content.contains("you don't have access to it")
     assert w.c.is_idle()
-    let _ = w.run(.ShareDevice { device_id: core.domain.DeviceId.new(LAPTOP), workspace_id: den(), thing_id: core.domain.ThingId.new("pc") })?
+    let _ = w.run(share(LAPTOP))?
     let .Some(turn) = only_start(w.run(posting("m-2", "", cy, "@Campus hi"))?) else { assert false }
-    assert w.run(.UnshareDevice { device_id: core.domain.DeviceId.new(LAPTOP) })? == [Action.Cancel { turn_id: turn.id.clone() }]
+    assert w.run(take_home(LAPTOP))? == [Action.Cancel { turn_id: turn.id.clone() }]
     assert w.hear(turn.thread_id, .Said { text: "Secret" }).len() == 0 && w.hear(turn.thread_id, ended(.Cancelled)).len() == 0
     assert w.c.is_idle()
 }

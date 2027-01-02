@@ -38,6 +38,7 @@ test "postgres concurrent migrate and concurrent writers serialize cleanly and r
             let p_lower = core.domain.PersonId.new("p-a-$tag")
             let _ = apply(core.domain.Command.CreatePerson { id: p_upper.clone(), name: "Upper", email: "b@example.com" })?
             let _ = apply(core.domain.Command.CreatePerson { id: p_lower.clone(), name: "Lower", email: "a@example.com" })?
+            let _ = apply(core.domain.Command.SetRoleGrant { target: .Workspace(core.domain.WorkspaceId.global()), subject: .Person(p_upper.clone()), role: .Editor })?
             let _ = apply(core.domain.Command.CreateGroup { id: g.clone(), name: "Collation" })?
             let _ = apply(core.domain.Command.AddGroupMember { group_id: g.clone(), person_id: p_lower.clone() })?
             let _ = apply(core.domain.Command.AddGroupMember { group_id: g.clone(), person_id: p_upper.clone() })?
@@ -543,6 +544,33 @@ test "v11 database upgrades to v12 on Postgres, and keeps the session and prompt
         }
         provide { sql.pg.Pooled(admin_pool) } {
             let _ = sql"DROP DATABASE IF EXISTS one_v11_to_v12_upgrade WITH (FORCE)".exec()?
+        }
+    }
+}
+
+@tag("pg")
+test "v12 database upgrades to v13 on Postgres, where every device is a Thing and the log says so too" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, crypto.Unaudited, tls.Disabled } {
+        let .Some(url) = std.sys.Env.var("ONE_PG_URL") else {
+            std.test.fail_msg("ONE_PG_URL must be set to run @tag(\"pg\") tests")
+            return
+        }
+        let admin_pool = sql.pg.Pool.open_url(url)?
+        defer sql.pg.Pool.close(move admin_pool)
+        provide { sql.pg.Pooled(admin_pool) } {
+            let _ = sql"DROP DATABASE IF EXISTS one_v12_to_v13_upgrade WITH (FORCE)".exec()?
+            let _ = sql"CREATE DATABASE one_v12_to_v13_upgrade".exec()?
+        }
+        {
+            let pool = sql.pg.Pool.open_url(replace_pg_db_name(url, "one_v12_to_v13_upgrade"))?
+            defer sql.pg.Pool.close(move pool)
+            provide { sql.pg.Pooled(pool) } {
+                furnish_v12()?
+                check_v13_upgrade()?
+            }
+        }
+        provide { sql.pg.Pooled(admin_pool) } {
+            let _ = sql"DROP DATABASE IF EXISTS one_v12_to_v13_upgrade WITH (FORCE)".exec()?
         }
     }
 }

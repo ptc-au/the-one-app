@@ -38,6 +38,11 @@ pub fn ThingId.new(raw: str) -> ThingId {
     ThingId { raw: raw.clone() }
 }
 
+/// The Thing of a device that was enrolled without naming one.
+pub fn ThingId.for_device(id: DeviceId) -> ThingId {
+    ThingId { raw: "device-${id.as_str()}" }
+}
+
 pub fn ThingId.as_str(id: ThingId) -> view str {
     id.raw
 }

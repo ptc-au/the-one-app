@@ -77,7 +77,7 @@ test "Settings navigation, live Dark/Light theme toggle, roles, and Leave networ
     // Devices & Things & Shortcuts
     s.app.update(.SettingsSection(.Devices))
     s.redraw()
-    assert s.says("Ada's laptop") && s.says("Usable")
+    assert s.says("Ada's laptop") && s.says("Private · Online · macOS · This device")
     s.app.update(.SettingsSection(.Things))
     s.redraw()
     assert s.says("Roadmap") && s.says("Writing style")

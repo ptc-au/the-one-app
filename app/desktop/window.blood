@@ -312,7 +312,7 @@ priv fn carry_out(
     let err: Result<(), core.client.CacheError> = .Ok(())
     for effect in model.take_effects() {
         match effect {
-            .Join { base_url, token, as_person } => {
+            .Join { base_url, token, as_person, workspace } => {
                 let existing_person: Option<core.domain.PersonId> = match model.state.network(core.client.NetworkId.new(base_url)) {
                     .Some(net) => .Some(net.person_id.clone()),
                     .None => .None,
@@ -324,7 +324,7 @@ priv fn carry_out(
                     token: token.clone(),
                     person,
                     device: core.domain.DeviceId.new(who.device),
-                    newcomer: .Some(newcomer(join_who, this_platform())),
+                    newcomer: .Some(newcomer(join_who, this_platform(), workspace)),
                 }
                 match joins.try_send(wish) {
                     .Ok(_) => {},

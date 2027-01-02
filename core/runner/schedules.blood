@@ -24,7 +24,7 @@ fn Coordinator.fire_due(c: Coordinator, snapshot: core.domain.Snapshot, moments:
             if !schedule.enabled { continue }
             let .Some(minute) = last_due(schedule.cron_label, moments) else { continue }
             let .Ok(workspace) = core.domain.schedule_workspace(snapshot, agent, schedule) else { continue }
-            // Nobody asked for this run, so the server only gives it to a shared device.
+            // Nobody asked for this run, so the server only gives it to a device of this workspace or one above it.
             if core.domain.require_device_access(snapshot, c.device_id, .None, workspace) is .Err(_) { continue }
             if device_for(snapshot, workspace, config, .None) != .Some(c.device_id.clone()) { continue }
             let target = core.domain.ScheduleTarget.Agent { thing_id: agent.id.clone(), schedule_id: schedule.id.clone() }

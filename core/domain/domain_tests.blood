@@ -446,6 +446,7 @@ test "device enrollment guards reserved Device Thing and RenameDevice keeps both
     let thread_id = ThreadId.new("s-1")
 
     let _ = run_cmd(mut snap, Command.CreatePerson { id: owner.clone(), name: "Alice", email: "alice@example.com" })?
+    let _ = run_cmd(mut snap, network_role("p-alice", .Editor))?
     let dec = run_cmd(mut snap, Command.EnrollDevice {
         id: dev_id.clone(),
         owner_id: .Some(owner.clone()),
@@ -456,8 +457,7 @@ test "device enrollment guards reserved Device Thing and RenameDevice keeps both
         capabilities: DeviceCapabilities.desktop(),
         iroh_endpoint_id: "iroh-ep-mac-001",
     })?
-    assert dec.events.len() == 2
-    assert dec.effects.len() == 2
+    assert dec.events.len() == 1 && dec.effects.len() == 2
 
     // Direct UpdateThing / ArchiveThing on a Device's reserved Thing is rejected.
     assert decide(snap, Command.UpdateThing {
@@ -586,21 +586,24 @@ test "device enrollment guards reserved Device Thing and RenameDevice keeps both
     }) == .Err(DomainError.DeviceNotAccessible { id: arch_dev.clone(), workspace_id: WorkspaceId.global() })
 }
 
-test "personal vs shared devices, usability rules, private inheritance, and thread configuration" {
+test "a device is for who takes part in its workspace, and a thread is configured with one they may use" {
     let snap = Snapshot.empty()
     let alice = PersonId.new("p-alice")
     let sam = PersonId.new("p-sam")
     let team_ws = WorkspaceId.new("ws-team")
     let priv_ws = WorkspaceId.new("ws-priv")
-    let disabled_ws = WorkspaceId.new("ws-disabled")
 
     let _ = run_cmd(mut snap, Command.CreatePerson { id: alice.clone(), name: "Alice", email: "alice@example.com" })?
     let _ = run_cmd(mut snap, Command.CreatePerson { id: sam.clone(), name: "Sam", email: "sam@example.com" })?
     let _ = run_cmd(mut snap, Command.CreateWorkspace { id: team_ws.clone(), parent_id: WorkspaceId.global(), name: "Team", private: false })?
     let _ = run_cmd(mut snap, Command.CreateWorkspace { id: priv_ws.clone(), parent_id: team_ws.clone(), name: "Private", private: true })?
-    let _ = run_cmd(mut snap, Command.CreateWorkspace { id: disabled_ws.clone(), parent_id: team_ws.clone(), name: "OffHere", private: false })?
 
-    // Personal Mac (workspace_id: None) never leaks a Thing into Global.
+    let home_ws = WorkspaceId.new("ws-home")
+    let _ = run_cmd(mut snap, Command.CreateWorkspace { id: home_ws.clone(), parent_id: WorkspaceId.global(), name: "Private", private: true })?
+    for (ws, who, role) in [("global", "p-alice", Role.Editor), ("global", "p-sam", .Participant), ("ws-home", "p-alice", .Admin), ("ws-priv", "p-alice", .Participant)] {
+        let _ = run_cmd(mut snap, Command.SetRoleGrant { target: .Workspace(WorkspaceId.new(ws)), subject: .Person(PersonId.new(who)), role })?
+    }
+
     let mac = DeviceId.new("dev-personal-mac")
     let phone = DeviceId.new("dev-iphone")
     let shared_box = DeviceId.new("dev-shared-linux")
@@ -609,14 +612,15 @@ test "personal vs shared devices, usability rules, private inheritance, and thre
     let _ = run_cmd(mut snap, Command.EnrollDevice {
         id: mac.clone(),
         owner_id: .Some(alice.clone()),
-        workspace_id: .None,
+        workspace_id: .Some(home_ws.clone()),
         thing_id: .None,
         name: "Alice Personal Mac",
         platform: DevicePlatform.MacOS,
         capabilities: DeviceCapabilities.desktop(),
         iroh_endpoint_id: "iroh-personal-mac",
     })?
-    assert snap.things.len() == 0
+    assert snap.things.get_cloned(ThingId.for_device(mac)) is .Some(t) && t.kind == "device" && t.name == "Alice Personal Mac"
+        && t.workspace_id == home_ws && t.payload_json == "{\"device_id\":\"dev-personal-mac\"}"
 
     // Enrolling a mobile device with run_harness: true is rejected.
     assert decide(snap, Command.EnrollDevice {
@@ -642,28 +646,16 @@ test "personal vs shared devices, usability rules, private inheritance, and thre
         iroh_endpoint_id: "iroh-iphone",
     })?
 
-    // Shared Linux box starts personal, then is shared into `team_ws`.
     let _ = run_cmd(mut snap, Command.EnrollDevice {
         id: shared_box.clone(),
         owner_id: .None,
-        workspace_id: .None,
-        thing_id: .None,
+        workspace_id: .Some(team_ws.clone()),
+        thing_id: .Some(shared_thing.clone()),
         name: "Lab Linux",
         platform: DevicePlatform.Linux,
         capabilities: DeviceCapabilities.desktop(),
         iroh_endpoint_id: "iroh-lab-linux",
     })?
-    let _ = run_cmd(mut snap, Command.ShareDevice {
-        device_id: shared_box.clone(),
-        workspace_id: team_ws.clone(),
-        thing_id: shared_thing.clone(),
-    })?
-    assert decide(snap, Command.ShareDevice {
-        device_id: shared_box.clone(),
-        workspace_id: team_ws.clone(),
-        thing_id: ThingId.new("t-dup"),
-    }) == .Err(DomainError.DeviceAlreadyShared { id: shared_box.clone() })
-
     // Offline devices are rejected as DeviceOffline, and CreateThread with no usable device returns NoUsableDeviceOnline.
     assert is_device_usable(snap, mac, .Some(alice.clone()), team_ws)
         == .Err(DomainError.DeviceOffline { id: mac.clone() })
@@ -684,7 +676,7 @@ test "personal vs shared devices, usability rules, private inheritance, and thre
     assert is_device_usable(snap, phone, .Some(alice.clone()), team_ws)
         == .Err(DomainError.DeviceCannotRunHarness { id: phone.clone() })
 
-    // Alice can use both her personal Mac and the shared Linux box in `priv_ws` (Private still inherits Things).
+    // A thread in a private workspace can use the Linux box of the team, and Alice's own Mac.
     let alice_priv = usable_devices(snap, .Some(alice.clone()), priv_ws)
     assert alice_priv.len() == 2
     assert alice_priv[0].id == mac
@@ -696,20 +688,6 @@ test "personal vs shared devices, usability rules, private inheritance, and thre
     let sam_priv = usable_devices(snap, .Some(sam.clone()), priv_ws)
     assert sam_priv.len() == 1
     assert sam_priv[0].id == shared_box
-
-    // A disabled override, which only logs from before they were refused have, blocks the shared device in its workspace.
-    let shared_off = ThingId.new("t-dev-shared-off")
-    apply_event(mut snap, Event.ThingCreated {
-        id: shared_off.clone(),
-        workspace_id: disabled_ws.clone(),
-        kind: "device",
-        name: "Lab Linux",
-        payload_json: "{}",
-        override_of: .Some(shared_thing.clone()),
-        disabled: true,
-    })
-    assert is_device_usable(snap, shared_box, .Some(sam.clone()), disabled_ws)
-        == .Err(DomainError.DeviceNotAccessible { id: shared_box.clone(), workspace_id: disabled_ws.clone() })
 
     // ConfigureThread validates device usability and uses patch semantics; SetThreadStatus updates status.
     let thread = ThreadId.new("s-v3")
@@ -753,15 +731,13 @@ test "personal vs shared devices, usability rules, private inheritance, and thre
     assert s_after.model == .Some("claude-opus")
     assert s_after.status == ThreadStatus.NeedsYou { summary: "Confirm deployment" }
 
-    // UnshareDevice archives the Device Thing AND any active overrides pointing to it.
-    let _ = run_cmd(mut snap, Command.UnshareDevice { device_id: shared_box.clone() })?
-    let .Some(d_unshared) = snap.devices.get_cloned(shared_box) else { assert false }
-    assert d_unshared.workspace_id == .None
-    assert d_unshared.thing_id == .None
-    assert snap.things.get_cloned(shared_thing) is .Some(t) && t.archived
-    assert snap.things.get_cloned(shared_off) is .Some(ov) && ov.archived
+    // In Alice's private workspace, it is for Alice only. The thread keeps it.
+    let _ = run_cmd(mut snap, Command.MoveThing { id: shared_thing.clone(), workspace_id: home_ws.clone() })?
+    assert snap.devices.get(shared_box)?.workspace_id == home_ws && snap.things.get(shared_thing)?.workspace_id == home_ws
     assert is_device_usable(snap, shared_box, .Some(sam.clone()), team_ws)
         == .Err(DomainError.DeviceNotAccessible { id: shared_box.clone(), workspace_id: team_ws.clone() })
+    assert is_device_usable(snap, shared_box, .Some(alice.clone()), team_ws) == .Ok(())
+    assert snap.threads.get(thread)?.device_id == .Some(shared_box)
 }
 
 priv fn reserved(id: str) -> Result<Decision, DomainError> { .Err(DomainError.ReservedDeviceThing { id: ThingId.new(id) }) }
@@ -1125,6 +1101,7 @@ test "CancelThread asks the device to stop, and finishing a turn never does" {
     let s = ThreadId.new("s-stop")
     for cmd in [
         Command.CreatePerson { id: p.clone(), name: "Ada", email: "ada@example.com" },
+        network_role("p-stop", .Editor),
         Command.EnrollDevice {
             id: d.clone(), owner_id: .Some(p.clone()), workspace_id: .None, thing_id: .None,
             name: "Laptop", platform: .MacOS, capabilities: DeviceCapabilities.desktop(), iroh_endpoint_id: "ep-stop",
@@ -1203,6 +1180,7 @@ priv fn lived_in() -> Snapshot fails { DomainError } {
     let laptop = DeviceId.new("laptop")
     for cmd in [
         Command.CreatePerson { id: ada.clone(), name: "Ada", email: "ada@example.com" },
+        network_role("ada", .Editor),
         Command.EnrollDevice {
             id: laptop.clone(), owner_id: .Some(ada.clone()), workspace_id: .None, thing_id: .None,
             name: "Laptop", platform: .Linux, capabilities: DeviceCapabilities.desktop(), iroh_endpoint_id: "ep",
@@ -1315,10 +1293,12 @@ test "a restore can't bring back an override that clashes, lost its target, or b
     decide_and_apply(mut snap, .MoveWorkspace { id: WorkspaceId.new("hall"), new_parent_id: WorkspaceId.new("team") })?
     decide_and_apply(mut snap, .UnarchiveWorkspace { id: WorkspaceId.new("nook") })?
 
-    let shared = ThingId.new("shared")
-    decide_and_apply(mut snap, .ShareDevice { device_id: DeviceId.new("laptop"), workspace_id: WorkspaceId.new("team"), thing_id: shared.clone() })?
-    decide_and_apply(mut snap, .UnshareDevice { device_id: DeviceId.new("laptop") })?
-    assert decide(snap, .UnarchiveThing { id: shared.clone() }) == .Err(DomainError.ReservedDeviceThing { id: shared })
+    // Logs from before v13 have Things that a device left.
+    let left = ThingId.new("left")
+    snap.things.insert(left.clone(), Thing {
+        id: left.clone(), workspace_id: WorkspaceId.new("team"), kind: "device", name: "Laptop", payload_json: "{}", override_of: .None, disabled: false, archived: true,
+    })
+    assert decide(snap, .UnarchiveThing { id: left.clone() }) == .Err(DomainError.ReservedDeviceThing { id: left })
 }
 
 test "a thread's time follows what happens in it, and never goes back" {
@@ -1410,7 +1390,7 @@ priv fn say_to(thread: str, who: str) -> Command {
     }
 }
 
-test "a device that is no longer shared takes no more messages, except from its owner" {
+test "a device that moved out of reach takes no more messages, except from who is where it went" {
     let snap = Snapshot.empty()
     let (box, laptop) = (DeviceId.new("box"), DeviceId.new("laptop"))
     let root = WorkspaceId.global()
@@ -1422,7 +1402,11 @@ test "a device that is no longer shared takes no more messages, except from its 
         })?
         let _ = run_cmd(mut snap, .SetDeviceOnline { id: id.clone(), online: true })?
     }
-    let _ = run_cmd(mut snap, .ShareDevice { device_id: box.clone(), workspace_id: root.clone(), thing_id: ThingId.new("t-box") })?
+    let home = WorkspaceId.new("home")
+    let _ = run_cmd(mut snap, .CreateWorkspace { id: home.clone(), parent_id: root.clone(), name: "Private", private: true })?
+    for (ws, who, role) in [("global", "ada", Role.Editor), ("global", "ben", .Participant), ("home", "ada", .Admin)] {
+        let _ = run_cmd(mut snap, .SetRoleGrant { target: .Workspace(WorkspaceId.new(ws)), subject: .Person(PersonId.new(who)), role })?
+    }
     let _ = run_cmd(mut snap, .CreateThread { id: ThreadId.new("s"), workspace_id: root.clone(), actor_id: PersonId.new("ben"), device_id: .Some(box.clone()), title: "Plan" })?
 
     let place: Option<MessageContext> = .Some(MessageContext { message_exists: false, next_seq: 1 })
@@ -1432,7 +1416,7 @@ test "a device that is no longer shared takes no more messages, except from its 
     assert decide_with_message_context(snap, say_to("s", "ben"), place) is .Ok(_)
     let _ = run_cmd(mut snap, .SetDeviceOnline { id: box.clone(), online: true })?
 
-    let _ = run_cmd(mut snap, .UnshareDevice { device_id: box.clone() })?
+    let _ = run_cmd(mut snap, .MoveThing { id: ThingId.for_device(box), workspace_id: home })?
     assert decide_with_message_context(snap, say_to("s", "ben"), place) is .Err(.DeviceNotAccessible { .. })
     assert decide_with_message_context(snap, say_to("s", "ada"), place) is .Ok(_)
     // What the agent still had to say is kept.
@@ -1485,11 +1469,14 @@ test "IDs and names have a sane size and no NUL bytes" {
 
 test "only a failed thread can be tried again, and only by who may use its device" {
     let snap = Snapshot.empty()
+    let home = WorkspaceId.new("home")
     let (ada, mac, chat) = (PersonId.new("ada"), DeviceId.new("mac"), ThreadId.new("chat"))
     for cmd in [
         Command.CreatePerson { id: ada.clone(), name: "Ada", email: "ada@example.com" },
+        Command.CreateWorkspace { id: home.clone(), parent_id: WorkspaceId.global(), name: "Private", private: true },
+        Command.SetRoleGrant { target: .Workspace(home.clone()), subject: .Person(ada.clone()), role: .Admin },
         Command.EnrollDevice {
-            id: mac.clone(), owner_id: .Some(ada.clone()), workspace_id: .None, thing_id: .None,
+            id: mac.clone(), owner_id: .Some(ada.clone()), workspace_id: .Some(home), thing_id: .None,
             name: "Mac", platform: .MacOS, capabilities: DeviceCapabilities.desktop(), iroh_endpoint_id: "ep",
         },
         Command.SetDeviceOnline { id: mac.clone(), online: true },

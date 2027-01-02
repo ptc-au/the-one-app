@@ -1,0 +1,161 @@
+namespace core.store
+
+// Every device is a Thing in a workspace now, so neither of these is ever missing.
+priv const MIGRATION_V13: str = """
+CREATE TABLE devices_v13 (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT,
+    workspace_id TEXT NOT NULL,
+    thing_id TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    cap_run_harness INTEGER NOT NULL,
+    cap_terminal INTEGER NOT NULL,
+    cap_worktrees INTEGER NOT NULL,
+    iroh_endpoint_id TEXT NOT NULL UNIQUE,
+    online INTEGER NOT NULL
+);
+
+INSERT INTO devices_v13 (
+    id, owner_id, workspace_id, thing_id, name, platform,
+    cap_run_harness, cap_terminal, cap_worktrees, iroh_endpoint_id, online
+)
+SELECT
+    id, owner_id, workspace_id, thing_id, name, platform,
+    cap_run_harness, cap_terminal, cap_worktrees, iroh_endpoint_id, online
+FROM devices;
+
+DROP TABLE devices;
+ALTER TABLE devices_v13 RENAME TO devices;
+"""
+
+@derive(sql.Row)
+priv struct DeviceRowV12 {
+    id: str,
+    owner_id: Option<str>,
+    workspace_id: Option<str>,
+    thing_id: Option<str>,
+    name: str,
+    platform: str,
+    cap_run_harness: i64,
+    cap_terminal: i64,
+    cap_worktrees: i64,
+    iroh_endpoint_id: str,
+}
+
+@derive(std.Json)
+priv struct DeviceEnrolledV12 {
+    id: core.domain.DeviceId,
+    owner_id: Option<core.domain.PersonId> = .None,
+    workspace_id: Option<core.domain.WorkspaceId> = .None,
+    thing_id: Option<core.domain.ThingId> = .None,
+    name: str,
+    platform: core.domain.DevicePlatform,
+    capabilities: core.domain.DeviceCapabilities,
+    iroh_endpoint_id: str,
+}
+
+@derive(std.Json)
+priv struct DeviceEnrolledV12Wrap { DeviceEnrolled: DeviceEnrolledV12 }
+
+@derive(std.Json)
+priv struct DeviceSharedV12 {
+    device_id: core.domain.DeviceId,
+    workspace_id: core.domain.WorkspaceId,
+    thing_id: core.domain.ThingId,
+}
+
+@derive(std.Json)
+priv struct DeviceSharedV12Wrap { DeviceShared: DeviceSharedV12 }
+
+@derive(std.Json)
+priv struct DeviceUnsharedV12 { device_id: core.domain.DeviceId }
+
+@derive(std.Json)
+priv struct DeviceUnsharedV12Wrap { DeviceUnshared: DeviceUnsharedV12 }
+
+/// Gives each device that was in no workspace a Thing in the top one, and rewrites the log to say the same.
+/// It does nothing when run again, so a server that stopped before v13 was recorded can start over.
+priv fn give_devices_things(tx: sql.Tx) needs { sql.Db } fails { sql.Error } {
+    let devices = tx.query_as<DeviceRowV12>(sql"""
+        SELECT id, owner_id, workspace_id, thing_id, name, platform,
+               cap_run_harness, cap_terminal, cap_worktrees, iroh_endpoint_id
+        FROM devices ORDER BY id
+    """)?
+    rewrite_device_events(tx, devices)?
+    let root = core.domain.WorkspaceId.global().as_str().to_owned()
+    for d in devices {
+        if d.workspace_id.is_some() && d.thing_id.is_some() { continue }
+        let id = core.domain.DeviceId.new(d.id)
+        let thing_id = core.domain.ThingId.for_device(id).as_str().to_owned()
+        let _ = tx.exec(sql"""
+            INSERT INTO things (id, workspace_id, kind, name, payload_json, override_of, disabled, archived)
+            VALUES (${thing_id}, ${root}, 'device', ${d.name}, ${core.domain.device_thing_payload(id)}, NULL, 0, 0)
+        """)?
+        let _ = tx.exec(sql"UPDATE devices SET workspace_id = ${root}, thing_id = ${thing_id} WHERE id = ${d.id}")?
+    }
+}
+
+/// Last event first, because a device that was shared later has to start out as the Thing that sharing it made.
+priv fn rewrite_device_events(tx: sql.Tx, devices: Vec<DeviceRowV12>) needs { sql.Db } fails { sql.Error } {
+    let rows = tx.query_as<EventRow>(sql"""
+        SELECT seq, payload_json FROM events
+        WHERE payload_json LIKE '{"DeviceEnrolled"%' OR payload_json LIKE '{"DeviceShared"%' OR payload_json LIKE '{"DeviceUnshared"%'
+        ORDER BY seq DESC
+    """)?
+    let shared_as: Map<core.domain.DeviceId, core.domain.ThingId> = Map.new()
+    for r in rows {
+        if rewritten_device_event(r.payload_json, devices, mut shared_as) is .Some(ev) {
+            let _ = tx.exec(sql"UPDATE events SET payload_json = ${std.json.encode(ev)} WHERE seq = ${r.seq}")?
+        }
+    }
+}
+
+priv fn rewritten_device_event(
+    raw: str,
+    devices: Vec<DeviceRowV12>,
+    mut shared_as: Map<core.domain.DeviceId, core.domain.ThingId>,
+) -> Option<core.domain.Event> {
+    if (try std.json.decode<DeviceSharedV12Wrap>(raw)) is .Ok(wrap) {
+        let e = wrap.DeviceShared
+        shared_as.insert(e.device_id.clone(), e.thing_id.clone())
+        return .Some(core.domain.Event.ThingMoved { id: e.thing_id, workspace_id: e.workspace_id, at_ms: 0i64 })
+    }
+    if (try std.json.decode<DeviceUnsharedV12Wrap>(raw)) is .Ok(wrap) {
+        let id = wrap.DeviceUnshared.device_id
+        for d in devices {
+            if d.id != id.as_str() { continue }
+            return .Some(enrolled_at_root(mut shared_as, DeviceEnrolledV12 {
+                id,
+                owner_id: match d.owner_id { .Some(p) => .Some(core.domain.PersonId.new(p)), .None => .None },
+                name: d.name.clone(),
+                platform: core.domain.DevicePlatform.from_str(d.platform)?,
+                capabilities: core.domain.DeviceCapabilities {
+                    run_harness: i64_to_bool(d.cap_run_harness),
+                    terminal: i64_to_bool(d.cap_terminal),
+                    worktrees: i64_to_bool(d.cap_worktrees),
+                },
+                iroh_endpoint_id: d.iroh_endpoint_id.clone(),
+            }))
+        }
+        return .None
+    }
+    if (try std.json.decode<DeviceEnrolledV12Wrap>(raw)) is .Ok(wrap) {
+        let e = wrap.DeviceEnrolled
+        if e.workspace_id.is_none() || e.thing_id.is_none() { return .Some(enrolled_at_root(mut shared_as, e)) }
+    }
+    .None
+}
+
+priv fn enrolled_at_root(mut shared_as: Map<core.domain.DeviceId, core.domain.ThingId>, e: DeviceEnrolledV12) -> core.domain.Event {
+    core.domain.Event.DeviceEnrolled {
+        id: e.id.clone(),
+        owner_id: e.owner_id.clone(),
+        workspace_id: core.domain.WorkspaceId.global(),
+        thing_id: shared_as.remove(e.id) ?? core.domain.ThingId.for_device(e.id),
+        name: e.name.clone(),
+        platform: e.platform,
+        capabilities: e.capabilities,
+        iroh_endpoint_id: e.iroh_endpoint_id.clone(),
+    }
+}

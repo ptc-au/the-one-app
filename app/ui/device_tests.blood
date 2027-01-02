@@ -1,0 +1,172 @@
+namespace app.ui
+
+priv fn device_settings(viewport: core.client.Viewport) -> Screen fails { core.domain.DomainError } {
+    let s = screen(.Dark, viewport)?
+    s.app.update(.Show(.Settings))
+    s.app.update(.SettingsSection(.Devices))
+    s.redraw()
+    s
+}
+
+fn Screen.in_sidebar(s: Screen, text: str) -> Option<(f32, f32)> {
+    for one in s.spoken() {
+        if one.text == text && one.x < 240.0 && one.y < 748.0 { return .Some((one.x, one.y)) }
+    }
+    .None
+}
+
+/// Takes what says `from` to what says `to`, lets go there, and says where it would have gone.
+fn Screen.drag(mut s: Screen, from: str, to: str) -> Option<SidebarDropTarget> needs { std.test.Asserts } {
+    let (.Some((ax, ay)), .Some((bx, by))) = (s.in_sidebar(from), s.in_sidebar(to)) else {
+        std.test.fail_msg("$from or $to isn't in the sidebar")
+        return .None
+    }
+    s.point(.Down { x: ax, y: ay }, .Left)
+    s.point(.Move { x: bx, y: by }, .Left)
+    let .Some(drag) = s.app.sidebar_drag.clone() else {
+        std.test.fail_msg("$from isn't dragged")
+        return .None
+    }
+    assert drag.active
+    s.point(.Up { x: bx, y: by }, .Left)
+    drag.drop
+}
+
+test "every sample device is a Thing of its workspace" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    for net in s.app.state.networks {
+        let snap = net.snapshot()
+        assert snap.devices.len() > 0
+        for d in snap.devices.values_view() {
+            assert snap.things.get_cloned(d.thing_id) is .Some(t) && t.kind == "device" && t.workspace_id == d.workspace_id && t.name == d.name
+        }
+    }
+}
+
+test "Settings has one list of devices, each with its workspace" {
+    for viewport in [core.client.Viewport.Desktop, core.client.Viewport.Phone] {
+        let s = device_settings(viewport)?
+        defer s.scene.close()
+        assert s.says("Private · Offline · iOS") && s.says("Private · Online · macOS · This device") && s.says("Product · Online · macOS")
+        assert !s.says("Your devices") && !s.says("Shared devices")
+    }
+    let s = device_settings(.Desktop)?
+    defer s.scene.close()
+    assert s.click("Open")
+    assert s.app.state.view == thing_page("device-studio")
+}
+
+test "Move takes a device to another workspace" {
+    let s = device_settings(.Desktop)?
+    defer s.scene.close()
+    // The last device in the list is the Studio Mac mini.
+    assert s.click("Move")
+    assert s.says("Move to Private") && s.says("Move to Website")
+    assert s.click("Move to Private")
+    assert s.serve()? == [core.domain.Command.MoveThing { id: core.domain.ThingId.new("device-studio"), workspace_id: ws("ada-home") }]
+    assert s.says("Private · Online · macOS") && !s.says("Product · Online · macOS") && !s.says("Move to Private")
+}
+
+test "Add a device puts it in the chosen workspace" {
+    let s = device_settings(.Desktop)?
+    defer s.scene.close()
+    assert s.click("Add a device")
+    assert s.says("Add to workspace: Acme") && s.says("https://acme.example/join?token=token&as=ada&workspace=global")
+    assert s.click("Add to workspace: Acme")
+    assert s.click("Add to Product")
+    assert s.says("Add to workspace: Product") && s.says("https://acme.example/join?token=token&as=ada&workspace=product")
+    assert s.asked().is_empty()
+    s.point(.Key { key: .Escape, mods: ui.Mods {} }, .Left)
+    assert s.app.device_form.is_none()
+}
+
+test "Add a device makes a private workspace, and picks it" {
+    let s = device_settings(.Desktop)?
+    defer s.scene.close()
+    assert s.click("Add a device")
+    assert s.click("New private workspace")
+    assert s.says("Creating...") && !s.says("Another device")
+    let effects = s.app.take_effects()
+    assert effects.len() == 1
+    let .Run { req_id, cmd, .. } = effects[0].clone() else { assert false }
+    let .CreateWorkspace { id, name, private, .. } = cmd else { assert false }
+    assert private && name == "Private 2"
+
+    let seq = s.app.state.networks[0].sync.last_seq + 1
+    let made = core.domain.Event.WorkspaceCreated { id: id.clone(), parent_id: ws("global"), name, private: true }
+    let _ = s.app.receive(acme_id(), .CommandOk { req_id, seq, events: [core.domain.SequencedEvent { seq, event: made }] })
+    s.redraw()
+    assert s.says("Add to workspace: Private 2") && s.says("Another device")
+    assert s.app.device_form is .Some(form) && form.workspace == id && form.waiting.is_none()
+}
+
+test "Add a device says why there is no new private workspace" {
+    let s = device_settings(.Desktop)?
+    defer s.scene.close()
+    assert s.click("Add a device")
+    assert s.click("New private workspace")
+    let effects = s.app.take_effects()
+    let .Run { req_id, .. } = effects[0].clone() else { assert false }
+    let _ = s.app.receive(acme_id(), .CommandErr { req_id, error: .InvalidPayload { reason: "Not allowed" }, message: "Not allowed" })
+    s.redraw()
+    assert s.says("Not allowed") && s.says("New private workspace") && s.says("Add to workspace: Acme")
+}
+
+test "a device, a Thing and an AI Thread are dragged to another workspace" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let board: Option<SidebarDropTarget> = .Some(.WorkspaceInto { network: acme_id(), target: ws("board") })
+    assert s.drag("Studio Mac mini", "Board") == board
+    assert s.serve()? == [core.domain.Command.MoveThing { id: core.domain.ThingId.new("device-studio"), workspace_id: ws("board") }]
+    assert s.app.state.networks[0].snapshot().devices.get_cloned(core.domain.DeviceId.new("studio")) is .Some(d) && d.workspace_id == ws("board")
+    assert s.app.state.view == page(acme_id(), "product")
+
+    assert s.drag("Roadmap", "Board") == board
+    assert s.serve()? == [core.domain.Command.MoveThing { id: core.domain.ThingId.new("roadmap"), workspace_id: ws("board") }]
+    assert s.drag("Release checklist", "Board") == board
+    assert s.serve()? == [core.domain.Command.MoveThread { id: chat("s5"), workspace_id: ws("board") }]
+    // The network's own row is its root.
+    assert s.drag("Ada's iPhone", "Acme") == .Some(.WorkspaceInto { network: acme_id(), target: ws("global") })
+}
+
+test "nothing is dragged to where it is, where it can't go, or while the server is away" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    assert s.drag("Studio Mac mini", "Product").is_none()
+    // Another network.
+    s.app.update(.Fold { network: acme_id(), id: ws("product") })
+    s.redraw()
+    assert s.drag("Ada's iPhone", "Seeds").is_none()
+    s.app.state.networks[0].connected = false
+    s.redraw()
+    assert s.drag("Ada's iPhone", "Board").is_none()
+    assert s.asked().is_empty()
+
+    // Ada only reads the board now.
+    let s2 = screen(.Dark, .Desktop)?
+    defer s2.scene.close()
+    for target in ["board", "global"] { lower(mut s2, target) }
+    s2.redraw()
+    assert s2.drag("Ada's iPhone", "Board").is_none()
+    assert s2.asked().is_empty()
+}
+
+priv fn lower(mut s: Screen, place: str) {
+    let seq = s.app.state.networks[0].sync.last_seq + 1
+    let event = core.domain.Event.RoleGrantSet { target: .Workspace(ws(place)), subject: .Person(who("ada")), role: .Viewer }
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [core.domain.SequencedEvent { seq, event }] })
+}
+
+test "the menu of an AI Thread or a Thing moves it" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    assert s.press("Ada's iPhone", .Right, 50_000_000)
+    assert s.click("Move to...")
+    assert s.click("Move to Product")
+    assert s.serve()? == [core.domain.Command.MoveThing { id: core.domain.ThingId.new("device-ada-iphone"), workspace_id: ws("product") }]
+    assert s.press("Release checklist", .Right, 50_000_000)
+    assert s.click("Move to...")
+    assert s.click("Move to Board")
+    assert s.serve()? == [core.domain.Command.MoveThread { id: chat("s5"), workspace_id: ws("board") }]
+}

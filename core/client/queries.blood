@@ -52,6 +52,14 @@ pub fn workspace_name(net: JoinedNetwork, id: core.domain.WorkspaceId) -> str {
     }
 }
 
+/// The device that a Thing stands for.
+pub fn device_of(net: JoinedNetwork, thing: core.domain.ThingId) -> Option<core.domain.Device> {
+    for device in net.snapshot().devices.values_view() {
+        if device.thing_id == thing { return .Some(device.clone()) }
+    }
+    .None
+}
+
 pub fn workspace_is_private(net: JoinedNetwork, id: core.domain.WorkspaceId) -> bool {
     net.snapshot().workspaces.get_view(id) is .Some(ws) && ws.private
 }

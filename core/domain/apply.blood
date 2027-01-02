@@ -109,6 +109,18 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
             }
         },
 
+        Event.ThingMoved { id, workspace_id, .. } => {
+            if snap.things.get_cloned(id) is .Some(t) {
+                snap.things.insert(id.clone(), Thing { workspace_id: workspace_id.clone(), ..t })
+            }
+            for d in snap.devices.values_view().to_vec() {
+                if d.thing_id == id { snap.devices.insert(d.id.clone(), Device { workspace_id: workspace_id.clone(), ..d.clone() }) }
+            }
+            for c in snap.thing_comments.values_view().to_vec() {
+                if c.thing_id == id { snap.thing_comments.insert(c.id.clone(), ThingComment { workspace_id: workspace_id.clone(), ..c.clone() }) }
+            }
+        },
+
         Event.ThingArchived { id } => {
             if snap.things.get_cloned(id) is .Some(t) {
                 snap.things.insert(id.clone(), Thing { archived: true, ..t })
@@ -178,7 +190,22 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
         },
 
         Event.DeviceEnrolled { id, owner_id, workspace_id, thing_id, name, platform, capabilities, iroh_endpoint_id } => {
-            let dev = Device {
+            // Logs from before v13 make the Thing of a shared device in an event of its own.
+            if !snap.things.contains(thing_id) {
+                snap.things.insert(thing_id.clone(), Thing {
+                    id: thing_id.clone(),
+                    workspace_id: workspace_id.clone(),
+                    kind: "device",
+                    name: name.clone(),
+                    payload_json: device_thing_payload(id),
+                    override_of: .None,
+                    disabled: false,
+                    archived: false,
+                })
+            }
+            // In those logs a device can come back with another Thing, and may be online then.
+            let online = snap.devices.get_view(id) is .Some(known) && known.online
+            snap.devices.insert(id.clone(), Device {
                 id: id.clone(),
                 owner_id: owner_id.clone(),
                 workspace_id: workspace_id.clone(),
@@ -187,39 +214,16 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
                 platform,
                 capabilities,
                 iroh_endpoint_id: iroh_endpoint_id.clone(),
-                online: false,
-            }
-            snap.devices.insert(id.clone(), move dev)
+                online,
+            })
         },
 
-        Event.DeviceShared { device_id, workspace_id, thing_id } => {
-            if snap.devices.get_cloned(device_id) is .Some(d) {
-                snap.devices.insert(
-                    device_id.clone(),
-                    Device {
-                        workspace_id: .Some(workspace_id.clone()),
-                        thing_id: .Some(thing_id.clone()),
-                        ..d
-                    },
-                )
-            }
-        },
-
-        Event.DeviceUnshared { device_id, thing_id: _ } => {
-            if snap.devices.get_cloned(device_id) is .Some(d) {
-                snap.devices.insert(
-                    device_id.clone(),
-                    Device { workspace_id: .None, thing_id: .None, ..d },
-                )
-            }
-        },
-
-        Event.DeviceRenamed { id, thing_id, name } => {
+        Event.DeviceRenamed { id, name } => {
             if snap.devices.get_cloned(id) is .Some(d) {
+                if snap.things.get_cloned(d.thing_id) is .Some(t) {
+                    snap.things.insert(d.thing_id.clone(), Thing { name: name.clone(), ..t })
+                }
                 snap.devices.insert(id.clone(), Device { name: name.clone(), ..d })
-            }
-            if thing_id is .Some(tid) && snap.things.get_cloned(tid) is .Some(t) {
-                snap.things.insert(tid.clone(), Thing { name: name.clone(), ..t })
             }
         },
 
@@ -332,6 +336,13 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
             if snap.threads.get_cloned(thread_id) is .Some(s) {
                 snap.threads.insert(thread_id.clone(), Thread { driver_session: session.clone(), ..s })
             }
+        },
+
+        Event.ThreadMoved { id, workspace_id, at_ms } => {
+            if snap.threads.get_cloned(id) is .Some(s) {
+                snap.threads.insert(id.clone(), Thread { workspace_id: workspace_id.clone(), ..s })
+            }
+            touch_thread(mut snap, id, at_ms)
         },
 
         Event.ThreadArchived { id, at_ms } => {

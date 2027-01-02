@@ -84,7 +84,7 @@ fn App.select_settings_network(mut app: App, id: core.client.NetworkId) {
     app.settings.editing_person = .None
 }
 
-priv fn App.settings_network(app: App) -> Option<view core.client.JoinedNetwork> {
+fn App.settings_network(app: App) -> Option<view core.client.JoinedNetwork> {
     if app.settings.network is .Some(id) && app.state.network(id) is .Some(net) { return .Some(net) }
     app.near_network()
 }
@@ -770,86 +770,6 @@ priv fn platform_label(plat: core.domain.DevicePlatform) -> str {
         .Linux => "Linux",
         .IOS => "iOS",
         .Android => "Android",
-    }
-}
-
-priv fn draw_device_row(mut v: ui.View<Msg>, p: Palette, net: core.client.JoinedNetwork, d: core.domain.Device, ix: u64, pane_w: f32) {
-    if ix > 0 { rule(mut v, "dr$ix", p.border) }
-    let here = if d.id == net.device_id { "This device · " } else { "" }
-    let state = if d.online { "Online" } else { "Offline" }
-    let runner = if d.capabilities.run_harness { "Runner" } else { "Client only" }
-    let extra = match d.workspace_id {
-        .Some(wid) => " · ${core.client.workspace_name(net, wid)}",
-        .None => match d.owner_id {
-            .Some(pid) if pid != net.person_id => " · ${core.client.subject_name(net, .Person(pid.clone()))}",
-            _ => "",
-        },
-    }
-    let details = "$here$state · ${platform_label(d.platform)} · $runner$extra"
-    let status = if d.online && d.capabilities.run_harness { "Usable" } else if d.online { "Online" } else { "Offline" }
-    let status_color = if d.online { p.success } else { p.muted_foreground }
-    if pane_w < 420.0 {
-        let name_room = std.num.max(100.0, pane_w - 86.0)
-        v.col_at("dev", ix, ui.Box { gap: 4.0 }) { mut v =>
-            v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                dot(mut v, "dot", status_color)
-                draw_icon(mut v, "ic", .Laptop, 16.0, p.muted_foreground)
-                say_within(mut v, "name", d.name, name_room, TEXT_SM, MEDIUM, p.foreground)
-            }
-            v.col("meta", ui.Box { gap: 2.0, pad: ui.Insets { left: 24.0 } }) { mut v =>
-                say(mut v, "sub", details, TEXT_XS, REGULAR, p.muted_foreground)
-                say(mut v, "st", status, TEXT_XS, MEDIUM, status_color)
-            }
-        }
-    } else {
-        let text_room = std.num.max(180.0, pane_w - 140.0)
-        v.row_at("dev", ix, ui.Box { gap: 10.0, align: .Center }) { mut v =>
-            dot(mut v, "dot", status_color)
-            draw_icon(mut v, "ic", .Laptop, 16.0, p.muted_foreground)
-            v.col("meta", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
-                say_within(mut v, "name", d.name, text_room, TEXT_SM, MEDIUM, p.foreground)
-                say_within(mut v, "sub", details, text_room, TEXT_XS, REGULAR, p.muted_foreground)
-            }
-            v.space()
-            say(mut v, "st", status, TEXT_XS, MEDIUM, status_color)
-        }
-    }
-}
-
-priv fn draw_settings_devices(mut v: ui.View<Msg>, app: App, p: Palette, pane_w: f32) {
-    let .Some(net) = app.settings_network() else {
-        settings_header(mut v, p, "Devices", "No network connected")
-        return
-    }
-    let yours: Vec<core.domain.Device> = []
-    let shared: Vec<core.domain.Device> = []
-    for d in net.snapshot().devices.values_view() {
-        if d.thing_id.is_some() || d.owner_id != .Some(net.person_id.clone()) {
-            shared.push(d.clone())
-        } else {
-            yours.push(d.clone())
-        }
-    }
-    yours.sort_by { a, b => a.name.cmp(b.name) }
-    shared.sort_by { a, b => a.name.cmp(b.name) }
-
-    settings_header(mut v, p, "Devices", net.info.name)
-    settings_network_bar(mut v, app, p, net.id)
-
-    say(mut v, "yhead", "Your devices (${yours.len()})", TEXT_SM, SEMIBOLD, p.muted_foreground)
-    settings_card(mut v, p, "your-devices") { mut v =>
-        if yours.len() == 0 {
-            say(mut v, "empty", "No personal devices enrolled in ${net.info.name}", TEXT_SM, REGULAR, p.muted_foreground)
-        }
-        for i in 0..yours.len() { draw_device_row(mut v, p, net, yours[i], i, pane_w) }
-    }
-
-    say(mut v, "shead", "Shared devices (${shared.len()})", TEXT_SM, SEMIBOLD, p.muted_foreground)
-    settings_card(mut v, p, "shared-devices") { mut v =>
-        if shared.len() == 0 {
-            say(mut v, "empty", "No shared devices in ${net.info.name}", TEXT_SM, REGULAR, p.muted_foreground)
-        }
-        for i in 0..shared.len() { draw_device_row(mut v, p, net, shared[i], i, pane_w) }
     }
 }
 

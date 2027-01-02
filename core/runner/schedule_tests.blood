@@ -19,7 +19,7 @@ priv fn briefed(channel: Option<core.domain.ChannelId>) -> core.domain.AgentConf
 /// A world with the agent Campus, which has a schedule, and the laptop shared in its workspace.
 pub fn World.with_schedule(channel: Option<core.domain.ChannelId>) -> World fails { core.domain.DomainError } {
     let w = World.with_agent(briefed(channel))?
-    let _ = w.run(share())?
+    let _ = w.run(share(LAPTOP))?
     w
 }
 
@@ -112,11 +112,11 @@ test "without a channel, an agent's scheduled run is a thread that knows who it 
 
 test "of two computers that could do an agent's run, one asks for it" {
     let w = World.with_agent(core.domain.AgentConfig { device_id: .None, ..briefed(.Some(general())) })?
-    // Neither is shared, and nobody asked, so neither may.
+    // Both are in Ada's private workspace, and nobody asked, so neither may.
     assert w.c.fire_due(w.snapshot, [at(0)]).len() == 0
     let other = Coordinator.new(core.domain.DeviceId.new("desktop"))
-    let _ = w.run(share())?
-    let _ = w.run(.ShareDevice { device_id: core.domain.DeviceId.new("desktop"), workspace_id: den(), thing_id: core.domain.ThingId.new("t-desktop") })?
+    let _ = w.run(share(LAPTOP))?
+    let _ = w.run(share("desktop"))?
     assert w.c.fire_due(w.snapshot, [at(0)]).len() + other.fire_due(w.snapshot, [at(0)]).len() == 1
     let _ = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new("desktop"), online: false })?
     assert w.c.fire_due(w.snapshot, [at(0)]).len() == 1 && other.fire_due(w.snapshot, [at(0)]).len() == 0
@@ -135,17 +135,17 @@ test "NUL bytes of an agent never reach the server, and a mention has the agent'
     assert end.contains(.Post(.SetThreadStatus { thread_id: chat(), status: .Failed { reason: "nope" } }))
 }
 
-test "an agent bound to a personal computer never asks for a run that the server would refuse" {
+test "an agent bound to a computer out of its reach never asks for a run that the server would refuse" {
     let w = World.with_agent(briefed(.Some(general())))?
     let fire = core.domain.Command.FireSchedule {
         target: .Agent { thing_id: core.domain.ThingId.new("campus"), schedule_id: "s" }, window_minute: 0, device_id: core.domain.DeviceId.new(LAPTOP),
     }
     assert core.domain.decide(w.snapshot, fire) is .Err(.DeviceNotAccessible { .. })
     for minute in [0i64, 60, 120] { assert w.c.fire_due(w.snapshot, [at(minute)]).len() == 0 }
-    let _ = w.run(share())?
+    let _ = w.run(share(LAPTOP))?
     let claims = w.c.fire_due(w.snapshot, [at(0)])
     assert claims.len() == 1 && claims[0] is .Post(.FireSchedule { .. })
-    let _ = w.run(.UnshareDevice { device_id: core.domain.DeviceId.new(LAPTOP) })?
+    let _ = w.run(take_home(LAPTOP))?
     assert w.c.fire_due(w.snapshot, [at(0)]).len() == 0
 }
 

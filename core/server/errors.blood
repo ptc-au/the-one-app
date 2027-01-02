@@ -27,14 +27,13 @@ pub fn domain_error_status(e: core.domain.DomainError) -> u16 {
         | .PersonAlreadyExists { .. }
         | .GroupAlreadyExists { .. }
         | .DeviceAlreadyExists { .. }
-        | .DeviceAlreadyShared { .. }
-        | .DeviceNotShared { .. }
         | .DeviceCannotRunHarness { .. }
         | .DeviceOffline { .. }
         | .NoUsableDeviceOnline { .. }
         | .DuplicateIrohEndpoint { .. }
         | .ThreadAlreadyExists { .. }
         | .ThreadArchived { .. }
+        | .DelegatedThreadStays { .. }
         | .ThreadNotRunning { .. } | .ThreadNotFailed { .. }
         | .MessageAlreadyExists { .. }
         | .LastAdminRequired
@@ -44,7 +43,7 @@ pub fn domain_error_status(e: core.domain.DomainError) -> u16 {
         | .ReplyToReply { .. }
         | .ScheduleAlreadyFired { .. }
         | .ThingCommentAlreadyExists { .. } => 409,
-        .DeviceNotAccessible { .. } | .AgentNotAccessible { .. } | .EditorRequired { .. } => 403,
+        .DeviceNotAccessible { .. } | .AgentNotAccessible { .. } | .EditorRequired { .. } | .ParticipantRequired { .. } => 403,
         .MissingMessageContext => 500,
     }
 }

@@ -35,6 +35,7 @@ pub fn draw(app: App, mut v: ui.View<Msg>) {
         draw_thread_schedule(mut v, app, p)
         draw_search(mut v, app, p)
         draw_form(mut v, app, p)
+        draw_device_form(mut v, app, p)
         draw_sidebar_drag_ghost(mut v, app, p)
     }
 }

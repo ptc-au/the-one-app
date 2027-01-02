@@ -1,0 +1,243 @@
+namespace app.ui
+
+/// What the person chooses to add a device.
+@derive(Eq, Show)
+pub struct DeviceForm {
+    pub network: core.client.NetworkId,
+    pub workspace: core.domain.WorkspaceId,
+    /// Whether the list of workspaces is open.
+    pub choosing: bool = false,
+    /// The request for a new private workspace, and the workspace that it makes.
+    pub waiting: Option<(str, core.domain.WorkspaceId)> = .None,
+    pub error: Option<str> = .None,
+}
+
+/// Something that goes to another workspace once one is picked.
+@derive(Eq, Show)
+pub enum Movable {
+    Thing(core.domain.ThingId),
+    Thread(core.domain.ThreadId),
+}
+
+fn Movable.command(what: Movable, to: core.domain.WorkspaceId) -> core.domain.Command {
+    match what {
+        .Thing(id) => .MoveThing { id: id.clone(), workspace_id: to.clone() },
+        .Thread(id) => .MoveThread { id: id.clone(), workspace_id: to.clone() },
+    }
+}
+
+/// Whether the server would do it now, by the rules that it goes by itself.
+fn App.can_move(app: App, network: core.client.NetworkId, what: Movable, to: core.domain.WorkspaceId) -> bool {
+    let .Some(net) = app.state.network(network) else { return false }
+    net.connected
+        && core.domain.decide_with_message_context(net.snapshot(), what.command(to), .None, 0, .None, .Some(net.person_id.clone())) is .Ok(done)
+        && !done.events.is_empty()
+}
+
+fn App.move_to(mut app: App, network: core.client.NetworkId, what: Movable, to: core.domain.WorkspaceId) {
+    if app.can_move(network, what, to) { let _ = app.run(network, what.command(to)) }
+}
+
+fn App.open_device_form(mut app: App, network: core.client.NetworkId) {
+    app.close_floating()
+    app.device_form = .Some(DeviceForm { network: network.clone(), workspace: core.domain.WorkspaceId.global() })
+}
+
+fn App.choose_device_place(mut app: App, workspace: core.domain.WorkspaceId) {
+    let .Some(form) = app.device_form.clone() else { return }
+    app.device_form = .Some(DeviceForm { workspace: workspace.clone(), choosing: false, error: .None, ..form })
+}
+
+fn App.new_private_workspace(mut app: App) {
+    let .Some(form) = app.device_form.clone() else { return }
+    if form.waiting.is_some() { return }
+    let .Some(net) = app.state.network(form.network) else { return }
+    let name = free_private_name(net)
+    let id = core.domain.WorkspaceId.new(app.fresh_id("w"))
+    let made = app.run(form.network, .CreateWorkspace { id: id.clone(), parent_id: core.domain.WorkspaceId.global(), name, private: true })
+    app.device_form = .Some(match made {
+        .Some(req_id) => DeviceForm { waiting: .Some((req_id, id)), choosing: false, error: .None, ..form },
+        .None => DeviceForm { error: .Some("Can't reach the server"), ..form },
+    })
+}
+
+priv fn free_private_name(net: core.client.JoinedNetwork) -> str {
+    let taken = [item.name.clone() for item in collect_accessible_workspaces(net)]
+    let n: u64 = 1
+    loop {
+        let name = if n == 1 { "Private" } else { "Private $n" }
+        if !taken.contains(name) { return name }
+        n += 1
+    }
+}
+
+/// Picks the new private workspace once the server has made it.
+fn App.device_form_heard(mut app: App, network: core.client.NetworkId) {
+    let .Some(form) = app.device_form.clone() else { return }
+    let .Some((_, id)) = form.waiting.clone() else { return }
+    if form.network == network && app.state.network(network) is .Some(net) && net.snapshot().workspaces.contains(id) {
+        app.device_form = .Some(DeviceForm { workspace: id, waiting: .None, ..form })
+    }
+}
+
+/// Shows why there is no new private workspace. Says whether the request was the form's.
+fn App.device_form_failed(mut app: App, network: core.client.NetworkId, why: str, req_id: Option<str> = .None) -> bool {
+    let .Some(form) = app.device_form.clone() else { return false }
+    let .Some((asked, _)) = form.waiting.clone() else { return false }
+    if form.network != network || (req_id is .Some(id) && id != asked) { return false }
+    app.device_form = .Some(DeviceForm { waiting: .None, error: .Some(why.clone()), ..form })
+    true
+}
+
+priv fn draw_device_form(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let .Some(form) = app.device_form else { return }
+    let .Some(net) = app.state.network(form.network) else { return }
+    dialog(mut v, app, p, 520.0, ui.Insets.all(20.0)) { mut v =>
+        v.row("head", ui.Box { align: .Center, pad: ui.Insets { bottom: 16.0 } }) { mut v =>
+            say(mut v, "title", "Add a device", TEXT_XL, SEMIBOLD, p.popover_foreground)
+            v.describe_heading()
+            v.space()
+            icon_button(mut v, p, "close", .X, "Close", p.muted_foreground, false, .CloseFloating)
+        }
+        v.col("place", ui.Box { gap: 8.0 }) { mut v =>
+            say(mut v, "label", "Add to workspace", TEXT_SM, SEMIBOLD, p.popover_foreground)
+            draw_place_select(mut v, p, core.client.workspace_name(net, form.workspace))
+            if form.choosing {
+                v.scroll("places-scroll", ui.Box { max_h: 220.0 }) { mut v =>
+                    v.col("places", ui.Box {}) { mut v =>
+                        let items = [one.clone() for one in collect_accessible_workspaces(net) if takes_devices_of(net, one.id)]
+                        for i in 0..items.len() {
+                            workspace_row(mut v, app, p, i, items[i], items[i].id == form.workspace, "Add to ${items[i].name}", .ChooseDevicePlace(items[i].id.clone()))
+                        }
+                    }
+                }
+            }
+            v.row("new", ui.Box {}) { mut v =>
+                text_button(mut v, p, "private", if form.waiting.is_some() { "Creating..." } else { "New private workspace" }, .Ghost, .NewPrivateWorkspace, .Some(.Plus))
+            }
+            problem(mut v, p, form.error)
+        }
+        if form.waiting.is_none() {
+            let link = core.client.device_link(net, form.workspace)
+            v.col("another", ui.Box { gap: 8.0, pad: ui.Insets { top: 16.0 } }) { mut v =>
+                v.row("top", ui.Box { align: .Center }) { mut v =>
+                    say(mut v, "label", "Another device", TEXT_SM, SEMIBOLD, p.popover_foreground)
+                    v.space()
+                    copy_button(mut v, app, p, "copy", "device-link", link)
+                }
+                let style = v.style(ui.Style { bg: .Some(p.code), border: .Some(p.border), border_w: 1.0, radius: RADIUS_SM })
+                v.row("link", ui.Box { style, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+                    v.text_box("val", link, .Fill, .Hug, ink(mut v, TEXT_XS, MONO_REGULAR, p.foreground))
+                }
+                say(mut v, "how", "Paste this link in the One App on the other device.", TEXT_XS, REGULAR, p.muted_foreground)
+            }
+        }
+    }
+}
+
+priv fn takes_devices_of(net: core.client.JoinedNetwork, id: core.domain.WorkspaceId) -> bool {
+    core.domain.can_participate(core.domain.effective_workspace_role(net.snapshot(), net.person_id, id))
+}
+
+priv fn draw_place_select(mut v: ui.View<Msg>, p: Palette, name: str) {
+    let style = v.style(ui.Style { bg: .Some(p.background), border: .Some(p.input), border_w: 1.0, radius: 6.0, hover_bg: .Some(p.accent) })
+    v.row("select", ui.Box { h: .Fixed(40.0), gap: 8.0, align: .Center, style, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        v.on_click(.ToggleDevicePlaces)
+        v.describe_label("Add to workspace: $name")
+        draw_icon(mut v, "icon", .Folder, 16.0, p.muted_foreground)
+        say_within(mut v, "name", name, 360.0, TEXT_SM, MEDIUM, p.foreground)
+        v.space()
+        draw_icon(mut v, "more", .ChevronDown, 16.0, p.muted_foreground)
+    }
+}
+
+/// The workspaces that something can go to, with the one that it is in.
+priv fn move_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let .Some((network, what)) = app.moving else { return }
+    let .Some(net) = app.state.network(network) else { return }
+    let snap = net.snapshot()
+    let here: Option<core.domain.WorkspaceId> = match what {
+        .Thing(id) => snap.things.get_view(id).map({ move t => t.workspace_id.clone() }),
+        .Thread(id) => snap.threads.get_view(id).map({ move t => t.workspace_id.clone() }),
+    }
+    let items = [one.clone() for one in collect_accessible_workspaces(net) if here == .Some(one.id.clone()) || app.can_move(network, what, one.id)]
+    let max_h = if app.state.viewport == .Phone { 420.0 } else { std.num.clamp(v.vp().h - app.spot.y - 24.0, 160.0, 340.0) }
+    v.scroll("move-scroll", ui.Box { max_h }) { mut v =>
+        v.col("move-list", ui.Box {}) { mut v =>
+            if !net.connected { menu_label(mut v, p, "Can't reach the server") }
+            for i in 0..items.len() {
+                workspace_row(mut v, app, p, i, items[i], here == .Some(items[i].id.clone()), "Move to ${items[i].name}", .MoveTo(items[i].id.clone()))
+            }
+        }
+    }
+}
+
+/// A button that opens the workspaces to move to, under itself.
+priv fn move_button(mut v: ui.View<Msg>, p: Palette, key: str, network: core.client.NetworkId, move what: Movable) {
+    let (net, target) = (network.clone(), what.clone())
+    text_button(mut v, p, key, "Move", .Outline, .OpenMove { network: network.clone(), what, at: Spot { x: v.vp().w / 2.0 - 132.0, y: v.vp().h / 3.0 } })
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Key)) { move e =>
+        match e.kind {
+            .Down { button: .Left, .. } | .Key { key: .Enter | .Space, .. } => .Send(.OpenMove { network: net.clone(), what: target.clone(), at: below(e) }),
+            _ => .Pass,
+        }
+    }
+}
+
+/// The devices that a person can see: in the workspaces that they can read, and their own.
+priv fn listed_devices(net: core.client.JoinedNetwork) -> Vec<core.domain.Device> {
+    let out = [d.clone() for d in net.snapshot().devices.values_view()
+        if d.owner_id == .Some(net.person_id.clone()) || workspace_visible_in_picker(net, net.snapshot(), d.workspace_id)]
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}
+
+priv fn draw_settings_devices(mut v: ui.View<Msg>, app: App, p: Palette, pane_w: f32) {
+    let .Some(net) = app.settings_network() else {
+        settings_header(mut v, p, "Devices", "No network connected")
+        return
+    }
+    v.row("top", ui.Box { align: .Center }) { mut v =>
+        settings_header(mut v, p, "Devices", net.info.name)
+        text_button(mut v, p, "add-device", "Add a device", .Outline, .AddDevice(net.id.clone()), .Some(.Plus))
+    }
+    settings_network_bar(mut v, app, p, net.id)
+    let devices = listed_devices(net)
+    settings_card(mut v, p, "devices") { mut v =>
+        if devices.is_empty() { say(mut v, "empty", "No devices", TEXT_SM, REGULAR, p.muted_foreground) }
+        for i in 0..devices.len() {
+            if i > 0 { rule(mut v, "dr$i", p.border) }
+            draw_device_row(mut v, p, net, devices[i], i, pane_w)
+        }
+    }
+}
+
+priv fn draw_device_row(mut v: ui.View<Msg>, p: Palette, net: core.client.JoinedNetwork, d: core.domain.Device, ix: u64, pane_w: f32) {
+    let here = if d.id == net.device_id { " · This device" } else { "" }
+    let state = if d.online { "Online" } else { "Offline" }
+    let details = "${core.client.workspace_name(net, d.workspace_id)} · $state · ${platform_label(d.platform)}$here"
+    let narrow = pane_w < 420.0
+    let room = std.num.max(100.0, pane_w - if narrow { 86.0 } else { 240.0 })
+    v.col_at("dev", ix, ui.Box { gap: 8.0 }) { mut v =>
+        v.row("main", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            dot(mut v, "dot", if d.online { p.success } else { p.muted_foreground })
+            draw_icon(mut v, "ic", .Laptop, 16.0, p.muted_foreground)
+            v.col("meta", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+                say_within(mut v, "name", d.name, room, TEXT_SM, MEDIUM, p.foreground)
+                v.text_box("sub", details, .Fixed(room), .Hug, ink(mut v, TEXT_XS, REGULAR, p.muted_foreground))
+            }
+            if !narrow {
+                v.space()
+                device_actions(mut v, p, net, d)
+            }
+        }
+        if narrow {
+            v.row("acts", ui.Box { gap: 8.0, pad: ui.Insets { left: 34.0 } }) { mut v => device_actions(mut v, p, net, d) }
+        }
+    }
+}
+
+priv fn device_actions(mut v: ui.View<Msg>, p: Palette, net: core.client.JoinedNetwork, d: core.domain.Device) {
+    text_button(mut v, p, "open", "Open", .Ghost, .Open(.Thing { network: net.id.clone(), id: d.thing_id.clone() }))
+    move_button(mut v, p, "move", net.id, .Thing(d.thing_id.clone()))
+}

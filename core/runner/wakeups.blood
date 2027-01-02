@@ -102,12 +102,12 @@ fn Coordinator.wake_for_lost(c: Coordinator, snapshot: core.domain.Snapshot, chi
         },
         .Idle => return,
     }
-    // Nobody knows any more who asked. On a device that isn't shared, only its owner could.
-    let is_shared = core.domain.require_device_access(snapshot, c.device_id, .None, child.workspace_id) is .Ok(_)
+    // Nobody knows any more who asked. On a device from elsewhere, its owner is the likeliest.
+    let is_local = core.domain.require_device_access(snapshot, c.device_id, .None, child.workspace_id) is .Ok(_)
     let owner: Option<core.domain.PersonId> = match snapshot.devices.get_view(c.device_id) {
         .Some(device) => device.owner_id.clone(),
         .None => .None,
     }
-    let actor: Option<core.domain.PersonId> = if is_shared { .None } else { owner }
+    let actor: Option<core.domain.PersonId> = if is_local { .None } else { owner }
     c.wake_parent(snapshot, child, "lost at ${child.updated_at_ms}", actor, .Failed { reason }, "", mut out)
 }

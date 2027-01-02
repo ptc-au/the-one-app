@@ -87,12 +87,12 @@ priv fn thing(id: str, workspace: core.domain.WorkspaceId, kind: str, name: str,
     }
 }
 
-priv fn device(id: str, name: str, owner: Option<core.domain.PersonId>, shared_in: Option<core.domain.WorkspaceId>) -> core.domain.Command {
+priv fn device(id: str, name: str, owner: Option<core.domain.PersonId>, workspace: str) -> core.domain.Command {
     .EnrollDevice {
         id: core.domain.DeviceId.new(id),
         owner_id: owner.clone(),
-        workspace_id: shared_in.clone(),
-        thing_id: if shared_in.is_some() { .Some(core.domain.ThingId.new("device-$id")) } else { .None },
+        workspace_id: .Some(ws(workspace)),
+        thing_id: .None,
         name: name.clone(),
         platform: .MacOS,
         capabilities: core.domain.DeviceCapabilities.desktop(),
@@ -206,18 +206,20 @@ priv fn acme() -> core.client.JoinedNetwork fails { core.domain.DomainError } {
         grant("board", "ada", .Editor),
         grant("product", "ben", .Editor),
         .SetRoleGrant { target: .Workspace(ws("product")), subject: .Group(core.domain.GroupId.new("design")), role: .Participant },
-        device("ada-laptop", "Ada's laptop", .Some(who("ada")), .None),
+        space("ada-home", "global", "Private", true),
+        grant("ada-home", "ada", .Admin),
+        device("ada-laptop", "Ada's laptop", .Some(who("ada")), "ada-home"),
         .EnrollDevice {
             id: core.domain.DeviceId.new("ada-iphone"),
             owner_id: .Some(who("ada")),
-            workspace_id: .None,
+            workspace_id: .Some(ws("ada-home")),
             thing_id: .None,
             name: "Ada's iPhone",
             platform: .IOS,
             capabilities: core.domain.DeviceCapabilities.mobile(),
             iroh_endpoint_id: "iroh-ada-iphone",
         },
-        device("studio", "Studio Mac mini", .None, .Some(ws("product"))),
+        device("studio", "Studio Mac mini", .None, "product"),
         online("ada-laptop", true),
         online("studio", true),
         thing("voice", ws("global"), "instructions", "Writing style", std.json.encode(DocPayload {
@@ -410,7 +412,9 @@ priv fn garden() -> core.client.JoinedNetwork fails { core.domain.DomainError } 
         grant("global", "ada", .Editor),
         space("product", "global", "Seeds"),
         space("secret", "global", "Surprise party", true),
-        device("ada-laptop", "Ada's laptop", .Some(who("ada")), .None),
+        space("ada-home", "global", "Private", true),
+        grant("ada-home", "ada", .Admin),
+        device("ada-laptop", "Ada's laptop", .Some(who("ada")), "ada-home"),
         online("ada-laptop", true),
     ])?
     start(mut net, chat("s1"), ws("product"), "Order list for autumn", "pi", .Idle)?

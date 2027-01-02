@@ -206,7 +206,7 @@ priv fn Phone.carry_out(mut phone: Phone, handle: u64) needs { ui.WindowHost } {
     let changed: Vec<core.client.NetworkId> = []
     for effect in phone.model.take_effects() {
         match effect {
-            .Join { base_url, token, as_person } => {
+            .Join { base_url, token, as_person, workspace } => {
                 let existing_person: Option<core.domain.PersonId> = match phone.model.state.network(core.client.NetworkId.new(base_url)) {
                     .Some(net) => .Some(net.person_id.clone()),
                     .None => .None,
@@ -223,6 +223,7 @@ priv fn Phone.carry_out(mut phone: Phone, handle: u64) needs { ui.WindowHost } {
                         email: "${person.as_str()}@phone.invalid",
                         device_name: "iPhone",
                         platform: .IOS,
+                        workspace: workspace.clone(),
                     }),
                 }))
             },

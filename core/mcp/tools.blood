@@ -53,15 +53,15 @@ priv struct DevicesListArgs {
 }
 
 @derive(std.Json, std.JsonSchema)
-priv struct DeviceShareArgs {
-    device_id: str,
+priv struct ThingMoveArgs {
+    id: str,
     workspace_id: str,
-    thing_id: str,
 }
 
 @derive(std.Json, std.JsonSchema)
-priv struct DeviceUnshareArgs {
-    device_id: str,
+priv struct ThreadMoveArgs {
+    thread_id: Option<str> = .None,
+    workspace_id: str,
 }
 
 @derive(std.Json, std.JsonSchema)
@@ -252,19 +252,14 @@ pub fn builtin_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
             schema<ThingUpdateArgs>()?,
         ),
         mcp.Tool.new(
+            "thing_move",
+            "Move a Thing to another workspace. Moving the Thing of a device moves the device. Needs the role Editor or Admin in both workspaces.",
+            schema<ThingMoveArgs>()?,
+        ),
+        mcp.Tool.new(
             "devices_list",
             "List online, harness-capable devices usable by an actor in a workspace.",
             schema<DevicesListArgs>()?,
-        ),
-        mcp.Tool.new(
-            "device_share",
-            "Share a personal device into a workspace as a Device Thing.",
-            schema<DeviceShareArgs>()?,
-        ),
-        mcp.Tool.new(
-            "device_unshare",
-            "Unshare a device from its workspace and archive its Device Thing.",
-            schema<DeviceUnshareArgs>()?,
         ),
         mcp.Tool.new(
             "threads_list",
@@ -285,6 +280,11 @@ pub fn builtin_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
             "thread_configure",
             "Configure a thread's target device, harness, model, effort (low, medium, high, xhigh or max), model_options, branch, and worktree_path (patch semantics). model_options replaces all options of the model, by option ID, such as {\"variant\": \"high\"} or {\"thought_level\": \"low\"}, and then effort is ignored.",
             schema<ThreadConfigureArgs>()?,
+        ),
+        mcp.Tool.new(
+            "thread_move",
+            "Move a thread to another workspace, with the threads it delegated. Needs the role Participant or higher in both workspaces.",
+            schema<ThreadMoveArgs>()?,
         ),
         mcp.Tool.new(
             "thread_delegate",
@@ -423,19 +423,6 @@ priv fn require_channel(
     require_role(role, needed, .ChannelNotFound { id: id.clone() })?
 }
 
-/// A device is its owner's to share. Once shared, whoever can change its workspace can take it out too.
-priv fn require_device(snap: core.domain.Snapshot, actor: core.domain.PersonId, id: core.domain.DeviceId) fails { Refused } {
-    let .Some(device) = snap.devices.get_view(id) else {
-        fail Refused { why: core.domain.DomainError.DeviceNotFound { id: id.clone() }.describe() }
-    }
-    if device.owner_id == .Some(actor.clone()) { return }
-    let role: core.domain.Role = match device.workspace_id {
-        .Some(ws) => core.domain.effective_workspace_role(snap, actor, ws),
-        .None => .None,
-    }
-    require_role(role, .Editor, .DeviceNotFound { id: id.clone() })?
-}
-
 priv fn resolve_opt(explicit: Option<str>, fallback: Option<str>) -> Option<str> {
     if explicit.is_some() { explicit.clone() } else { fallback.clone() }
 }
@@ -569,7 +556,7 @@ pub fn dispatch_tool(
             parent_id,
             name: args.name,
             private: args.private,
-        }) catch { e => return err_store(e) }
+        }, .Some(actor)) catch { e => return err_store(e) }
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }
 
@@ -626,6 +613,18 @@ pub fn dispatch_tool(
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }
 
+    if name == "thing_move" {
+        let args = std.json.decode<ThingMoveArgs>(raw) catch {
+            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
+        let res = core.store.apply(core.domain.Command.MoveThing {
+            id: core.domain.ThingId.new(args.id),
+            workspace_id: core.domain.WorkspaceId.new(args.workspace_id),
+        }, .Some(actor)) catch { e => return err_store(e) }
+        return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
+    }
+
     if name == "devices_list" {
         let args = std.json.decode<DevicesListArgs>(raw) catch {
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
@@ -636,38 +635,6 @@ pub fn dispatch_tool(
         require_workspace(snap, actor, ws_id, .Viewer) catch { e => return mcp.Tool.Result.error(e.why) }
         let devs = core.domain.usable_devices(snap, .Some(actor), ws_id)
         return ok_json(DevicesListReply { devices: move devs })
-    }
-
-    if name == "device_share" {
-        let args = std.json.decode<DeviceShareArgs>(raw) catch {
-            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
-        }
-        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
-        let device_id = core.domain.DeviceId.new(args.device_id)
-        let ws_id = core.domain.WorkspaceId.new(args.workspace_id)
-        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
-        require_device(snap, actor, device_id) catch { e => return mcp.Tool.Result.error(e.why) }
-        require_workspace(snap, actor, ws_id, .Editor) catch { e => return mcp.Tool.Result.error(e.why) }
-        let res = core.store.apply(core.domain.Command.ShareDevice {
-            device_id,
-            workspace_id: ws_id,
-            thing_id: core.domain.ThingId.new(args.thing_id),
-        }) catch { e => return err_store(e) }
-        return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
-    }
-
-    if name == "device_unshare" {
-        let args = std.json.decode<DeviceUnshareArgs>(raw) catch {
-            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
-        }
-        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
-        let device_id = core.domain.DeviceId.new(args.device_id)
-        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
-        require_device(snap, actor, device_id) catch { e => return mcp.Tool.Result.error(e.why) }
-        let res = core.store.apply(core.domain.Command.UnshareDevice {
-            device_id,
-        }) catch { e => return err_store(e) }
-        return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }
 
     if name == "threads_list" {
@@ -755,6 +722,19 @@ pub fn dispatch_tool(
             branch: args.branch,
             worktree_path: args.worktree_path,
         }) catch { e => return err_store(e) }
+        return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
+    }
+
+    if name == "thread_move" {
+        let args = std.json.decode<ThreadMoveArgs>(raw) catch {
+            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let .Some(thread) = resolve_opt(args.thread_id, ctx.thread_id) else { return mcp.Tool.Result.error("thread_id is required") }
+        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
+        let res = core.store.apply(core.domain.Command.MoveThread {
+            id: core.domain.ThreadId.new(thread),
+            workspace_id: core.domain.WorkspaceId.new(args.workspace_id),
+        }, .Some(actor)) catch { e => return err_store(e) }
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }
 

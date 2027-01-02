@@ -201,7 +201,7 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
         let t1 = core.domain.ThingId.new("t-1")
         let t_ov = core.domain.ThingId.new("t-1-ov")
         let dev = core.domain.DeviceId.new("dev-1")
-        let dev_thing = core.domain.ThingId.new("t-dev-1")
+        let dev_thing = core.domain.ThingId.for_device(dev)
         let thread = core.domain.ThreadId.new("s-1")
         let (channel, root) = (core.domain.ChannelId.new("general"), core.domain.ChannelMessageId.new("c-1"))
         let helper = core.domain.ThingId.new("helper")
@@ -221,6 +221,7 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
             core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Workspace(ws2.clone()), subject: core.domain.GrantSubject.Group(team.clone()), role: core.domain.Role.Admin },
             core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Thing(t1.clone()), subject: core.domain.GrantSubject.Person(alice.clone()), role: core.domain.Role.Viewer },
             core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Thing(t1.clone()), subject: core.domain.GrantSubject.Person(alice.clone()), role: core.domain.Role.None },
+            core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Workspace(core.domain.WorkspaceId.global()), subject: core.domain.GrantSubject.Person(alice.clone()), role: core.domain.Role.Editor },
             core.domain.Command.EnrollDevice {
                 id: dev.clone(),
                 owner_id: .Some(alice.clone()),
@@ -231,7 +232,7 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
                 capabilities: core.domain.DeviceCapabilities.desktop(),
                 iroh_endpoint_id: "iroh-1",
             },
-            core.domain.Command.ShareDevice { device_id: dev.clone(), workspace_id: ws1.clone(), thing_id: dev_thing.clone() },
+            core.domain.Command.MoveThing { id: dev_thing.clone(), workspace_id: ws1.clone() },
             core.domain.Command.RenameDevice { id: dev.clone(), name: "Studio Mac" },
             core.domain.Command.SetDeviceOnline { id: dev.clone(), online: true },
             core.domain.Command.CreateThread { id: thread.clone(), workspace_id: ws1.clone(), actor_id: alice.clone(), device_id: .Some(dev.clone()), title: "Build" },
@@ -288,7 +289,11 @@ test "all event types match pure replay step-by-step and outbox drains cleanly" 
             core.domain.Command.ArchiveChannel { id: channel.clone() },
             core.domain.Command.UnarchiveChannel { id: channel.clone() },
             core.domain.Command.ArchiveThread { id: thread.clone() },
-            core.domain.Command.UnshareDevice { device_id: dev.clone() },
+            core.domain.Command.UnarchiveThread { id: thread.clone() },
+            core.domain.Command.MoveThread { id: thread.clone(), workspace_id: core.domain.WorkspaceId.global() },
+            core.domain.Command.AddThingComment { id: core.domain.ThingCommentId.new("tc-1"), thing_id: helper.clone(), quote: .None, actor_id: alice.clone(), body: "Nice" },
+            core.domain.Command.MoveThing { id: helper.clone(), workspace_id: ws2.clone() },
+            core.domain.Command.MoveThing { id: dev_thing.clone(), workspace_id: core.domain.WorkspaceId.global() },
             core.domain.Command.ArchiveThing { id: t1.clone() },
             core.domain.Command.RemoveGroupMember { group_id: team.clone(), person_id: alice.clone() },
             core.domain.Command.ArchiveWorkspace { id: ws2.clone() },
@@ -635,6 +640,7 @@ test "a long thread comes in pages that stop at a count or a size, and a huge me
         let (ada, thread) = (core.domain.PersonId.new("ada"), core.domain.ThreadId.new("plan"))
         let box = core.domain.DeviceId.new("box")
         let _ = apply(.CreatePerson { id: ada.clone(), name: "Ada", email: "ada@example.com" })?
+        let _ = apply(.SetRoleGrant { target: .Workspace(core.domain.WorkspaceId.global()), subject: .Person(ada.clone()), role: .Editor })?
         let _ = apply(.EnrollDevice {
             id: box.clone(), owner_id: .Some(ada.clone()), workspace_id: .None, thing_id: .None, name: "Box", platform: .Linux,
             capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "box",
@@ -679,6 +685,13 @@ priv fn migrations_to_v10() -> Vec<sql.Migration> needs { sql.Db } {
     ]
 }
 
+/// A `DeviceEnrolled` as the log had it when a device could be in no workspace.
+priv fn enrolled_v12(id: str, name: str) -> str {
+    """
+    {"DeviceEnrolled":{"id":{"raw":"$id"},"owner_id":{"raw":"ada"},"workspace_id":null,"thing_id":null,"name":"$name","platform":"MacOS","capabilities":{"run_harness":true,"terminal":true,"worktrees":true},"iroh_endpoint_id":"ep-$id"}}
+    """.trim()
+}
+
 /// Furnishes a v10 schema database with one existing thread before Migration v11 (`model_options_json`).
 priv fn furnish_v10() needs { sql.Db } fails { sql.Error } {
     let _ = sql.migrate(migrations_to_v10().view_of())?
@@ -693,10 +706,7 @@ priv fn furnish_v10() needs { sql.Db } fails { sql.Error } {
     """.exec()?
     let _ = sql"UPDATE store_meta SET next_event_seq = 4 WHERE id = 1".exec()?
     let ev1 = std.json.encode(core.domain.Event.PersonCreated { id: core.domain.PersonId.new("ada"), name: "Ada", email: "ada@example.com" })
-    let ev2 = std.json.encode(core.domain.Event.DeviceEnrolled {
-        id: core.domain.DeviceId.new("mac"), owner_id: .Some(core.domain.PersonId.new("ada")), workspace_id: .None, thing_id: .None,
-        name: "Mac", platform: .MacOS, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "ep-mac",
-    })
+    let ev2 = enrolled_v12("mac", "Mac")
     let ev3 = std.json.encode(core.domain.Event.ThreadCreated {
         id: core.domain.ThreadId.new("t-old"), workspace_id: core.domain.WorkspaceId.global(), device_id: .Some(core.domain.DeviceId.new("mac")),
         title: "Legacy thread", at_ms: 1000i64, harness: .Some("claude-code"), model: .Some("opus"), effort: .Some("high"),
@@ -710,7 +720,7 @@ priv fn furnish_v10() needs { sql.Db } fails { sql.Error } {
     let _ = sql"UPDATE store_meta SET next_event_seq = 5 WHERE id = 1".exec()?
 }
 
-priv fn check_v11_upgrade() needs { sql.Db, std.Log } fails { sql.Error, StoreError, std.NotFound } {
+priv fn check_v11_upgrade() needs { sql.Db, std.Log, std.sys.Clock } fails { sql.Error, StoreError, std.NotFound } {
     migrate()?
     migrate()?
     let old_id = core.domain.ThreadId.new("t-old")
@@ -719,6 +729,7 @@ priv fn check_v11_upgrade() needs { sql.Db, std.Log } fails { sql.Error, StoreEr
     assert t_old.model_options.is_empty() && t_old.effort == .Some("high")
     assert replayed()? == before
 
+    let _ = apply(.SetRoleGrant { target: .Workspace(core.domain.WorkspaceId.global()), subject: .Person(core.domain.PersonId.new("ada")), role: .Editor })?
     // Set `thought_level` on a new Antigravity thread and verify effort sync + replay parity.
     let opts: Map<str, str> = Map.new()
     opts.insert("thought_level", "high")
@@ -778,7 +789,7 @@ priv fn furnish_v11() needs { sql.Db } fails { sql.Error } {
     let _ = sql"UPDATE store_meta SET next_event_seq = 6 WHERE id = 1".exec()?
 }
 
-priv fn check_v12_upgrade() needs { sql.Db, std.Log } fails { sql.Error, StoreError, std.NotFound } {
+priv fn check_v12_upgrade() needs { sql.Db, std.Log, std.sys.Clock } fails { sql.Error, StoreError, std.NotFound } {
     migrate()?
     migrate()?
     let id = core.domain.ThreadId.new("t-old")
@@ -787,6 +798,7 @@ priv fn check_v12_upgrade() needs { sql.Db, std.Log } fails { sql.Error, StoreEr
     assert old.driver_session.is_none() && old.model_options.get_cloned("effort") == .Some("high")
     assert replayed()? == before
 
+    let _ = apply(.SetRoleGrant { target: .Workspace(core.domain.WorkspaceId.global()), subject: .Person(core.domain.PersonId.new("ada")), role: .Editor })?
     let session = core.domain.DriverSession { device_id: core.domain.DeviceId.new("mac"), harness: "claude-code", id: "ses-1" }
     let save: core.domain.Command = .SetThreadDriverSession { thread_id: id.clone(), session: .Some(session.clone()) }
     let _ = apply_at(save, 2000i64)?
@@ -815,5 +827,135 @@ test "v11 database upgrades to v12 on SQLite, and keeps the session and prompt t
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         furnish_v11()?
         check_v12_upgrade()?
+    }
+}
+
+priv fn made_v12(thing: str, name: str, payload: str) -> str {
+    std.json.encode(core.domain.Event.ThingCreated {
+        id: core.domain.ThingId.new(thing), workspace_id: core.domain.WorkspaceId.new("lab"), kind: "device", name: name.clone(),
+        payload_json: payload.clone(), override_of: .None, disabled: false,
+    })
+}
+
+priv fn shared_v12(device: str, thing: str) -> str {
+    """
+    {"DeviceShared":{"device_id":{"raw":"$device"},"workspace_id":{"raw":"lab"},"thing_id":{"raw":"$thing"}}}
+    """.trim()
+}
+
+priv fn unshared_v12(device: str, thing: str) -> str {
+    """
+    {"DeviceUnshared":{"device_id":{"raw":"$device"},"thing_id":{"raw":"$thing"}}}
+    """.trim()
+}
+
+priv fn online_v12(device: str) -> str { std.json.encode(core.domain.Event.DeviceOnlineChanged { id: core.domain.DeviceId.new(device), online: true }) }
+
+/// A v12 database with a device for each way that one could have got where it is, and a log of raw v12 events.
+priv fn furnish_v12() needs { sql.Db } fails { sql.Error } {
+    let to_v12 = migrations_to_v10()
+    to_v12.push(sql.Migration { version: 11i64, name: "thread_model_options_v11", up: MIGRATION_V11 })
+    to_v12.push(sql.Migration { version: 12i64, name: "thread_driver_session_v12", up: MIGRATION_V12 })
+    let _ = sql.migrate(to_v12.view_of())?
+    let payload = """
+    {"device_id":"x","owner_id":"ada","platform":"macos","iroh_endpoint_id":"ep"}
+    """.trim()
+    let log: Vec<str> = [
+        std.json.encode(core.domain.Event.PersonCreated { id: core.domain.PersonId.new("ada"), name: "Ada", email: "ada@example.com" }),
+        std.json.encode(core.domain.Event.WorkspaceCreated {
+            id: core.domain.WorkspaceId.new("lab"), parent_id: core.domain.WorkspaceId.global(), name: "Lab", private: false,
+        }),
+        // Never shared, and renamed.
+        enrolled_v12("own", "Mac"),
+        online_v12("own"),
+        """
+        {"DeviceRenamed":{"id":{"raw":"own"},"thing_id":null,"name":"Studio Mac"}}
+        """.trim(),
+        // Shared, and renamed after that.
+        enrolled_v12("lent", "Box"),
+        online_v12("lent"),
+        made_v12("t-lent", "Box", payload),
+        shared_v12("lent", "t-lent"),
+        """
+        {"DeviceRenamed":{"id":{"raw":"lent"},"thing_id":{"raw":"t-lent"},"name":"Big Box"}}
+        """.trim(),
+        // Shared, then taken back.
+        enrolled_v12("back", "Laptop"),
+        made_v12("t-back", "Laptop", payload),
+        shared_v12("back", "t-back"),
+        online_v12("back"),
+        std.json.encode(core.domain.Event.ThingArchived { id: core.domain.ThingId.new("t-back") }),
+        unshared_v12("back", "t-back"),
+        // Shared, taken back and shared again.
+        enrolled_v12("twice", "Mini"),
+        online_v12("twice"),
+        made_v12("t-1", "Mini", payload),
+        shared_v12("twice", "t-1"),
+        std.json.encode(core.domain.Event.ThingArchived { id: core.domain.ThingId.new("t-1") }),
+        unshared_v12("twice", "t-1"),
+        made_v12("t-2", "Mini", payload),
+        shared_v12("twice", "t-2"),
+        // In a workspace from the start.
+        made_v12("t-rack", "Rack", payload),
+        """
+        {"DeviceEnrolled":{"id":{"raw":"rack"},"owner_id":null,"workspace_id":{"raw":"lab"},"thing_id":{"raw":"t-rack"},"name":"Rack","platform":"Linux","capabilities":{"run_harness":true,"terminal":true,"worktrees":true},"iroh_endpoint_id":"ep-rack"}}
+        """.trim(),
+    ]
+    let seq = 0i64
+    for line in log {
+        seq += 1
+        let _ = sql"INSERT INTO events (seq, payload_json) VALUES ($seq, $line)".exec()?
+    }
+    let _ = sql"UPDATE store_meta SET next_event_seq = ${seq + 1} WHERE id = 1".exec()?
+    let _ = sql"INSERT INTO people (id, name, email, active) VALUES ('ada', 'Ada', 'ada@example.com', 1)".exec()?
+    let _ = sql"INSERT INTO workspaces (id, parent_id, name, private, archived) VALUES ('lab', 'global', 'Lab', 0, 0)".exec()?
+    let _ = sql"""
+        INSERT INTO devices (id, owner_id, workspace_id, thing_id, name, platform, cap_run_harness, cap_terminal, cap_worktrees, iroh_endpoint_id, online)
+        VALUES ('own', 'ada', NULL, NULL, 'Studio Mac', 'macos', 1, 1, 1, 'ep-own', 1),
+               ('lent', 'ada', 'lab', 't-lent', 'Big Box', 'macos', 1, 1, 1, 'ep-lent', 1),
+               ('back', 'ada', NULL, NULL, 'Laptop', 'macos', 1, 1, 1, 'ep-back', 1),
+               ('twice', 'ada', 'lab', 't-2', 'Mini', 'macos', 1, 1, 1, 'ep-twice', 1),
+               ('rack', NULL, 'lab', 't-rack', 'Rack', 'linux', 1, 1, 1, 'ep-rack', 0)
+    """.exec()?
+    for (thing, name, archived) in [("t-lent", "Big Box", 0i64), ("t-back", "Laptop", 1), ("t-1", "Mini", 1), ("t-2", "Mini", 0), ("t-rack", "Rack", 0)] {
+        let _ = sql"""
+            INSERT INTO things (id, workspace_id, kind, name, payload_json, override_of, disabled, archived)
+            VALUES ($thing, 'lab', 'device', $name, $payload, NULL, 0, $archived)
+        """.exec()?
+    }
+}
+
+priv fn device_homes(snap: core.domain.Snapshot) -> Vec<(str, str, str)> {
+    [(d.id.as_str().to_owned(), d.workspace_id.as_str().to_owned(), d.thing_id.as_str().to_owned()) for d in snap.devices.values_view()]
+}
+
+priv fn check_v13_upgrade() needs { sql.Db, std.Log, std.sys.Clock } fails { sql.Error, StoreError, std.NotFound } {
+    // A server that stopped halfway has the new rows and log, and v13 isn't recorded.
+    sql.tx_write { mut tx => give_devices_things(tx)? }?
+    migrate()?
+    let log = events_since(0)?
+    migrate()?
+    assert events_since(0)? == log && log.len() == 26
+
+    let snap = load_snapshot()?
+    assert device_homes(snap) == [
+        ("back", "global", "device-back"), ("lent", "lab", "t-lent"), ("own", "global", "device-own"), ("rack", "lab", "t-rack"), ("twice", "lab", "t-2"),
+    ]
+    assert replayed()? == snap
+    let thing = snap.things.get(core.domain.ThingId.new("device-own"))?
+    assert thing.kind == "device" && thing.name == "Studio Mac" && thing.workspace_id == core.domain.WorkspaceId.global()
+        && thing.payload_json == "{\"device_id\":\"own\"}" && thing.override_of.is_none() && !thing.disabled && !thing.archived
+    assert snap.things.len() == 7 && snap.things.get(core.domain.ThingId.new("t-back"))?.archived
+    for d in snap.devices.values_view() { assert d.online == (d.id.as_str() != "rack") && snap.things.get(d.thing_id)?.name == d.name }
+
+    let _ = apply(.MoveThing { id: core.domain.ThingId.new("device-own"), workspace_id: core.domain.WorkspaceId.new("lab") })?
+    let after = load_snapshot()?
+    assert after.devices.get(core.domain.DeviceId.new("own"))?.workspace_id.as_str() == "lab" && replayed()? == after
+}
+
+test "v12 database upgrades to v13 on SQLite, where every device is a Thing and the log says so too" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish_v12()?
+        check_v13_upgrade()?
     }
 }

@@ -25,6 +25,10 @@ priv fn subscribe_from(after_seq: u64) -> core.wire.ClientMsg {
     core.wire.ClientMsg.Subscribe { after_seq, person_id: .None, device_id: .None }
 }
 
+priv fn let_in(id: str) -> core.domain.Command {
+    .SetRoleGrant { target: .Workspace(core.domain.WorkspaceId.global()), subject: .Person(core.domain.PersonId.new(id)), role: .Participant }
+}
+
 priv fn add_person(id: str) -> core.domain.Command {
     core.domain.Command.CreatePerson { id: core.domain.PersonId.new(id), name: id.clone(), email: "$id@example.com" }
 }
@@ -244,6 +248,7 @@ test "a device has one runner, and goes offline with its turns when that one is 
         let working: core.domain.Command = .SetThreadStatus { thread_id: chat.clone(), status: .Working }
         for cmd in [
             add_person("p-1"),
+            let_in("p-1"),
             .EnrollDevice {
                 id: box.clone(), owner_id: .Some(ada.clone()), workspace_id: .None, thing_id: .None, name: "Box",
                 platform: .Linux, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "box",
@@ -371,6 +376,7 @@ priv fn busy_box() needs { sql.Db, std.Log, std.sys.Clock } fails { sql.Error, c
     let (box, ada, chat) = (core.domain.DeviceId.new("box"), core.domain.PersonId.new("p-1"), core.domain.ThreadId.new("s"))
     for cmd in [
         add_person("p-1"),
+        let_in("p-1"),
         .EnrollDevice {
             id: box.clone(), owner_id: .Some(ada.clone()), workspace_id: .None, thing_id: .None, name: "Box",
             platform: .Linux, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "box",
@@ -467,7 +473,7 @@ test "catalogs that are too big, alone or together, are refused and nobody is dr
     }
 }
 
-test "a thread on a device that isn't shared is tried again only for its owner's connection" {
+test "a failed thread is tried again only for someone who may use its device" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         core.store.migrate()?
         let hub = Hub.open()?
@@ -475,6 +481,7 @@ test "a thread on a device that isn't shared is tried again only for its owner's
         for cmd in [
             add_person("ada"),
             add_person("ben"),
+            let_in("ada"),
             .EnrollDevice {
                 id: box.clone(), owner_id: .Some(ada.clone()), workspace_id: .None, thing_id: .None, name: "Box",
                 platform: .Linux, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "box",

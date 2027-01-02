@@ -2,7 +2,7 @@ namespace app.android
 
 /// What the UI thread asks of the owner's coordinator worker.
 priv enum NetCmd {
-    Join { base_url: str, token: str, person: core.domain.PersonId, device: core.domain.DeviceId },
+    Join { base_url: str, token: str, person: core.domain.PersonId, device: core.domain.DeviceId, workspace: Option<core.domain.WorkspaceId> },
     /// Keeps a network connected from now on, or connects it again with the token it was joined with now.
     Connect { base_url: str, token: str, network: core.client.NetworkId },
     Send { network: core.client.NetworkId, msg: core.wire.ClientMsg },
@@ -77,6 +77,7 @@ priv linear enum Job {
         token: str,
         person: core.domain.PersonId,
         device: core.domain.DeviceId,
+        workspace: Option<core.domain.WorkspaceId>,
     },
     Fetch {
         owner: u64,
@@ -249,7 +250,7 @@ priv fn is_already_exists(err: core.client.LinkError) -> bool {
     }
 }
 
-priv fn bootstrap_commands(net: core.client.JoinedNetwork) -> Vec<core.domain.Command> {
+priv fn bootstrap_commands(net: core.client.JoinedNetwork, workspace: Option<core.domain.WorkspaceId> = .None) -> Vec<core.domain.Command> {
     let cmds: Vec<core.domain.Command> = []
     if !net.snapshot().people.contains(net.person_id) {
         let email = "${net.person_id.as_str()}@android.local"
@@ -270,7 +271,7 @@ priv fn bootstrap_commands(net: core.client.JoinedNetwork) -> Vec<core.domain.Co
         cmds.push(.EnrollDevice {
             id: net.device_id.clone(),
             owner_id: .Some(net.person_id.clone()),
-            workspace_id: .None,
+            workspace_id: workspace.clone(),
             thing_id: .None,
             name: android_display_name(net.device_id.as_str()),
             platform: .Android,
@@ -286,6 +287,7 @@ priv fn bootstrap_commands(net: core.client.JoinedNetwork) -> Vec<core.domain.Co
 /// so re-joining cleanly repairs any missing step.
 priv fn bootstrap_identity_with(
     mut net: core.client.JoinedNetwork,
+    workspace: Option<core.domain.WorkspaceId>,
     run: |mut core.client.JoinedNetwork, core.domain.Command| -> Result<(), core.client.LinkError>,
 ) -> Result<(), str> {
     if net.snapshot().devices.get_view(net.device_id) is .Some(existing) {
@@ -294,7 +296,7 @@ priv fn bootstrap_identity_with(
         }
         return .Ok(())
     }
-    for cmd in bootstrap_commands(net) {
+    for cmd in bootstrap_commands(net, workspace) {
         match run(mut net, cmd) {
             .Ok(_) => {},
             .Err(e) => {
@@ -352,10 +354,10 @@ priv fn execute_job(move job: Job)
     provide { http.DnsLookup, tls.Unaudited } {
         provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
             match move job {
-                .Join { owner, base_url, token, person, device, .. } => {
+                .Join { owner, base_url, token, person, device, workspace, .. } => {
                     let result: Result<core.client.JoinedNetwork, str> = match try core.client.join_network(base_url, token, person, device) {
                         .Ok(net) => {
-                            let booted = bootstrap_identity_with(mut net) { mut n, cmd => try core.client.send_command(mut n, cmd) }
+                            let booted = bootstrap_identity_with(mut net, workspace) { mut n, cmd => try core.client.send_command(mut n, cmd) }
                             match booted {
                                 .Ok(_) => .Ok(net),
                                 .Err(why) => {
@@ -634,7 +636,7 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
         let got_any = false
         loop {
             match cmds.try_recv() {
-                .Ok(.Join { base_url, token, person, device }) => {
+                .Ok(.Join { base_url, token, person, device, workspace }) => {
                     got_any = true
                     spawn_detached(owner, .Join {
                         owner,
@@ -643,6 +645,7 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
                         token: token.clone(),
                         person: person.clone(),
                         device: device.clone(),
+                        workspace: workspace.clone(),
                     })
                 },
                 .Ok(.Fetch { network, base_url, token, thread }) => {

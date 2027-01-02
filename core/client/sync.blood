@@ -53,6 +53,8 @@ pub struct Newcomer {
     pub email: str,
     pub device_name: str,
     pub platform: core.domain.DevicePlatform,
+    /// Where the device goes. Without one, it goes in the network's root workspace.
+    pub workspace: Option<core.domain.WorkspaceId> = .None,
 }
 
 /// Registers this install's person and device, which a server needs before the person can write anything.
@@ -75,7 +77,7 @@ pub fn introduce(mut net: JoinedNetwork, who: Newcomer) needs { http.Client } fa
     create_once(mut net, .EnrollDevice {
         id: device.clone(),
         owner_id: .Some(person.clone()),
-        workspace_id: .None,
+        workspace_id: who.workspace.clone(),
         thing_id: .None,
         name: who.device_name.clone(),
         platform: who.platform,

@@ -106,7 +106,7 @@ priv fn fire_agent(
     if config.device_id is .Some(own) && own != device_id {
         return .Err(.DeviceNotAccessible { id: device_id.clone(), workspace_id })
     }
-    // Nobody asks for a scheduled run, so a device that isn't shared has no one who may use it.
+    // Nobody asks for a scheduled run, so the device has to be in reach of the workspace itself.
     require_device_access(snap, device_id, .None, workspace_id)?
     let prompt = schedule.prompt.trim().clone()
     require_non_empty(prompt, "prompt")?

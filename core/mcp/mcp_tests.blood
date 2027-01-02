@@ -159,7 +159,7 @@ test "MCP server returns object structuredContent, respects per-thread identity,
         )?
         let tl_sc = result_structured(tl_val)
         assert tl_sc is std.json.Value.Object { .. }
-        assert obj_get(tl_sc, "things") is .Some(std.json.Value.List { items }) && items.len() == 1
+        assert obj_get(tl_sc, "things") is .Some(std.json.Value.List { items }) && items.len() == 3 // the document and both devices
 
         // 5. devices_list omits actor_id (uses injected ctx.actor_id), returns object {"devices":[mac]}, excludes iPhone.
         let dev_val = send_parsed(
@@ -172,21 +172,15 @@ test "MCP server returns object structuredContent, respects per-thread identity,
         assert dev_sc is std.json.Value.Object { .. }
         assert obj_get(dev_sc, "devices") is .Some(std.json.Value.List { items }) && items.len() == 1
 
-        // 6. device_share and device_unshare tools.
-        let ds_val = send_parsed(
+        // 6. thing_move takes the device along with its Thing.
+        let move_val = send_parsed(
             mut srv,
             """
-            {"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"device_share","arguments":{"device_id":"dev-mac","workspace_id":"ws-eng","thing_id":"t-dev-mac"}}}
+            {"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"thing_move","arguments":{"id":"device-dev-mac","workspace_id":"ws-eng"}}}
             """,
         )?
-        assert !is_tool_error(ds_val)
-        let du_val = send_parsed(
-            mut srv,
-            """
-            {"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"device_unshare","arguments":{"device_id":"dev-mac"}}}
-            """,
-        )?
-        assert !is_tool_error(du_val)
+        assert !is_tool_error(move_val) && obj_get(move_val, "error").is_none()
+        assert core.store.load_snapshot()?.devices.get_cloned(core.domain.DeviceId.new("dev-mac")) is .Some(mac) && mac.workspace_id == core.domain.WorkspaceId.new("ws-eng")
 
         // 7. thread_create, threads_list, thread_configure (patch), thread_post_part, thread_get — all using injected ctx!
         let sc_val = send_parsed(
@@ -292,10 +286,10 @@ priv fn furnish() needs { sql.Db, std.Log, std.sys.Clock } fails { core.store.St
     grant(office, "ed", .Editor)?
     grant(office, "pat", .Participant)?
     grant(office, "vic", .Viewer)?
-    for id in ["ed", "out"] {
+    for (id, place) in [("ed", "office"), ("out", "attic")] {
         let device = core.domain.DeviceId.new("$id-pc")
         let _ = core.store.apply(.EnrollDevice {
-            id: device.clone(), owner_id: .Some(core.domain.PersonId.new(id)), workspace_id: .None, thing_id: .None, name: id.clone(),
+            id: device.clone(), owner_id: .Some(core.domain.PersonId.new(id)), workspace_id: .Some(core.domain.WorkspaceId.new(place)), thing_id: .None, name: id.clone(),
             platform: .Linux, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "iroh-$id",
         })?
         let _ = core.store.apply(.SetDeviceOnline { id: device, online: true })?
@@ -317,7 +311,7 @@ test "a person's agent reads only what they can read" {
         let here = "{\"workspace_id\":\"office\"}"
         for who in ["ed", "pat", "vic"] {
             assert ids(who, "workspaces_list", "{}", "workspaces") == ["office"]
-            assert ids(who, "things_list", here, "things") == ["spec"]
+            assert ids(who, "things_list", here, "things") == ["device-ed-pc", "spec"]
             assert ids(who, "threads_list", here, "threads") == ["plan"]
             assert call(who, "thread_get", "{\"thread_id\":\"plan\"}") is .Ok(_)
         }
@@ -347,8 +341,7 @@ test "a person's agent changes only what they can change" {
             ("workspace_create", "{\"id\":\"desk\",\"parent_id\":\"office\",\"name\":\"Desk\"}"),
             ("thing_create", "{\"id\":\"note\",\"workspace_id\":\"office\",\"kind\":\"doc\",\"name\":\"Note\"}"),
             ("thing_update", "{\"id\":\"spec\",\"name\":\"Spec 2\",\"payload_json\":\"{}\"}"),
-            ("device_share", "{\"device_id\":\"ed-pc\",\"workspace_id\":\"office\",\"thing_id\":\"pc\"}"),
-            ("device_unshare", "{\"device_id\":\"ed-pc\"}"),
+            ("thing_move", "{\"id\":\"device-ed-pc\",\"workspace_id\":\"desk\"}"),
         ]
         let talks: Vec<(str, str)> = [
             ("thread_configure", "{\"thread_id\":\"plan\",\"model\":\"big\"}"),
@@ -365,8 +358,8 @@ test "a person's agent changes only what they can change" {
         let new_thread = "{\"id\":\"idea\",\"workspace_id\":\"office\",\"title\":\"Idea\"}"
         for who in ["vic", "out"] { assert call(who, "thread_create", new_thread) is .Err(_) }
         // Ed may edit the office, but not put somebody else's computer in it.
-        assert call("ed", "device_share", "{\"device_id\":\"out-pc\",\"workspace_id\":\"office\",\"thing_id\":\"pc\"}") is .Err(why)
-            && why.contains("Device out-pc doesn't exist")
+        assert call("ed", "thing_move", "{\"id\":\"device-out-pc\",\"workspace_id\":\"office\"}") is .Err(why)
+            && why.contains("device-out-pc doesn't exist")
         assert core.store.load_snapshot()? == before
 
         for (tool, args) in edits { assert call("ed", tool, args) is .Ok(_) }
@@ -374,6 +367,16 @@ test "a person's agent changes only what they can change" {
         let _ = core.store.apply(.SetDeviceOnline { id: core.domain.DeviceId.new("out-pc"), online: false })?
         for (tool, args) in talks { assert call("ed", tool, args) is .Ok(_) }
         assert call("pat", "thread_post_part", "{\"message_id\":\"m-2\",\"thread_id\":\"plan\",\"part\":$TEXT_PART}") is .Ok(_)
+
+        // Whoever takes part in both workspaces may move a thread, and its device stays with it.
+        let to_desk = "{\"thread_id\":\"plan\",\"workspace_id\":\"desk\"}"
+        for who in ["vic", "out", ""] { assert call(who, "thread_move", to_desk) is .Err(_) }
+        assert call("pat", "thread_move", "{\"thread_id\":\"plan\",\"workspace_id\":\"attic\"}") is .Err(why) && why.contains("attic doesn't exist")
+        assert call("pat", "thread_move", to_desk) is .Ok(_)
+        let after = core.store.load_snapshot()?
+        let (desk, pc) = (core.domain.WorkspaceId.new("desk"), core.domain.DeviceId.new("ed-pc"))
+        assert after.threads.get(core.domain.ThreadId.new("plan"))?.workspace_id == desk && after.threads.get(core.domain.ThreadId.new("plan"))?.device_id == .Some(pc.clone())
+        assert after.devices.get(pc)?.workspace_id == desk && after.things.get(core.domain.ThingId.for_device(pc))?.workspace_id == desk
     }
 }
 
@@ -390,7 +393,7 @@ test "a call can't speak for someone else, or as the system" {
         // Naming someone with a role doesn't lend it.
         assert call("out", "thread_post_part", post_as_ed("m-2", "user")) is .Err(_)
         assert call("vic", "thread_create", "{\"id\":\"idea\",\"workspace_id\":\"office\",\"actor_id\":\"ed\",\"title\":\"Idea\"}") is .Err(_)
-        assert ids("pat", "devices_list", "{\"workspace_id\":\"office\",\"actor_id\":\"ed\"}", "devices") == []
+        assert ids("vic", "devices_list", "{\"workspace_id\":\"office\",\"actor_id\":\"ed\"}", "devices") == []
         for role in ["system", "System", " system", ""] {
             assert call("ed", "thread_post_part", post_as_ed("m-3", role)) is .Err(why) && why.contains("role must be")
         }

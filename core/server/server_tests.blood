@@ -183,6 +183,7 @@ priv fn use_rest(port: u16) needs { http.Client, std.sys.Clock } fails { http.Cl
     let alice = core.domain.PersonId.new("p-alice")
     let dev = core.domain.DeviceId.new("dev-rest")
     let _ = rest_command(base, core.domain.Command.CreatePerson { id: alice.clone(), name: "Alice", email: "alice@example.com" })?
+    let _ = rest_command(base, core.domain.Command.SetRoleGrant { target: .Workspace(core.domain.WorkspaceId.global()), subject: .Person(alice.clone()), role: .Editor })?
     let _ = rest_command(base, core.domain.Command.EnrollDevice {
         id: dev.clone(),
         owner_id: .Some(alice.clone()),
@@ -211,7 +212,7 @@ priv fn use_rest(port: u16) needs { http.Client, std.sys.Clock } fails { http.Cl
     })?
 
     let things = http.Client.get("$base/api/workspaces/ws-1/things")?.json<Vec<core.domain.Thing>>()?
-    assert things.len() == 1 && things[0].id == thing
+    assert [t.id.clone() for t in things] == [core.domain.ThingId.for_device(dev), thing]
     assert http.Client.get("$base/api/workspaces/none/things")?.status == 404
     let messages = http.Client.get("$base/api/threads/s-1/messages")?.json<Vec<core.domain.Message>>()?
     assert messages.len() == 1 && messages[0].content == "Hello"
@@ -230,8 +231,8 @@ priv fn use_rest(port: u16) needs { http.Client, std.sys.Clock } fails { http.Cl
     assert rest.header("X-Has-More") == .Some("false") && rest.json<Vec<core.domain.Message>>()?.len() == 0
     for bad in ["after_seq=x", "limit=-1"] { assert http.Client.get("$base/api/threads/s-1/messages?$bad")?.status == 400 }
 
-    let events = http.Client.get("$base/api/events?after=5")?.json<Vec<core.domain.SequencedEvent>>()?
-    assert [e.seq for e in events] == [6u64, 7]
+    let events = http.Client.get("$base/api/events?after=6")?.json<Vec<core.domain.SequencedEvent>>()?
+    assert [e.seq for e in events] == [7u64, 8]
     assert http.Client.get("$base/api/events?after=x")?.status == 400
     assert http.Client.get("$base/ws")?.status == 426
     assert http.Client.get("$base/mcp")?.status == 405
@@ -242,7 +243,7 @@ priv fn use_rest(port: u16) needs { http.Client, std.sys.Clock } fails { http.Cl
     for e in http.Client.get("$base/api/events")?.json<Vec<core.domain.SequencedEvent>>()? {
         core.domain.apply_event(mut replayed, e.event)
     }
-    assert body.seq == 7 && body.snapshot == replayed
+    assert body.seq == 8 && body.snapshot == replayed
 
     // POST /mcp exposes the injected MCP tool surface over HTTP.
     let mcp_req = """

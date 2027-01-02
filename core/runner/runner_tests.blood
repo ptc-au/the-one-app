@@ -228,6 +228,7 @@ priv fn move_in(url: str) -> core.client.JoinedNetwork needs { http.Client } fai
     let me = core.domain.PersonId.new("bo")
     let net = core.client.join_network(url, TOKEN, me, core.domain.DeviceId.new("phone")) catch { e => fail broken(e) }
     send(mut net, .CreatePerson { id: me.clone(), name: "Bo", email: "bo@example.com" })?
+    send(mut net, .SetRoleGrant { target: .Workspace(core.domain.WorkspaceId.global()), subject: .Person(me.clone()), role: .Editor })?
     send(mut net, .EnrollDevice {
         id: laptop(), owner_id: .Some(me.clone()), workspace_id: .None, thing_id: .None, name: "Laptop",
         platform: .Linux, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "laptop",
@@ -352,17 +353,18 @@ priv fn stop_turns(mut net: core.client.JoinedNetwork, mut link: core.client.Lin
     assert settle(mut net, mut link, "after")? == .Idle
 }
 
-/// Cy uses Bo's laptop until Bo stops sharing it, once while the agent works and once while it waits for an answer.
+/// Cy uses Bo's laptop until Bo moves it to a private workspace, once while the agent works and once while it waits for an answer.
 priv fn lose_device(mut net: core.client.JoinedNetwork, mut link: core.client.Link, dir: str)
     needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, tls.Tls }
     fails { LiveFailed }
 {
     let cy = core.domain.PersonId.new("cy")
     send(mut net, .CreatePerson { id: cy.clone(), name: "Cy", email: "cy@example.com" })?
+    let (root, home) = (core.domain.WorkspaceId.global(), core.domain.WorkspaceId.new("bo-home"))
+    send(mut net, .SetRoleGrant { target: .Workspace(root.clone()), subject: .Person(cy.clone()), role: .Participant })?
+    send(mut net, .CreateWorkspace { id: home.clone(), parent_id: root.clone(), name: "Private", private: true })?
     for mode in ["stubborn", "deploy"] {
-        send(mut net, .ShareDevice {
-            device_id: laptop(), workspace_id: core.domain.WorkspaceId.global(), thing_id: core.domain.ThingId.new("laptop-$mode"),
-        })?
+        send(mut net, .MoveThing { id: core.domain.ThingId.for_device(laptop()), workspace_id: root.clone() })?
         send(mut net, .AppendMessage {
             id: core.domain.MessageId.new(mode), thread_id: plan(), author_id: .Some(cy.clone()), role: "user", content: "$mode please", parts: [],
         })?
@@ -371,7 +373,7 @@ priv fn lose_device(mut net: core.client.JoinedNetwork, mut link: core.client.Li
         if mode == "deploy" {
             while !(status(net) is .NeedsYou { .. }) { hear(mut net, mut link, "a question")? }
         }
-        send(mut net, .UnshareDevice { device_id: laptop() })?
+        send(mut net, .MoveThing { id: core.domain.ThingId.for_device(laptop()), workspace_id: home.clone() })?
         while status(net) != .Idle { hear(mut net, mut link, "$mode to stop")? }
         expect_no_agents(dir)?
     }
@@ -504,7 +506,6 @@ priv fn run_on_schedule(url: str, dir: str)
     let net = move_in(url)?
     let (root, general, campus) = (core.domain.WorkspaceId.global(), core.domain.ChannelId.new("general"), core.domain.ThingId.new("campus"))
     send(mut net, .SetDeviceOnline { id: laptop(), online: true })?
-    send(mut net, .ShareDevice { device_id: laptop(), workspace_id: root.clone(), thing_id: core.domain.ThingId.new("pc") })?
     send(mut net, .CreateThread {
         id: plan(), workspace_id: root.clone(), actor_id: net.person_id.clone(), device_id: .Some(laptop()), title: "Plan", schedule_cron: .Some("* * * * *"),
     })?

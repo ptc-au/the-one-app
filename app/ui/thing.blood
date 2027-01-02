@@ -1120,25 +1120,11 @@ priv fn draw_mcp_view(mut v: ui.View<Msg>, p: Palette, thing: core.domain.Thing,
 }
 
 priv fn draw_device_thing_view(mut v: ui.View<Msg>, p: Palette, net: core.client.JoinedNetwork, thing: core.domain.Thing) {
-    let found: Option<core.domain.Device> = .None
-    for d in net.snapshot().devices.values_view() {
-        if d.thing_id == .Some(thing.id.clone()) || d.name == thing.name {
-            found = .Some(d.clone())
-            break
-        }
-    }
-    let .Some(dev) = found else {
+    let .Some(dev) = core.client.device_of(net, thing.id) else {
         settings_card(mut v, p, "missing") { mut v =>
             say(mut v, "note", "Device details are not available in this snapshot.", TEXT_SM, REGULAR, p.muted_foreground)
         }
         return
-    }
-    let owner = match dev.owner_id {
-        .Some(pid) => core.client.subject_name(net, .Person(pid.clone())),
-        .None => match dev.workspace_id {
-            .Some(wid) => "Shared in ${core.client.workspace_name(net, wid)}",
-            .None => "Shared device",
-        },
     }
     settings_card(mut v, p, "dev") { mut v =>
         v.row("status", ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -1152,7 +1138,16 @@ priv fn draw_device_thing_view(mut v: ui.View<Msg>, p: Palette, net: core.client
         rule(mut v, "r2", p.border)
         kv_row(mut v, p, "runner", "Agent runner", if dev.capabilities.run_harness { "Enabled" } else { "Disabled" })
         rule(mut v, "r3", p.border)
-        kv_row(mut v, p, "owner", "Owner", owner)
+        v.row("ws", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            say(mut v, "k", "Workspace", TEXT_SM, REGULAR, p.muted_foreground)
+            v.space()
+            say_within(mut v, "v", core.client.workspace_name(net, dev.workspace_id), 240.0, TEXT_SM, MEDIUM, p.foreground)
+            move_button(mut v, p, "move", net.id, .Thing(thing.id.clone()))
+        }
+        if dev.owner_id is .Some(owner) {
+            rule(mut v, "r4", p.border)
+            kv_row(mut v, p, "owner", "Owner", core.client.subject_name(net, .Person(owner.clone())))
+        }
     }
 
     let threads: Vec<core.domain.Thread> = []

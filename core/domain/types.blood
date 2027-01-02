@@ -151,8 +151,9 @@ pub fn DevicePlatform.default_capabilities(p: DevicePlatform) -> DeviceCapabilit
 pub struct Device {
     pub id: DeviceId,
     pub owner_id: Option<PersonId>,
-    pub workspace_id: Option<WorkspaceId>,
-    pub thing_id: Option<ThingId>,
+    /// The workspace of its Thing, whose members can use it.
+    pub workspace_id: WorkspaceId,
+    pub thing_id: ThingId,
     pub name: str,
     pub platform: DevicePlatform,
     pub capabilities: DeviceCapabilities,

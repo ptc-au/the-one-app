@@ -143,8 +143,8 @@ priv struct RoleGrantRow {
 priv struct DeviceRow {
     id: str,
     owner_id: Option<str>,
-    workspace_id: Option<str>,
-    thing_id: Option<str>,
+    workspace_id: str,
+    thing_id: str,
     name: str,
     platform: str,
     cap_run_harness: i64,

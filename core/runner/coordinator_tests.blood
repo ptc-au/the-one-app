@@ -14,10 +14,13 @@ priv struct World { snapshot: core.domain.Snapshot, seq: u64, c: Coordinator, fi
 pub fn World.new() -> World fails { core.domain.DomainError } {
     let w = World { snapshot: core.domain.Snapshot.empty(), seq: 0, c: Coordinator.new(core.domain.DeviceId.new(LAPTOP)), first_prompt: .None, last_prompt: .None }
     let _ = w.run(.CreatePerson { id: ada(), name: "Ada", email: "ada@example.com" })?
+    let root = core.domain.WorkspaceId.global()
+    let _ = w.run(.SetRoleGrant { target: .Workspace(root.clone()), subject: .Person(ada()), role: .Editor })?
+    let _ = w.run(.CreateWorkspace { id: ada_home(), parent_id: root, name: "Private", private: true })?
     for name in [LAPTOP, "desktop"] {
         let id = core.domain.DeviceId.new(name)
         let _ = w.run(.EnrollDevice {
-            id: id.clone(), owner_id: .Some(ada()), workspace_id: .None, thing_id: .None, name: name.clone(),
+            id: id.clone(), owner_id: .Some(ada()), workspace_id: .Some(ada_home()), thing_id: .None, name: name.clone(),
             platform: .Linux, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "ep-$name",
         })?
         let _ = w.run(.SetDeviceOnline { id, online: true })?
@@ -603,32 +606,42 @@ test "a question too long to show says how much is missing" {
     assert clip_question("x".repeat(MAX_TEXT_BYTES)) == "x".repeat(MAX_TEXT_BYTES)
 }
 
-/// A world where Ben works on Ada's shared laptop.
+/// A world where Ben works on Ada's laptop, which is in the den.
 pub fn World.shared() -> World fails { core.domain.DomainError } {
     let w = World.new()?
     let _ = w.run(.CreatePerson { id: ben(), name: "Ben", email: "ben@example.com" })?
-    let _ = w.run(share())?
+    let _ = w.run(let_in(ben()))?
+    let _ = w.run(share(LAPTOP))?
     w
 }
 
 priv fn ben() -> core.domain.PersonId { core.domain.PersonId.new("ben") }
 
-priv fn share() -> core.domain.Command {
-    .ShareDevice { device_id: core.domain.DeviceId.new(LAPTOP), workspace_id: den(), thing_id: core.domain.ThingId.new("t-laptop") }
+/// The private workspace that Ada's devices start in.
+priv fn ada_home() -> core.domain.WorkspaceId { core.domain.WorkspaceId.new("ada-home") }
+
+priv fn let_in(who: core.domain.PersonId) -> core.domain.Command {
+    .SetRoleGrant { target: .Workspace(den()), subject: .Person(who.clone()), role: .Participant }
 }
 
-priv fn unshare(device: str) -> core.domain.Command { .UnshareDevice { device_id: core.domain.DeviceId.new(device) } }
+priv fn move_device(device: str, to: core.domain.WorkspaceId) -> core.domain.Command {
+    .MoveThing { id: core.domain.ThingId.for_device(core.domain.DeviceId.new(device)), workspace_id: to.clone() }
+}
+
+priv fn share(device: str) -> core.domain.Command { move_device(device, den()) }
+
+priv fn take_home(device: str) -> core.domain.Command { move_device(device, ada_home()) }
 
 pub fn World.say_as(mut w: World, who: core.domain.PersonId, id: str, text: str) -> Vec<Action> fails { core.domain.DomainError } {
     w.run(.AppendMessage { id: turn_id(id), thread_id: chat(), author_id: .Some(who.clone()), role: "user", content: text.clone(), parts: [] })?
 }
 
-test "unsharing a device stops what it does for others at once, and nothing else" {
+test "moving a device out of reach stops what it does for others at once, and nothing else" {
     let w = World.shared()?
     assert starts(w.serve(w.say_as(ben(), "m-1", "Long job")?)?, "m-1", "Long job")
     let _ = w.say_as(ben(), "m-2", "And this")?
     let _ = w.say("m-3", "user", "Mine next")?
-    assert w.run(unshare(LAPTOP))? == [Action.Cancel { turn_id: turn_id("m-1") }]
+    assert w.run(take_home(LAPTOP))? == [Action.Cancel { turn_id: turn_id("m-1") }]
     // Only what its owner said still runs.
     assert starts(w.serve(w.report(ended(.Cancelled)))?, "m-3", "Mine next")
     assert w.serve(w.report(ended(.Completed)))?.len() == 0 && w.c.is_idle() && w.status() == .Idle
@@ -637,7 +650,7 @@ test "unsharing a device stops what it does for others at once, and nothing else
     let asking = World.shared()?
     let _ = asking.serve(asking.say_as(ben(), "m-1", "Deploy")?)?
     let _ = asking.serve(asking.report(.Asked { summary: "Run deploy", options: choices() }))?
-    assert asking.run(unshare(LAPTOP))?
+    assert asking.run(take_home(LAPTOP))?
         == [Action.Answer { turn_id: turn_id("m-1"), option_id: .None }, Action.Cancel { turn_id: turn_id("m-1") }]
     assert asking.serve(asking.report(ended(.Cancelled)))?.len() == 0 && asking.status() == .Idle
 
@@ -645,20 +658,20 @@ test "unsharing a device stops what it does for others at once, and nothing else
     let own = World.shared()?
     let _ = own.serve(own.say("m-1", "user", "Long job")?)?
     let _ = own.say_as(ben(), "m-2", "And this")?
-    assert own.run(unshare(LAPTOP))?.len() == 0 && own.turn() == .Some(.Running { cancel_requested: false })
+    assert own.run(take_home(LAPTOP))?.len() == 0 && own.turn() == .Some(.Running { cancel_requested: false })
     assert own.serve(own.report(ended(.Completed)))?.len() == 0 && own.c.is_idle()
 
-    // Another device's sharing is not this one's.
+    // Where another device is changes nothing.
     let other = World.shared()?
-    let _ = other.run(.ShareDevice { device_id: core.domain.DeviceId.new("desktop"), workspace_id: den(), thing_id: core.domain.ThingId.new("t-desktop") })?
+    let _ = other.run(share("desktop"))?
     let _ = other.serve(other.say_as(ben(), "m-1", "Long job")?)?
-    assert other.run(unshare("desktop"))?.len() == 0
+    assert other.run(take_home("desktop"))?.len() == 0
 }
 
-test "a runner that hears of the unsharing only from a whole snapshot stops too" {
+test "a runner that hears of the move only from a whole snapshot stops too" {
     let w = World.shared()?
     let _ = w.serve(w.say_as(ben(), "m-1", "Long job")?)?
-    for event in core.domain.decide(w.snapshot, unshare(LAPTOP))?.events { core.domain.apply_event(mut w.snapshot, event) }
+    for event in core.domain.decide(w.snapshot, take_home(LAPTOP))?.events { core.domain.apply_event(mut w.snapshot, event) }
     assert w.c.synced(w.snapshot, w.seq + 2) == [Action.Cancel { turn_id: turn_id("m-1") }]
 }
 
@@ -668,13 +681,14 @@ test "why a turn failed has the line of the agent's error output that says it" {
     assert with_error_line("Codex failed", "Error: Cannot find module 'x'\n    at y (z:1:2)\n\nNode.js v26.7.0") == "Codex failed: Error: Cannot find module 'x'"
 }
 
-test "P2-8: moving a child workspace out of a shared device subtree cancels non-owner turns and drops their queued prompts" {
+test "P2-8: moving the workspace of a device out of reach cancels the turns of who loses it, and drops their queued prompts" {
     let w = World.shared()?
     let child = core.domain.WorkspaceId.new("child")
     let outside = core.domain.WorkspaceId.new("outside")
     let child_thread = core.domain.ThreadId.new("chat-child")
     let _ = w.run(.CreateWorkspace { id: child.clone(), parent_id: den(), name: "Child", private: false })?
     let _ = w.run(.CreateWorkspace { id: outside.clone(), parent_id: core.domain.WorkspaceId.global(), name: "Outside", private: false })?
+    let _ = w.run(move_device(LAPTOP, child))?
     let _ = w.run(.CreateThread {
         id: child_thread.clone(),
         workspace_id: child.clone(),
@@ -682,7 +696,7 @@ test "P2-8: moving a child workspace out of a shared device subtree cancels non-
         device_id: .Some(core.domain.DeviceId.new(LAPTOP)),
         title: "Child thread",
     })?
-    // Ben starts a turn in `child` (which inherits Ada's laptop shared in `den`), and queues a second prompt + Ada queues one.
+    // Ben starts a turn in `child` (where Ada's laptop is), and queues a second prompt + Ada queues one.
     let acts = w.serve(w.run(.AppendMessage {
         id: turn_id("cm-1"), thread_id: child_thread.clone(), author_id: .Some(ben()), role: "user", content: "Ben job", parts: [],
     })?)?

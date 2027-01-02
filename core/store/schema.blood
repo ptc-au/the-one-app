@@ -297,6 +297,9 @@ priv struct LegacyMessageAppendedWrap {
     MessageAppended: LegacyMessageAppended,
 }
 
+@derive(Copy, sql.Row)
+priv struct VersionRow { version: i64 }
+
 priv const EVENT_UPGRADE_PAGE_SIZE: i64 = 500i64
 
 priv fn ascii_lower(raw: str) -> str {
@@ -336,10 +339,10 @@ priv fn try_upgrade_legacy_event(raw: str) -> Option<core.domain.Event> {
         let platform = normalize_platform(d.platform)
         let capabilities = platform.default_capabilities()
         return .Some(core.domain.Event.DeviceEnrolled {
-            id: d.id,
+            id: d.id.clone(),
             owner_id: d.owner_id,
-            workspace_id: d.workspace_id,
-            thing_id: d.thing_id,
+            workspace_id: d.workspace_id ?? core.domain.WorkspaceId.global(),
+            thing_id: d.thing_id ?? core.domain.ThingId.for_device(d.id),
             name: d.name,
             platform,
             capabilities,
@@ -391,6 +394,10 @@ priv fn run_migrations(migrations: [sql.Migration]) -> u64 needs { sql.Db } fail
     sql.migrate(migrations)?
 }
 
+priv fn is_recorded(tx: sql.Tx, version: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    !tx.query_as<VersionRow>(sql"SELECT version FROM schema_migrations WHERE version = ${version}")?.is_empty()
+}
+
 /// Runs embedded forward-only schema migrations tracked in `schema_migrations`.
 /// Uses dialect-neutral SQL compatible with both `sql.sqlite` and `sql.pg`, and
 /// serializes first-run DDL on Postgres with a transaction-scoped advisory lock.
@@ -406,7 +413,7 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
         sql.Migration { version: 3i64, name: "device_thread_parts_v3", up: MIGRATION_V3 },
     ]
     let new_epoch = if sql.Db.dialect() == sql.Dialect.Postgres { "gen_random_uuid()::text" } else { "lower(hex(randomblob(16)))" }
-    let latest: Vec<sql.Migration> = [
+    let to_v12: Vec<sql.Migration> = [
         sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
         sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
         sql.Migration { version: 3i64, name: "device_thread_parts_v3", up: MIGRATION_V3 },
@@ -420,6 +427,8 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
         sql.Migration { version: 11i64, name: "thread_model_options_v11", up: MIGRATION_V11 },
         sql.Migration { version: 12i64, name: "thread_driver_session_v12", up: MIGRATION_V12 },
     ]
+    let latest = to_v12.clone()
+    latest.push(sql.Migration { version: 13i64, name: "device_things_v13", up: MIGRATION_V13 })
     let applied = if sql.Db.dialect() == sql.Dialect.Postgres {
         sql.tx_write { mut tx =>
             let _ = tx.exec(sql"SELECT pg_advisory_xact_lock(${PG_MIGRATE_ADVISORY_LOCK_KEY})")?
@@ -429,8 +438,10 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
                 if n_v3 > 0u64 {
                     let _ = upgrade_legacy_events_paged(tx, EVENT_UPGRADE_PAGE_SIZE)?
                 }
+                let n_v12 = run_migrations(to_v12.view_of())?
+                if !is_recorded(tx, 13i64)? { give_devices_things(tx)? }
                 let n_latest = run_migrations(latest.view_of())?
-                n_pre + n_v3 + n_latest
+                n_pre + n_v3 + n_v12 + n_latest
             }
         }?
     } else {
@@ -441,8 +452,12 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
                 let _ = upgrade_legacy_events_paged(tx, EVENT_UPGRADE_PAGE_SIZE)?
             }?
         }
+        let n_v12 = sql.migrate(to_v12.view_of())?
+        sql.tx_write { mut tx =>
+            if !is_recorded(tx, 13i64)? { give_devices_things(tx)? }
+        }?
         let n_latest = sql.migrate(latest.view_of())?
-        n_pre + n_v3 + n_latest
+        n_pre + n_v3 + n_v12 + n_latest
     }
     std.Log.info("core.store.migrate.ok", [.Uint("applied", applied)])
 }

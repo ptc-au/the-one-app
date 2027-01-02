@@ -12,7 +12,7 @@ pub enum ScrollRequest { None, Force, IfNearBottom }
 pub enum AuxScroll { None, VaultRotate, DocComments }
 
 @derive(Copy, Eq, Show)
-pub enum Picker { Harness, Device, AgentHarness, AgentDevice, User, Workspace, New, Add }
+pub enum Picker { Harness, Device, AgentHarness, AgentDevice, User, Workspace, New, Add, Move }
 
 @derive(Copy, Eq, Show)
 pub enum SpecialPage { None, Inbox, Archive }
@@ -268,6 +268,14 @@ pub enum Msg {
     OpenScopedPicker { picker: Picker, target: PickerTarget, at: Spot },
     OpenThreadPicker { picker: Picker, network: core.client.NetworkId, thread: core.domain.ThreadId, at: Spot },
     OpenWorkspacePicker { in_split: bool, at: Spot },
+    AddDevice(core.client.NetworkId),
+    ToggleDevicePlaces,
+    ChooseDevicePlace(core.domain.WorkspaceId),
+    NewPrivateWorkspace,
+    OpenMove { network: core.client.NetworkId, what: Movable, at: Spot },
+    /// From a context menu, which is where it opens too.
+    OpenMoveHere { network: core.client.NetworkId, what: Movable },
+    MoveTo(core.domain.WorkspaceId),
     PickWorkspace { network: core.client.NetworkId, workspace: core.domain.WorkspaceId },
     PickHarness(str),
     PickHarnessModel { harness: str, model: str },
@@ -318,7 +326,7 @@ pub enum Msg {
 /// What the model wants from the outside. The shell does it, and answers through the model's methods.
 @derive(Eq, Show)
 pub enum Effect {
-    Join { base_url: str, token: str, as_person: Option<core.domain.PersonId> = .None },
+    Join { base_url: str, token: str, as_person: Option<core.domain.PersonId> = .None, workspace: Option<core.domain.WorkspaceId> = .None },
     /// The server's answer names `req_id`. Commands for one network run in order.
     Run { network: core.client.NetworkId, req_id: str, cmd: core.domain.Command },
     FetchMessages { network: core.client.NetworkId, thread: core.domain.ThreadId },
@@ -494,6 +502,9 @@ pub struct App {
     pub channel_react_picker: Option<core.domain.ChannelMessageId> = .None,
     pub agent_schedule_form: Option<AgentScheduleForm> = .None,
     pub thread_schedule_form: Option<ThreadScheduleForm> = .None,
+    pub device_form: Option<DeviceForm> = .None,
+    /// What the open list of workspaces is for.
+    pub moving: Option<(core.client.NetworkId, Movable)> = .None,
     /// Revealed secret held strictly in transient memory; cleared on navigation, hide, split close, or network switch.
     pub revealed_secret: Option<(core.client.NetworkId, core.domain.ThingId, str)> = .None,
     pub secret_reading: Option<(u64, core.client.NetworkId, core.domain.ThingId)> = .None,
@@ -970,6 +981,7 @@ pub fn App.disconnected(mut app: App, network: core.client.NetworkId, why: Optio
         })
     }
     app.form_lost(network)
+    let _ = app.device_form_failed(network, "The connection was lost before the server answered")
     app.thing_save_lost(network, why)
     app.comment_save_lost(network, why)
     if app.revealed_secret is .Some((rn, _, _)) && rn == network { app.revealed_secret = .None }
@@ -1158,6 +1170,7 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                 })
                 app.state.networks[i].last_error = error_before.clone()
             }
+            if msg is .CommandErr { message, .. } && app.device_form_failed(network, message, .Some(req_id.clone())) { app.state.networks[i].last_error = error_before.clone() }
             if app.form_refused(network, req_id, msg) { app.state.networks[i].last_error = error_before.clone() }
             if app.thing_save_refused(network, req_id, msg) { app.state.networks[i].last_error = error_before.clone() }
             if app.comment_save_refused(network, req_id, msg) { app.state.networks[i].last_error = error_before.clone() }
@@ -1316,6 +1329,7 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
         app.settings.editing_person = .None
     }
     if !(msg is .PresenceUpdate { .. }) && !(msg is .Pong { .. }) { app.effects.push(.Save { network: network.clone() }) }
+    app.device_form_heard(network)
     if app.form is .Some(form) && form.waiting is .Some((_, page)) && app.exists(page) {
         let open_beside = page is .Thing { .. }
         app.go(page.clone(), open_beside)
@@ -1788,6 +1802,22 @@ pub fn App.update(mut app: App, move msg: Msg) {
             app.picker = .Some(.Workspace)
             app.workspace_picker_in_split = in_split
         },
+        .AddDevice(network) => app.open_device_form(network),
+        .ToggleDevicePlaces => if app.device_form.clone() is .Some(form) { app.device_form = .Some(DeviceForm { choosing: !form.choosing, ..form }) },
+        .ChooseDevicePlace(workspace) => app.choose_device_place(workspace),
+        .NewPrivateWorkspace => app.new_private_workspace(),
+        .OpenMove { network, what, at } => {
+            app.close_floating()
+            app.spot = at
+            app.picker = .Some(.Move)
+            app.moving = .Some((network, what))
+        },
+        .OpenMoveHere { network, what } => app.update(.OpenMove { network, what, at: app.spot }),
+        .MoveTo(workspace) => {
+            let moving = app.moving.clone()
+            app.close_floating()
+            if moving is .Some((network, what)) { app.move_to(network, what, workspace) }
+        },
         .PickWorkspace { network, workspace } => {
             let in_split = app.workspace_picker_in_split
             app.close_floating()
@@ -2000,6 +2030,7 @@ pub fn App.can_go_back(app: App) -> bool {
 priv fn App.is_covered(app: App) -> bool {
     app.state.share_open || app.channel_members_open || app.channel_react_picker.is_some() || app.picker.is_some() || app.context_menu.is_some() || app.state.admin_menu.is_some() || app.search.is_some() || app.form.is_some()
         || app.thread_schedule_form.is_some()
+        || app.device_form.is_some()
         || app.secret_rotate_form.is_some()
         || (app.state.viewport == .Phone && app.drawer) || app.mentions().len() > 0
 }
@@ -2075,6 +2106,8 @@ fn App.close_floating(mut app: App) {
     app.state.admin_menu = .None
     app.search = .None
     app.form = .None
+    app.device_form = .None
+    app.moving = .None
     app.drawer = false
     app.sidebar_drag = .None
     app.mention.hidden = true
@@ -2272,7 +2305,7 @@ priv fn App.start_join(mut app: App) {
     }
     app.join.busy = true
     app.join.error = .None
-    app.effects.push(.Join { base_url: invite.base_url.clone(), token: invite.token.clone(), as_person: invite.as_person.clone() })
+    app.effects.push(.Join { base_url: invite.base_url.clone(), token: invite.token.clone(), as_person: invite.as_person.clone(), workspace: invite.workspace.clone() })
 }
 
 /// Asks the network's server for a change. Returns the request's ID, or nothing while the server can't be reached.
@@ -2492,6 +2525,9 @@ priv fn App.sidebar_drag_end(mut app: App, x: f32, y: f32) {
             if can_move_workspace_into(app, network, id, target) {
                 let _ = app.run(network, .MoveWorkspace { id, new_parent_id: target })
             }
+        },
+        (item, .Some(.WorkspaceInto { network, target })) => {
+            if dragged(item) is .Some(what) { app.move_to(network, what, target) }
         },
         _ => {},
     }
