@@ -144,6 +144,8 @@ priv fn serve_network(machine: MachineUpdates, config: RunnerConfig, stopping: s
     defer std.sync.Channel.release(move probed)
     let signals = Signals.new()
     defer signals.release()
+    let worktree_lock = WorktreeLock.new()
+    defer worktree_lock.release()
     let runner_id = "${random_u64()}"
     let updater = Updater.new()
     defer {
@@ -171,7 +173,7 @@ priv fn serve_network(machine: MachineUpdates, config: RunnerConfig, stopping: s
             signals.cancel_all()
             Vec.drain_with(move workers) { move worker => worker.join_ok() }
         }
-        for _ in 0..MAX_TURNS { workers.push_linear(fork { work(config, chores, signals, reports, machine, stopping) }) }
+        for _ in 0..MAX_TURNS { workers.push_linear(fork { work(config, chores, signals, reports, machine, stopping, worktree_lock) }) }
         keep_connected(config, runner_id, chores, signals, reports, probed, updater, machine, stopping)
     }
 }
@@ -340,6 +342,9 @@ priv fn Desk.hear(mut d: Desk, msg: core.wire.ServerMsg, chores: std.sync.Channe
     match msg {
         .Snapshot { .. } => {
             d.missed.clear()
+            for t in d.sync.snapshot.threads.values_view() {
+                if t.cancel_requested { d.outbox.drop_thread(t.id) }
+            }
             let actions = d.coordinator.synced(d.sync.snapshot, d.sync.last_seq)
             d.carry_out(actions, chores, signals, machine)
         },
@@ -370,6 +375,9 @@ priv fn Desk.look_after_updates(mut d: Desk, mut link: core.client.Link, updater
 
 priv fn Desk.observe_missed(mut d: Desk, chores: std.sync.Channel<Chore>, signals: Signals, machine: MachineUpdates) {
     let events = std.mem.replace(mut d.missed, [])
+    for item in events {
+        if item.event is .ThreadCancelRequested { thread_id } { d.outbox.drop_thread(thread_id) }
+    }
     let actions = d.coordinator.observe(d.sync.snapshot, d.sync.last_seq, events)
     d.carry_out(actions, chores, signals, machine)
 }
@@ -384,6 +392,10 @@ priv fn Desk.catch_up(mut d: Desk, config: RunnerConfig, chores: std.sync.Channe
     d.outbox.keep_threads { thread => mine.contains(thread) }
     if d.joined { return }
     d.joined = true
+    let _ = chores.send(.SweepOrphans(mine))
+    for parent_id in d.coordinator.parents_to_recover(d.sync.snapshot) {
+        let _ = chores.send(.RecoverWakeups(parent_id.clone()))
+    }
     std.Log.info("core.runner.joined", [.Str("server", config.base_url)])
     if !d.sync.snapshot.devices.contains(config.device_id) {
         std.Log.warn("core.runner.not_enrolled", [.Str("device", config.device_id.as_str())])
@@ -395,9 +407,16 @@ priv fn Desk.catch_up(mut d: Desk, config: RunnerConfig, chores: std.sync.Channe
 fn Desk.check_schedules(mut d: Desk, chores: std.sync.Channel<Chore>, signals: Signals, machine: MachineUpdates) needs { std.Log, std.sys.Clock } {
     let minute = std.time.wall_ns() / MINUTE_NS
     let online = d.sync.snapshot.devices.get_view(d.coordinator.device_id) is .Some(device) && device.online
-    if !online || d.checked_minute == .Some(minute) { return }
-    let from = match d.checked_minute { .Some(last) => std.num.max(last + 1, minute - MAX_LATE_MINUTES), .None => minute }
-    d.checked_minute = .Some(minute)
+    if !online { return }
+    if d.checked_minute is .Some(last) && minute <= last { return }
+    let from = match d.checked_minute {
+        .Some(last) => std.num.max(last + 1, minute - MAX_LATE_MINUTES),
+        .None => minute - MAX_LATE_MINUTES,
+    }
+    d.checked_minute = match d.checked_minute {
+        .Some(last) => .Some(std.num.max(last, minute)),
+        .None => .Some(minute),
+    }
     let moments: Vec<Moment> = []
     for at in from..minute + 1 {
         let local = std.time.local(std.time.Timestamp { ns: at * MINUTE_NS }) catch {
@@ -409,7 +428,9 @@ fn Desk.check_schedules(mut d: Desk, chores: std.sync.Channel<Chore>, signals: S
         }
         moments.push(Moment { minute: at, local })
     }
-    let actions = d.coordinator.fire_due(d.sync.snapshot, moments)
+    let actions = d.coordinator.fire_due_with_local(d.sync.snapshot, moments, { m =>
+        try std.time.local(std.time.Timestamp { ns: m * MINUTE_NS })
+    })
     d.carry_out(actions, chores, signals, machine)
 }
 
@@ -444,9 +465,12 @@ priv fn Desk.carry_out(mut d: Desk, move actions: Vec<Action>, chores: std.sync.
                 signals.open(turn.id)
                 let _ = chores.send(.Run(turn))
             },
-            .Cancel { turn_id } => signals.cancel(turn_id),
+            .Cancel { turn_id } => {
+                if d.coordinator.thread_for_turn(turn_id) is .Some(tid) { d.outbox.drop_thread(tid) }
+                signals.cancel(turn_id)
+            },
             .Tidy { thread_id } => { let _ = chores.send(.Tidy(thread_id)) },
-            .Answer { turn_id, option_id } => signals.answer(turn_id, option_id),
+            .Answer { turn_id, option_id, question_seq } => signals.answer(turn_id, option_id, question_seq),
         }
     }
 }

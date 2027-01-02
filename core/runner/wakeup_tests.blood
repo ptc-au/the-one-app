@@ -222,7 +222,7 @@ test "a worktree goes once its thread is archived and quiet, and what is said be
     assert w.report(ended(.Cancelled)) == [Action.Tidy { thread_id: chat() }]
     assert w.run(.UnarchiveThread { id: chat() })?.len() == 0
     assert w.say("m-2", "user", "Go on")?.len() == 0 && w.say("m-3", "user", "And this")?.len() == 0
-    let turns = w.settle(w.report(.Tidied))?
+    let turns = w.settle(w.report(.Tidied {}))?
     assert turns.len() == 1 && turns[0].id == turn_id("m-2")
     let next = w.settle(w.report(ended(.Completed)))?
     assert next.len() == 1 && next[0].id == turn_id("m-3")
@@ -235,4 +235,51 @@ test "a worktree goes once its thread is archived and quiet, and what is said be
         let next_runner = Coordinator.new(core.domain.DeviceId.new(device))
         assert next_runner.synced(w.snapshot, w.seq).len() == wanted
     }
+}
+
+test "parent cancel cascades to running children in coordinator" {
+    let w = World.new()?
+    let _ = w.settle(w.say("m-1", "user", "Orchestrate")?)?
+    delegate(mut w, "c1")?
+    delegate(mut w, "c2")?
+    let actions = w.run(.CancelThread { thread_id: chat() })?
+    assert actions.contains(Action.Cancel { turn_id: turn_id("m-1") })
+    assert actions.contains(Action.Cancel { turn_id: turn_id("c1-m") })
+    assert actions.contains(Action.Cancel { turn_id: turn_id("c2-m") })
+}
+
+test "consecutive sibling wakeups coalesce into one turn while human prompts stay FIFO, and stale blocked wakeups are dropped" {
+    let w = World.new()?
+    let _ = w.settle(w.say("m-1", "user", "Run three kids")?)?
+    for name in ["k1", "k2", "k3"] { delegate(mut w, name)? }
+    for name in ["k1", "k2", "k3"] { let _ = w.settle(w.from(name, .Said { text: "Done $name" }))? }
+    // All 3 children finish while parent is still busy -> queued in Work.queue.
+    for name in ["k1", "k2", "k3"] {
+        assert w.settle(w.from(name, ended(.Completed)))?.is_empty()
+    }
+    // Also enqueue a human prompt after the 3 wakeups.
+    assert w.say("m-human", "user", "Then summarize")?.is_empty()
+    // Parent finishes m-1: the 3 consecutive wakeups coalesce into 1 single turn!
+    let next1 = w.settle(w.report(ended(.Completed)))?
+    assert next1.len() == 1
+    assert next1[0].text.contains("Done k1") && next1[0].text.contains("Done k2") && next1[0].text.contains("Done k3")
+    assert !next1[0].text.contains("Then summarize")
+    // After the coalesced wakeup turn finishes, the human prompt runs in strict FIFO order.
+    let next2 = w.settle(w.report(ended(.Completed)))?
+    assert next2.len() == 1 && next2[0].id == turn_id("m-human") && next2[0].text == "Then summarize"
+    let _ = w.settle(w.report(ended(.Completed)))?
+
+    // Stale blocked wakeup: child asks a question while parent is busy, then child is answered before parent finishes.
+    let _ = w.settle(w.say("m-2", "user", "Busy again")?)?
+    delegate(mut w, "asker")?
+    let asked = w.from("asker", .Asked { summary: "Approve?", options: choices() })
+    assert w.settle(asked)?.is_empty()
+    // Human answers child -> child returns to Working (no longer NeedsYou).
+    let _ = w.settle(w.run(.AppendMessage {
+        id: core.domain.MessageId.new("ans-asker"), thread_id: kid("asker"), author_id: .Some(ada()),
+        role: "user", content: "Allow once", parts: [],
+    })?)?
+    assert w.snapshot.threads.get(kid("asker"))?.status == .Working
+    // Parent finishes m-2: stale blocked wakeup for asker is dropped!
+    assert w.settle(w.report(ended(.Completed)))?.is_empty() && w.turn().is_none()
 }

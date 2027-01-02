@@ -24,3 +24,73 @@ test "a thread works in a worktree when it has a branch, unless somebody named a
         assert it.worktree_branch() == wanted && it.has_worktree() == has_one
     }
 }
+
+test "duplicate worktree branch on same device is rejected, spoofed worktree_path is blocked, and device switch clears worktree_path and session" {
+    let snap = Snapshot.empty()
+    let ada = PersonId.new("ada")
+    let d1 = DeviceId.new("d1")
+    let d2 = DeviceId.new("d2")
+    decide_and_apply(mut snap, .CreatePerson { id: ada.clone(), name: "Ada", email: "ada@example.com" })?
+    decide_and_apply(mut snap, .SetRoleGrant { target: .Workspace(WorkspaceId.global()), subject: .Person(ada.clone()), role: .Admin })?
+    for did in [d1.clone(), d2.clone()] {
+        decide_and_apply(mut snap, .EnrollDevice {
+            id: did.clone(), owner_id: .Some(ada.clone()), workspace_id: .None, thing_id: .None, name: did.as_str().to_owned(),
+            platform: .Linux, capabilities: DeviceCapabilities.desktop(), iroh_endpoint_id: did.as_str().to_owned(),
+        })?
+        decide_and_apply(mut snap, .SetDeviceOnline { id: did.clone(), online: true })?
+    }
+
+    let t1 = ThreadId.new("t1")
+    decide_and_apply(mut snap, .CreateThread {
+        id: t1.clone(), workspace_id: WorkspaceId.global(), actor_id: ada.clone(), device_id: .Some(d1.clone()),
+        title: "T1", branch: .Some("feat/a"),
+    })?
+    // Duplicate active branch on same device is rejected.
+    assert decide(snap, .CreateThread {
+        id: ThreadId.new("t2"), workspace_id: WorkspaceId.global(), actor_id: ada.clone(), device_id: .Some(d1.clone()),
+        title: "T2", branch: .Some("feat/a"),
+    }) is .Err(.InvalidPayload { .. })
+    // Same branch on a different device is allowed.
+    decide_and_apply(mut snap, .CreateThread {
+        id: ThreadId.new("t2"), workspace_id: WorkspaceId.global(), actor_id: ada.clone(), device_id: .Some(d2.clone()),
+        title: "T2", branch: .Some("feat/a"),
+    })?
+
+    // Spoof guard: user-supplied worktree_path pointing into WORKTREES_DIR is rejected on CreateThread and ConfigureThread.
+    let spoof = "/data/$WORKTREES_DIR/space/fake"
+    assert decide(snap, .CreateThread {
+        id: ThreadId.new("spoof"), workspace_id: WorkspaceId.global(), actor_id: ada.clone(), device_id: .Some(d1.clone()),
+        title: "Spoof", branch: .Some("feat/spoof"), worktree_path: .Some(spoof.clone()),
+    }) is .Err(.InvalidPayload { .. })
+    assert decide(snap, .ConfigureThread {
+        thread_id: t1.clone(), actor_id: .Some(ada.clone()), device_id: .None, harness: .None, model: .None,
+        worktree_path: .Some(spoof.clone()),
+    }) is .Err(.InvalidPayload { .. })
+
+    // Trusted runner (actor_id: .None) CAN set worktree_path inside WORKTREES_DIR.
+    let real_wt = "/data/$WORKTREES_DIR/space/t1"
+    decide_and_apply(mut snap, .ConfigureThread {
+        thread_id: t1.clone(), actor_id: .None, device_id: .None, harness: .None, model: .None,
+        worktree_path: .Some(real_wt.clone()),
+    })?
+    // A shared child inheriting its parent's exact worktree_path and branch IS allowed!
+    decide_and_apply(mut snap, .CreateThread {
+        id: ThreadId.new("shared-kid"), workspace_id: WorkspaceId.global(), actor_id: ada.clone(), device_id: .Some(d1.clone()),
+        title: "Shared", parent_thread_id: .Some(t1.clone()), branch: .Some("feat/a"), worktree_path: .Some(real_wt.clone()),
+    })?
+
+    // Device switch clears worktree_path (unless explicitly supplied) and driver_session.
+    decide_and_apply(mut snap, .SetThreadDriverSession {
+        thread_id: t1.clone(), session: .Some(DriverSession { device_id: d1.clone(), harness: "codex", id: "s-1" }),
+    })?
+    assert snap.threads.get(t1)?.worktree_path == .Some(real_wt) && snap.threads.get(t1)?.driver_session.is_some()
+    // Switching t1 to d2 with branch feat/a conflicts with t2 on d2; switch to feat/b on d2 succeeds and clears worktree_path & session.
+    assert decide(snap, .ConfigureThread {
+        thread_id: t1.clone(), actor_id: .Some(ada.clone()), device_id: .Some(d2.clone()), harness: .None, model: .None,
+    }) is .Err(.InvalidPayload { .. })
+    decide_and_apply(mut snap, .ConfigureThread {
+        thread_id: t1.clone(), actor_id: .Some(ada.clone()), device_id: .Some(d2.clone()), harness: .None, model: .None,
+        branch: .Some("feat/b"),
+    })?
+    assert snap.threads.get(t1)?.worktree_path.is_none() && snap.threads.get(t1)?.driver_session.is_none()
+}

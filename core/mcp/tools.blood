@@ -109,6 +109,12 @@ priv struct ThreadDelegateArgs {
     branch: Option<str> = .None,
     worktree_path: Option<str> = .None,
     isolation: Option<str> = .None,
+    client_request_id: Option<str> = .None,
+}
+
+@derive(std.Json, std.JsonSchema)
+priv struct ThreadCancelArgs {
+    thread_id: str,
 }
 
 @derive(std.Json, std.JsonSchema)
@@ -292,6 +298,11 @@ pub fn builtin_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
             schema<ThreadDelegateArgs>()?,
         ),
         mcp.Tool.new(
+            "thread_cancel",
+            "Cancel a running thread (and its running delegated descendants) in your workspace.",
+            schema<ThreadCancelArgs>()?,
+        ),
+        mcp.Tool.new(
             "thread_post_part",
             "Append a structured MessagePart (Text, ThingRef, Checkpoint, ToolCall, Mention, or Question) to a thread.",
             schema<ThreadPostPartArgs>()?,
@@ -436,6 +447,36 @@ priv fn device_for_child(snap: core.domain.Snapshot, actor: core.domain.PersonId
     if usable.is_empty() { .None } else { .Some(usable[0].id.clone()) }
 }
 
+/// Checks the event log for an uncleared `ThreadCancelRequested` on `thread_id`.
+priv fn is_cancelled_in_log(thread_id: core.domain.ThreadId) -> bool needs { sql.Db } fails { core.store.StoreError } {
+    let events = core.store.events_since(0)?
+    let cancelled = false
+    for item in events {
+        match item.event {
+            .ThreadCancelRequested { thread_id: tid } if tid == thread_id => cancelled = true,
+            .MessageAppended { thread_id: tid, role: "user", .. } if tid == thread_id => cancelled = false,
+            .ThreadRetried { thread_id: tid, .. } if tid == thread_id => cancelled = false,
+            _ => {},
+        }
+    }
+    cancelled
+}
+
+/// Whether `target_id` is `ancestor_id` or a delegated descendant of `ancestor_id`.
+priv fn is_self_or_descendant(snap: core.domain.Snapshot, ancestor_id: core.domain.ThreadId, target_id: core.domain.ThreadId) -> bool {
+    let seen: Set<core.domain.ThreadId> = Set.new()
+    let cur: Option<core.domain.ThreadId> = .Some(target_id.clone())
+    while cur is .Some(id) {
+        if id == ancestor_id { return true }
+        if !seen.insert(id.clone()) { return false }
+        cur = match snap.threads.get_view(id) {
+            .Some(t) => t.parent_thread_id.clone(),
+            .None => .None,
+        }
+    }
+    false
+}
+
 priv fn delegate(args: ThreadDelegateArgs, ctx: McpContext) -> mcp.Tool.Result needs { sql.Db, std.Log, std.sys.Clock } {
     let .Some(parent_str) = resolve_opt(args.parent_thread_id, ctx.thread_id) else {
         return mcp.Tool.Result.error("parent_thread_id is required")
@@ -447,9 +488,30 @@ priv fn delegate(args: ThreadDelegateArgs, ctx: McpContext) -> mcp.Tool.Result n
     let .Some(parent) = snap.threads.get_cloned(parent_id) else {
         return mcp.Tool.Result.error(core.domain.DomainError.ThreadNotFound { id: parent_id }.describe())
     }
+    let cancelled_in_log = is_cancelled_in_log(parent_id) catch { e => return err_store(e) }
+    if parent.cancel_requested || cancelled_in_log {
+        return mcp.Tool.Result.error("The parent thread was cancelled")
+    }
     if ctx.thread_id is .Some(own) && snap.threads.get_view(core.domain.ThreadId.new(own)) is .Some(caller)
         && caller.workspace_id != parent.workspace_id {
         return mcp.Tool.Result.error("The parent thread is in another workspace")
+    }
+    let is_idempotent = args.client_request_id.is_some()
+    let hash = match args.client_request_id {
+        .Some(req_id) => {
+            let trimmed = req_id.trim().clone()
+            if trimmed.is_empty() { return mcp.Tool.Result.error("client_request_id can't be empty") }
+            std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("$parent_str\n$trimmed")))
+        },
+        .None => {
+            let made_at = std.sys.Clock.wall().ns
+            std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("$parent_str\n$made_at\n${args.title}\n${args.prompt}")))
+        },
+    }
+    let id = "delegated-$hash"
+    let thread_id = core.domain.ThreadId.new(id)
+    if is_idempotent && snap.threads.get_view(thread_id) is .Some(existing) && existing.parent_thread_id == .Some(parent_id.clone()) {
+        return ok_json(DelegatedReply { thread_id: id, seq: 0 })
     }
     let device_id: Option<core.domain.DeviceId> = match args.device_id {
         .Some(id) => .Some(core.domain.DeviceId.new(id)),
@@ -464,12 +526,12 @@ priv fn delegate(args: ThreadDelegateArgs, ctx: McpContext) -> mcp.Tool.Result n
     let harness = resolve_opt(args.harness, parent.harness)
     // One agent's model means nothing to another.
     let model = if harness == parent.harness { resolve_opt(args.model, parent.model) } else { args.model.clone() }
-    let made_at = std.sys.Clock.wall().ns
-    let digest = std.crypto.sha256(std.bytes.of_str("$parent_str\n$made_at\n${args.title}\n${args.prompt}"))
-    let hash = std.enc.hex_32(digest)
-    let id = "delegated-$hash"
-    let branch = if is_isolated { resolve_opt(args.branch, .Some("one/thread-${hash[0..12]}")) } else { args.branch.clone() }
-    let thread_id = core.domain.ThreadId.new(id)
+    let branch = if is_isolated {
+        resolve_opt(args.branch, .Some("one/thread-${hash[0..12]}"))
+    } else {
+        resolve_opt(args.branch, parent.branch)
+    }
+    let worktree_path: Option<str> = if is_isolated { .None } else { resolve_opt(args.worktree_path, parent.worktree_path) }
     let done = core.store.apply_all([
         core.domain.Command.CreateThread {
             id: thread_id.clone(),
@@ -483,7 +545,7 @@ priv fn delegate(args: ThreadDelegateArgs, ctx: McpContext) -> mcp.Tool.Result n
             parent_thread_id: .Some(parent_id),
             role: args.role.clone(),
             branch,
-            worktree_path: args.worktree_path.clone(),
+            worktree_path,
         },
         core.domain.Command.AppendMessage {
             id: core.domain.MessageId.new(id),
@@ -493,7 +555,14 @@ priv fn delegate(args: ThreadDelegateArgs, ctx: McpContext) -> mcp.Tool.Result n
             content: args.prompt.clone(),
             parts: [],
         },
-    ]) catch { e => return err_store(e) }
+    ]) catch {
+        e => {
+            if is_idempotent && e is core.store.StoreError.Domain(.ThreadAlreadyExists { .. }) {
+                return ok_json(DelegatedReply { thread_id: id, seq: 0 })
+            }
+            return err_store(e)
+        },
+    }
     ok_json(DelegatedReply { thread_id: id, seq: done.seq })
 }
 
@@ -743,6 +812,29 @@ pub fn dispatch_tool(
             bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
         }
         return delegate(args, ctx)
+    }
+
+    if name == "thread_cancel" {
+        let args = std.json.decode<ThreadCancelArgs>(raw) catch {
+            bad => return mcp.Tool.Result.error("invalid arguments: ${bad.format()}"),
+        }
+        let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
+        let target_id = core.domain.ThreadId.new(args.thread_id)
+        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
+        require_thread(snap, actor, target_id, .Participant) catch { e => return mcp.Tool.Result.error(e.why) }
+        if ctx.thread_id is .Some(own) && snap.threads.get_view(core.domain.ThreadId.new(own)) is .Some(caller) {
+            let .Some(target) = snap.threads.get_view(target_id) else {
+                return mcp.Tool.Result.error(core.domain.DomainError.ThreadNotFound { id: target_id }.describe())
+            }
+            if caller.workspace_id != target.workspace_id {
+                return mcp.Tool.Result.error("The thread is in another workspace")
+            }
+            if !is_self_or_descendant(snap, caller.id, target_id) {
+                return mcp.Tool.Result.error("A thread can only cancel itself or its delegated descendants")
+            }
+        }
+        let res = core.store.apply(core.domain.Command.CancelThread { thread_id: target_id }) catch { e => return err_store(e) }
+        return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }
 
     if name == "thread_post_part" {

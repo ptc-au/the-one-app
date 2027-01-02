@@ -40,6 +40,11 @@ pub fn Outbox.keep_threads(mut o: Outbox, keep: (core.domain.ThreadId) -> bool) 
     }
 }
 
+/// Drops buffered messages and status updates for `thread_id` (e.g. after a cancel), while preserving `wakeup-` messages.
+pub fn Outbox.drop_thread(mut o: Outbox, thread_id: core.domain.ThreadId) {
+    o.keep_threads { t => t != thread_id }
+}
+
 /// The connection was lost, and with it any answers on their way.
 pub fn Outbox.send_again(mut o: Outbox) {
     for one in mut o.letters { one.sent = false }

@@ -97,7 +97,7 @@ test "MCP server returns object structuredContent, respects per-thread identity,
         )?
         let list_res = obj_get(list_val, "result") ?? std.json.Value.Null
         let .Some(std.json.Value.List { items: tools }) = obj_get(list_res, "tools") else { assert false }
-        assert tools.len() == 21
+        assert tools.len() == 22
 
         // 3. workspace_create + workspaces_list (object structuredContent + archived parent filtering)
         let ws_val = send_parsed(
@@ -596,5 +596,58 @@ test "comments on a Thing follow the roles of its workspace" {
             assert call("ed", "thing_comment_resolve", "{\"comment_id\":\"c-1\"$rest}") is .Ok(_)
             assert core.store.load_snapshot()?.thing_comments.get_cloned(id) is .Some(c) && c.resolved == resolved && c.author_id.as_str() == "ed"
         }
+    }
+}
+
+test "thread_delegate supports idempotent client_request_id, inherits parent checkout in shared mode, blocks cancelled parents, and thread_cancel is scoped" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish()?
+        let plan = core.domain.ThreadId.new("plan")
+        // Give plan a trusted runner worktree_path + branch so shared child inheritance can be verified.
+        let wt_path = "/data/${core.domain.WORKTREES_DIR}/space/plan"
+        let _ = core.store.apply(.ConfigureThread {
+            thread_id: plan.clone(), actor_id: .None, device_id: .None, harness: .None, model: .None,
+            branch: .Some("feat/parent"), worktree_path: .Some(wt_path.clone()),
+        })?
+
+        // Idempotent client_request_id returns the same thread_id on retry without duplicating threads.
+        let req = "{\"title\":\"Sub\",\"prompt\":\"Do work\",\"client_request_id\":\"req-42\"}"
+        let r1 = dispatch_tool("thread_delegate", req, McpContext { thread_id: .Some("plan"), actor_id: .Some("ed") })
+        assert r1.status == .Ok
+        let seq_after_first = core.store.head_seq()?
+        let r2 = dispatch_tool("thread_delegate", req, McpContext { thread_id: .Some("plan"), actor_id: .Some("ed") })
+        assert r2.status == .Ok && core.store.head_seq()? == seq_after_first
+
+        // Shared child inherited parent's branch and worktree_path!
+        let snap = core.store.load_snapshot()?
+        let kids = [t.clone() for t in snap.threads.values_view() if t.parent_thread_id == .Some(plan.clone())]
+        assert kids.len() == 1 && kids[0].branch == .Some("feat/parent") && kids[0].worktree_path == .Some(wt_path)
+        let kid_id = kids[0].id.clone()
+
+        // Mark both plan and kid Working.
+        let _ = core.store.apply(.SetThreadStatus { thread_id: plan.clone(), status: .Working })?
+        let _ = core.store.apply(.SetThreadStatus { thread_id: kid_id.clone(), status: .Working })?
+
+        // Child CANNOT cancel its parent via thread_cancel.
+        let bad_cancel = dispatch_tool(
+            "thread_cancel",
+            "{\"thread_id\":\"plan\"}",
+            McpContext { thread_id: .Some(kid_id.as_str().to_owned()), actor_id: .Some("ed") },
+        )
+        assert bad_cancel.status != .Ok && "$bad_cancel".contains("descendants")
+
+        // Parent CAN cancel its running child via thread_cancel.
+        let ok_cancel = dispatch_tool(
+            "thread_cancel",
+            "{\"thread_id\":\"${kid_id.as_str()}\"}",
+            McpContext { thread_id: .Some("plan"), actor_id: .Some("ed") },
+        )
+        assert ok_cancel.status == .Ok
+        let evs = core.store.events_since(0)?
+        assert evs.find_index { e => e.event == core.domain.Event.ThreadCancelRequested { thread_id: kid_id.clone() } }.is_some()
+
+        // Cancelling plan blocks further thread_delegate calls from plan.
+        let _ = core.store.apply(.CancelThread { thread_id: plan })?
+        assert delegate_from("ed", .Some("plan"), "{\"title\":\"After\",\"prompt\":\"Too late\"}") is .Err(why) && why.contains("cancelled")
     }
 }

@@ -31,6 +31,8 @@ pub struct Turn {
     pub mention: Option<Mention> = .None,
     /// The branch of the worktree that it works in. Without one, it works in the runner's own folder.
     pub worktree: Option<str> = .None,
+    /// Explicit checkout directory when sharing a parent thread's worktree.
+    pub workdir_override: Option<str> = .None,
 }
 
 @derive(Eq, Show)
@@ -46,10 +48,12 @@ pub enum Report {
     /// What the thread's next turn goes on with.
     Session { driver_session_id: str },
     /// The agent waits for a person to choose.
-    Asked { summary: str, options: Vec<core.harness.PermissionOption> },
+    Asked { summary: str, options: Vec<core.harness.PermissionOption>, question_seq: u64 = 0 },
     Ended { outcome: Outcome, checkpoint: Option<core.domain.MessagePart>, driver_session_id: Option<str> = .None },
     /// What `Action.Tidy` asked for is over.
-    Tidied,
+    Tidied { ok: bool = true },
+    /// Messages fetched on startup to recover unstarted `wakeup-` prompts.
+    RecoveredWakeups { messages: Vec<core.domain.Message> },
 }
 
 /// What the coordinator wants done.
@@ -59,7 +63,7 @@ pub enum Action {
     Start(Turn),
     Cancel { turn_id: core.domain.MessageId },
     /// Without an option, the agent's request is turned down.
-    Answer { turn_id: core.domain.MessageId, option_id: Option<str> },
+    Answer { turn_id: core.domain.MessageId, option_id: Option<str>, question_seq: u64 = 0 },
     /// Remove the thread's worktree.
     Tidy { thread_id: core.domain.ThreadId },
 }
@@ -67,7 +71,7 @@ pub enum Action {
 @derive(Eq, Show)
 pub enum TurnState {
     Running { cancel_requested: bool },
-    WaitingPermission { summary: str, options: Vec<core.harness.PermissionOption> },
+    WaitingPermission { summary: str, options: Vec<core.harness.PermissionOption>, question_seq: u64 = 0 },
 }
 
 priv struct Prompt { id: core.domain.MessageId, actor_id: Option<core.domain.PersonId>, text: str }
@@ -116,12 +120,14 @@ pub struct Coordinator {
     // Archived threads whose worktree was removed, and what was said to those where that still goes on.
     priv tidied: Set<core.domain.ThreadId>,
     priv tidying: Map<core.domain.ThreadId, Vec<Prompt>>,
+    // Wakeup messages from completed children preserved across a parent cancel until the user resumes the thread.
+    priv deferred_wakeups: Map<core.domain.ThreadId, Vec<Prompt>>,
 }
 
 pub fn Coordinator.new(device_id: core.domain.DeviceId) -> Coordinator {
     Coordinator {
         device_id: device_id.clone(), seen_seq: 0, work: [], mentions: [], driver_sessions: Map.new(), synced: false, owned: Set.new(), stopping: false,
-        halted: Set.new(), placed: Set.new(), tidied: Set.new(), tidying: Map.new(),
+        halted: Set.new(), placed: Set.new(), tidied: Set.new(), tidying: Map.new(), deferred_wakeups: Map.new(),
     }
 }
 
@@ -169,7 +175,12 @@ pub fn Coordinator.observe(
                 if c.stopping || role != "user" || !c.runs(snapshot, thread_id) { continue }
                 let text = prompt_text(content, parts)
                 if text.is_empty() || (is_wakeup(id) && c.halted.contains(thread_id)) { continue }
-                c.hear(snapshot, thread_id, Prompt { id: id.clone(), actor_id: author_id.clone(), text }, mut out)
+                let prompt = if !is_wakeup(id) {
+                    c.with_deferred_wakeups(snapshot, thread_id, Prompt { id: id.clone(), actor_id: author_id.clone(), text })
+                } else {
+                    Prompt { id: id.clone(), actor_id: author_id.clone(), text }
+                }
+                c.hear(snapshot, thread_id, prompt, mut out)
             },
             .ThreadRetried { thread_id, turn_id, prompt, .. } => {
                 let _ = c.halted.remove(thread_id)
@@ -177,7 +188,12 @@ pub fn Coordinator.observe(
                 if c.stopping || !c.runs(snapshot, thread_id) || c.index_of(thread_id).is_some() { continue }
                 let text = prompt_text(prompt.content, prompt.parts)
                 if text.is_empty() { continue }
-                c.hear(snapshot, thread_id, Prompt { id: turn_id.clone(), actor_id: prompt.author_id.clone(), text }, mut out)
+                let next_prompt = c.with_deferred_wakeups(
+                    snapshot,
+                    thread_id,
+                    Prompt { id: turn_id.clone(), actor_id: prompt.author_id.clone(), text },
+                )
+                c.hear(snapshot, thread_id, next_prompt, mut out)
             },
             .ScheduleFired { target: .Agent { thing_id, schedule_id }, window_minute, device_id, thread_id: .None, .. } => {
                 if c.stopping || device_id != c.device_id { continue }
@@ -213,6 +229,7 @@ pub fn Coordinator.observe(
             .ThreadCreated { id, device_id, .. } => { let _ = c.note_owner(id, device_id) },
             .ThreadConfigured { thread_id, device_id, .. } => {
                 c.cancel_strays(snapshot, mut out)
+                c.tidy_archived(snapshot, mut out)
                 // A busy thread that comes from another device left its turn there. One that was here already may only look
                 // busy, because the end of its turn is still on the way to the server.
                 if device_id.is_none() || !c.note_owner(thread_id, device_id) { continue }
@@ -240,9 +257,12 @@ pub fn Coordinator.report(
 ) -> Vec<Action> {
     let out: Vec<Action> = []
     let report = raw.without_nul()
-    if report is .Tidied {
-        c.end_tidying(snapshot, thread, mut out)
+    if report is .Tidied { ok } {
+        c.end_tidying(snapshot, thread, ok, mut out)
         return out
+    }
+    if report is .RecoveredWakeups { messages } {
+        return c.recover_wakeups(snapshot, thread, messages)
     }
     if mention_index(c, thread) is .Some(at) {
         report_mention(mut c, snapshot, at, report, mut out)
@@ -251,12 +271,12 @@ pub fn Coordinator.report(
     let .Some(i) = c.index_of(thread) else { return out }
     if !c.runs(snapshot, thread) {
         match report {
-            .Asked { .. } => out.push(.Answer { turn_id: c.work[i].turn_id.clone(), option_id: .None }),
+            .Asked { question_seq, .. } => out.push(.Answer { turn_id: c.work[i].turn_id.clone(), option_id: .None, question_seq }),
             .Ended { .. } => {
                 c.work.retain { w => w.thread_id != thread }
                 c.tidy_archived(snapshot, mut out)
             },
-            .Said { .. } | .Placed { .. } | .Step { .. } | .Session { .. } | .Tidied => {},
+            .Said { .. } | .Placed { .. } | .Step { .. } | .Session { .. } | .Tidied { .. } | .RecoveredWakeups { .. } => {},
         }
         return out
     }
@@ -269,9 +289,9 @@ pub fn Coordinator.report(
         .Placed { worktree_path } => c.keep_place(snapshot, thread, worktree_path, mut out),
         .Step { part } => c.work[i].post_step(part, mut out),
         .Session { driver_session_id } => c.keep_session(i, .Some(driver_session_id), mut out),
-        .Asked { summary, options } => {
+        .Asked { summary, options, question_seq } => {
             if options.len() == 0 || c.work[i].state is .Running { cancel_requested: true } {
-                out.push(.Answer { turn_id: c.work[i].turn_id.clone(), option_id: .None })
+                out.push(.Answer { turn_id: c.work[i].turn_id.clone(), option_id: .None, question_seq })
                 return out
             }
             c.work[i].post_text(mut out)
@@ -284,7 +304,7 @@ pub fn Coordinator.report(
                 let news = News.Blocked { question: short.clone(), options: option_labels(options) }
                 c.wake_parent(snapshot, child, moment, c.work[i].actor_id, news, "", mut out)
             }
-            c.work[i].state = .WaitingPermission { summary: short, options }
+            c.work[i].state = .WaitingPermission { summary: short, options, question_seq }
         },
         .Ended { outcome, checkpoint, driver_session_id } => {
             if outcome is .Failed { reason } && c.work[i].posted == 0 && c.work[i].text.trim() == reason.trim() {
@@ -302,9 +322,19 @@ pub fn Coordinator.report(
             c.end(snapshot, c.work[i], outcome, mut out)
             let queue = std.mem.replace(mut c.work[i].queue, [])
             c.work.retain { w => w.thread_id != thread }
-            for prompt in move queue { c.hear(snapshot, thread, prompt, mut out) }
+            let next_prompts = coalesce_queue(snapshot, move queue)
+            if c.halted.contains(thread) {
+                let kept: Vec<Prompt> = [p for p in move next_prompts if is_wakeup(p.id)]
+                if !kept.is_empty() {
+                    let prev = c.deferred_wakeups.remove(thread) ?? []
+                    prev.append_move(kept)
+                    c.deferred_wakeups.insert(thread.clone(), prev)
+                }
+            } else {
+                for prompt in move next_prompts { c.hear(snapshot, thread, prompt, mut out) }
+            }
         },
-        .Tidied => {},
+        .Tidied { .. } | .RecoveredWakeups { .. } => {},
     }
     out
 }
@@ -346,6 +376,43 @@ pub fn Coordinator.threads(c: Coordinator, snapshot: core.domain.Snapshot) -> Ve
     [s.id.clone() for s in snapshot.threads.values_view() if c.runs(snapshot, s.id)]
 }
 
+/// Active parent threads on this device that may have unstarted `wakeup-` messages after a restart.
+pub fn Coordinator.parents_to_recover(c: Coordinator, snapshot: core.domain.Snapshot) -> Vec<core.domain.ThreadId> {
+    let parents: Set<core.domain.ThreadId> = Set.new()
+    for t in snapshot.threads.values_view() {
+        if t.parent_thread_id is .Some(pid) { parents.insert(pid.clone()) }
+    }
+    let out: Vec<core.domain.ThreadId> = []
+    for pid in parents.items_view() {
+        if !c.runs(snapshot, pid) || c.index_of(pid).is_some() || c.halted.contains(pid) { continue }
+        if snapshot.threads.get_view(pid) is .Some(t) && !t.cancel_requested { out.push(pid.clone()) }
+    }
+    out.sort()
+    out
+}
+
+/// Returns the thread ID currently executing `turn_id`, if any.
+pub fn Coordinator.thread_for_turn(c: Coordinator, turn_id: core.domain.MessageId) -> Option<core.domain.ThreadId> {
+    for w in c.work {
+        if w.turn_id == turn_id { return .Some(w.thread_id.clone()) }
+    }
+    .None
+}
+
+priv fn Coordinator.with_deferred_wakeups(
+    mut c: Coordinator,
+    snapshot: core.domain.Snapshot,
+    thread: core.domain.ThreadId,
+    move prompt: Prompt,
+) -> Prompt {
+    let .Some(saved) = c.deferred_wakeups.remove(thread) else { return prompt }
+    let kept = coalesce_queue(snapshot, move saved)
+    if kept.is_empty() { return prompt }
+    let parts: Vec<str> = [p.text.clone() for p in kept]
+    parts.push(prompt.text)
+    Prompt { text: std.text.join(parts, "\n\n---\n\n"), ..prompt }
+}
+
 /// Keeps whose the thread is, and returns whether it just became this device's.
 priv fn Coordinator.note_owner(mut c: Coordinator, thread: core.domain.ThreadId, device: Option<core.domain.DeviceId>) -> bool {
     if device == .Some(c.device_id.clone()) { return c.owned.insert(thread.clone()) }
@@ -373,8 +440,8 @@ priv fn Coordinator.cancel_locked_out(mut c: Coordinator, snapshot: core.domain.
         // The turn of an archived or moved thread is stopped for that.
         if !c.runs(snapshot, thread) { continue }
         if c.may_use(snapshot, thread, c.work[i].actor_id) { continue }
-        if c.work[i].state is .WaitingPermission { .. } {
-            out.push(.Answer { turn_id: c.work[i].turn_id.clone(), option_id: .None })
+        if c.work[i].state is .WaitingPermission { question_seq, .. } {
+            out.push(.Answer { turn_id: c.work[i].turn_id.clone(), option_id: .None, question_seq })
         }
         let queue = std.mem.replace(mut c.work[i].queue, [])
         c.cancel(i, mut out)
@@ -415,8 +482,8 @@ priv fn Coordinator.come_online(c: Coordinator, snapshot: core.domain.Snapshot, 
 }
 
 priv fn Coordinator.cancel(mut c: Coordinator, i: u64, mut out: Vec<Action>) {
-    // What was said before the stop is stopped too.
-    c.work[i].queue.clear()
+    // Human prompts queued before the stop are dropped, while wakeup- messages from completed children are preserved.
+    c.work[i].queue.retain { p => is_wakeup(p.id) }
     c.work[i].state = .Running { cancel_requested: true }
     out.push(.Cancel { turn_id: c.work[i].turn_id.clone() })
 }
@@ -440,11 +507,13 @@ fn Coordinator.hear(
         return
     }
     // News from a delegated thread is no answer to what this one asks a person.
-    if !is_wakeup(prompt.id) && c.work[i].state is .WaitingPermission { options, .. } {
+    if !is_wakeup(prompt.id) && c.work[i].state is .WaitingPermission { options, question_seq, .. } {
+        if !c.may_use(snapshot, thread, prompt.actor_id) { return }
         let chosen = option_named(options, prompt.text)
         out.push(.Answer {
             turn_id: c.work[i].turn_id.clone(),
             option_id: if chosen.is_some() { chosen.clone() } else { refusal(options) },
+            question_seq,
         })
         out.push(set_status(thread, .Working))
         c.work[i].state = .Running { cancel_requested: false }
@@ -467,7 +536,12 @@ priv fn Coordinator.start(
         return
     }
     let harness_key = s.harness ?? DEFAULT_HARNESS
-    let worktree = s.worktree_branch()
+    let shares_parent_wt = s.parent_thread_id is .Some(pid)
+        && snapshot.threads.get_view(pid) is .Some(parent)
+        && parent.worktree_path.is_some()
+        && parent.worktree_path == s.worktree_path
+    let worktree: Option<str> = if shares_parent_wt { .None } else { s.worktree_branch() }
+    let workdir_override: Option<str> = if shares_parent_wt { s.worktree_path.clone() } else { .None }
     // An agent finds its session only in the folder that it started in.
     let moves = worktree.is_some() && !s.has_worktree() && !c.placed.contains(thread)
     let resume_driver_id: Option<str> = match c.driver_sessions.get_view(thread) {
@@ -507,6 +581,7 @@ priv fn Coordinator.start(
         agent_id: s.agent_thing_id.clone(),
         resume_driver_id,
         worktree,
+        workdir_override,
     }))
 }
 
@@ -572,14 +647,15 @@ priv fn Report.without_nul(r: Report) -> Report {
             call_id: strip_nul(call_id), name: strip_nul(name), status: strip_nul(status), summary: strip_nul(summary),
             payload_json: strip_nul(payload_json),
         } },
-        .Asked { summary, options } => .Asked {
+        .Asked { summary, options, question_seq } => .Asked {
             summary: strip_nul(summary),
             options: [core.harness.PermissionOption { name: strip_nul(o.name), ..o.clone() } for o in options],
+            question_seq,
         },
         .Ended { outcome: .Failed { reason }, checkpoint, driver_session_id } => .Ended {
             outcome: .Failed { reason: strip_nul(reason) }, checkpoint: checkpoint.clone(), driver_session_id: driver_session_id.clone(),
         },
-        .Placed { .. } | .Step { .. } | .Ended { .. } | .Tidied => r.clone(),
+        .Placed { .. } | .Step { .. } | .Ended { .. } | .Tidied { .. } | .RecoveredWakeups { .. } => r.clone(),
     }
 }
 

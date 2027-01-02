@@ -177,7 +177,7 @@ pub struct DriverSession {
     pub id: str,
 }
 
-@derive(Eq, Show, std.Json)
+@derive(Show, std.Json)
 pub struct Thread {
     pub id: ThreadId,
     pub workspace_id: WorkspaceId,
@@ -209,6 +209,36 @@ pub struct Thread {
     pub agent_thing_id: Option<ThingId> = .None,
     /// What its next turn goes on with.
     pub driver_session: Option<DriverSession> = .None,
+    /// Set when cancellation was requested; cleared by a fresh user message or retry.
+    pub cancel_requested: bool = false,
+}
+
+// Compares all persisted fields of `Thread`. `cancel_requested` is transient event-log state
+// not projected into the SQL `threads` table (so replay matches SQL snapshots without a migration).
+impl std.Eq for Thread {
+    fn eq(a: Thread, b: Thread) -> bool {
+        a.id == b.id
+            && a.workspace_id == b.workspace_id
+            && a.device_id == b.device_id
+            && a.harness == b.harness
+            && a.model == b.model
+            && a.status == b.status
+            && a.title == b.title
+            && a.archived == b.archived
+            && a.updated_at_ms == b.updated_at_ms
+            && a.effort == b.effort
+            && a.model_options == b.model_options
+            && a.schedule_cron == b.schedule_cron
+            && a.schedule_paused == b.schedule_paused
+            && a.last_schedule_run_ms == b.last_schedule_run_ms
+            && a.has_prompt == b.has_prompt
+            && a.parent_thread_id == b.parent_thread_id
+            && a.role == b.role
+            && a.branch == b.branch
+            && a.worktree_path == b.worktree_path
+            && a.agent_thing_id == b.agent_thing_id
+            && a.driver_session == b.driver_session
+    }
 }
 
 @derive(Eq, Show, std.Json, std.JsonSchema)

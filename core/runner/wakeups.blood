@@ -48,7 +48,7 @@ priv fn Coordinator.parent_to_wake(c: Coordinator, snapshot: core.domain.Snapsho
     let .Some(id) = child.parent_thread_id else { return .None }
     let .Some(parent) = snapshot.threads.get_view(id) else { return .None }
     if parent.workspace_id != child.workspace_id || is_own_ancestor(snapshot, child) { return .None }
-    if parent.archived || core.domain.is_effectively_archived(snapshot, parent.workspace_id) || c.halted.contains(id) { return .None }
+    if parent.archived || parent.cancel_requested || core.domain.is_effectively_archived(snapshot, parent.workspace_id) || c.halted.contains(id) { return .None }
     .Some(id.clone())
 }
 
@@ -110,4 +110,101 @@ fn Coordinator.wake_for_lost(c: Coordinator, snapshot: core.domain.Snapshot, chi
     }
     let actor: Option<core.domain.PersonId> = if is_local { .None } else { owner }
     c.wake_parent(snapshot, child, "lost at ${child.updated_at_ms}", actor, .Failed { reason }, "", mut out)
+}
+
+/// Whether a queued `wakeup-` prompt reports a child as `blocked`, while the child is no longer in `NeedsYou`.
+priv fn stale_blocked_wakeup(snapshot: core.domain.Snapshot, prompt: Prompt) -> bool {
+    if !is_wakeup(prompt.id) { return false }
+    let child_id: Option<str> = .None
+    let is_blocked = false
+    for line in prompt.text.split("\n") {
+        if line.starts_with("thread_id: ") { child_id = .Some(line[11..line.len()].trim().clone()) }
+        if line.trim() == "status: blocked" { is_blocked = true }
+    }
+    if !is_blocked { return false }
+    let .Some(cid) = child_id else { return false }
+    match snapshot.threads.get_view(core.domain.ThreadId.new(cid)) {
+        .Some(child) => !(child.status is .NeedsYou { .. }),
+        .None => true,
+    }
+}
+
+/// Drops stale blocked child wakeups and coalesces consecutive `wakeup-` prompts into a single combined turn,
+/// while preserving human prompts in strict FIFO order.
+priv fn coalesce_queue(snapshot: core.domain.Snapshot, move queue: Vec<Prompt>) -> Vec<Prompt> {
+    let out: Vec<Prompt> = []
+    let run: Vec<Prompt> = []
+    for prompt in move queue {
+        if stale_blocked_wakeup(snapshot, prompt) { continue }
+        if is_wakeup(prompt.id) {
+            run.push(prompt)
+        } else {
+            flush_wakeups(mut run, mut out)
+            out.push(prompt)
+        }
+    }
+    flush_wakeups(mut run, mut out)
+    out
+}
+
+priv fn flush_wakeups(mut run: Vec<Prompt>, mut out: Vec<Prompt>) {
+    if run.len() == 0 { return }
+    if run.len() == 1 {
+        let one = std.mem.replace(mut run, [])
+        for p in move one { out.push(p) }
+        return
+    }
+    let batch = std.mem.replace(mut run, [])
+    let first_id = batch[0].id.clone()
+    let actor: Option<core.domain.PersonId> = .None
+    let texts: Vec<str> = []
+    for p in move batch {
+        if actor.is_none() && p.actor_id.is_some() { actor = p.actor_id.clone() }
+        texts.push(p.text)
+    }
+    out.push(Prompt {
+        id: first_id,
+        actor_id: actor,
+        text: std.text.join(texts, "\n\n---\n\n"),
+    })
+}
+
+/// Recovers any unstarted `wakeup-` messages committed after the last assistant reply on `thread` after a restart.
+pub fn Coordinator.recover_wakeups(
+    mut c: Coordinator,
+    snapshot: core.domain.Snapshot,
+    thread: core.domain.ThreadId,
+    messages: [core.domain.Message],
+) -> Vec<Action> {
+    let out: Vec<Action> = []
+    if c.stopping || !c.runs(snapshot, thread) || c.halted.contains(thread) { return out }
+    let .Some(t) = snapshot.threads.get_view(thread) else { return out }
+    if t.cancel_requested { return out }
+    let after_idx: u64 = 0
+    for i in 0..messages.len() {
+        if messages[i].role == "assistant" { after_idx = i + 1 }
+    }
+    let pending: Vec<Prompt> = []
+    for i in after_idx..messages.len() {
+        let m = messages[i]
+        if m.role != "user" || !is_wakeup(m.id) { continue }
+        if c.is_turn_known(thread, m.id) { continue }
+        let text = prompt_text(m.content, m.parts)
+        if text.is_empty() { continue }
+        pending.push(Prompt { id: m.id.clone(), actor_id: m.author_id.clone(), text })
+    }
+    let coalesced = coalesce_queue(snapshot, move pending)
+    for prompt in move coalesced {
+        c.hear(snapshot, thread, prompt, mut out)
+    }
+    out
+}
+
+priv fn Coordinator.is_turn_known(c: Coordinator, thread: core.domain.ThreadId, id: core.domain.MessageId) -> bool {
+    let .Some(i) = c.index_of(thread) else { return false }
+    if c.work[i].turn_id == id { return true }
+    for p in c.work[i].queue {
+        if p.id == id { return true }
+    }
+    false
 }

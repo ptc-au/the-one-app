@@ -1123,11 +1123,12 @@ test "CancelThread asks the device to stop, and finishing a turn never does" {
 
     // The status stays until the device has stopped.
     for status in [ThreadStatus.Working, ThreadStatus.NeedsYou { summary: "Deploy?" }] {
-        decide_and_apply(mut snap, .SetThreadStatus { thread_id: s.clone(), status: status.clone() })?
-        let .Ok(dec) = decide(snap, cancel) else { assert false }
+        let base = snap.clone()
+        decide_and_apply(mut base, .SetThreadStatus { thread_id: s.clone(), status: status.clone() })?
+        let .Ok(dec) = decide(base, cancel) else { assert false }
         assert dec.events == [asked.clone()] && dec.effects == [effect.clone()]
-        for ev in dec.events { apply_event(mut snap, ev) }
-        assert snap.threads.get(s)?.status == status
+        for ev in dec.events { apply_event(mut base, ev) }
+        assert base.threads.get(s)?.status == status
     }
 
     // A turn that ends by itself cancels nothing.
@@ -1515,6 +1516,140 @@ test "a thread that was saved before it could have a driver session still loads"
         status: .Idle, title: "T", archived: false,
     }
     let now = std.json.encode(thread)
-    let before = now.replace(",\"driver_session\":null", "")
+    let before = now.replace(",\"driver_session\":null", "").replace(",\"cancel_requested\":false", "")
     assert before != now && std.json.decode<Thread>(before)? == thread
+}
+
+test "cancel cascades to running descendants, allows repeated cancel on idle parent, and blocks post-cancel delegation and stale status" {
+    let snap = Snapshot.empty()
+    let ada = PersonId.new("ada")
+    let dev_on = DeviceId.new("dev-on")
+    let dev_off = DeviceId.new("dev-off")
+    decide_and_apply(mut snap, .CreatePerson { id: ada.clone(), name: "Ada", email: "ada@example.com" })?
+    decide_and_apply(mut snap, .SetRoleGrant { target: .Workspace(WorkspaceId.global()), subject: .Person(ada.clone()), role: .Admin })?
+    for (did, online) in [(dev_on.clone(), true), (dev_off.clone(), false)] {
+        decide_and_apply(mut snap, .EnrollDevice {
+            id: did.clone(), owner_id: .Some(ada.clone()), workspace_id: .None, thing_id: .None, name: did.as_str().to_owned(),
+            platform: .Linux, capabilities: DeviceCapabilities.desktop(), iroh_endpoint_id: did.as_str().to_owned(),
+        })?
+        decide_and_apply(mut snap, .SetDeviceOnline { id: did.clone(), online })?
+    }
+    let root = ThreadId.new("root")
+    let child = ThreadId.new("child")
+    let grand = ThreadId.new("grand")
+    decide_and_apply(mut snap, .CreateThread {
+        id: root.clone(), workspace_id: WorkspaceId.global(), actor_id: ada.clone(), device_id: .Some(dev_on.clone()), title: "Root",
+    })?
+    decide_and_apply(mut snap, .CreateThread {
+        id: child.clone(), workspace_id: WorkspaceId.global(), actor_id: ada.clone(), device_id: .Some(dev_on.clone()), title: "Child",
+        parent_thread_id: .Some(root.clone()),
+    })?
+    decide_and_apply(mut snap, .CreateThread {
+        id: grand.clone(), workspace_id: WorkspaceId.global(), actor_id: ada.clone(), device_id: .Some(dev_on.clone()), title: "Grand",
+        parent_thread_id: .Some(child.clone()),
+    })?
+    // Put grand on offline device after creation so offline settle is exercised too.
+    let .Some(g0) = snap.threads.get_cloned(grand) else { assert false }
+    snap.threads.insert(grand.clone(), Thread { device_id: .Some(dev_off.clone()), ..g0 })
+    for tid in [root.clone(), child.clone(), grand.clone()] {
+        decide_and_apply(mut snap, .SetThreadStatus { thread_id: tid.clone(), status: .Working })?
+    }
+
+    // Cancel root cascades to root, child, and offline grand (which settles to Idle immediately).
+    let dec = decide(snap, .CancelThread { thread_id: root.clone() }, 10)?
+    assert dec.events.contains(Event.ThreadCancelRequested { thread_id: root.clone() })
+    assert dec.events.contains(Event.ThreadCancelRequested { thread_id: child.clone() })
+    assert dec.events.contains(Event.ThreadCancelRequested { thread_id: grand.clone() })
+    assert dec.events.contains(Event.ThreadStatusChanged { thread_id: grand.clone(), status: .Idle, at_ms: 10 })
+    apply_events(mut snap, dec.events)
+    assert snap.threads.get(root)?.cancel_requested && snap.threads.get(child)?.cancel_requested
+    assert snap.threads.get(grand)?.status == .Idle
+
+    // Post-cancel delegation is rejected while cancel_requested is true.
+    assert decide(snap, .CreateThread {
+        id: ThreadId.new("late-kid"), workspace_id: WorkspaceId.global(), actor_id: ada.clone(), device_id: .Some(dev_on.clone()),
+        title: "Late", parent_thread_id: .Some(root.clone()),
+    }) is .Err(.InvalidPayload { .. })
+
+    // Stale Working/NeedsYou status writes are rejected while cancel_requested is true, but Idle/Failed are allowed.
+    assert decide(snap, .SetThreadStatus { thread_id: root.clone(), status: .Working }) is .Err(.InvalidPayload { .. })
+    assert decide(snap, .SetThreadStatus { thread_id: root.clone(), status: .NeedsYou { summary: "q" } }) is .Err(.InvalidPayload { .. })
+    decide_and_apply(mut snap, .SetThreadStatus { thread_id: root.clone(), status: .Idle })?
+
+    // Repeated CancelThread on an already-Idle parent still cancels running child!
+    let again = decide(snap, .CancelThread { thread_id: root.clone() }, 20)?
+    assert again.events == [Event.ThreadCancelRequested { thread_id: child.clone() }]
+    decide_and_apply(mut snap, .SetThreadStatus { thread_id: child.clone(), status: .Idle })?
+    assert decide(snap, .CancelThread { thread_id: root.clone() }, 30) is .Err(.ThreadNotRunning { .. })
+
+    // A fresh user AppendMessage clears cancel_requested, unblocking Working and delegation.
+    let ctx = MessageContext { message_exists: false, next_seq: 1 }
+    let msg_dec = decide_with_message_context(snap, .AppendMessage {
+        id: MessageId.new("m-new"), thread_id: root.clone(), author_id: .Some(ada.clone()), role: "user", content: "Continue", parts: [],
+    }, .Some(ctx), 40)?
+    apply_events(mut snap, msg_dec.events)
+    assert !snap.threads.get(root)?.cancel_requested
+    decide_and_apply(mut snap, .SetThreadStatus { thread_id: root.clone(), status: .Working })?
+
+    // Archiving a parent cancels active running descendants.
+    decide_and_apply(mut snap, .SetThreadStatus { thread_id: child.clone(), status: .Failed { reason: "old" } })?
+    let retry_msg = Message { id: MessageId.new("m-c"), thread_id: child.clone(), author_id: .Some(ada.clone()), role: "user", content: "Go", parts: [], seq: 1 }
+    let retry_dec = decide_with_message_context(snap, .RetryThread { thread_id: child.clone() }, .Some(ctx), 45, .Some(retry_msg), .Some(ada.clone()))?
+    apply_events(mut snap, retry_dec.events)
+    assert !snap.threads.get(child)?.cancel_requested
+    decide_and_apply(mut snap, .SetThreadStatus { thread_id: child.clone(), status: .Working })?
+    let arch = decide(snap, .ArchiveThread { id: root.clone() }, 50)?
+    assert arch.events.contains(Event.ThreadArchived { id: root.clone(), at_ms: 50 })
+    assert arch.events.contains(Event.ThreadCancelRequested { thread_id: child.clone() })
+}
+
+test "subagent delegation enforces depth cap of 4 and active fanout cap of 16" {
+    let snap = Snapshot.empty()
+    let ada = PersonId.new("ada")
+    let dev = DeviceId.new("dev")
+    decide_and_apply(mut snap, .CreatePerson { id: ada.clone(), name: "Ada", email: "ada@example.com" })?
+    decide_and_apply(mut snap, .SetRoleGrant { target: .Workspace(WorkspaceId.global()), subject: .Person(ada.clone()), role: .Admin })?
+    decide_and_apply(mut snap, .EnrollDevice {
+        id: dev.clone(), owner_id: .Some(ada.clone()), workspace_id: .None, thing_id: .None, name: "Dev",
+        platform: .Linux, capabilities: DeviceCapabilities.desktop(), iroh_endpoint_id: "dev",
+    })?
+    decide_and_apply(mut snap, .SetDeviceOnline { id: dev.clone(), online: true })?
+
+    // Depth 0 -> 1 -> 2 -> 3 -> 4 succeeds; depth 5 is rejected.
+    let parent = ThreadId.new("d0")
+    decide_and_apply(mut snap, .CreateThread {
+        id: parent.clone(), workspace_id: WorkspaceId.global(), actor_id: ada.clone(), device_id: .Some(dev.clone()), title: "d0",
+    })?
+    for d in 1..5u64 {
+        let next = ThreadId.new("d$d")
+        decide_and_apply(mut snap, .CreateThread {
+            id: next.clone(), workspace_id: WorkspaceId.global(), actor_id: ada.clone(), device_id: .Some(dev.clone()), title: "d$d",
+            parent_thread_id: .Some(parent.clone()),
+        })?
+        parent = next
+    }
+    assert decide(snap, .CreateThread {
+        id: ThreadId.new("d5"), workspace_id: WorkspaceId.global(), actor_id: ada.clone(), device_id: .Some(dev.clone()), title: "d5",
+        parent_thread_id: .Some(parent.clone()),
+    }) is .Err(.InvalidPayload { .. })
+
+    // Fanout cap: 16 active children succeed (d0 already has d1, so 15 more succeed), 17th fails.
+    let root = ThreadId.new("d0")
+    for i in 2..17u64 {
+        decide_and_apply(mut snap, .CreateThread {
+            id: ThreadId.new("f$i"), workspace_id: WorkspaceId.global(), actor_id: ada.clone(), device_id: .Some(dev.clone()), title: "f$i",
+            parent_thread_id: .Some(root.clone()),
+        })?
+    }
+    assert decide(snap, .CreateThread {
+        id: ThreadId.new("f17"), workspace_id: WorkspaceId.global(), actor_id: ada.clone(), device_id: .Some(dev.clone()), title: "f17",
+        parent_thread_id: .Some(root.clone()),
+    }) is .Err(.InvalidPayload { .. })
+
+    // Archiving one child frees a slot.
+    decide_and_apply(mut snap, .ArchiveThread { id: ThreadId.new("f2") })?
+    decide_and_apply(mut snap, .CreateThread {
+        id: ThreadId.new("f17"), workspace_id: WorkspaceId.global(), actor_id: ada.clone(), device_id: .Some(dev.clone()), title: "f17",
+        parent_thread_id: .Some(root.clone()),
+    })?
 }

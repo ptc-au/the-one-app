@@ -195,8 +195,9 @@ test "stop ends the turn and what was waiting, and the thread goes idle once the
     assert w.serve(w.report(ended(.Cancelled)))?.len() == 0 && w.status() == .Idle
 
     // A busy thread that nothing runs for is settled at once.
-    let _ = w.run(.SetThreadStatus { thread_id: chat(), status: .Working })?
-    assert w.serve(w.run(.CancelThread { thread_id: chat() })?)?.len() == 0 && w.status() == .Idle
+    let w2 = World.new()?
+    let _ = w2.run(.SetThreadStatus { thread_id: chat(), status: .Working })?
+    assert w2.serve(w2.run(.CancelThread { thread_id: chat() })?)?.len() == 0 && w2.status() == .Idle
 }
 
 test "a turn whose thread is archived or moved stops, and says nothing more" {
@@ -841,7 +842,107 @@ test "a retry waits until the thread's old worktree is gone" {
     assert w.run(.ArchiveThread { id: chat() })? == [Action.Tidy { thread_id: chat() }]
     assert w.run(.UnarchiveThread { id: chat() })?.is_empty() && w.status() is .Failed { .. }
     assert w.run(.RetryThread { thread_id: chat() })?.is_empty() && w.c.is_idle()
-    let next = w.serve(w.report(.Tidied))?
+    let next = w.serve(w.report(.Tidied {}))?
     assert next.len() == 1 && next[0] is .Start(turn) && turn.text == "Ship it" && turn.id.as_str().starts_with("retry-")
     assert w.status() == .Working
+}
+
+test "Outbox.drop_thread drops stale messages and status writes for a cancelled thread while preserving wakeups" {
+    let o = Outbox.new()
+    let other = core.domain.ThreadId.new("other")
+    o.push(.SetThreadStatus { thread_id: chat(), status: .Working })
+    o.push(.AppendMessage { id: core.domain.MessageId.new("m-stale"), thread_id: chat(), author_id: .None, role: "assistant", content: "partial", parts: [] })
+    o.push(.AppendMessage { id: core.domain.MessageId.new("wakeup-keep"), thread_id: chat(), author_id: .None, role: "user", content: "child done", parts: [] })
+    o.push(.SetThreadStatus { thread_id: other.clone(), status: .Working })
+    o.drop_thread(chat())
+    let kept: Vec<str> = []
+    while o.next() is .Some(msg) {
+        if msg is .Command { req_id, .. } { kept.push(req_id) }
+    }
+    assert kept == ["r-3", "r-4"]
+}
+
+test "Coordinator.cancel preserves queued wakeup- prompts across cancel, and recover_wakeups restores unstarted wakeups after restart" {
+    let w = World.new()?
+    let _ = w.serve(w.say("m-1", "user", "Start parent")?)?
+    // Queue a human prompt and a wakeup- prompt while parent is busy.
+    assert w.say("m-human", "user", "Drop me")?.len() == 0
+    assert w.say("wakeup-child-1", "user", "Child 1 finished with 42")?.len() == 0
+    // Cancel parent: human prompt is dropped, wakeup- is preserved until user resumes.
+    assert w.run(.CancelThread { thread_id: chat() })? == [Action.Cancel { turn_id: turn_id("m-1") }]
+    assert w.serve(w.report(ended(.Cancelled)))?.len() == 0 && w.status() == .Idle
+    let resumed = w.serve(w.say("m-2", "user", "Continue")?)?
+    assert resumed.len() == 1 && resumed[0] is .Start(turn)
+        && turn.text.contains("Child 1 finished with 42")
+        && turn.text.contains("Continue")
+        && !turn.text.contains("Drop me")
+    let _ = w.serve(w.report(ended(.Completed)))?
+
+    // After restart, recover_wakeups recovers unstarted wakeup- messages after the last assistant reply.
+    w.c = Coordinator.new(core.domain.DeviceId.new(LAPTOP))
+    let _ = w.c.synced(w.snapshot, w.seq)
+    let msgs: Vec<core.domain.Message> = [
+        core.domain.Message { id: core.domain.MessageId.new("wakeup-old"), thread_id: chat(), author_id: .Some(ada()), role: "user", content: "Old child", parts: [], seq: 1 },
+        core.domain.Message { id: core.domain.MessageId.new("a-1"), thread_id: chat(), author_id: .None, role: "assistant", content: "Handled old", parts: [], seq: 2 },
+        core.domain.Message { id: core.domain.MessageId.new("wakeup-new"), thread_id: chat(), author_id: .Some(ada()), role: "user", content: "Unstarted child result", parts: [], seq: 3 },
+    ]
+    let recovered = w.serve(w.report(.RecoveredWakeups { messages: msgs }))?
+    assert recovered.len() == 1 && recovered[0] is .Start(turn)
+        && turn.id == core.domain.MessageId.new("wakeup-new")
+        && turn.text.contains("Unstarted child result")
+        && !turn.text.contains("Old child")
+}
+
+test "device-switch tidies placed worktree and failed tidy is retried on next sync" {
+    let w = World.new()?
+    let _ = w.run(.ConfigureThread { thread_id: chat(), actor_id: .None, device_id: .None, harness: .None, model: .None, branch: .Some("fix/move") })?
+    let _ = w.serve(w.say("m-1", "user", "Work")?)?
+    let _ = w.serve(w.report(.Placed { worktree_path: "/data/${core.domain.WORKTREES_DIR}/0/s-1" }))?
+    let _ = w.serve(w.report(ended(.Completed)))?
+    // Move thread to another device: old device emits Tidy!
+    let moved = w.run(move_to("desktop"))?
+    assert moved == [Action.Tidy { thread_id: chat() }]
+    // If tidy fails (ok: false), it is NOT marked tidied and is retried on next synced().
+    assert w.report(.Tidied { ok: false }).is_empty()
+    assert w.c.synced(w.snapshot, w.seq).contains(Action.Tidy { thread_id: chat() })
+    // Once tidy succeeds (ok: true), next synced() does not repeat it.
+    assert w.report(.Tidied { ok: true }).is_empty()
+    assert !w.c.synced(w.snapshot, w.seq).contains(Action.Tidy { thread_id: chat() })
+}
+
+test "permission answers correlate question_seq and enforce fresh authorization" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Signals ignores stale question_seq and accepts matching question_seq.
+        let sigs = Signals.new()
+        defer sigs.release()
+        let tid = core.domain.MessageId.new("t-qseq")
+        sigs.open(tid)
+        sigs.ask(tid, 2)
+        // Stale answer for question_seq 1 is ignored.
+        sigs.answer(tid, .Some("stale"), 1)
+        // Matching answer for question_seq 2 is delivered.
+        sigs.answer(tid, .Some("fresh"), 2)
+        assert sigs.wait_for_answer(tid, { => false }, 2) == .Some("fresh")
+    }
+
+    // Coordinator echoes question_seq and rejects unauthorized user answering WaitingPermission.
+    let w = World.new()?
+    let outsider = core.domain.PersonId.new("bob")
+    let _ = w.run(.CreatePerson { id: outsider.clone(), name: "Bob", email: "bob@example.com" })?
+    let _ = w.run(.SetRoleGrant { target: .Workspace(den()), subject: .Person(outsider.clone()), role: .Participant })?
+    let _ = w.serve(w.say("m-1", "user", "Deploy")?)?
+    let _ = w.serve(w.report(.Asked { summary: "Run deploy", options: choices(), question_seq: 3 }))?
+    // Bob is not owner of laptop (in Ada's private workspace), so his answer is ignored by Coordinator.hear.
+    w.seq += 1
+    let bob_reply = w.c.observe(w.snapshot, w.seq, [core.domain.SequencedEvent {
+        seq: w.seq,
+        event: .MessageAppended {
+            id: core.domain.MessageId.new("m-bob"), thread_id: chat(), author_id: .Some(outsider),
+            role: "user", content: "Allow once", parts: [], seq: 99, created_at_ms: 0,
+        },
+    }])
+    assert bob_reply.is_empty() && w.turn() is .Some(.WaitingPermission { question_seq: 3, .. })
+    // Authorized user (Ada) answers with matching question_seq 3.
+    let ada_ans = w.serve(w.say("m-2", "user", "Allow once")?)?
+    assert ada_ans == [Action.Answer { turn_id: turn_id("m-1"), option_id: .Some("yes-1"), question_seq: 3 }]
 }

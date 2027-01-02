@@ -7,33 +7,61 @@ priv struct Moment { minute: i64, local: std.time.DateTime }
 /// Asks for every run that is due in one of `moments` and that this device would do. What starts it is the server's
 /// `ScheduleFired`. A schedule that is still at its last run skips this one.
 fn Coordinator.fire_due(c: Coordinator, snapshot: core.domain.Snapshot, moments: [Moment]) -> Vec<Action> {
+    c.fire_due_with_local(snapshot, moments, { m =>
+        for moment in moments {
+            if moment.minute == m { return .Some(moment.local) }
+        }
+        .None
+    })
+}
+
+fn Coordinator.fire_due_with_local(
+    c: Coordinator,
+    snapshot: core.domain.Snapshot,
+    moments: [Moment],
+    local_at: (i64) -> Option<std.time.DateTime>,
+) -> Vec<Action> {
     let out: Vec<Action> = []
     if c.stopping { return out }
     for thread in snapshot.threads.values_view() {
         let .Some(cron) = thread.schedule_cron else { continue }
         if !thread.has_prompt { continue }
-        let .Some(minute) = last_due(cron, moments) else { continue }
+        let target = core.domain.ScheduleTarget.Thread { thread_id: thread.id.clone() }
+        let last_fire = snapshot.schedule_fires.get_cloned(target)
+        let .Some(minute) = last_due(cron, moments, last_fire, local_at) else { continue }
         let busy = thread.status is .Working | .NeedsYou { .. } || c.index_of(thread.id).is_some()
         if thread.schedule_paused || busy || !c.runs(snapshot, thread.id) { continue }
-        c.claim(snapshot, .Thread { thread_id: thread.id.clone() }, minute, mut out)
+        c.claim(snapshot, target, minute, mut out)
     }
     for agent in snapshot.things.values_view() {
         if agent.archived || agent.disabled { continue }
         let .Some(config) = core.domain.parse_agent_config(agent) else { continue }
         for schedule in config.schedules {
             if !schedule.enabled { continue }
-            let .Some(minute) = last_due(schedule.cron_label, moments) else { continue }
+            let target = core.domain.ScheduleTarget.Agent { thing_id: agent.id.clone(), schedule_id: schedule.id.clone() }
+            let last_fire = snapshot.schedule_fires.get_cloned(target)
+            let .Some(minute) = last_due(schedule.cron_label, moments, last_fire, local_at) else { continue }
             let .Ok(workspace) = core.domain.schedule_workspace(snapshot, agent, schedule) else { continue }
             // Nobody asked for this run, so the server only gives it to a device of this workspace or one above it.
             if core.domain.require_device_access(snapshot, c.device_id, .None, workspace) is .Err(_) { continue }
             if device_for(snapshot, workspace, config, .None) != .Some(c.device_id.clone()) { continue }
-            let target = core.domain.ScheduleTarget.Agent { thing_id: agent.id.clone(), schedule_id: schedule.id.clone() }
             let running = c.mentions.find_index { w => w.schedule == .Some(target.clone()) }
             if running.is_some() { continue }
+            if schedule.channel_id.is_none() && agent_thread_busy(snapshot, agent.id) { continue }
             c.claim(snapshot, target, minute, mut out)
         }
     }
     out
+}
+
+priv fn agent_thread_busy(snapshot: core.domain.Snapshot, agent_id: core.domain.ThingId) -> bool {
+    for t in snapshot.threads.values_view() {
+        if !t.archived && t.agent_thing_id == .Some(agent_id.clone())
+            && (t.status is .Working | .NeedsYou { .. }) {
+            return true
+        }
+    }
+    false
 }
 
 priv fn Coordinator.claim(
@@ -48,11 +76,26 @@ priv fn Coordinator.claim(
 }
 
 /// Only the latest, so a run that was missed more than once happens once.
-priv fn last_due(text: str, moments: [Moment]) -> Option<i64> {
+/// Evaluates intervals against elapsed epoch minutes and guards fixed-time/cron schedules against DST fall-back double-fires.
+priv fn last_due(
+    text: str,
+    moments: [Moment],
+    last_fire: Option<i64>,
+    local_at: (i64) -> Option<std.time.DateTime>,
+) -> Option<i64> {
     let schedule = core.domain.parse_schedule(text)?
+    let last_local: Option<std.time.DateTime> = match last_fire {
+        .Some(m) => local_at(m),
+        .None => .None,
+    }
     let found: Option<i64> = .None
     for moment in moments {
-        if schedule.runs_at(moment.local) { found = .Some(moment.minute) }
+        if !schedule.runs_at_minute(moment.minute, moment.local, last_fire) { continue }
+        if last_fire is .Some(lm) && last_local is .Some(ll)
+            && schedule.is_dst_duplicate(moment.minute, moment.local, lm, ll) {
+            continue
+        }
+        found = .Some(moment.minute)
     }
     found
 }

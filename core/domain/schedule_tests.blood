@@ -171,3 +171,43 @@ test "a delegated thread has a live parent in its own workspace, and keeps what 
         }) is .Err(.InvalidPayload { .. })
     }
 }
+
+test "interval schedules evaluate against elapsed epoch minutes and cron schedules guard DST fall-back duplicates" {
+    let .Some(every_70) = parse_schedule("Every 70m") else { assert false }
+    let dummy_local = std.time.utc(std.time.Timestamp { ns: 0 })
+    // 70 does not divide 1440; epoch minutes 1400 and 1470 are 70m apart across midnight without jumping at 1440.
+    assert every_70.runs_at_minute(1400, dummy_local, .None)
+    assert !every_70.runs_at_minute(1440, dummy_local, .Some(1400))
+    assert every_70.runs_at_minute(1470, dummy_local, .Some(1400))
+    // Must not fire sooner than 70 minutes after last_fire.
+    assert !every_70.runs_at_minute(1470, dummy_local, .Some(1410))
+
+    // DST fall-back double-fire guard: same local (2026-11-01 01:30) 60 minutes later is a duplicate; next day is not.
+    let .Some(daily) = parse_schedule("30 1 * * *") else { assert false }
+    let t1 = std.time.utc(std.time.parse_rfc3339("2026-11-01T01:30:00Z")?)
+    let t_next_day = std.time.utc(std.time.parse_rfc3339("2026-11-02T01:30:00Z")?)
+    assert daily.is_dst_duplicate(1060, t1, 1000, t1)
+    assert !daily.is_dst_duplicate(1000 + 1440, t_next_day, 1000, t1)
+    assert !every_70.is_dst_duplicate(1060, t1, 1000, t1)
+}
+
+test "server-side schedule overlap guard rejects busy threads and busy agent runs" {
+    let snap = schedule_world()?
+    // Thread schedule rejected while Working or NeedsYou.
+    decide_and_apply(mut snap, .SetThreadStatus { thread_id: chat_id(), status: .Working })?
+    assert fire(snap, .Thread { thread_id: chat_id() }, NOON, "box", first_words(.Some(bo()))) is .Err(.InvalidPayload { .. })
+    decide_and_apply(mut snap, .SetThreadStatus { thread_id: chat_id(), status: .NeedsYou { summary: "ok?" } })?
+    assert fire(snap, .Thread { thread_id: chat_id() }, NOON, "box", first_words(.Some(bo()))) is .Err(.InvalidPayload { .. })
+    decide_and_apply(mut snap, .SetThreadStatus { thread_id: chat_id(), status: .Idle })?
+    assert fire(snap, .Thread { thread_id: chat_id() }, NOON, "box", first_words(.Some(bo()))) is .Ok(_)
+
+    // Agent schedule without channel rejected while an existing non-archived thread for that agent is Working.
+    decide_and_apply(mut snap, scheduled_agent(.None, .Some(DeviceId.new("shared"))))?
+    let .Ok(first_run) = fire(snap, agent_target("on"), NOON, "shared") else { assert false }
+    apply_events(mut snap, first_run.events)
+    let run_tid = ThreadId.new(schedule_run_id(agent_target("on"), NOON))
+    decide_and_apply(mut snap, .SetThreadStatus { thread_id: run_tid.clone(), status: .Working })?
+    assert fire(snap, agent_target("on"), NOON + 1, "shared") is .Err(.InvalidPayload { .. })
+    decide_and_apply(mut snap, .SetThreadStatus { thread_id: run_tid, status: .Idle })?
+    assert fire(snap, agent_target("on"), NOON + 1, "shared") is .Ok(_)
+}

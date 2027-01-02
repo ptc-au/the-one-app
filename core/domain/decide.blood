@@ -113,12 +113,78 @@ priv fn require_names_if_given(values: [(Option<str>, str)]) -> Result<(), Domai
     .Ok(())
 }
 
+priv const MAX_DELEGATION_DEPTH: u64 = 4
+priv const MAX_ACTIVE_CHILDREN_PER_PARENT: u64 = 16
+
 /// Only a new thread gets a parent, which has to be there already, so threads can't form a circle.
 priv fn require_parent(snap: Snapshot, parent_id: ThreadId, ws_id: WorkspaceId) -> Result<(), DomainError> {
     let .Some(parent) = snap.threads.get_view(parent_id) else { return .Err(DomainError.ThreadNotFound { id: parent_id.clone() }) }
     if parent.archived { return .Err(DomainError.ThreadArchived { id: parent_id.clone() }) }
+    if parent.cancel_requested {
+        return .Err(DomainError.InvalidPayload { reason: "The parent thread was cancelled" })
+    }
     if parent.workspace_id != ws_id {
         return .Err(DomainError.InvalidPayload { reason: "The parent thread is in another workspace" })
+    }
+    let depth: u64 = 1
+    let cur = parent.parent_thread_id.clone()
+    let seen: Set<ThreadId> = Set.new()
+    seen.insert(parent_id.clone())
+    while cur is .Some(anc_id) {
+        if !seen.insert(anc_id.clone()) { break }
+        depth += 1
+        if depth > MAX_DELEGATION_DEPTH {
+            return .Err(DomainError.InvalidPayload { reason: "Delegation depth limit ($MAX_DELEGATION_DEPTH) reached" })
+        }
+        cur = match snap.threads.get_view(anc_id) { .Some(t) => t.parent_thread_id.clone(), .None => .None }
+    }
+    let active_children: u64 = 0
+    for t in snap.threads.values_view() {
+        if !t.archived && t.parent_thread_id == .Some(parent_id.clone()) {
+            active_children += 1
+        }
+    }
+    if active_children >= MAX_ACTIVE_CHILDREN_PER_PARENT {
+        return .Err(DomainError.InvalidPayload { reason: "Too many active delegated threads for parent (max $MAX_ACTIVE_CHILDREN_PER_PARENT)" })
+    }
+    .Ok(())
+}
+
+/// Rejects untrusted user-supplied `worktree_path` pointing into the runner's managed `WORKTREES_DIR`,
+/// unless it is explicitly inherited from a parent thread's own `worktree_path` or supplied by the runner itself.
+priv fn require_safe_worktree_path(
+    snap: Snapshot,
+    worktree_path: Option<str>,
+    parent_thread_id: Option<ThreadId>,
+    trusted_runner: bool,
+) -> Result<(), DomainError> {
+    let .Some(path) = worktree_path else { return .Ok(()) }
+    if !path.contains("/$WORKTREES_DIR/") || trusted_runner { return .Ok(()) }
+    if parent_thread_id is .Some(pid) && snap.threads.get_view(pid) is .Some(parent) && parent.worktree_path == .Some(path.clone()) {
+        return .Ok(())
+    }
+    .Err(DomainError.InvalidPayload { reason: "worktree_path cannot point inside $WORKTREES_DIR" })
+}
+
+/// Rejects duplicate active worktree branches on the same device across non-archived threads,
+/// while allowing threads that explicitly share the exact same `worktree_path`.
+priv fn require_unique_branch(
+    snap: Snapshot,
+    self_id: ThreadId,
+    device_id: Option<DeviceId>,
+    branch: Option<str>,
+    worktree_path: Option<str>,
+) -> Result<(), DomainError> {
+    let .Some(_) = device_id else { return .Ok(()) }
+    let .Some(br) = branch else { return .Ok(()) }
+    let is_wt = worktree_path.is_none() || (worktree_path is .Some(p) && p.contains("/$WORKTREES_DIR/"))
+    if !is_wt { return .Ok(()) }
+    for other in snap.threads.values_view() {
+        if other.id == self_id || other.archived { continue }
+        if other.device_id != device_id || other.branch != .Some(br.clone()) { continue }
+        if other.worktree_branch().is_none() { continue }
+        if worktree_path.is_some() && other.worktree_path == worktree_path { continue }
+        return .Err(DomainError.InvalidPayload { reason: "Another active thread on this device already uses branch $br" })
     }
     .Ok(())
 }
@@ -752,7 +818,9 @@ pub fn decide_with_message_context(
                 (worktree_path.clone(), "worktree_path"),
             ])?
             require_branch(branch)?
+            require_safe_worktree_path(snap, worktree_path, parent_thread_id, false)?
             if parent_thread_id is .Some(parent) { require_parent(snap, parent, workspace_id)? }
+            require_unique_branch(snap, id, device_id, branch, worktree_path)?
             match device_id {
                 .Some(did) => {
                     is_device_usable(snap, did, .Some(actor_id.clone()), workspace_id)?
@@ -828,6 +896,19 @@ pub fn decide_with_message_context(
                 (harness.clone(), "harness"), (model.clone(), "model"), (branch.clone(), "branch"), (worktree_path.clone(), "worktree_path"),
             ])?
             require_branch(branch)?
+            let trusted_runner = actor_id.is_none()
+            require_safe_worktree_path(snap, worktree_path, thread.parent_thread_id, trusted_runner)?
+            let device_changed = device_id.is_some() && device_id != thread.device_id
+            let next_dev = if device_id.is_some() { device_id.clone() } else { thread.device_id.clone() }
+            let next_branch = if branch.is_some() { branch.clone() } else { thread.branch.clone() }
+            let next_wt_path: Option<str> = if worktree_path.is_some() {
+                worktree_path.clone()
+            } else if device_changed {
+                .None
+            } else {
+                thread.worktree_path.clone()
+            }
+            require_unique_branch(snap, thread_id, next_dev, next_branch, next_wt_path)?
             let events: Vec<Event> = [
                 Event.ThreadConfigured {
                     thread_id: thread_id.clone(),
@@ -868,6 +949,11 @@ pub fn decide_with_message_context(
             if thread.archived {
                 return .Err(DomainError.ThreadArchived { id: thread_id.clone() })
             }
+            if thread.cancel_requested && status is ThreadStatus.Working | ThreadStatus.NeedsYou { .. } {
+                return .Err(DomainError.InvalidPayload {
+                    reason: "Cannot mark a cancelled thread as working or waiting until a new message or retry",
+                })
+            }
             let ws_id = thread.workspace_id.clone()
             require_active_workspace(snap, ws_id)?
             let events: Vec<Event> = [
@@ -891,16 +977,23 @@ pub fn decide_with_message_context(
                 return .Err(DomainError.ThreadArchived { id: thread_id.clone() })
             }
             require_active_workspace(snap, thread.workspace_id)?
-            if !(thread.status is ThreadStatus.Working | ThreadStatus.NeedsYou { .. }) {
+            let events: Vec<Event> = []
+            let effects: Vec<OutboxEffect> = []
+            for id in with_delegated(snap, thread_id) {
+                let .Some(t) = snap.threads.get_view(id) else { continue }
+                if t.archived { continue }
+                if !(t.status is ThreadStatus.Working | ThreadStatus.NeedsYou { .. }) { continue }
+                events.push(Event.ThreadCancelRequested { thread_id: t.id.clone() })
+                // The device settles the status once its agent has stopped. With no device to do that, the
+                // thread would look busy forever.
+                if !has_online_device(snap, t) {
+                    events.push(Event.ThreadStatusChanged { thread_id: t.id.clone(), status: ThreadStatus.Idle, at_ms: now_ms })
+                }
+                effects.push(OutboxEffect.CancelThread { thread_id: t.id.clone() })
+            }
+            if events.is_empty() {
                 return .Err(DomainError.ThreadNotRunning { id: thread_id.clone() })
             }
-            let events: Vec<Event> = [Event.ThreadCancelRequested { thread_id: thread_id.clone() }]
-            // The device settles the status once its agent has stopped. With no device to do that, the
-            // thread would look busy forever.
-            if !has_online_device(snap, thread) {
-                events.push(Event.ThreadStatusChanged { thread_id: thread_id.clone(), status: ThreadStatus.Idle, at_ms: now_ms })
-            }
-            let effects: Vec<OutboxEffect> = [OutboxEffect.CancelThread { thread_id: thread_id.clone() }]
             .Ok(decision_new(move events, move effects))
         },
 
@@ -1006,6 +1099,17 @@ pub fn decide_with_message_context(
             let effects: Vec<OutboxEffect> = [
                 OutboxEffect.NotifyWorkspaceChanged { workspace_id: move ws_id },
             ]
+            for desc_id in with_delegated(snap, id) {
+                if desc_id == id { continue }
+                let .Some(t) = snap.threads.get_view(desc_id) else { continue }
+                if t.archived { continue }
+                if !(t.status is ThreadStatus.Working | ThreadStatus.NeedsYou { .. }) { continue }
+                events.push(Event.ThreadCancelRequested { thread_id: t.id.clone() })
+                if !has_online_device(snap, t) {
+                    events.push(Event.ThreadStatusChanged { thread_id: t.id.clone(), status: ThreadStatus.Idle, at_ms: now_ms })
+                }
+                effects.push(OutboxEffect.CancelThread { thread_id: t.id.clone() })
+            }
             .Ok(decision_new(move events, move effects))
         },
 

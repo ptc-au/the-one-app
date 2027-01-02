@@ -65,6 +65,9 @@ priv fn fire_thread(
 ) -> Result<Decision, DomainError> {
     let .Some(thread) = snap.threads.get_view(id) else { return .Err(.ThreadNotFound { id: id.clone() }) }
     if thread.archived { return .Err(.ThreadArchived { id: id.clone() }) }
+    if thread.status is ThreadStatus.Working | ThreadStatus.NeedsYou { .. } {
+        return .Err(.InvalidPayload { reason: "The thread is already running a turn" })
+    }
     require_active_workspace(snap, thread.workspace_id)?
     if thread.schedule_cron.is_none() || thread.schedule_paused { return .Err(.ScheduleNotFound) }
     if thread.device_id != .Some(device_id.clone()) {
@@ -116,6 +119,12 @@ priv fn fire_agent(
         return .Ok(decision_new([
             Event.ScheduleFired { target, window_minute, device_id: device_id.clone(), thread_id: .None, at_ms: now_ms },
         ], []))
+    }
+    for existing in snap.threads.values_view() {
+        if !existing.archived && existing.agent_thing_id == .Some(id.clone())
+            && (existing.status is ThreadStatus.Working | ThreadStatus.NeedsYou { .. }) {
+            return .Err(.InvalidPayload { reason: "A previous scheduled run for this agent is still running" })
+        }
     }
     let harness = filled(.Some(config.harness))
     let model = filled(config.model)

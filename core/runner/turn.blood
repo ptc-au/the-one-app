@@ -12,6 +12,7 @@ priv fn work(
     reports: std.sync.Channel<(core.domain.ThreadId, Report)>,
     machine: MachineUpdates,
     stopping: std.sync.Atomic<bool>,
+    worktree_lock: WorktreeLock,
 )
     needs {
         http.HostLookup, tls.Tls, std.Log, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll,
@@ -21,16 +22,29 @@ priv fn work(
     loop {
         match chores.recv() catch { std.sync.ChannelClosed {} => return } {
             .Tidy(thread) => {
-                tidy(config, thread)
-                let _ = reports.send((thread.clone(), .Tidied))
+                let ok = tidy(config, thread, worktree_lock)
+                let _ = reports.send((thread.clone(), .Tidied { ok }))
             },
+            .RecoverWakeups(thread) => {
+                let messages = provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+                    core.client.fetch_messages(config.base_url, config.token, thread) catch {
+                        e => {
+                            let why = "$e"
+                            std.Log.warn("core.runner.recover_wakeups_failed", [.Str("thread", thread.as_str()), .Str("error", why)])
+                            continue
+                        },
+                    }
+                }
+                let _ = reports.send((thread.clone(), .RecoveredWakeups { messages }))
+            },
+            .SweepOrphans(active) => sweep_orphan_worktrees(config, active, worktree_lock),
             .Run(turn) => {
                 // An agent whose files are being replaced can't start.
                 while machine.is_updating() && !stopping.load(.Acquire) && !signals.is_cancelled(turn.id) {
                     std.sys.Clock.sleep(std.time.nanos(LISTEN_MS * 1_000_000))
                 }
                 let ended = match try with_thread(config, turn) {
-                    .Ok(ready) => run_in_folder(config, ready, signals, reports, stopping),
+                    .Ok(ready) => run_in_folder(config, ready, signals, reports, stopping, worktree_lock),
                     .Err(e) => not_run("Couldn't load the thread. ${e.describe()}"),
                 }
                 signals.close(turn.id)
@@ -49,12 +63,13 @@ priv fn run_in_folder(
     signals: Signals,
     reports: std.sync.Channel<(core.domain.ThreadId, Report)>,
     stopping: std.sync.Atomic<bool>,
+    worktree_lock: WorktreeLock,
 ) -> Report
     needs {
         std.Log, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
     }
 {
-    let folder = folder_for(config, turn) catch { e => return not_run("Couldn't make the thread's worktree: ${reason_of(e)}") }
+    let folder = folder_for(config, turn, worktree_lock) catch { e => return not_run("Couldn't make the thread's worktree: ${reason_of(e)}") }
     if turn.worktree.is_some() { tell(reports, turn, .Placed { worktree_path: worktree_of(config, turn.thread_id).path() }) }
     run_turn(RunnerConfig { workdir: folder, ..config.clone() }, turn, signals, reports, stopping)
 }
@@ -96,6 +111,7 @@ priv fn run_turn(
         .None => return .Ended { outcome: .Failed { reason: "This computer doesn't know the agent \"$harness\"" }, checkpoint: .None },
     }
     let before = checkpoint(config, turn, "${turn.id.as_str()}-before", .None)
+    let next_question_seq: u64 = 0
     let result = provide { LocalHttp.Live, http.LiteralLookup, http.TlsNone } {
         try core.harness.run_prompt_stream(
             driver,
@@ -112,8 +128,11 @@ priv fn run_turn(
                 true
             },
             { summary, options, agent_gone =>
-                tell(reports, turn, .Asked { summary: summary.clone(), options: options.to_vec() })
-                signals.wait_for_answer(turn.id, agent_gone)
+                next_question_seq += 1
+                let q_seq = next_question_seq
+                signals.ask(turn.id, q_seq)
+                tell(reports, turn, .Asked { summary: summary.clone(), options: options.to_vec(), question_seq: q_seq })
+                signals.wait_for_answer(turn.id, agent_gone, q_seq)
             },
             // The network's thread may be stuck connecting, and then it can't pass the stop on.
             { => stopping.load(.Acquire) || signals.is_cancelled(turn.id) },

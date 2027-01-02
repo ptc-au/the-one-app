@@ -28,11 +28,46 @@ pub fn parse_schedule(text: str) -> Option<Schedule> {
     .Some(.Cron { minutes, hours, days, months, weekdays, any_day: words[2].starts_with("*"), any_weekday: words[4].starts_with("*") })
 }
 
+/// Whether two local times fall on the exact same wall-clock minute.
+pub fn same_local_minute(a: std.time.DateTime, b: std.time.DateTime) -> bool {
+    a.date.year == b.date.year && a.date.month == b.date.month && a.date.day == b.date.day
+        && a.time.hour == b.time.hour && a.time.minute == b.time.minute
+}
+
+/// Guards fixed-time/cron schedules against DST fall-back double-fires within 120 minutes.
+pub fn Schedule.is_dst_duplicate(
+    s: Schedule,
+    window_minute: i64,
+    local: std.time.DateTime,
+    last_minute: i64,
+    last_local: std.time.DateTime,
+) -> bool {
+    s is .Cron { .. } && window_minute > last_minute && window_minute - last_minute <= 120 && same_local_minute(local, last_local)
+}
+
+/// Whether the schedule runs at the given epoch `window_minute` and `local` wall-clock time.
+/// Intervals are evaluated against elapsed epoch minutes so non-divisors of 1440 never jump at midnight or DST.
+pub fn Schedule.runs_at_minute(
+    s: Schedule,
+    window_minute: i64,
+    local: std.time.DateTime,
+    last_fire: Option<i64> = .None,
+) -> bool {
+    match s {
+        .Interval { minutes } => {
+            let m = minutes.to_i64()
+            if last_fire is .Some(last) && window_minute - last < m { return false }
+            mod_pos(window_minute, m) == 0
+        },
+        .Cron { .. } => s.runs_at(local),
+    }
+}
+
 /// Whether the schedule runs in the minute that `at` is in.
 pub fn Schedule.runs_at(s: Schedule, at: std.time.DateTime) -> bool {
     let (hour, minute) = (at.time.hour.to_u64(), at.time.minute.to_u64())
     match s {
-        .Interval { minutes } => (hour * 60 + minute) % minutes == 0,
+        .Interval { minutes } => mod_pos(epoch_minute_of(at), minutes.to_i64()) == 0,
         .Cron { minutes, hours, days, months, weekdays, any_day, any_weekday } => {
             if !has_bit(minutes, minute) || !has_bit(hours, hour) || !has_bit(months, at.date.month.to_u64()) { return false }
             let day = has_bit(days, at.date.day.to_u64())
@@ -41,6 +76,24 @@ pub fn Schedule.runs_at(s: Schedule, at: std.time.DateTime) -> bool {
             if any_day || any_weekday { day && weekday } else { day || weekday }
         },
     }
+}
+
+priv fn mod_pos(n: i64, m: i64) -> i64 {
+    let r = n % m
+    if r < 0 { r + m } else { r }
+}
+
+/// Days since 1970-01-01 using civil-date arithmetic, converted to minutes.
+priv fn epoch_minute_of(at: std.time.DateTime) -> i64 {
+    let y = at.date.year.to_i64() - (if at.date.month <= 2u8 { 1 } else { 0 })
+    let era = if y >= 0 { y / 400 } else { (y - 399) / 400 }
+    let yoe = y - era * 400
+    let m = at.date.month.to_i64()
+    let d = at.date.day.to_i64()
+    let doy = (153 * (m + (if m > 2 { -3 } else { 9 })) + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    let days = era * 146_097 + doe - 719_468
+    days * 1_440 + at.time.hour.to_i64() * 60 + at.time.minute.to_i64()
 }
 
 priv fn weekday_number(date: std.time.Date) -> u64 {

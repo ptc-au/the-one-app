@@ -261,6 +261,7 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
 
         Event.ThreadConfigured { thread_id, device_id, harness, model, at_ms, effort, model_options, branch, worktree_path } => {
             if snap.threads.get_cloned(thread_id) is .Some(s) {
+                let device_changed = device_id.is_some() && device_id != s.device_id
                 let next_dev = if device_id.is_some() { device_id.clone() } else { s.device_id.clone() }
                 let next_harness = if harness.is_some() { harness.clone() } else { s.harness.clone() }
                 // One agent's model means nothing to another.
@@ -273,6 +274,14 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
                         if same_harness { s.model_options.clone() } else { Map.new() },
                     ),
                 }
+                let next_wt_path: Option<str> = if worktree_path.is_some() {
+                    worktree_path.clone()
+                } else if device_changed {
+                    .None
+                } else {
+                    s.worktree_path.clone()
+                }
+                let next_session: Option<DriverSession> = if device_changed { .None } else { s.driver_session.clone() }
                 snap.threads.insert(
                     thread_id.clone(),
                     Thread {
@@ -282,7 +291,8 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
                         effort: move next_effort,
                         model_options: move next_opts,
                         branch: if branch.is_some() { branch.clone() } else { s.branch.clone() },
-                        worktree_path: if worktree_path.is_some() { worktree_path.clone() } else { s.worktree_path.clone() },
+                        worktree_path: move next_wt_path,
+                        driver_session: move next_session,
                         ..s
                     },
                 )
@@ -316,18 +326,22 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
 
         // The Snapshot holds no messages. They are queried per thread.
         Event.MessageAppended { thread_id, role, created_at_ms, .. } => {
-            if role == "user" && snap.threads.get_cloned(thread_id) is .Some(s) && !s.has_prompt {
-                snap.threads.insert(thread_id.clone(), Thread { has_prompt: true, ..s })
+            if role == "user" && snap.threads.get_cloned(thread_id) is .Some(s) && (!s.has_prompt || s.cancel_requested) {
+                snap.threads.insert(thread_id.clone(), Thread { has_prompt: true, cancel_requested: false, ..s })
             }
             touch_thread(mut snap, thread_id, created_at_ms)
         },
 
         // A cancelled thread gets its next status from the device that ran it.
-        Event.ThreadCancelRequested { .. } => {},
+        Event.ThreadCancelRequested { thread_id } => {
+            if snap.threads.get_cloned(thread_id) is .Some(s) && !s.cancel_requested {
+                snap.threads.insert(thread_id.clone(), Thread { cancel_requested: true, ..s })
+            }
+        },
 
         Event.ThreadRetried { thread_id, at_ms, .. } => {
             if snap.threads.get_cloned(thread_id) is .Some(s) {
-                snap.threads.insert(thread_id.clone(), Thread { status: .Idle, ..s })
+                snap.threads.insert(thread_id.clone(), Thread { status: .Idle, cancel_requested: false, ..s })
             }
             touch_thread(mut snap, thread_id, at_ms)
         },

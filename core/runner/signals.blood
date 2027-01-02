@@ -9,6 +9,8 @@ pub struct Signals { priv turns: std.sync.Mutex<Vec<TurnSignal>> }
 priv linear struct TurnSignal {
     priv turn: core.domain.MessageId,
     priv cancelled: bool,
+    // The sequence number of the question currently awaiting an answer, if any.
+    priv waiting_seq: Option<u64>,
     // The chosen option, or `.Some(.None)` for a refusal.
     priv answer: Option<Option<str>>,
     priv wake: std.sync.Shared<std.sync.WaitFlag>,
@@ -39,6 +41,7 @@ pub fn Signals.open(s: Signals, turn: core.domain.MessageId) {
         let fresh = TurnSignal {
             turn: turn.clone(),
             cancelled: false,
+            waiting_seq: .None,
             answer: .None,
             wake: std.sync.Shared.new(std.sync.WaitFlag.new()),
         }
@@ -96,10 +99,29 @@ pub fn Signals.cancel_all(s: Signals) {
     }
 }
 
-pub fn Signals.answer(s: Signals, turn: core.domain.MessageId, option_id: Option<str>) {
+/// Registers the sequence number of the question this turn is about to wait on, clearing any stale answer.
+pub fn Signals.ask(s: Signals, turn: core.domain.MessageId, question_seq: u64) {
     s.turns.with { mut turns =>
         for i in 0..turns.len() {
             if turns[i].turn == turn {
+                turns[i].waiting_seq = .Some(question_seq)
+                turns[i].answer = .None
+                break
+            }
+        }
+    }
+}
+
+pub fn Signals.answer(s: Signals, turn: core.domain.MessageId, option_id: Option<str>, question_seq: u64 = 0) {
+    s.turns.with { mut turns =>
+        for i in 0..turns.len() {
+            if turns[i].turn == turn {
+                // Ignore answers whose question_seq doesn't match the currently waiting question.
+                let matches = match turns[i].waiting_seq {
+                    .Some(seq) => seq == question_seq,
+                    .None => question_seq == 0,
+                }
+                if !matches { break }
                 turns[i].answer = .Some(option_id.clone())
                 turns[i].wake.with { f => f.notify_all() }
                 break
@@ -126,12 +148,29 @@ priv linear enum WaitStep {
 }
 
 /// Waits until a person answers. A cancelled turn has no answer, and neither has one whose agent is gone.
-pub fn Signals.wait_for_answer(s: Signals, turn: core.domain.MessageId, agent_gone: || -> bool) -> Option<str> {
+pub fn Signals.wait_for_answer(
+    s: Signals,
+    turn: core.domain.MessageId,
+    agent_gone: || -> bool,
+    question_seq: u64 = 0,
+) -> Option<str> {
+    s.turns.with { mut turns =>
+        for i in 0..turns.len() {
+            if turns[i].turn == turn && turns[i].waiting_seq.is_none() {
+                turns[i].waiting_seq = .Some(question_seq)
+                break
+            }
+        }
+    }
     loop {
         let step: WaitStep = s.turns.with { mut turns =>
             for i in 0..turns.len() {
                 if turns[i].turn == turn {
                     if turns[i].cancelled {
+                        turns[i].waiting_seq = .None
+                        return .Done(.None)
+                    }
+                    if turns[i].waiting_seq != .Some(question_seq) {
                         return .Done(.None)
                     }
                     if turns[i].answer is .Some(_) {
@@ -139,6 +178,7 @@ pub fn Signals.wait_for_answer(s: Signals, turn: core.domain.MessageId, agent_go
                             .Some(c) => move c,
                             .None => .None,
                         }
+                        turns[i].waiting_seq = .None
                         let old = std.mem.replace(mut turns[i].wake, std.sync.Shared.new(std.sync.WaitFlag.new()))
                         return .Answered { choice, old }
                     }
@@ -156,7 +196,17 @@ pub fn Signals.wait_for_answer(s: Signals, turn: core.domain.MessageId, agent_go
             .Wait(flag) => {
                 let woke = flag.with { f => f.wait_cancel(.Some(AGENT_CHECK_NS)) }
                 release_flag(move flag)
-                if !woke && (std.tasks.scope_cancelled() || agent_gone()) { return .None }
+                if !woke && (std.tasks.scope_cancelled() || agent_gone()) {
+                    s.turns.with { mut turns =>
+                        for i in 0..turns.len() {
+                            if turns[i].turn == turn && turns[i].waiting_seq == .Some(question_seq) {
+                                turns[i].waiting_seq = .None
+                                break
+                            }
+                        }
+                    }
+                    return .None
+                }
             },
         }
     }

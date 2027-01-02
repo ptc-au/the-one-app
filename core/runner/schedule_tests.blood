@@ -197,5 +197,50 @@ test "the runner looks at its schedules once a minute in local time, and catches
         provide { WallClock((start + 30) * MINUTE_NS) } {
             assert asked_for(mut late, chores, signals).is_empty() && late.checked_minute.is_none()
         }
+
+        // Fresh runner start (checked_minute == .None) catches up a schedule due within MAX_LATE_MINUTES.
+        let _ = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: true })?
+        let restarted = Desk.new(core.domain.DeviceId.new(LAPTOP), "r")
+        restarted.sync.snapshot = w.snapshot.clone()
+        provide { WallClock((start + 35) * MINUTE_NS) } {
+            assert asked_for(mut restarted, chores, signals) == [start + 30]
+        }
+        // Monotonic checked_minute: clock jumping backwards does not regress checked_minute or re-fire.
+        provide { WallClock((start + 30) * MINUTE_NS) } {
+            assert asked_for(mut restarted, chores, signals).is_empty()
+            assert restarted.checked_minute == .Some(start + 35)
+        }
     }
+}
+
+test "DST fall-back does not double-fire a cron schedule, and disabling an agent schedule mid-run cancels it" {
+    let w = World.new()?
+    let _ = w.serve(w.say("m-1", "user", "Daily report")?)?
+    let _ = w.serve(w.report(ended(.Completed)))?
+    let _ = w.run(.SetThreadSchedule { thread_id: chat(), cron: .Some("30 1 * * *") })?
+    let local_0130 = std.time.utc(std.time.parse_rfc3339("2026-11-01T01:30:00Z")?)
+    let m_first: i64 = 30_000_000
+    let m_fallback: i64 = m_first + 60
+    let first_actions = w.c.fire_due_with_local(w.snapshot, [Moment { minute: m_first, local: local_0130 }], { _ => .Some(local_0130) })
+    assert first_actions.len() == 1
+    // Record that m_first fired on the server (simulate schedule_fires).
+    w.snapshot.schedule_fires.insert(.Thread { thread_id: chat() }, m_first)
+    // 60 minutes later during DST fall-back, local time is again 01:30 -> must NOT double-fire!
+    let second_actions = w.c.fire_due_with_local(w.snapshot, [Moment { minute: m_fallback, local: local_0130 }], { _ => .Some(local_0130) })
+    assert second_actions.is_empty()
+
+    // Mid-run schedule disable cancels an active scheduled channel run.
+    let aw = World.with_schedule(.Some(general()))?
+    let .Some(turn) = only_start(aw.tick(0)?) else { assert false }
+    let disabled_cfg = core.domain.AgentConfig {
+        schedules: [core.domain.AgentSchedule { id: "s", cron_label: "Every hour", prompt: "Any missing?", channel_id: .Some(general()), enabled: false }],
+        ..briefed(.Some(general()))
+    }
+    let cancel_actions = aw.run(.UpdateThing {
+        id: core.domain.ThingId.new("campus"),
+        name: "Campus",
+        payload_json: std.json.encode(disabled_cfg),
+        disabled: .None,
+    })?
+    assert cancel_actions == [Action.Cancel { turn_id: turn.id.clone() }]
 }

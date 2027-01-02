@@ -124,6 +124,8 @@ test "a turn that can't have its worktree doesn't run in the main checkout" {
         furnish(dir)?
         let signals = Signals.new()
         defer signals.release()
+        let worktree_lock = WorktreeLock.new()
+        defer worktree_lock.release()
         let reports = std.sync.Channel.unbounded<(core.domain.ThreadId, Report)>()
         defer std.sync.Channel.release(move reports)
         let stopping = std.sync.Atomic.new<bool>(false)
@@ -135,9 +137,47 @@ test "a turn that can't have its worktree doesn't run in the main checkout" {
             (ready.clone(), "--upload-pack=touch", "can't be the name of a branch"),
         ]
         for (config, branch, why) in cases {
-            let ended = run_in_folder(config, Turn { worktree: .Some(branch.clone()), ..turn.clone() }, signals, reports, stopping)
+            let ended = run_in_folder(config, Turn { worktree: .Some(branch.clone()), ..turn.clone() }, signals, reports, stopping, worktree_lock)
             assert ended is .Ended { outcome: .Failed { reason }, .. } && reason.starts_with("Couldn't make the thread's worktree") && reason.contains(why)
         }
         assert shell(r"ls $1/notes $1/work", dir, "")?.contains("made.txt") == false
+    }
+}
+
+test "WorktreeLock serializes concurrent worktree open/remove and sweep_orphan_worktrees removes stale worktrees" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim } {
+        let temp = std.test.TempDir.with_prefix("one-runner-wt")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        furnish(dir)?
+        let config = RunnerConfig { data_dir: "$dir/data", ..config_for("http://127.0.0.1:1", dir) }
+        let lock = WorktreeLock.new()
+        defer lock.release()
+
+        // Concurrent opens across 4 threads serialized by WorktreeLock succeed without git lock contention.
+        provide { std.sys.Env.Fixed(std.sys.Env.snapshot()) } {
+            scope {
+                let tasks = Vec.new_linear<std.tasks.Task<bool, std.tasks.NoError>>()
+                defer { Vec.drain_with(move tasks) { move t => assert t.join_ok() } }
+                for i in 0..4u64 {
+                    tasks.push_linear(fork {
+                        let tid = core.domain.ThreadId.new("par-$i")
+                        let turn = Turn { id: core.domain.MessageId.new("m-$i"), thread_id: tid, actor_id: .None, text: "hi", harness: .None, model: .None, worktree: .Some("fix/par-$i") }
+                        (try folder_for(config, turn, lock)) is .Ok(_)
+                    })
+                }
+            }
+        }
+
+        // Sweep orphans keeping only par-0 and par-1: par-2 and par-3 should be removed.
+        sweep_orphan_worktrees(config, [core.domain.ThreadId.new("par-0"), core.domain.ThreadId.new("par-1")], lock)
+        for kept in ["par-0", "par-1"] {
+            let p = thread_worktree(config.data_dir, config.base_url, core.domain.ThreadId.new(kept)).path()
+            assert (try std.sys.Fs.stat(p)) is .Ok(_)
+        }
+        for gone in ["par-2", "par-3"] {
+            let p = thread_worktree(config.data_dir, config.base_url, core.domain.ThreadId.new(gone)).path()
+            assert (try std.sys.Fs.stat(p)) is .Err(_)
+        }
     }
 }
