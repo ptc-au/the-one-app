@@ -27,13 +27,13 @@ priv fn move_in() needs { sql.Db, std.Log, std.sys.Clock } fails { sql.Error, co
 }
 
 priv fn join_runner(mut hub: Hub, id: str, run: str) -> u64 needs { sql.Db, std.Log, std.sys.Clock } {
-    let runner = hub.attach(0)
+    let runner = attach_ok(mut hub, 0)
     tell(mut hub, runner, .Subscribe { after_seq: 0, person_id: .None, device_id: .Some(device(id)), runner_id: .Some(run.clone()) })
     runner
 }
 
 priv fn join_app(mut hub: Hub, person: str, on: str) -> u64 needs { sql.Db, std.Log, std.sys.Clock } {
-    let app = hub.attach(0)
+    let app = attach_ok(mut hub, 0)
     tell(mut hub, app, .Subscribe { after_seq: 0, person_id: .Some(core.domain.PersonId.new(person)), device_id: .Some(device(on)) })
     app
 }
@@ -66,7 +66,7 @@ test "only a device's own runner reports its versions, and only valid ones" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         move_in()?
         let hub = Hub.open()?
-        let early = hub.attach(0)
+        let early = attach_ok(mut hub, 0)
         tell(mut hub, early, .ReportDeviceUpdate { report: report("box", .Idle, 1i64) })
         assert refusals(told(mut hub, early)?).len() == 1
 

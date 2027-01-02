@@ -5,6 +5,9 @@ priv const MAX_CATCH_UP_EVENTS: u64 = 1_000
 // Small messages let a slow client show progress, and stay far below the size that clients refuse.
 priv const MAX_BATCH_EVENTS: u64 = 50
 priv const MAX_BATCH_BYTES: u64 = 262_144
+pub const MAX_PEERS: u64 = 512
+priv const SUBSCRIBE_DEADLINE_NS: u64 = 15_000_000_000
+priv const CLOSING_DEADLINE_NS: u64 = 5_000_000_000
 priv const PING_AFTER_NS: u64 = 20_000_000_000
 priv const DROP_AFTER_NS: u64 = 60_000_000_000
 // All catalogs go to everyone who subscribes, so together they stay well below what a client may fall behind.
@@ -20,7 +23,9 @@ priv struct Peer {
     priv subscribed: bool,
     // Newest event this subscriber has been sent.
     priv sent_seq: u64,
+    priv attached_ns: u64,
     priv heard_ns: u64,
+    priv closing_since_ns: Option<u64>,
     priv pinged: bool,
     // The devices whose versions this client knows.
     priv updates_shown: Set<core.domain.DeviceId>,
@@ -80,7 +85,8 @@ priv fn busy_devices(until_ns: u64) -> Map<core.domain.DeviceId, u64> needs { sq
     out
 }
 
-pub fn Hub.attach(mut hub: Hub, now_ns: u64) -> u64 {
+pub fn Hub.attach(mut hub: Hub, now_ns: u64) -> Option<u64> {
+    if hub.peers.len() >= MAX_PEERS { return .None }
     let client_id = hub.next_client_id
     hub.next_client_id = client_id + 1
     hub.peers.push(Peer {
@@ -91,11 +97,13 @@ pub fn Hub.attach(mut hub: Hub, now_ns: u64) -> u64 {
         runs: .None,
         subscribed: false,
         sent_seq: 0,
+        attached_ns: now_ns,
         heard_ns: now_ns,
+        closing_since_ns: .None,
         pinged: false,
         updates_shown: Set.new(),
     })
-    client_id
+    .Some(client_id)
 }
 
 pub fn Hub.detach(mut hub: Hub, client_id: u64) needs { sql.Db, std.Log, std.sys.Clock } {
@@ -137,8 +145,10 @@ priv fn set_offline(device: core.domain.DeviceId, keep_threads: bool) needs { sq
 
 pub fn Hub.receive(mut hub: Hub, client_id: u64, data: [u8], now_ns: u64) needs { sql.Db, std.Log, std.sys.Clock } {
     let .Some(i) = peer_index(hub, client_id) else { return }
-    hub.peers[i].heard_ns = now_ns
-    hub.peers[i].pinged = false
+    if !hub.peers[i].ws.is_closing() {
+        hub.peers[i].heard_ns = now_ns
+        hub.peers[i].pinged = false
+    }
     hub.peers[i].ws.receive(data)
     while hub.peers[i].ws.next_text() is .Some(text) {
         match try std.json.decode<core.wire.ClientMsg>(text) {
@@ -146,11 +156,33 @@ pub fn Hub.receive(mut hub: Hub, client_id: u64, data: [u8], now_ns: u64) needs 
             .Err(bad) => hub.peers[i].send(core.wire.ServerMsg.ProtocolError { message: bad.format() }),
         }
     }
+    if hub.peers[i].ws.is_closing() && hub.peers[i].closing_since_ns.is_none() {
+        hub.peers[i].closing_since_ns = .Some(now_ns)
+    }
 }
 
 /// Sends subscribers every event committed since the last call and settles the outbox.
-pub fn Hub.publish(mut hub: Hub) needs { sql.Db } fails { core.store.StoreError } {
-    let events = core.store.events_since(hub.seq)?
+/// If a corrupt/unreadable event row is encountered, logs it, falls back to a fresh snapshot
+/// at current head for connected subscribers, and advances `hub.seq` so live sync never stalls.
+pub fn Hub.publish(mut hub: Hub) needs { sql.Db, std.Log } fails { core.store.StoreError } {
+    let events = match try core.store.events_since(hub.seq) {
+        .Ok(ev) => ev,
+        .Err(core.store.StoreError.Codec(msg)) => {
+            std.Log.error("core.server.publish.corrupt_event", [.Uint("after_seq", hub.seq), .Str("error", msg)])
+            let (seq, snapshot) = core.store.load_snapshot_at_head()?
+            let snap_text = std.json.encode(core.wire.ServerMsg.Snapshot { seq, snapshot, epoch: hub.epoch.clone() })
+            for p in mut hub.peers {
+                if !p.subscribed || p.sent_seq >= seq { continue }
+                p.ws.send_catch_up([snap_text.clone()])
+                p.sent_seq = seq
+            }
+            hub.seq = seq
+            let _ = core.store.mark_outbox_published(seq)?
+            show_all_updates(mut hub, .None)?
+            return
+        },
+        .Err(e) => fail e,
+    }
     if events.len() == 0 { return }
     let first = events[0].seq
     let last = events[events.len() - 1].seq
@@ -176,10 +208,29 @@ pub fn Hub.publish(mut hub: Hub) needs { sql.Db } fails { core.store.StoreError 
     }
 }
 
-/// Pings quiet clients and drops ones that stopped answering.
+/// Pings quiet clients and drops ones that stopped answering, never subscribed, or lingered while closing.
 pub fn Hub.check_idle(mut hub: Hub, now_ns: u64) {
     for p in mut hub.peers {
-        let quiet = now_ns - p.heard_ns
+        if p.ws.is_closing() {
+            let since = match p.closing_since_ns {
+                .Some(ts) => ts,
+                .None => {
+                    p.closing_since_ns = .Some(now_ns)
+                    now_ns
+                },
+            }
+            if now_ns >= since && now_ns - since >= CLOSING_DEADLINE_NS {
+                p.ws.abandon()
+            }
+            continue
+        }
+        if !p.subscribed {
+            if now_ns >= p.attached_ns && now_ns - p.attached_ns >= SUBSCRIBE_DEADLINE_NS {
+                p.ws.abandon()
+            }
+            continue
+        }
+        let quiet = if now_ns >= p.heard_ns { now_ns - p.heard_ns } else { 0 }
         if quiet >= DROP_AFTER_NS {
             p.ws.abandon()
         } else if quiet >= PING_AFTER_NS && !p.pinged {
@@ -319,13 +370,21 @@ priv fn subscribe(mut hub: Hub, i: u64, after_seq: u64, limit: u64) needs { sql.
 }
 
 /// Returns what brings a client from `after_seq` up to date, and the sequence it ends at.
-priv fn catch_up(mut hub: Hub, after_seq: u64, limit: u64) -> (u64, Vec<str>) needs { sql.Db } fails { core.store.StoreError } {
+priv fn catch_up(mut hub: Hub, after_seq: u64, limit: u64) -> (u64, Vec<str>) needs { sql.Db, std.Log } fails { core.store.StoreError } {
     hub.publish()?
     if after_seq == 0 || after_seq > hub.seq || hub.seq - after_seq > limit {
         let (seq, snapshot) = core.store.load_snapshot_at_head()?
         return (seq, [std.json.encode(core.wire.ServerMsg.Snapshot { seq, snapshot, epoch: hub.epoch.clone() })])
     }
-    let events = core.store.events_since(after_seq)?
+    let events = match try core.store.events_since(after_seq) {
+        .Ok(ev) => ev,
+        .Err(core.store.StoreError.Codec(msg)) => {
+            std.Log.error("core.server.catch_up.corrupt_event", [.Uint("after_seq", after_seq), .Str("error", msg)])
+            let (seq, snapshot) = core.store.load_snapshot_at_head()?
+            return (seq, [std.json.encode(core.wire.ServerMsg.Snapshot { seq, snapshot, epoch: hub.epoch.clone() })])
+        },
+        .Err(e) => fail e,
+    }
     (after_seq + events.len(), event_batches(events))
 }
 

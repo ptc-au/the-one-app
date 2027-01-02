@@ -8,7 +8,7 @@ pub const SECRET_KIND: str = "secret"
 pub const MAX_SECRET_BYTES: u64 = 65_536
 
 priv const MASK: str = "••••••••"
-priv const MASKED_FROM_CHARS: u64 = 8
+priv const MASKED_FROM_CHARS: u64 = 16
 priv const TAIL_CHARS: u64 = 4
 
 /// What everyone who sees the Thing may know about its secret. A secret without a value yet has the payload "{}".
@@ -48,14 +48,15 @@ pub fn require_secret(snap: Snapshot, actor: PersonId, id: ThingId) -> Result<Th
     .Ok(thing)
 }
 
-/// The command that shows everyone a secret's new value, masked. Keeps `used_by` and `notes` when they aren't given.
+/// The decision that shows everyone a secret's new value, masked. Keeps `used_by` and `notes` when they aren't given.
+/// Only server-side secret rotation may write `masked_tail` and `rotated_at_ms`.
 pub fn rotate_secret(
     thing: Thing,
     value: str,
     used_by: Option<Vec<str>>,
     notes: Option<str>,
     now_ms: i64,
-) -> Result<Command, DomainError> {
+) -> Result<Decision, DomainError> {
     require_short_text(value, "value", MAX_SECRET_BYTES)?
     for name in used_by ?? [] { require_name(name, "used_by")? }
     if notes is .Some(text) { require_text_if_any(text, "notes")? }
@@ -66,17 +67,92 @@ pub fn rotate_secret(
         used_by: used_by.clone() ?? old.used_by,
         notes: notes.clone() ?? old.notes,
     }
-    .Ok(.UpdateThing { id: thing.id.clone(), name: thing.name.clone(), payload_json: std.json.encode(meta), disabled: .None })
+    .Ok(decision_new(
+        [Event.ThingUpdated {
+            id: thing.id.clone(),
+            name: thing.name.clone(),
+            payload_json: std.json.encode(meta),
+            disabled: thing.disabled,
+        }],
+        [OutboxEffect.NotifyWorkspaceChanged { workspace_id: thing.workspace_id.clone() }],
+    ))
+}
+
+/// Clears `masked_tail` and `rotated_at_ms` when a secret is permanently deleted.
+pub fn clear_secret(thing: Thing) -> Decision {
+    decision_new(
+        [Event.ThingUpdated {
+            id: thing.id.clone(),
+            name: thing.name.clone(),
+            payload_json: "{}",
+            disabled: thing.disabled,
+        }],
+        [OutboxEffect.NotifyWorkspaceChanged { workspace_id: thing.workspace_id.clone() }],
+    )
+}
+
+/// Returns true only if `s` has the exact shape produced by `mask_secret`: `MASK` alone, or `MASK` plus 4 characters.
+priv fn is_valid_masked_tail(s: str) -> bool {
+    if !s.starts_with(MASK) { return false }
+    let tail = s[MASK.len()..s.len()]
+    let chars = std.text.char_count(tail)
+    chars == 0 || chars == TAIL_CHARS
+}
+
+/// Rejects client-submitted `CreateThing` / `UpdateThing` payloads that attempt to write or change
+/// server-managed secret metadata (`masked_tail`, `rotated_at_ms`). Only `set_secret` / `delete_secret`
+/// may write or change them. Existing metadata may be carried forward unchanged on a rename.
+pub fn require_user_secret_payload(kind: str, payload_json: str, existing: Option<Thing>) -> Result<(), DomainError> {
+    if kind != SECRET_KIND { return .Ok(()) }
+    require_secret_payload(kind, payload_json)?
+    let .Ok(.Object { keys, values }) = (try std.json.Value.parse(payload_json)) else {
+        return .Err(DomainError.InvalidPayload { reason: "A secret's payload must be a JSON object" })
+    }
+    let has_tail = false
+    let has_rot = false
+    let next_tail = ""
+    let next_rot = ""
+    for i in 0..keys.len() {
+        if keys[i] == "masked_tail" {
+            has_tail = true
+            if values[i] is .Str { value } { next_tail = value.clone() } else {
+                return .Err(DomainError.InvalidPayload { reason: "masked_tail is managed by the server" })
+            }
+        } else if keys[i] == "rotated_at_ms" {
+            has_rot = true
+            if values[i] is .Number { value } { next_rot = "$value" } else {
+                return .Err(DomainError.InvalidPayload { reason: "rotated_at_ms is managed by the server" })
+            }
+        }
+    }
+    if !has_tail && !has_rot { return .Ok(()) }
+    if existing is .Some(prev) && parse_secret_meta(prev) is .Some(meta) {
+        if (!has_tail || next_tail == meta.masked_tail) && (!has_rot || next_rot == "${meta.rotated_at_ms}") {
+            return .Ok(())
+        }
+    }
+    .Err(DomainError.InvalidPayload { reason: "Only server-side secret rotation may write masked_tail or rotated_at_ms" })
 }
 
 /// A payload goes to every client, so a value that someone puts in it under any other name is turned down.
+/// `masked_tail` must strictly match the masked format so plaintext secrets can never be smuggled in it.
 priv fn require_secret_payload(kind: str, payload_json: str) -> Result<(), DomainError> {
     if kind != SECRET_KIND { return .Ok(()) }
     let fields: Vec<str> = ["masked_tail", "rotated_at_ms", "used_by", "notes"]
-    if (try std.json.Value.parse(payload_json)) is .Ok(.Object { keys, .. }) {
-        let known = true
-        for i in 0..keys.len() { known = known && fields.contains(keys[i]) }
-        if known { return .Ok(()) }
+    if (try std.json.Value.parse(payload_json)) is .Ok(.Object { keys, values }) {
+        let ok = true
+        for i in 0..keys.len() {
+            if !fields.contains(keys[i]) { ok = false }
+            if keys[i] == "masked_tail" {
+                match values[i] {
+                    .Str { value } => if !is_valid_masked_tail(value) { ok = false },
+                    _ => ok = false,
+                }
+            } else if keys[i] == "rotated_at_ms" {
+                if !(values[i] is .Number { .. }) { ok = false }
+            }
+        }
+        if ok { return .Ok(()) }
     }
-    .Err(DomainError.InvalidPayload { reason: "A secret's payload can't hold its value. Set the value on its own" })
+    .Err(DomainError.InvalidPayload { reason: "A secret's payload can't hold its value or unmasked secret metadata" })
 }

@@ -191,153 +191,162 @@ test "permissions, private cutoffs, and group grants persist and query accuratel
     }
 }
 
+priv fn check_all_event_types_replay_parity() needs { sql.Db, std.Log } fails { sql.Error, StoreError, std.NotFound } {
+    migrate()?
+    let alice = core.domain.PersonId.new("p-alice")
+    let team = core.domain.GroupId.new("g-team")
+    let ws1 = core.domain.WorkspaceId.new("ws-1")
+    let ws2 = core.domain.WorkspaceId.new("ws-2")
+    let t1 = core.domain.ThingId.new("t-1")
+    let t_ov = core.domain.ThingId.new("t-1-ov")
+    let dev = core.domain.DeviceId.new("dev-1")
+    let dev_thing = core.domain.ThingId.for_device(dev)
+    let thread = core.domain.ThreadId.new("s-1")
+    let (channel, root) = (core.domain.ChannelId.new("general"), core.domain.ChannelMessageId.new("c-1"))
+    let helper = core.domain.ThingId.new("helper")
+
+    let cmds: Vec<core.domain.Command> = [
+        core.domain.Command.CreatePerson { id: alice.clone(), name: "Alice", email: "alice@example.com" },
+        core.domain.Command.CreateGroup { id: team.clone(), name: "Core" },
+        core.domain.Command.AddGroupMember { group_id: team.clone(), person_id: alice.clone() },
+        core.domain.Command.CreateWorkspace { id: ws1.clone(), parent_id: core.domain.WorkspaceId.global(), name: "One", private: false },
+        core.domain.Command.CreateWorkspace { id: ws2.clone(), parent_id: core.domain.WorkspaceId.global(), name: "Two", private: false },
+        core.domain.Command.RenameWorkspace { id: ws1.clone(), name: "One Renamed" },
+        core.domain.Command.MoveWorkspace { id: ws2.clone(), new_parent_id: ws1.clone() },
+        core.domain.Command.SetWorkspacePrivate { id: ws2.clone(), private: true },
+        core.domain.Command.CreateThing { id: t1.clone(), workspace_id: ws1.clone(), kind: "doc", name: "Spec", payload_json: "{\"v\":1}", override_of: .None, disabled: false },
+        core.domain.Command.CreateThing { id: t_ov.clone(), workspace_id: ws2.clone(), kind: "doc", name: "Spec Override", payload_json: "{\"v\":2}", override_of: .Some(t1.clone()), disabled: false },
+        core.domain.Command.UpdateThing { id: t1.clone(), name: "Spec v2", payload_json: "{\"v\":3}", disabled: .Some(false) },
+        core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Workspace(ws2.clone()), subject: core.domain.GrantSubject.Group(team.clone()), role: core.domain.Role.Admin },
+        core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Thing(t1.clone()), subject: core.domain.GrantSubject.Person(alice.clone()), role: core.domain.Role.Viewer },
+        core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Thing(t1.clone()), subject: core.domain.GrantSubject.Person(alice.clone()), role: core.domain.Role.None },
+        core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Workspace(core.domain.WorkspaceId.global()), subject: core.domain.GrantSubject.Person(alice.clone()), role: core.domain.Role.Editor },
+        core.domain.Command.EnrollDevice {
+            id: dev.clone(),
+            owner_id: .Some(alice.clone()),
+            workspace_id: .None,
+            thing_id: .None,
+            name: "Mac",
+            platform: core.domain.DevicePlatform.MacOS,
+            capabilities: core.domain.DeviceCapabilities.desktop(),
+            iroh_endpoint_id: "iroh-1",
+        },
+        core.domain.Command.MoveThing { id: dev_thing.clone(), workspace_id: ws1.clone() },
+        core.domain.Command.RenameDevice { id: dev.clone(), name: "Studio Mac" },
+        core.domain.Command.SetDeviceOnline { id: dev.clone(), online: true },
+        core.domain.Command.CreateThread { id: thread.clone(), workspace_id: ws1.clone(), actor_id: alice.clone(), device_id: .Some(dev.clone()), title: "Build" },
+        core.domain.Command.ConfigureThread {
+            thread_id: thread.clone(),
+            actor_id: .Some(alice.clone()),
+            device_id: .Some(dev.clone()),
+            harness: .Some("claude-code"),
+            model: .Some("claude-sonnet"),
+        },
+        core.domain.Command.ConfigureThread {
+            thread_id: thread.clone(),
+            actor_id: .Some(alice.clone()),
+            device_id: .None,
+            harness: .None,
+            model: .Some("claude-opus"),
+        },
+        core.domain.Command.SetThreadStatus {
+            thread_id: thread.clone(),
+            status: core.domain.ThreadStatus.Working,
+        },
+        core.domain.Command.CancelThread { thread_id: thread.clone() },
+        core.domain.Command.AppendMessage {
+            id: core.domain.MessageId.new("m-1"),
+            thread_id: thread.clone(),
+            author_id: .Some(alice.clone()),
+            role: "user",
+            content: "Hello",
+            parts: [],
+        },
+        core.domain.Command.AppendMessage {
+            id: core.domain.MessageId.new("m-2"),
+            thread_id: thread.clone(),
+            author_id: .None,
+            role: "assistant",
+            content: "Done",
+            parts: [
+                core.domain.MessagePart.ThingRef { thing_id: t1.clone(), kind: "doc", name: "Spec v2" },
+                core.domain.MessagePart.Checkpoint { checkpoint_id: "cp-1", label: "Turn 1", added: 12u64, removed: 3u64 },
+            ],
+        },
+        core.domain.Command.CreateThing { id: helper.clone(), workspace_id: ws1.clone(), kind: "agent", name: "Helper", payload_json: "{}", override_of: .None, disabled: false },
+        core.domain.Command.CreateChannel { id: channel.clone(), workspace_id: ws1.clone(), name: "general", topic: "", private: false },
+        core.domain.Command.UpdateChannel { id: channel.clone(), name: "general", topic: "All of us", private: true },
+        core.domain.Command.PostChannelMessage {
+            id: root.clone(), channel_id: channel.clone(), parent_id: .None, author_id: .Some(alice.clone()), agent_thing_id: .None, content: "Hello", parts: [],
+        },
+        core.domain.Command.PostChannelMessage {
+            id: core.domain.ChannelMessageId.new("c-2"), channel_id: channel.clone(), parent_id: .Some(root.clone()), author_id: .None,
+            agent_thing_id: .Some(helper.clone()), content: "Hi", parts: [core.domain.MessagePart.Text { text: "Hi" }],
+        },
+        core.domain.Command.ToggleReaction { channel_id: channel.clone(), message_id: root.clone(), emoji: "👍", person_id: alice.clone() },
+        core.domain.Command.ToggleReaction { channel_id: channel.clone(), message_id: root.clone(), emoji: "👍", person_id: alice.clone() },
+        core.domain.Command.ArchiveChannel { id: channel.clone() },
+        core.domain.Command.UnarchiveChannel { id: channel.clone() },
+        core.domain.Command.ArchiveThread { id: thread.clone() },
+        core.domain.Command.UnarchiveThread { id: thread.clone() },
+        core.domain.Command.MoveThread { id: thread.clone(), workspace_id: core.domain.WorkspaceId.global() },
+        core.domain.Command.AddThingComment { id: core.domain.ThingCommentId.new("tc-1"), thing_id: helper.clone(), quote: .None, actor_id: alice.clone(), body: "Nice" },
+        core.domain.Command.MoveThing { id: helper.clone(), workspace_id: ws2.clone() },
+        core.domain.Command.MoveThing { id: dev_thing.clone(), workspace_id: core.domain.WorkspaceId.global() },
+        core.domain.Command.ArchiveThing { id: t1.clone() },
+        core.domain.Command.RemoveGroupMember { group_id: team.clone(), person_id: alice.clone() },
+        core.domain.Command.ArchiveWorkspace { id: ws2.clone() },
+        core.domain.Command.UnarchiveWorkspace { id: ws2.clone() },
+        core.domain.Command.UnarchiveWorkspace { id: ws2.clone() },
+        core.domain.Command.UnarchiveThing { id: t1.clone() },
+        core.domain.Command.UnarchiveThread { id: thread.clone() },
+        core.domain.Command.ConfigureThread { thread_id: thread.clone(), actor_id: .None, device_id: .None, harness: .Some("claude-code"), model: .None },
+        core.domain.Command.ConfigureThread { thread_id: thread.clone(), actor_id: .None, device_id: .None, harness: .Some("codex"), model: .None },
+    ]
+    assert cmds.len() == 50
+
+    let now = 1_700_000_000_000i64
+    for cmd in move cmds {
+        now += 1_000i64
+        let _ = apply_at(cmd, now)?
+        let stored = events_since(0)?
+        let replayed = core.domain.Snapshot.empty()
+        for item in stored {
+            core.domain.apply_event(mut replayed, item.event)
+        }
+        assert replayed == load_snapshot()?
+    }
+
+    assert thread_exists(thread)?
+    assert !thread_exists(core.domain.ThreadId.new("none"))?
+    let msgs = thread_messages(thread)?
+    assert msgs.len() == 2
+    assert msgs[0].seq == 1
+    assert msgs[1].seq == 2
+    assert msgs[1].parts.len() == 2
+    assert msgs[0].created_at_ms > 1_700_000_000_000i64 && msgs[1].created_at_ms == msgs[0].created_at_ms + 1_000i64
+
+    // The last command switched the agent, which takes the time with it and leaves the old agent's model.
+    let back = load_snapshot()?
+    assert back.threads.get(thread)?.updated_at_ms == now && back.threads.get(thread)?.model.is_none()
+    assert !back.threads.get(thread)?.archived && !back.things.get(t1)?.archived && !back.workspaces.get(ws2)?.archived
+
+    let events_before_prune = events_since(0)?.len()
+    let pending = pending_outbox(100)?
+    assert pending.len() > 0
+    for item in pending {
+        assert mark_outbox_done(item.id)?
+        assert !mark_outbox_done(item.id)?
+    }
+    assert pending_outbox(100)?.len() == 0
+    let pruned = prune_done_outbox()?
+    assert pruned > 0u64
+    assert events_since(0)?.len() == events_before_prune
+}
+
 test "all event types match pure replay step-by-step and outbox drains cleanly" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
-        migrate()?
-        let alice = core.domain.PersonId.new("p-alice")
-        let team = core.domain.GroupId.new("g-team")
-        let ws1 = core.domain.WorkspaceId.new("ws-1")
-        let ws2 = core.domain.WorkspaceId.new("ws-2")
-        let t1 = core.domain.ThingId.new("t-1")
-        let t_ov = core.domain.ThingId.new("t-1-ov")
-        let dev = core.domain.DeviceId.new("dev-1")
-        let dev_thing = core.domain.ThingId.for_device(dev)
-        let thread = core.domain.ThreadId.new("s-1")
-        let (channel, root) = (core.domain.ChannelId.new("general"), core.domain.ChannelMessageId.new("c-1"))
-        let helper = core.domain.ThingId.new("helper")
-
-        let cmds: Vec<core.domain.Command> = [
-            core.domain.Command.CreatePerson { id: alice.clone(), name: "Alice", email: "alice@example.com" },
-            core.domain.Command.CreateGroup { id: team.clone(), name: "Core" },
-            core.domain.Command.AddGroupMember { group_id: team.clone(), person_id: alice.clone() },
-            core.domain.Command.CreateWorkspace { id: ws1.clone(), parent_id: core.domain.WorkspaceId.global(), name: "One", private: false },
-            core.domain.Command.CreateWorkspace { id: ws2.clone(), parent_id: core.domain.WorkspaceId.global(), name: "Two", private: false },
-            core.domain.Command.RenameWorkspace { id: ws1.clone(), name: "One Renamed" },
-            core.domain.Command.MoveWorkspace { id: ws2.clone(), new_parent_id: ws1.clone() },
-            core.domain.Command.SetWorkspacePrivate { id: ws2.clone(), private: true },
-            core.domain.Command.CreateThing { id: t1.clone(), workspace_id: ws1.clone(), kind: "doc", name: "Spec", payload_json: "{\"v\":1}", override_of: .None, disabled: false },
-            core.domain.Command.CreateThing { id: t_ov.clone(), workspace_id: ws2.clone(), kind: "doc", name: "Spec Override", payload_json: "{\"v\":2}", override_of: .Some(t1.clone()), disabled: false },
-            core.domain.Command.UpdateThing { id: t1.clone(), name: "Spec v2", payload_json: "{\"v\":3}", disabled: .Some(false) },
-            core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Workspace(ws2.clone()), subject: core.domain.GrantSubject.Group(team.clone()), role: core.domain.Role.Admin },
-            core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Thing(t1.clone()), subject: core.domain.GrantSubject.Person(alice.clone()), role: core.domain.Role.Viewer },
-            core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Thing(t1.clone()), subject: core.domain.GrantSubject.Person(alice.clone()), role: core.domain.Role.None },
-            core.domain.Command.SetRoleGrant { target: core.domain.GrantTarget.Workspace(core.domain.WorkspaceId.global()), subject: core.domain.GrantSubject.Person(alice.clone()), role: core.domain.Role.Editor },
-            core.domain.Command.EnrollDevice {
-                id: dev.clone(),
-                owner_id: .Some(alice.clone()),
-                workspace_id: .None,
-                thing_id: .None,
-                name: "Mac",
-                platform: core.domain.DevicePlatform.MacOS,
-                capabilities: core.domain.DeviceCapabilities.desktop(),
-                iroh_endpoint_id: "iroh-1",
-            },
-            core.domain.Command.MoveThing { id: dev_thing.clone(), workspace_id: ws1.clone() },
-            core.domain.Command.RenameDevice { id: dev.clone(), name: "Studio Mac" },
-            core.domain.Command.SetDeviceOnline { id: dev.clone(), online: true },
-            core.domain.Command.CreateThread { id: thread.clone(), workspace_id: ws1.clone(), actor_id: alice.clone(), device_id: .Some(dev.clone()), title: "Build" },
-            core.domain.Command.ConfigureThread {
-                thread_id: thread.clone(),
-                actor_id: .Some(alice.clone()),
-                device_id: .Some(dev.clone()),
-                harness: .Some("claude-code"),
-                model: .Some("claude-sonnet"),
-            },
-            core.domain.Command.ConfigureThread {
-                thread_id: thread.clone(),
-                actor_id: .Some(alice.clone()),
-                device_id: .None,
-                harness: .None,
-                model: .Some("claude-opus"),
-            },
-            core.domain.Command.SetThreadStatus {
-                thread_id: thread.clone(),
-                status: core.domain.ThreadStatus.Working,
-            },
-            core.domain.Command.CancelThread { thread_id: thread.clone() },
-            core.domain.Command.AppendMessage {
-                id: core.domain.MessageId.new("m-1"),
-                thread_id: thread.clone(),
-                author_id: .Some(alice.clone()),
-                role: "user",
-                content: "Hello",
-                parts: [],
-            },
-            core.domain.Command.AppendMessage {
-                id: core.domain.MessageId.new("m-2"),
-                thread_id: thread.clone(),
-                author_id: .None,
-                role: "assistant",
-                content: "Done",
-                parts: [
-                    core.domain.MessagePart.ThingRef { thing_id: t1.clone(), kind: "doc", name: "Spec v2" },
-                    core.domain.MessagePart.Checkpoint { checkpoint_id: "cp-1", label: "Turn 1", added: 12u64, removed: 3u64 },
-                ],
-            },
-            core.domain.Command.CreateThing { id: helper.clone(), workspace_id: ws1.clone(), kind: "agent", name: "Helper", payload_json: "{}", override_of: .None, disabled: false },
-            core.domain.Command.CreateChannel { id: channel.clone(), workspace_id: ws1.clone(), name: "general", topic: "", private: false },
-            core.domain.Command.UpdateChannel { id: channel.clone(), name: "general", topic: "All of us", private: true },
-            core.domain.Command.PostChannelMessage {
-                id: root.clone(), channel_id: channel.clone(), parent_id: .None, author_id: .Some(alice.clone()), agent_thing_id: .None, content: "Hello", parts: [],
-            },
-            core.domain.Command.PostChannelMessage {
-                id: core.domain.ChannelMessageId.new("c-2"), channel_id: channel.clone(), parent_id: .Some(root.clone()), author_id: .None,
-                agent_thing_id: .Some(helper.clone()), content: "Hi", parts: [core.domain.MessagePart.Text { text: "Hi" }],
-            },
-            core.domain.Command.ToggleReaction { channel_id: channel.clone(), message_id: root.clone(), emoji: "👍", person_id: alice.clone() },
-            core.domain.Command.ToggleReaction { channel_id: channel.clone(), message_id: root.clone(), emoji: "👍", person_id: alice.clone() },
-            core.domain.Command.ArchiveChannel { id: channel.clone() },
-            core.domain.Command.UnarchiveChannel { id: channel.clone() },
-            core.domain.Command.ArchiveThread { id: thread.clone() },
-            core.domain.Command.UnarchiveThread { id: thread.clone() },
-            core.domain.Command.MoveThread { id: thread.clone(), workspace_id: core.domain.WorkspaceId.global() },
-            core.domain.Command.AddThingComment { id: core.domain.ThingCommentId.new("tc-1"), thing_id: helper.clone(), quote: .None, actor_id: alice.clone(), body: "Nice" },
-            core.domain.Command.MoveThing { id: helper.clone(), workspace_id: ws2.clone() },
-            core.domain.Command.MoveThing { id: dev_thing.clone(), workspace_id: core.domain.WorkspaceId.global() },
-            core.domain.Command.ArchiveThing { id: t1.clone() },
-            core.domain.Command.RemoveGroupMember { group_id: team.clone(), person_id: alice.clone() },
-            core.domain.Command.ArchiveWorkspace { id: ws2.clone() },
-            core.domain.Command.UnarchiveWorkspace { id: ws2.clone() },
-            core.domain.Command.UnarchiveWorkspace { id: ws2.clone() },
-            core.domain.Command.UnarchiveThing { id: t1.clone() },
-            core.domain.Command.UnarchiveThread { id: thread.clone() },
-            core.domain.Command.ConfigureThread { thread_id: thread.clone(), actor_id: .None, device_id: .None, harness: .Some("claude-code"), model: .None },
-            core.domain.Command.ConfigureThread { thread_id: thread.clone(), actor_id: .None, device_id: .None, harness: .Some("codex"), model: .None },
-        ]
-
-        let now = 1_700_000_000_000i64
-        for cmd in move cmds {
-            now += 1_000i64
-            let _ = apply_at(cmd, now)?
-            let stored = events_since(0)?
-            let replayed = core.domain.Snapshot.empty()
-            for item in stored {
-                core.domain.apply_event(mut replayed, item.event)
-            }
-            assert replayed == load_snapshot()?
-        }
-
-        assert thread_exists(thread)?
-        assert !thread_exists(core.domain.ThreadId.new("none"))?
-        let msgs = thread_messages(thread)?
-        assert msgs.len() == 2
-        assert msgs[0].seq == 1
-        assert msgs[1].seq == 2
-        assert msgs[1].parts.len() == 2
-        assert msgs[0].created_at_ms > 1_700_000_000_000i64 && msgs[1].created_at_ms == msgs[0].created_at_ms + 1_000i64
-
-        // The last command switched the agent, which takes the time with it and leaves the old agent's model.
-        let back = load_snapshot()?
-        assert back.threads.get(thread)?.updated_at_ms == now && back.threads.get(thread)?.model.is_none()
-        assert !back.threads.get(thread)?.archived && !back.things.get(t1)?.archived && !back.workspaces.get(ws2)?.archived
-
-        let pending = pending_outbox(100)?
-        assert pending.len() > 0
-        for item in pending {
-            assert mark_outbox_done(item.id)?
-            assert !mark_outbox_done(item.id)?
-        }
-        assert pending_outbox(100)?.len() == 0
+        check_all_event_types_replay_parity()?
     }
 }
 
@@ -957,5 +966,153 @@ test "v12 database upgrades to v13 on SQLite, where every device is a Thing and 
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         furnish_v12()?
         check_v13_upgrade()?
+    }
+}
+
+test "interrupted SQLite v3 upgrade finishes cleanly on re-run with full replay parity" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        let v2_migs: Vec<sql.Migration> = [
+            sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
+            sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
+        ]
+        let _ = sql.migrate(v2_migs.view_of())?
+
+        let _ = sql"INSERT INTO people (id, name, email, active) VALUES ('p-v2', 'Alice', 'alice@example.com', 1)".exec()?
+        let _ = sql"INSERT INTO things (id, workspace_id, kind, name, payload_json, override_of, disabled, archived) VALUES ('t-dev-v2', 'global', 'device', 'Mac', '{}', NULL, 0, 0)".exec()?
+        let _ = sql"INSERT INTO devices (id, thing_id, workspace_id, owner_id, name, platform, iroh_endpoint_id, online) VALUES ('dev-v2', 't-dev-v2', 'global', 'p-v2', 'Mac', 'macOS', 'ep-v2', 1)".exec()?
+        let _ = sql"INSERT INTO threads (id, workspace_id, device_id, title, archived) VALUES ('s-v2', 'global', 'dev-v2', 'T', 0)".exec()?
+        let _ = sql"INSERT INTO messages (id, thread_id, author_id, role, content, seq) VALUES ('m-v2', 's-v2', 'p-v2', 'user', 'Hi', 1)".exec()?
+
+        let ev1 = std.json.encode(core.domain.Event.PersonCreated { id: core.domain.PersonId.new("p-v2"), name: "Alice", email: "alice@example.com" })
+        let ev2 = std.json.encode(core.domain.Event.ThingCreated {
+            id: core.domain.ThingId.new("t-dev-v2"), workspace_id: core.domain.WorkspaceId.global(), kind: "device", name: "Mac", payload_json: "{}", override_of: .None, disabled: false,
+        })
+        // Simulate an interrupted v3 upgrade: ev3 was already rewritten, ev6 is still legacy v2, and v3 is NOT recorded yet.
+        let ev3_upgraded = std.json.encode(core.domain.Event.DeviceEnrolled {
+            id: core.domain.DeviceId.new("dev-v2"),
+            owner_id: .Some(core.domain.PersonId.new("p-v2")),
+            workspace_id: core.domain.WorkspaceId.global(),
+            thing_id: core.domain.ThingId.new("t-dev-v2"),
+            name: "Mac",
+            platform: core.domain.DevicePlatform.MacOS,
+            capabilities: core.domain.DeviceCapabilities.desktop(),
+            iroh_endpoint_id: "ep-v2",
+        })
+        let ev4 = std.json.encode(core.domain.Event.DeviceOnlineChanged { id: core.domain.DeviceId.new("dev-v2"), online: true })
+        let ev5 = std.json.encode(core.domain.Event.ThreadCreated {
+            id: core.domain.ThreadId.new("s-v2"), workspace_id: core.domain.WorkspaceId.global(), device_id: .Some(core.domain.DeviceId.new("dev-v2")), title: "T",
+        })
+        let ev6_legacy = """
+            {"MessageAppended":{"id":{"raw":"m-v2"},"thread_id":{"raw":"s-v2"},"author_id":{"raw":"p-v2"},"role":"user","content":"Hi","seq":1}}
+            """
+        let _ = sql"INSERT INTO events (seq, payload_json) VALUES (1, ${ev1})".exec()?
+        let _ = sql"INSERT INTO events (seq, payload_json) VALUES (2, ${ev2})".exec()?
+        let _ = sql"INSERT INTO events (seq, payload_json) VALUES (3, ${ev3_upgraded})".exec()?
+        let _ = sql"INSERT INTO events (seq, payload_json) VALUES (4, ${ev4})".exec()?
+        let _ = sql"INSERT INTO events (seq, payload_json) VALUES (5, ${ev5})".exec()?
+        let _ = sql"INSERT INTO events (seq, payload_json) VALUES (6, ${ev6_legacy})".exec()?
+        let _ = sql"UPDATE store_meta SET next_event_seq = 7 WHERE id = 1".exec()?
+
+        migrate()?
+        let snap = load_snapshot()?
+        assert replayed()? == snap
+        let events = events_since(0)?
+        assert events.len() == 6
+    }
+}
+
+test "SQLite migrate refuses opening a newer database schema version without modifying anything" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate()?
+        let _ = apply_at(.CreateWorkspace {
+            id: core.domain.WorkspaceId.new("ws-keep"),
+            parent_id: core.domain.WorkspaceId.global(),
+            name: "Keep",
+            private: false,
+        }, 10)?
+        let before = load_snapshot()?
+        let _ = sql"INSERT INTO schema_migrations (version, name, checksum) VALUES (999, 'future_schema_v999', 'deadbeef')".exec()?
+        assert (try migrate()) == .Err(sql.Error.MigrationMismatch { version: 999i64 })
+        assert schema_version_error(999i64) == "database schema version 999 is newer than this build supports (max 13)"
+        assert load_snapshot()? == before
+        assert sql"SELECT MAX(version) FROM schema_migrations".scalar<i64>()? == 999i64
+    }
+}
+
+test "prune_done_outbox removes finished rows only and leaves pending rows and all events intact" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate()?
+        let r1 = apply_at(.CreateWorkspace {
+            id: core.domain.WorkspaceId.new("ws-p1"),
+            parent_id: core.domain.WorkspaceId.global(),
+            name: "P1",
+            private: false,
+        }, 10)?
+        let _ = apply_at(.CreateWorkspace {
+            id: core.domain.WorkspaceId.new("ws-p2"),
+            parent_id: core.domain.WorkspaceId.global(),
+            name: "P2",
+            private: false,
+        }, 20)?
+        assert mark_outbox_published(r1.seq)? == 1u64
+        let pruned = prune_done_outbox()?
+        assert pruned == 1u64
+        assert pending_outbox(10)?.len() == 1
+        assert events_since(0)?.len() == 2
+        assert load_snapshot()? == replayed()?
+    }
+}
+
+test "on-disk SQLite persists across reopen, supports concurrent two-handle reader/writer, and refuses garbage files" {
+    provide { std.sys.Host, std.Log.Sim } {
+        let dir = "/tmp"
+        let (pid, seed) = std.sys.Fs.temp_seed("one-store-disk")
+        let db_path = "$dir/one-store-disk-$pid-$seed.db"
+        let bad_path = "$dir/one-store-bad-$pid-$seed.db"
+        defer {
+            let _ = try std.sys.Fs.remove(db_path)
+            let _ = try std.sys.Fs.remove("$db_path-wal")
+            let _ = try std.sys.Fs.remove("$db_path-shm")
+            let _ = try std.sys.Fs.remove(bad_path)
+        }
+
+        // 1. Write and close.
+        provide { sql.sqlite.Open(db_path, .{}) } {
+            migrate()?
+            let _ = apply_at(.CreateWorkspace {
+                id: core.domain.WorkspaceId.new("ws-disk"),
+                parent_id: core.domain.WorkspaceId.global(),
+                name: "Disk",
+                private: false,
+            }, 100)?
+        }
+
+        // 2. Reopen and verify persistence + two-handle concurrent writer/reader on the same file.
+        provide { sql.sqlite.Open(db_path, .{}) } {
+            let snap = load_snapshot()?
+            assert snap.workspaces.contains(core.domain.WorkspaceId.new("ws-disk"))
+            let _ = apply_at(.CreateWorkspace {
+                id: core.domain.WorkspaceId.new("ws-disk-2"),
+                parent_id: core.domain.WorkspaceId.global(),
+                name: "Disk 2",
+                private: false,
+            }, 200)?
+            // Second independent handle reads what the first handle committed.
+            provide { sql.sqlite.Open(db_path, .{}) } {
+                let reader_snap = load_snapshot()?
+                assert reader_snap.workspaces.contains(core.domain.WorkspaceId.new("ws-disk"))
+                assert reader_snap.workspaces.contains(core.domain.WorkspaceId.new("ws-disk-2"))
+                assert reader_snap == replayed()?
+            }
+        }
+
+        // 3. Non-database garbage file is refused cleanly.
+        std.sys.Fs.write(bad_path, std.bytes.of_str("this is definitely not a sqlite database file!"))?
+        let opened = try {
+            provide { sql.sqlite.Open(bad_path, .{}) } {
+                migrate()?
+            }
+        }
+        assert opened is .Err(_)
     }
 }

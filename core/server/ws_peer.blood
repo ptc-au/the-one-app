@@ -154,6 +154,11 @@ pub fn WsPeer.sent(mut p: WsPeer, n: u64) {
     p.catch_up_left = p.catch_up_left - std.num.min(n, p.catch_up_left)
 }
 
+/// True when a close frame has been queued and no further frames are accepted.
+pub fn WsPeer.is_closing(p: WsPeer) -> bool {
+    p.closing
+}
+
 /// True when the socket can go: the client was dropped, or the close frame has left.
 pub fn WsPeer.is_finished(p: WsPeer) -> bool {
     p.dropped || (p.closing && p.tx.len() == 0)

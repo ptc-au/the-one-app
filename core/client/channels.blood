@@ -106,9 +106,12 @@ priv fn follow_channels(mut net: JoinedNetwork, events: [core.domain.SequencedEv
         if item.seq <= before || item.seq > net.sync.last_seq { continue }
         match item.event {
             .ChannelMessagePosted { id, channel_id, parent_id, author_id, agent_thing_id, content, parts, seq, created_at_ms } => {
-                // Whoever was up to date has read what they wrote themselves.
+                // Writing a message oneself means one has seen the channel up to at least that message, even after a gap.
                 let mine = agent_thing_id.is_none() && author_id == .Some(net.person_id.clone())
-                if mine && (net.channel_reads.get_cloned(channel_id) ?? 0) + 1 == seq { net.channel_reads.insert(channel_id.clone(), seq) }
+                if mine {
+                    let prev = net.channel_reads.get_cloned(channel_id) ?? 0
+                    net.channel_reads.insert(channel_id.clone(), std.num.max(prev, seq))
+                }
                 net.append_channel_message(core.domain.ChannelMessage {
                     id: id.clone(),
                     channel_id: channel_id.clone(),

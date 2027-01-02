@@ -70,16 +70,28 @@ test "a gap asks for the server's copy of a channel, and so does a reaction duri
     assert net.needs_channel_messages(general) && log_of(net).len() == 2
 }
 
-test "a channel is unread until it is opened, and what I write myself is read" {
+test "a channel is unread until it is opened, and what I write myself advances read mark even after a gap" {
     let net = with_general()?
     let general = channel("general")
     assert !channel_has_unread(net, general)
     let _ = take(mut net, [posted(1, .None, "ada")])
     assert !channel_has_unread(net, general)
-    let _ = take(mut net, [posted(2, .None, "ben"), posted(3, .None, "ada")])
+    let _ = take(mut net, [posted(2, .None, "ben")])
+    assert channel_has_unread(net, general)
+    // Own message after someone else's message (or a gap) advances channel_reads to max(prev, seq).
+    let _ = take(mut net, [posted(3, .None, "ada")])
+    assert !channel_has_unread(net, general)
+    assert net.channel_reads.get_cloned(general) == .Some(3u64)
+    // Another person's message after that marks unread again until opened.
+    let _ = take(mut net, [posted(4, .None, "ben")])
     assert channel_has_unread(net, general)
     mark_channel_read(mut net, general)
     assert !channel_has_unread(net, general) && !channel_has_unread(net, channel("none"))
+
+    // Own message after a multi-message gap also advances channel_reads cleanly (no false unread).
+    let _ = take(mut net, [posted(5, .None, "ben"), posted(6, .None, "ben"), posted(7, .None, "ada")])
+    assert !channel_has_unread(net, general)
+    assert net.channel_reads.get_cloned(general) == .Some(7u64)
 }
 
 test "a workspace lists its open channels with general first, and every agent it can use" {

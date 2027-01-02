@@ -27,9 +27,19 @@ priv fn new_secret(payload: str) -> Command {
     }
 }
 
-test "a masked secret shows four characters at most, and never all of it" {
+test "a masked secret shows four characters only at 16+ chars, and reveals zero plaintext for short secrets" {
     let cases: Vec<(str, str)> = [
-        ("", ""), ("1234567", ""), ("12345678", "5678"), ("sk-live-abcdef", "cdef"), ("éééé", ""), ("ééééééé", ""), ("passwordé€😀z", "é€😀z"),
+        ("", ""),
+        ("1234567", ""),
+        ("12345678", ""),
+        ("123456789012", ""),
+        ("123456789012345", ""),
+        ("1234567890123456", "3456"),
+        ("sk-live-0123456789", "6789"),
+        ("éééé", ""),
+        ("ééééééé", ""),
+        ("passwordé€😀z", ""),
+        ("longpasswordé€😀z", "é€😀z"),
     ]
     for (raw, tail) in cases { assert mask_secret(raw) == "••••••••$tail" }
 }
@@ -62,13 +72,14 @@ test "rotating a secret changes only what everyone may see" {
     assert parse_secret_meta(key).is_none()
     let value = "sk-live-0123456789"
     let first = rotate_secret(key, value, .Some(["deploy"]), .Some("Ask Ed"), 5)?
-    assert !std.json.encode(first).contains(value)
-    decide_and_apply(mut snap, first)?
+    assert !std.json.encode(first.events).contains(value)
+    for ev in first.events { apply_event(mut snap, ev) }
     let kept = snap.things.get_cloned(key.id) ?? fail DomainError.ScheduleNotFound
     assert parse_secret_meta(kept) == .Some(SecretMeta { masked_tail: "••••••••6789", rotated_at_ms: 5, used_by: ["deploy"], notes: "Ask Ed" })
     assert parse_secret_meta(Thing { kind: "doc", ..kept.clone() }).is_none()
 
-    decide_and_apply(mut snap, rotate_secret(kept, "short", .None, .None, 6)?)?
+    let second = rotate_secret(kept, "short", .None, .None, 6)?
+    for ev in second.events { apply_event(mut snap, ev) }
     let again = snap.things.get_cloned(key.id) ?? fail DomainError.ScheduleNotFound
     assert parse_secret_meta(again) == .Some(SecretMeta { masked_tail: "••••••••", rotated_at_ms: 6, used_by: ["deploy"], notes: "Ask Ed" })
     assert rotate_secret(key, "x".repeat(MAX_SECRET_BYTES), .None, .None, 7) is .Ok(_)
@@ -76,14 +87,34 @@ test "rotating a secret changes only what everyone may see" {
     assert rotate_secret(key, value, .Some(["a\0b"]), .None, 7) is .Err(_) && rotate_secret(key, value, .None, .Some("a\0b"), 7) is .Err(_)
 }
 
-test "a secret's value can't be put in its payload" {
+test "a secret's value or server-managed metadata can't be set via CreateThing or UpdateThing" {
     let snap = guarded_office()?
     decide_and_apply(mut snap, .ArchiveThing { id: ThingId.new("spec") })?
-    for bad in ["{\"value\":\"sk-live\"}", "{\"masked_tail\":\"\",\"rotated_at_ms\":1,\"token\":\"sk-live\"}", "\"sk-live\"", "[1]"] {
+    let marker = "SMUGGLED-PLAINTEXT-SECRET-999"
+    for bad in [
+        "{\"value\":\"$marker\"}",
+        "{\"masked_tail\":\"$marker\"}",
+        "{\"masked_tail\":\"••••••••$marker\"}",
+        "{\"masked_tail\":\"\",\"rotated_at_ms\":1,\"token\":\"$marker\"}",
+        "\"$marker\"",
+        "[1]",
+    ] {
         assert decide(snap, .UpdateThing { id: ThingId.new("key"), name: "Key", payload_json: bad.clone(), disabled: .None }) is .Err(.InvalidPayload { .. })
         assert decide(Snapshot.empty(), .CreateThing {
             id: ThingId.new("other"), workspace_id: WorkspaceId.global(), kind: SECRET_KIND, name: "Key", payload_json: bad.clone(), override_of: .None, disabled: false,
         }) is .Err(.InvalidPayload { .. })
     }
+    // Even properly-formatted masked_tail / rotated_at_ms are rejected for user CreateThing/UpdateThing.
+    let key_thing = snap.things.get_cloned(ThingId.new("key"))
+    for forged in [
+        "{\"masked_tail\":\"••••••••1234\"}",
+        "{\"rotated_at_ms\":12345}",
+        "{\"masked_tail\":\"••••••••1234\",\"rotated_at_ms\":12345}",
+    ] {
+        assert require_user_secret_payload(SECRET_KIND, forged, .None) is .Err(.InvalidPayload { .. })
+        assert require_user_secret_payload(SECRET_KIND, forged, key_thing) is .Err(.InvalidPayload { .. })
+    }
+    assert !std.json.encode(snap).contains(marker)
     assert decide(snap, .UpdateThing { id: ThingId.new("key"), name: "New name", payload_json: "{}", disabled: .None }) is .Ok(_)
+    assert require_user_secret_payload(SECRET_KIND, "{\"used_by\":[\"ci\"],\"notes\":\"ok\"}", key_thing) is .Ok(_)
 }

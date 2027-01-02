@@ -266,6 +266,14 @@ ALTER TABLE threads ADD COLUMN driver_session_json TEXT;
 
 priv const PG_MIGRATE_ADVISORY_LOCK_KEY: i64 = 739_104_211i64
 
+/// Highest database schema migration version supported by this build.
+pub const LATEST_SCHEMA_VERSION: i64 = 13i64
+
+/// Descriptive error message when a database has a schema version newer than this build supports.
+pub fn schema_version_error(found: i64) -> str {
+    "database schema version $found is newer than this build supports (max $LATEST_SCHEMA_VERSION)"
+}
+
 @derive(std.Json)
 priv struct LegacyDeviceEnrolled {
     id: core.domain.DeviceId,
@@ -398,10 +406,40 @@ priv fn is_recorded(tx: sql.Tx, version: i64) -> bool needs { sql.Db } fails { s
     !tx.query_as<VersionRow>(sql"SELECT version FROM schema_migrations WHERE version = ${version}")?.is_empty()
 }
 
+priv fn has_migrations_table_in(tx: sql.Tx) -> bool needs { sql.Db } fails { sql.Error } {
+    let count = if sql.Db.dialect() == sql.Dialect.Postgres {
+        tx.scalar<i64>(sql"SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public' AND tablename = 'schema_migrations'")?
+    } else {
+        tx.scalar<i64>(sql"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'")?
+    }
+    count > 0i64
+}
+
+priv fn check_max_schema_version_in(tx: sql.Tx) needs { sql.Db, std.Log } fails { sql.Error } {
+    if !has_migrations_table_in(tx)? { return }
+    let max_version = tx.scalar<i64>(sql"SELECT COALESCE(MAX(version), 0) FROM schema_migrations")?
+    if max_version > LATEST_SCHEMA_VERSION {
+        let msg = schema_version_error(max_version)
+        std.Log.error("core.store.migrate.newer_schema", [
+            .Int("version", max_version),
+            .Int("max_supported", LATEST_SCHEMA_VERSION),
+            .Str("message", msg),
+        ])
+        fail sql.Error.MigrationMismatch { version: max_version }
+    }
+}
+
+priv fn check_max_schema_version() needs { sql.Db, std.Log } fails { sql.Error } {
+    sql.tx_with(sql.TxMode.ReadOnly) { mut tx =>
+        check_max_schema_version_in(tx)?
+    }?
+}
+
 /// Runs embedded forward-only schema migrations tracked in `schema_migrations`.
+/// Refuses to open a database whose recorded schema version exceeds `LATEST_SCHEMA_VERSION`.
 /// Uses dialect-neutral SQL compatible with both `sql.sqlite` and `sql.pg`, and
 /// serializes first-run DDL on Postgres with a transaction-scoped advisory lock.
-/// Legacy v2 event upgrading runs strictly once when Migration v3 itself applies, in bounded pages.
+/// Legacy v2 event upgrading runs before v3 is recorded (guarded by `!is_recorded(tx, 3)`), in bounded pages.
 pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
     let pre_v3: Vec<sql.Migration> = [
         sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
@@ -432,12 +470,13 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
     let applied = if sql.Db.dialect() == sql.Dialect.Postgres {
         sql.tx_write { mut tx =>
             let _ = tx.exec(sql"SELECT pg_advisory_xact_lock(${PG_MIGRATE_ADVISORY_LOCK_KEY})")?
+            check_max_schema_version_in(tx)?
             provide { sql.InTx(tx.id()) } {
                 let n_pre = run_migrations(pre_v3.view_of())?
-                let n_v3 = run_migrations(with_v3.view_of())?
-                if n_v3 > 0u64 {
+                if !is_recorded(tx, 3i64)? {
                     let _ = upgrade_legacy_events_paged(tx, EVENT_UPGRADE_PAGE_SIZE)?
                 }
+                let n_v3 = run_migrations(with_v3.view_of())?
                 let n_v12 = run_migrations(to_v12.view_of())?
                 if !is_recorded(tx, 13i64)? { give_devices_things(tx)? }
                 let n_latest = run_migrations(latest.view_of())?
@@ -445,13 +484,14 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
             }
         }?
     } else {
+        check_max_schema_version()?
         let n_pre = sql.migrate(pre_v3.view_of())?
-        let n_v3 = sql.migrate(with_v3.view_of())?
-        if n_v3 > 0u64 {
-            sql.tx_write { mut tx =>
+        sql.tx_write { mut tx =>
+            if !is_recorded(tx, 3i64)? {
                 let _ = upgrade_legacy_events_paged(tx, EVENT_UPGRADE_PAGE_SIZE)?
-            }?
-        }
+            }
+        }?
+        let n_v3 = sql.migrate(with_v3.view_of())?
         let n_v12 = sql.migrate(to_v12.view_of())?
         sql.tx_write { mut tx =>
             if !is_recorded(tx, 13i64)? { give_devices_things(tx)? }

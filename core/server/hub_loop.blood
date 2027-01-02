@@ -74,7 +74,11 @@ priv fn adopt_sockets(
             .Err(_) => break,
         }
         let (fd, early) = move item
-        let client_id = hub.attach(now)
+        let .Some(client_id) = hub.attach(now) else {
+            std.Log.warn("core.server.hub.peer_cap_reached", [.Uint("max_peers", MAX_PEERS)])
+            std.sys.Net.close_quiet(move fd)
+            continue
+        }
         let registered = try {
             std.sys.Net.set_nonblocking(fd, true)?
             std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: client_id }, std.sys.Interest.of(.Readable))?

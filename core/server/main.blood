@@ -5,6 +5,7 @@ namespace core.server
 pub struct ServeArgs {
     @cli.Command(default: "127.0.0.1:8080", value_name: "HOST:PORT", help: "address to listen on") pub listen: str,
     @cli.Command(default: "memory", value_name: "DB", help: "SQLite file path, memory, or a postgres:// URL") pub db: str,
+    @cli.Command(help: "allow unencrypted Postgres connections to non-loopback hosts") pub allow_insecure_pg: bool = false,
 }
 
 @derive(Eq, Show, cli.Command)
@@ -19,6 +20,7 @@ pub struct InitArgs {
     @cli.Command(value_name: "EMAIL", help: "initial admin email (requires --admin-name)") pub admin_email: Option<str>,
     @cli.Command(help: "generate a new invite token even if one exists") pub rotate_invite: bool,
     @cli.Command(help: "output structured JSON") pub json: bool,
+    @cli.Command(help: "allow unencrypted Postgres connections to non-loopback hosts") pub allow_insecure_pg: bool = false,
 }
 
 @derive(Eq, Show)
@@ -265,7 +267,11 @@ pub fn format_init_output(res: InitResult, json: bool) -> str {
 priv fn sql_error_text(e: sql.Error) -> str {
     match e {
         sql.Error.Connection | sql.Error.Timeout | sql.Error.Busy => "can't open the database, or another process holds it",
-        sql.Error.MigrationMismatch { version } => "the database's migration $version differs from this server's",
+        sql.Error.MigrationMismatch { version } => if version > core.store.LATEST_SCHEMA_VERSION {
+            core.store.schema_version_error(version)
+        } else {
+            "the database's migration $version differs from this server's"
+        },
         sql.Error.UniqueViolation
         | sql.Error.ForeignKeyViolation
         | sql.Error.Constraint
@@ -322,8 +328,99 @@ pub fn main() -> u8 {
     }
 }
 
+priv const MODE_OWNER_RW: u32 = 384u32
+
+priv fn tighten_file_0600(path: str) needs { std.sys.Fs, std.sys.Process } {
+    let .Ok(st) = try std.sys.Fs.stat(path) else { return }
+    if (st.mode & 511u16) == 384u16 { return }
+    let cmd = std.sys.command("chmod")
+    std.sys.arg(mut cmd, "0600")
+    std.sys.arg(mut cmd, path)
+    let _ = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return }
+}
+
+/// Ensures a SQLite database file exists with owner-only `0600` permissions before opening,
+/// and tightens any pre-existing database file and `-wal`/`-shm` sidecars to `0600`.
+pub fn prepare_private_db_file(path: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.ReadWriteCreate, MODE_OWNER_RW)?
+    std.sys.Fs.close(move fd)?
+    tighten_db_sidecars(path)
+}
+
+/// Tightens an existing SQLite database file and its `-wal` / `-shm` sidecar files (when present) to `0600`.
+pub fn tighten_db_sidecars(path: str) needs { std.sys.Fs, std.sys.Process } {
+    tighten_file_0600(path)
+    tighten_file_0600("$path-wal")
+    tighten_file_0600("$path-shm")
+}
+
+/// Extracts the target host from a `postgres://` or `postgresql://` connection URL.
+pub fn pg_url_host(url: str) -> Option<str> {
+    let after_scheme = if url.starts_with("postgres://") {
+        url["postgres://".len()..url.len()].clone()
+    } else if url.starts_with("postgresql://") {
+        url["postgresql://".len()..url.len()].clone()
+    } else {
+        return .None
+    }
+    // Strip path and query to isolate authority: [user[:pass]@]host[:port]
+    let auth_end = after_scheme.len()
+    for delim in ["/", "?"] {
+        if (try after_scheme.find(delim)) is .Ok(pos) && pos < auth_end { auth_end = pos }
+    }
+    let authority = after_scheme[0..auth_end].clone()
+    let hostport = match try authority.rfind("@") {
+        .Ok(at) => authority[at + 1..authority.len()].clone(),
+        .Err(_) => authority,
+    }
+    if hostport.is_empty() { return .None }
+    if hostport.starts_with("[") {
+        let end = hostport.find("]") catch { std.NotFound { .. } => return .None }
+        return .Some(hostport[1..end].clone())
+    }
+    match try hostport.find(":") {
+        .Ok(colon) => .Some(hostport[0..colon].clone()),
+        .Err(_) => .Some(hostport),
+    }
+}
+
+/// Returns true only when `host` refers to the local machine (loopback IPv4/IPv6 or `localhost`).
+pub fn is_loopback_pg_host(host: str) -> bool {
+    let trimmed = host.trim()
+    if trimmed.is_empty() { return false }
+    if std.text.eq_ignore_ascii_case(trimmed, "localhost") { return true }
+    if trimmed.starts_with("/") { return true }
+    if (try std.sys.Ipv4Addr.parse(trimmed)) is .Ok(v4) {
+        // 127.0.0.0/8 loopback block
+        return (v4.bits() >> 24) == 127u32
+    }
+    if (try std.sys.Ipv6Addr.parse(trimmed)) is .Ok(v6) {
+        let loopback = std.sys.Ipv6Addr.parse("::1") catch { std.Malformed { .. } => return false }
+        return v6 == loopback
+    }
+    false
+}
+
+/// Refuses connecting to a non-loopback Postgres host with `tls.Disabled` unless explicitly allowed.
+pub fn check_pg_tls_guard(url: str, allow_insecure: bool) fails { BadInit } {
+    if allow_insecure { return }
+    let host = pg_url_host(url) ?? ""
+    if !is_loopback_pg_host(host) {
+        fail BadInit {
+            why: "refusing unencrypted Postgres connection to non-loopback host '$host' with tls.Disabled; pass --allow-insecure-pg or set ONE_ALLOW_INSECURE_PG=1 to override",
+        }
+    }
+}
+
+priv fn allow_insecure_pg_env() -> bool needs { std.sys.Env } {
+    match std.sys.Env.var("ONE_ALLOW_INSECURE_PG") {
+        .Some(v) => v == "1" || std.text.eq_ignore_ascii_case(v, "true"),
+        .None => false,
+    }
+}
+
 priv fn run_init(args: InitArgs)
-    needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.TlsRoots, std.sys.Stdio }
+    needs { std.Log, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.TlsRoots, std.sys.Stdio }
     fails { BadInit, core.store.StoreError, sql.Error, std.sys.IoError }
 {
     let db = args.db.trim().clone()
@@ -334,41 +431,48 @@ priv fn run_init(args: InitArgs)
     let _ = validate_init_args(args)?
     let as_json = args.json
     let result = if db.starts_with("postgres://") || db.starts_with("postgresql://") {
+        check_pg_tls_guard(db, args.allow_insecure_pg || allow_insecure_pg_env())?
         provide { crypto.Unaudited, tls.Disabled } {
             let pool = sql.pg.Pool.open_url(db)?
             defer sql.pg.Pool.close(move pool)
             provide { sql.pg.Pooled(pool) } { run_init_in_db(args)? }
         }
     } else {
-        provide { sql.sqlite.Open(db, .{}) } { run_init_in_db(args)? }
+        prepare_private_db_file(db)?
+        let out = provide { sql.sqlite.Open(db, .{}) } { run_init_in_db(args)? }
+        tighten_db_sidecars(db)
+        out
     }
     let output = format_init_output(result, as_json)
     std.sys.Stdio.write_out(output)?
 }
 
 priv fn run_serve(args: ServeArgs)
-    needs { std.Log, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Signals, std.sys.TlsRoots, std.tasks.Tasks }
-    fails { BadListen, core.store.StoreError, sql.Error, std.sys.IoError, http.RouteConflict }
+    needs { std.Log, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Signals, std.sys.TlsRoots, std.tasks.Tasks }
+    fails { BadListen, BadInit, core.store.StoreError, sql.Error, std.sys.IoError, http.RouteConflict }
 {
     let (addr, port) = parse_listen(args.listen)?
     if args.db == "memory" {
-        provide { sql.sqlite.Memory } { listen(addr, port)? }
+        provide { sql.sqlite.Memory } { listen(addr, port, .None)? }
     } else if args.db.starts_with("postgres://") || args.db.starts_with("postgresql://") {
+        check_pg_tls_guard(args.db, args.allow_insecure_pg || allow_insecure_pg_env())?
         provide { crypto.Unaudited, tls.Disabled } {
             let pool = sql.pg.Pool.open_url(args.db)?
             defer sql.pg.Pool.close(move pool)
-            provide { sql.pg.Pooled(pool) } { listen(addr, port)? }
+            provide { sql.pg.Pooled(pool) } { listen(addr, port, .None)? }
         }
     } else {
-        provide { sql.sqlite.Open(args.db, .{}) } { listen(addr, port)? }
+        prepare_private_db_file(args.db)?
+        provide { sql.sqlite.Open(args.db, .{}) } { listen(addr, port, .Some(args.db.clone()))? }
     }
 }
 
-priv fn listen(addr: u32, port: u16)
-    needs { sql.Db, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks }
+priv fn listen(addr: u32, port: u16, sqlite_path: Option<str>)
+    needs { sql.Db, std.Log, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks }
     fails { core.store.StoreError, sql.Error, std.sys.IoError, http.RouteConflict }
 {
     core.store.migrate()?
+    if sqlite_path is .Some(path) { tighten_db_sidecars(path) }
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer { let _ = try signals.close() }
     let (server, handle) = http.BoundServer.bind(.{ addr, port })?

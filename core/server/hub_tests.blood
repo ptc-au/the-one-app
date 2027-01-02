@@ -1,5 +1,9 @@
 namespace core.server
 
+priv fn attach_ok(mut hub: Hub, now_ns: u64) -> u64 {
+    hub.attach(now_ns) ?? 0
+}
+
 priv fn text_frame(msg: core.wire.ClientMsg) -> std.bytes.Bytes {
     http.ws_encode_frame(true, http.WS_OPCODE_TEXT, std.json.encode(msg), .Some([1u8, 2, 3, 4]))
 }
@@ -37,8 +41,8 @@ test "publish sends commits from elsewhere once, in order, and settles the outbo
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         core.store.migrate()?
         let hub = Hub.open()?
-        let a = hub.attach(0)
-        let idle = hub.attach(0)
+        let a = attach_ok(mut hub, 0)
+        let idle = attach_ok(mut hub, 0)
         tell(mut hub, a, subscribe_from(0))
         let sync = core.wire.ClientSync.new()
         for m in told(mut hub, a)? { let _ = sync.receive(m) }
@@ -69,7 +73,7 @@ test "a client too far behind, or ahead of the log, gets a snapshot" {
         for i in 0..=MAX_CATCH_UP_EVENTS { let _ = core.store.apply(add_person("p-$i"))? }
         let head = core.store.head_seq()?
         let hub = Hub.open()?
-        let c = hub.attach(0)
+        let c = attach_ok(mut hub, 0)
 
         tell(mut hub, c, subscribe_from(head - 2))
         assert told(mut hub, c)?[0] is core.wire.ServerMsg.EventBatch { events } && events.len() == 2
@@ -103,7 +107,9 @@ test "quiet clients are pinged then dropped, and a store failure closes the conn
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         core.store.migrate()?
         let hub = Hub.open()?
-        let c = hub.attach(0)
+        let c = attach_ok(mut hub, 0)
+        tell(mut hub, c, subscribe_from(0))
+        let _ = told(mut hub, c)?
         hub.check_idle(PING_AFTER_NS - 1)
         assert hub.pending(c).len() == 0
         hub.check_idle(PING_AFTER_NS)
@@ -115,7 +121,7 @@ test "quiet clients are pinged then dropped, and a store failure closes the conn
         hub.check_idle(DROP_AFTER_NS)
         assert hub.is_finished(c)
 
-        let d = hub.attach(0)
+        let d = attach_ok(mut hub, 0)
         sql.exec_script("DROP TABLE store_meta")?
         tell(mut hub, d, core.wire.ClientMsg.Command { req_id: "r", cmd: add_person("p-1") })
         assert told(mut hub, d)?[0] is core.wire.ServerMsg.ProtocolError { .. }
@@ -132,11 +138,11 @@ test "presence needs a subscription, and every subscribe is answered with it" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         core.store.migrate()?
         let hub = Hub.open()?
-        let watcher = hub.attach(0)
+        let watcher = attach_ok(mut hub, 0)
         tell(mut hub, watcher, subscribe_from(0))
         let _ = told(mut hub, watcher)?
 
-        let c = hub.attach(0)
+        let c = attach_ok(mut hub, 0)
         let here = core.wire.ClientMsg.Presence { workspace_id: .Some(core.domain.WorkspaceId.global()), thread_id: .None }
         tell(mut hub, c, here)
         let refused = told(mut hub, c)?
@@ -162,8 +168,8 @@ test "a client that never reads is dropped and leaves everyone's presence" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         core.store.migrate()?
         let hub = Hub.open()?
-        let watcher = hub.attach(0)
-        let stuck = hub.attach(0)
+        let watcher = attach_ok(mut hub, 0)
+        let stuck = attach_ok(mut hub, 0)
         tell(mut hub, watcher, subscribe_from(0))
         tell(mut hub, stuck, subscribe_from(0))
 
@@ -187,7 +193,7 @@ test "commands sent together stop once the server closes or drops the client" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         core.store.migrate()?
         let hub = Hub.open()?
-        let c = hub.attach(0)
+        let c = attach_ok(mut hub, 0)
         let first = core.wire.ClientMsg.Command { req_id: "1", cmd: add_person("p-1") }
         let second = core.wire.ClientMsg.Command { req_id: "2", cmd: add_person("p-2") }
         let wire = text_frame(first)
@@ -197,7 +203,7 @@ test "commands sent together stop once the server closes or drops the client" {
         assert core.store.head_seq()? == 1
 
         // The first reply overflows the backlog, so the command behind it never runs.
-        let d = hub.attach(0)
+        let d = attach_ok(mut hub, 0)
         hub.peers[1].ws.send_text("x".repeat(MAX_BACKLOG_BYTES + 1))
         let more = text_frame(core.wire.ClientMsg.Ping { ts: 1 })
         more.push_bytes(text_frame(second).view_of())
@@ -206,7 +212,7 @@ test "commands sent together stop once the server closes or drops the client" {
         assert core.store.head_seq()? == 1
 
         // A failed first command closes the connection with one error, not two.
-        let e = hub.attach(0)
+        let e = attach_ok(mut hub, 0)
         sql.exec_script("ALTER TABLE store_meta RENAME TO gone")?
         let both = text_frame(first)
         both.push_bytes(text_frame(second).view_of())
@@ -260,20 +266,20 @@ test "a device has one runner, and goes offline with its turns when that one is 
         let offline = (false, core.domain.ThreadStatus.Failed { reason: "Device went offline" })
 
         // The same runner connects again before the server noticed that it was gone.
-        let a = hub.attach(0)
+        let a = attach_ok(mut hub, 0)
         tell(mut hub, a, run_as(0, "first"))
-        let a_again = hub.attach(0)
+        let a_again = attach_ok(mut hub, 0)
         tell(mut hub, a_again, run_as(core.store.head_seq()?, "first"))
         assert hub.is_finished(a) && told(mut hub, a_again)?[0] is core.wire.ServerMsg.EventBatch { .. }
         hub.detach(a)
         // An app on the same device comes and goes.
-        let app = hub.attach(0)
+        let app = attach_ok(mut hub, 0)
         tell(mut hub, app, .Subscribe { after_seq: 0, person_id: .None, device_id: .Some(box.clone()) })
         hub.detach(app)
         assert box_state()? == (true, core.domain.ThreadStatus.Working)
 
         // A second runner ends the first one and its turns, and hears of no old prompts.
-        let b = hub.attach(0)
+        let b = attach_ok(mut hub, 0)
         tell(mut hub, b, run_as(core.store.head_seq()?, "second"))
         assert box_state()? == offline
         assert told(mut hub, b)?[0] is core.wire.ServerMsg.Snapshot { .. }
@@ -289,7 +295,7 @@ test "a device has one runner, and goes offline with its turns when that one is 
         assert box_state()? == offline
 
         // A server that stops says nothing about its runners.
-        let c = hub.attach(0)
+        let c = attach_ok(mut hub, 0)
         tell(mut hub, c, run_as(0, "third"))
         for cmd in [online, working] { let _ = core.store.apply(cmd)? }
         hub.close_all(http.WS_CLOSE_GOING_AWAY)
@@ -306,14 +312,14 @@ test "Slice T1: ReportProviders validates caps/device, broadcasts to subscribers
         let other = core.domain.DeviceId.new("other-1")
 
         // 1. Unsubscribed peer cannot report providers.
-        let r = hub.attach(0)
+        let r = attach_ok(mut hub, 0)
         tell(mut hub, r, .ReportProviders { device_id: mac.clone(), providers: core.domain.builtin_provider_snapshots() })
         assert told(mut hub, r)?[0] is core.wire.ServerMsg.ProtocolError { .. }
 
         // Subscribe runner `r` as `mac-1` and viewer `v1`.
         tell(mut hub, r, .Subscribe { after_seq: 0, person_id: .None, device_id: .Some(mac.clone()), runner_id: .Some("run-1") })
         let _ = told(mut hub, r)?
-        let v1 = hub.attach(0)
+        let v1 = attach_ok(mut hub, 0)
         tell(mut hub, v1, subscribe_from(0))
         let sync1 = core.wire.ClientSync.new()
         for m in told(mut hub, v1)? { let _ = sync1.receive(m) }
@@ -355,7 +361,7 @@ test "Slice T1: ReportProviders validates caps/device, broadcasts to subscribers
         for m in told(mut hub, v1)? { let _ = sync1.receive(m) }
         assert sync1.device_providers.get_cloned(mac) == .Some(provs.clone())
 
-        let v2 = hub.attach(0)
+        let v2 = attach_ok(mut hub, 0)
         tell(mut hub, v2, subscribe_from(0))
         let sync2 = core.wire.ClientSync.new()
         for m in told(mut hub, v2)? { let _ = sync2.receive(m) }
@@ -392,11 +398,11 @@ test "a runner that is back in time keeps its turns, and one that isn't loses th
         busy_box()?
         let (now, grace) = (std.sys.Clock.now(), 15_000_000_000u64)
         let hub = Hub.open(grace)?
-        let first = hub.attach(0)
+        let first = attach_ok(mut hub, 0)
         tell(mut hub, first, run_as(0, "one"))
         hub.detach(first)
         assert box_state()? == (false, core.domain.ThreadStatus.Working)
-        let back = hub.attach(0)
+        let back = attach_ok(mut hub, 0)
         tell(mut hub, back, run_as(core.store.head_seq()?, "one"))
         hub.check_lost(now + grace * 2)
         assert box_state()?.1 == .Working
@@ -420,14 +426,14 @@ test "only the runner of a device reports its providers, and takes them along wh
         let box = core.domain.DeviceId.new("box")
         let report: core.wire.ClientMsg = .ReportProviders { device_id: box.clone(), providers: core.domain.builtin_provider_snapshots() }
         // An app on the same device isn't its runner.
-        let app = hub.attach(0)
+        let app = attach_ok(mut hub, 0)
         tell(mut hub, app, .Subscribe { after_seq: 0, person_id: .None, device_id: .Some(box.clone()) })
         let sync = core.wire.ClientSync.new()
         for m in told(mut hub, app)? { let _ = sync.receive(m) }
         tell(mut hub, app, report)
         assert told(mut hub, app)?[0] is core.wire.ServerMsg.ProtocolError { .. }
 
-        let runner = hub.attach(0)
+        let runner = attach_ok(mut hub, 0)
         tell(mut hub, runner, run_as(0, "one"))
         tell(mut hub, runner, report)
         for m in told(mut hub, app)? { let _ = sync.receive(m) }
@@ -453,7 +459,7 @@ test "catalogs that are too big, alone or together, are refused and nobody is dr
         let accepted: u64 = 0
         for n in 0u64..40 {
             let device = core.domain.DeviceId.new("d-$n")
-            let runner = hub.attach(0)
+            let runner = attach_ok(mut hub, 0)
             tell(mut hub, runner, .Subscribe { after_seq: 0, person_id: .None, device_id: .Some(device.clone()), runner_id: .Some("r-$n") })
             let _ = told(mut hub, runner)?
             for providers in [huge.clone(), catalog.clone()] {
@@ -466,7 +472,7 @@ test "catalogs that are too big, alone or together, are refused and nobody is dr
             for p in mut hub.peers { let n = p.ws.pending().len(); p.ws.sent(n) }
         }
         assert accepted > 10 && accepted < 40
-        let late = hub.attach(0)
+        let late = attach_ok(mut hub, 0)
         tell(mut hub, late, subscribe_from(0))
         assert hub.pending(late).len() < 16_777_216 && !hub.is_finished(late)
         assert told(mut hub, late)?.len() == accepted + 2
@@ -492,7 +498,7 @@ test "a failed thread is tried again only for someone who may use its device" {
             .SetThreadStatus { thread_id: chat.clone(), status: .Failed { reason: "No" } },
         ] { let _ = core.store.apply(cmd)? }
         for (person, allowed) in [(Option<str>.None, false), (.Some("ben"), false), (.Some("ada"), true)] {
-            let app = hub.attach(0)
+            let app = attach_ok(mut hub, 0)
             let person_id: Option<core.domain.PersonId> = match person { .Some(id) => .Some(core.domain.PersonId.new(id)), .None => .None }
             tell(mut hub, app, .Subscribe { after_seq: 0, person_id, device_id: .None })
             let _ = told(mut hub, app)?
@@ -501,5 +507,93 @@ test "a failed thread is tried again only for someone who may use its device" {
             let last = replies[replies.len() - 1].clone()
             assert if allowed { last is .CommandOk { .. } } else { last is .CommandErr { error: .DeviceNotAccessible { .. }, .. } }
         }
+    }
+}
+
+test "unreadable event row falls back to snapshot and never stalls subsequent live sync" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        core.store.migrate()?
+        let hub = Hub.open()?
+        let client = attach_ok(mut hub, 0)
+        tell(mut hub, client, subscribe_from(0))
+        let sync = core.wire.ClientSync.new()
+        for m in told(mut hub, client)? { let _ = sync.receive(m) }
+        assert sync.last_seq == 0
+
+        // Commit a valid event first.
+        let r1 = core.store.apply(add_person("ada"))?
+        hub.publish()?
+        for m in told(mut hub, client)? { let _ = sync.receive(m) }
+        assert sync.last_seq == r1.seq
+
+        // Insert a corrupt/unreadable event row directly into events and advance store_meta.
+        let corrupt_seq = r1.seq + 1
+        let _ = sql"INSERT INTO events (seq, payload_json) VALUES (${corrupt_seq.to_i64()}, '{not-valid-event-json')".exec()?
+        let _ = sql"UPDATE store_meta SET next_event_seq = ${(corrupt_seq + 1).to_i64()} WHERE id = 1".exec()?
+
+        // Publish must NOT fail or stall: it falls back to snapshot at current head and advances hub.seq.
+        hub.publish()?
+        let recovery_msgs = told(mut hub, client)?
+        assert recovery_msgs.len() >= 1 && recovery_msgs[0] is core.wire.ServerMsg.Snapshot { seq, .. } && seq == corrupt_seq
+        for m in recovery_msgs { let _ = sync.receive(m) }
+        assert sync.last_seq == corrupt_seq
+
+        // Subsequent valid commit continues syncing live as an EventBatch and client reaches head cleanly.
+        let r2 = core.store.apply(add_person("ben"))?
+        hub.publish()?
+        let live_msgs = told(mut hub, client)?
+        assert live_msgs.len() == 1 && live_msgs[0] is core.wire.ServerMsg.EventBatch { .. }
+        for m in live_msgs { let _ = sync.receive(m) }
+        assert sync.last_seq == r2.seq
+        assert sync.snapshot.people.contains(core.domain.PersonId.new("ada"))
+        assert sync.snapshot.people.contains(core.domain.PersonId.new("ben"))
+    }
+}
+
+test "Hub.attach enforces MAX_PEERS cap and recovers after detach" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        core.store.migrate()?
+        let hub = Hub.open()?
+        let first_id: u64 = 0
+        for i in 0..MAX_PEERS {
+            let id = hub.attach(0)
+            assert id.is_some()
+            if i == 0 { first_id = id ?? 0 }
+        }
+        // Peer above MAX_PEERS is refused cleanly.
+        assert hub.attach(0).is_none()
+        // Detaching frees a slot.
+        hub.detach(first_id)
+        assert hub.attach(0).is_some()
+    }
+}
+
+test "unsubscribed peer is dropped at subscribe deadline and noisy closing peer is dropped at closing deadline" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        core.store.migrate()?
+        let hub = Hub.open()?
+
+        // 1. Unsubscribed peer is dropped after SUBSCRIBE_DEADLINE_NS even if it sends Pings.
+        let unsub = attach_ok(mut hub, 1_000)
+        hub.receive(unsub, text_frame(.Ping { ts: 1 }).view_of(), 1_000 + SUBSCRIBE_DEADLINE_NS - 1)
+        hub.check_idle(1_000 + SUBSCRIBE_DEADLINE_NS - 1)
+        assert !hub.is_finished(unsub)
+        hub.check_idle(1_000 + SUBSCRIBE_DEADLINE_NS)
+        assert hub.is_finished(unsub)
+
+        // 2. Closing peer that keeps spamming frames (without draining the server's close frame) is dropped at CLOSING_DEADLINE_NS.
+        let noisy = attach_ok(mut hub, 10_000)
+        tell(mut hub, noisy, subscribe_from(0))
+        let _ = told(mut hub, noisy)?
+        let close_frame = http.ws_encode_frame(true, http.WS_OPCODE_CLOSE, b"", .Some([1u8, 2, 3, 4]))
+        hub.receive(noisy, close_frame.view_of(), 20_000)
+        // Server queued a close frame, client never drains it and keeps spamming pings past CLOSING_DEADLINE_NS.
+        assert !hub.is_finished(noisy)
+        hub.receive(noisy, text_frame(.Ping { ts: 2 }).view_of(), 20_000 + CLOSING_DEADLINE_NS - 1)
+        hub.check_idle(20_000 + CLOSING_DEADLINE_NS - 1)
+        assert !hub.is_finished(noisy)
+        hub.receive(noisy, text_frame(.Ping { ts: 3 }).view_of(), 20_000 + CLOSING_DEADLINE_NS)
+        hub.check_idle(20_000 + CLOSING_DEADLINE_NS)
+        assert hub.is_finished(noisy)
     }
 }

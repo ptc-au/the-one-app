@@ -696,11 +696,28 @@ priv fn apply_in_locked_tx(tx: sql.Tx, cmd: core.domain.Command, now_ms: i64, ac
         _ => .None,
     }
 
+    match cmd {
+        core.domain.Command.CreateThing { kind, payload_json, .. } => {
+            core.domain.require_user_secret_payload(kind, payload_json, .None) catch { e => fail StoreError.Domain(e) }
+        },
+        core.domain.Command.UpdateThing { id, payload_json, .. } => {
+            if snap.things.get_cloned(id) is .Some(existing) {
+                let kind = existing.kind.clone()
+                core.domain.require_user_secret_payload(kind, payload_json, .Some(existing)) catch { e => fail StoreError.Domain(e) }
+            }
+        },
+        _ => {},
+    }
+
     let dec = match core.domain.decide_with_message_context(snap, cmd, msg_ctx, now_ms, prompt, actor) {
         .Ok(d) => d,
         .Err(e) => fail StoreError.Domain(e),
     }
 
+    commit_decision_in_locked_tx(tx, dec)?
+}
+
+priv fn commit_decision_in_locked_tx(tx: sql.Tx, dec: core.domain.Decision) -> ApplyResult needs { sql.Db } fails { StoreError } {
     let meta = tx.query_one<StoreMetaRow>(sql"""
         SELECT next_event_seq, next_outbox_id FROM store_meta WHERE id = 1
     """) catch { e => fail StoreError.Sql(e) }
@@ -944,6 +961,49 @@ pub fn effective_role(
     core.domain.effective_role(snap, person_id, target)
 }
 
+pub struct EventPage {
+    pub events: Vec<core.domain.SequencedEvent>,
+    /// Whether the event log goes on after these.
+    pub has_more: bool,
+}
+
+priv const EVENT_PAGE_CHUNK: i64 = 64
+
+/// Returns events after `after_seq`, bounded by both `limit` (count) and `max_bytes` (encoded JSON size).
+/// A single event larger than `max_bytes` is still returned alone so pagination always makes progress.
+pub fn events_page(after_seq: u64, limit: u64, max_bytes: u64) -> EventPage needs { sql.Db } fails { StoreError } {
+    let out: Vec<core.domain.SequencedEvent> = []
+    if after_seq > std.i64.MAX.to_u64() { return EventPage { events: out, has_more: false } }
+    if limit == 0u64 {
+        let any = sql"SELECT COUNT(*) FROM events WHERE seq > ${after_seq.to_i64()}".scalar<i64>() catch { e => fail StoreError.Sql(e) }
+        return EventPage { events: out, has_more: any > 0i64 }
+    }
+    let after = after_seq.to_i64()
+    let bytes: u64 = 0
+    loop {
+        let rows = sql"""
+            SELECT seq, payload_json
+            FROM events
+            WHERE seq > ${after}
+            ORDER BY seq
+            LIMIT ${EVENT_PAGE_CHUNK}
+        """.query_as<EventRow>() catch { e => fail StoreError.Sql(e) }
+        for r in rows {
+            let ev = std.json.decode<core.domain.Event>(r.payload_json) catch {
+                _ => fail StoreError.Codec("failed to decode event seq ${r.seq}"),
+            }
+            let item = core.domain.SequencedEvent { seq: r.seq.to_u64(), event: move ev }
+            bytes += std.json.encode(item).len() + 1
+            if out.len() > 0 && (out.len() >= limit || bytes > max_bytes) {
+                return EventPage { events: out, has_more: true }
+            }
+            after = r.seq
+            out.push(move item)
+        }
+        if rows.len().to_i64() < EVENT_PAGE_CHUNK { return EventPage { events: out, has_more: false } }
+    }
+}
+
 pub fn events_since(seq: u64) -> Vec<core.domain.SequencedEvent> needs { sql.Db } fails { StoreError } {
     if seq > std.i64.MAX.to_u64() { return [] }
     let rows = sql"""
@@ -1010,6 +1070,25 @@ pub fn mark_outbox_published(seq: u64) -> u64 needs { sql.Db } fails { StoreErro
         UPDATE outbox_effects SET done = 1 WHERE done = 0 AND event_seq <= ${seq.to_i64()}
     """.exec() catch { e => fail StoreError.Sql(e) }
     changed.to_u64()
+}
+
+/// Safely deletes already-delivered (`done = 1`) outbox rows (optionally bounded by `up_to_event_seq`),
+/// leaving pending outbox rows and the entire `events` table intact. Returns how many rows were removed.
+pub fn prune_done_outbox(up_to_event_seq: Option<u64> = .None) -> u64 needs { sql.Db, std.Log } fails { StoreError } {
+    let deleted = match up_to_event_seq {
+        .Some(seq) => {
+            if seq > std.i64.MAX.to_u64() {
+                sql"DELETE FROM outbox_effects WHERE done = 1".exec() catch { e => fail StoreError.Sql(e) }
+            } else {
+                sql"DELETE FROM outbox_effects WHERE done = 1 AND event_seq <= ${seq.to_i64()}".exec() catch { e => fail StoreError.Sql(e) }
+            }
+        },
+        .None => sql"DELETE FROM outbox_effects WHERE done = 1".exec() catch { e => fail StoreError.Sql(e) },
+    }
+    if deleted > 0i64 {
+        std.Log.info("core.store.outbox.pruned", [.Int("count", deleted)])
+    }
+    deleted.to_u64()
 }
 
 priv fn load_network_config_in(tx: sql.Tx) -> NetworkConfig needs { sql.Db } fails { StoreError } {

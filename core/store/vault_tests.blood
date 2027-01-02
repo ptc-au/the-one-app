@@ -149,6 +149,70 @@ priv fn has_table(name: str) -> bool needs { sql.Db } fails { sql.Error } {
     count == 1
 }
 
+test "delete_secret permanently removes secret row, clears masked_tail, and cannot be resurrected by unarchiving" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate()?
+        furnish_vault()?
+        let ash = core.domain.PersonId.new("ash")
+        let _ = set_secret_at(zoe(), key(), FIRST_VALUE, .Some(["deploy"]), .Some("Ask Zoe"), 10)?
+        assert read_secret(zoe(), key())? == FIRST_VALUE
+
+        // Viewer and non-members cannot delete a secret.
+        assert (try delete_secret(ash, key())) is .Err(.Domain(.EditorRequired { .. }))
+        assert (try delete_secret(core.domain.PersonId.new("nobody"), key())) is .Err(.Domain(.ThingNotFound { .. }))
+        assert read_secret(zoe(), key())? == FIRST_VALUE
+
+        // Editor permanently deletes the secret.
+        let deleted = delete_secret(zoe(), key())?
+        assert deleted.events.len() == 1
+        assert sql"SELECT COUNT(*) FROM thing_secrets WHERE thing_id = 'vault-key'".scalar<i64>()? == 0i64
+        assert (try read_secret(zoe(), key())) is .Err(.Domain(.SecretNotSet { .. }))
+        let snap = load_snapshot()?
+        let .Some(thing) = snap.things.get_cloned(key()) else { assert false }
+        assert core.domain.parse_secret_meta(thing).is_none()
+        assert thing.payload_json == "{}"
+        assert snap == replayed()?
+
+        // Archiving and unarchiving cannot resurrect the deleted secret.
+        let _ = apply_at(.ArchiveThing { id: key() }, 20)?
+        let _ = apply_at(.UnarchiveThing { id: key() }, 30)?
+        assert sql"SELECT COUNT(*) FROM thing_secrets WHERE thing_id = 'vault-key'".scalar<i64>()? == 0i64
+        assert (try read_secret(zoe(), key())) is .Err(.Domain(.SecretNotSet { .. }))
+        assert !public_text()?.contains(FIRST_VALUE)
+    }
+}
+
+test "CreateThing and UpdateThing cannot smuggle masked_tail or rotated_at_ms into events, outbox, or snapshot" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate()?
+        furnish_vault()?
+        let marker = "LEAK-MARKER-SECRET-XYZ"
+        let smuggle_create = core.domain.Command.CreateThing {
+            id: core.domain.ThingId.new("smuggled"),
+            workspace_id: core.domain.WorkspaceId.new("vault"),
+            kind: core.domain.SECRET_KIND,
+            name: "Smuggled",
+            payload_json: "{\"masked_tail\":\"$marker\",\"rotated_at_ms\":42}",
+            override_of: .None,
+            disabled: false,
+        }
+        assert (try apply_at(smuggle_create, 10)) is .Err(.Domain(.InvalidPayload { .. }))
+        assert (try apply_at(.UpdateThing {
+            id: key(),
+            name: "Key",
+            payload_json: "{\"masked_tail\":\"$marker\"}",
+            disabled: .None,
+        }, 11)) is .Err(.Domain(.InvalidPayload { .. }))
+        assert (try apply_at(.UpdateThing {
+            id: key(),
+            name: "Key",
+            payload_json: "{\"rotated_at_ms\":99}",
+            disabled: .None,
+        }, 12)) is .Err(.Domain(.InvalidPayload { .. }))
+        assert !public_text()?.contains(marker)
+    }
+}
+
 test "v9 database upgrades to v10 on SQLite, keeps its threads and takes secrets and comments" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         furnish_v9()?

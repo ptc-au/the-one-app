@@ -574,3 +574,66 @@ test "v12 database upgrades to v13 on Postgres, where every device is a Thing an
         }
     }
 }
+
+@tag("pg")
+test "Postgres refuses opening newer database schema version 999 without modifying anything" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, crypto.Unaudited, tls.Disabled } {
+        let .Some(url) = std.sys.Env.var("ONE_PG_URL") else {
+            std.test.fail_msg("ONE_PG_URL must be set to run @tag(\"pg\") tests")
+            return
+        }
+        let admin_pool = sql.pg.Pool.open_url(url)?
+        defer sql.pg.Pool.close(move admin_pool)
+        provide { sql.pg.Pooled(admin_pool) } {
+            let _ = sql"DROP DATABASE IF EXISTS one_pg_future_schema WITH (FORCE)".exec()?
+            let _ = sql"CREATE DATABASE one_pg_future_schema".exec()?
+        }
+        {
+            let pool = sql.pg.Pool.open_url(replace_pg_db_name(url, "one_pg_future_schema"))?
+            defer sql.pg.Pool.close(move pool)
+            provide { sql.pg.Pooled(pool) } {
+                migrate()?
+                let _ = apply_at(.CreateWorkspace {
+                    id: core.domain.WorkspaceId.new("ws-pg-keep"),
+                    parent_id: core.domain.WorkspaceId.global(),
+                    name: "PG Keep",
+                    private: false,
+                }, 10)?
+                let before = load_snapshot()?
+                let _ = sql"INSERT INTO schema_migrations (version, name, checksum) VALUES (999, 'future_schema_v999', 'deadbeef')".exec()?
+                assert (try migrate()) == .Err(sql.Error.MigrationMismatch { version: 999i64 })
+                assert load_snapshot()? == before
+                assert sql"SELECT MAX(version) FROM schema_migrations".scalar<i64>()? == 999i64
+            }
+        }
+        provide { sql.pg.Pooled(admin_pool) } {
+            let _ = sql"DROP DATABASE IF EXISTS one_pg_future_schema WITH (FORCE)".exec()?
+        }
+    }
+}
+
+@tag("pg")
+test "all 50 event types match pure replay step-by-step on Postgres 17 and outbox drains and prunes cleanly" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, crypto.Unaudited, tls.Disabled } {
+        let .Some(url) = std.sys.Env.var("ONE_PG_URL") else {
+            std.test.fail_msg("ONE_PG_URL must be set to run @tag(\"pg\") tests")
+            return
+        }
+        let admin_pool = sql.pg.Pool.open_url(url)?
+        defer sql.pg.Pool.close(move admin_pool)
+        provide { sql.pg.Pooled(admin_pool) } {
+            let _ = sql"DROP DATABASE IF EXISTS one_pg_replay_parity WITH (FORCE)".exec()?
+            let _ = sql"CREATE DATABASE one_pg_replay_parity".exec()?
+        }
+        {
+            let pool = sql.pg.Pool.open_url(replace_pg_db_name(url, "one_pg_replay_parity"))?
+            defer sql.pg.Pool.close(move pool)
+            provide { sql.pg.Pooled(pool) } {
+                check_all_event_types_replay_parity()?
+            }
+        }
+        provide { sql.pg.Pooled(admin_pool) } {
+            let _ = sql"DROP DATABASE IF EXISTS one_pg_replay_parity WITH (FORCE)".exec()?
+        }
+    }
+}
