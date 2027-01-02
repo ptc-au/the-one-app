@@ -4,7 +4,7 @@ priv const CODEX_OLD: str = "0.179.0"
 
 priv fn versions(codex: str, app_latest: Option<str>) -> Vec<core.domain.ComponentVersion> {
     [
-        component(core.domain.APP_COMPONENT_ID, "the One App", core.domain.APP_VERSION, app_latest),
+        component(core.domain.APP_COMPONENT_ID, "Tohu", core.domain.APP_VERSION, app_latest),
         component("claude", "Claude Code", "2.2.0", .Some("2.2.0")),
         component("codex", "Codex", codex, .Some("0.180.0")),
     ]
@@ -345,7 +345,7 @@ test "the live driver reads and updates the programs on this computer, with or w
             // Without its file, the one of whoever runs this test would be next.
             let _ = shell(r"cp $1/.local/bin/agy $1/.local/bin/claude", dir, "")?
             let done = apply_updates(true, { => false }, { _ => {} })
-            assert done is .Applied { components, failure: .Some("the One App: full") }
+            assert done is .Applied { components, failure: .Some("Tohu: full") }
                 && [(c.current.clone(), c.latest.clone()) for c in components] == [(core.domain.APP_VERSION, .Some("9.1.0")), ("0.180.0", .None)]
             assert shell(r"grep -v version $1/.local/bin/codex-calls", dir, "")? == "update"
             for id in ["one-app", "rm", "codex; rm"] { assert (try UpdateDriver.update_cli(id, { => false })) is .Err(_) }
@@ -461,7 +461,7 @@ test "an update whose updater fails ends as failed" {
             defer machine.release()
             u.told(order(false))
             let states = play_out(mut u, updater, machine, 0, 1)
-            assert states[states.len() - 1] == .Failed { reason: "the One App: full" }
+            assert states[states.len() - 1] == .Failed { reason: "Tohu: full" }
         }
     }
 }
@@ -664,7 +664,7 @@ priv fn wait_for_other_network(mut a: core.client.JoinedNetwork, mut a_link: cor
     let _ = shell("sleep 0.5", "", "")?
     assert shell(CALLS, dir, "")? == ""
     send(mut b, .CancelThread { thread_id: plan() })?
-    assert versions_after(mut a, mut a_link, a_since)? == (.Failed { reason: "the One App: full" }, ["2.0.0", "2.0.0"])
+    assert versions_after(mut a, mut a_link, a_since)? == (.Failed { reason: "Tohu: full" }, ["2.0.0", "2.0.0"])
     assert shell(CALLS, dir, "")? == ALL_CALLS
     // Nobody asked here, and the versions are new all the same.
     assert versions_after(mut b, mut b_link, b_since)? == (.Idle, ["2.0.0", "2.0.0"])
@@ -682,7 +682,7 @@ priv fn update_both(mut a: core.client.JoinedNetwork, mut a_link: core.client.Li
     let _ = wait_state(mut a, mut a_link, .Downloading)?
     let _ = wait_state(mut b, mut b_link, .Downloading)?
     let _ = shell(r"touch $1/.local/bin/go", dir, "")?
-    let ended: (core.domain.DeviceUpdateState, Vec<str>) = (.Failed { reason: "the One App: full" }, ["2.0.0", "2.0.0"])
+    let ended: (core.domain.DeviceUpdateState, Vec<str>) = (.Failed { reason: "Tohu: full" }, ["2.0.0", "2.0.0"])
     assert versions_after(mut a, mut a_link, a_since)? == ended
     assert versions_after(mut b, mut b_link, b_since)? == ended
     assert shell(CALLS, dir, "")? == ALL_CALLS

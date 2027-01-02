@@ -33,7 +33,7 @@ priv fn told(mut net: core.client.JoinedNetwork, mut link: core.client.Link, cou
 priv const MAIN: str = r"cd $1/work && git status --porcelain && git symbolic-ref --short HEAD && git log --oneline | wc -l && ls"
 priv const MADE: str = r"cat $1/data/one-worktrees/*/$2/made.txt | wc -l"
 priv const BRANCH: str = r"git -C $1/data/one-worktrees/*/$2 symbolic-ref --short HEAD"
-priv const GONE: str = r"n=0; while ls -d $1/data/one-worktrees/*/$2 >/dev/null 2>&1 && [ $n -lt 100 ]; do n=$((n + 1)); sleep 0.05; done; ls $1/data/one-worktrees/*; git -C $1/work branch --list 'fix/*' | wc -l"
+priv const GONE: str = r"n=0; while ls $1/data/one-worktrees/* | grep -q ^$2 && [ $n -lt 100 ]; do n=$((n + 1)); sleep 0.05; done; ls $1/data/one-worktrees/*; git -C $1/work branch --list 'fix/*' | wc -l"
 
 /// Threads that work in worktrees of their own, and the parent that hears of each.
 priv fn delegate_work(mut net: core.client.JoinedNetwork, mut link: core.client.Link, dir: str)
@@ -238,4 +238,61 @@ test "a worktree that another thread shares stays, also when its thread's ID is 
         thread_id: guest, actor_id: .None, device_id: .None, harness: .None, model: .None, worktree_path: .Some(path),
     }, .Runner(here))?
     assert w.c.worktree_in_use_by_other(w.snapshot, owner, .None) && !w.c.worktree_in_use_by_other(w.snapshot, chat(), .None)
+}
+
+priv const WORK: str = r"cat $1/vendor/work $1/own/work 2>/dev/null || true"
+
+priv const WITH_SUBMODULE: str = """
+git init -q -b main $$1/lib
+cd $$1/lib
+echo lib > lib.txt
+git add .
+git -c user.name=bo -c user.email=bo@example.com commit -q -m lib
+cd $$1/work
+git config protocol.file.allow always
+git -c protocol.file.allow=always submodule --quiet add $$1/lib vendor
+git -c user.name=bo -c user.email=bo@example.com commit -q -m vendor
+"""
+
+test "work in a repository inside a worktree outlives archiving and the sweep at startup" {
+    provide { std.sys.Host, std.Log.Sim } {
+        let temp = std.test.TempDir.with_prefix("one-runner-wt")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        furnish(dir)?
+        let _ = shell(WITH_SUBMODULE, dir, "")?
+        let config = RunnerConfig { data_dir: "$dir/data", ..config_for("http://127.0.0.1:1", dir) }
+        let lock = WorktreeLock.new()
+        defer lock.release()
+        let cases: Vec<(str, str)> = [
+            ("dirty", "git submodule --quiet update --init; echo work > vendor/work"),
+            ("unpushed", "git submodule --quiet update --init; cd vendor; echo work > work; git add .; git commit -qm work"),
+            ("commits", "git init -q own; cd own; echo work > work; git add .; git commit -qm work"),
+            ("files", "git init -q own; echo work > own/work"),
+            ("ignored", "echo /own > .gitignore; git init -q own; cd own; echo work > work; git add .; git commit -qm work"),
+            ("clean", "git submodule --quiet update --init"),
+        ]
+        for (name, script) in cases {
+            let id = core.domain.ThreadId.new(name)
+            let turn = Turn { id: core.domain.MessageId.new("m"), thread_id: id.clone(), actor_id: .None, text: "hi", harness: .None, model: .None, worktree: .Some("fix/$name") }
+            let folder = folder_for(config, turn, lock)?
+            let _ = shell("cd \"$$1\"; git() { command git -c protocol.file.allow=always -c user.name=bo -c user.email=bo@example.com \"$$@\"; }; $script", folder, "")?
+            if name == "clean" { continue }
+            assert tidy(config, id, lock)
+            assert shell(WORK, folder, "")? == "work"
+        }
+        sweep_orphan_worktrees(config, [], [], lock)
+        for (name, _) in cases {
+            let folder = thread_worktree(config.data_dir, config.base_url, core.domain.ThreadId.new(name)).path()
+            assert shell(WORK, folder, "")? == (if name == "clean" { "" } else { "work" })
+            assert std.sys.Fs.exists(folder)? == (name != "clean")
+        }
+
+        // A thread that shares a worktree doesn't run in it while it is half restored.
+        let shared = thread_worktree(config.data_dir, config.base_url, core.domain.ThreadId.new("dirty")).path()
+        let guest = Turn { id: core.domain.MessageId.new("m"), thread_id: core.domain.ThreadId.new("guest"), actor_id: .None, text: "hi", harness: .None, model: .None, worktree: .None, workdir_override: .Some(shared.clone()) }
+        assert folder_for(config, guest, lock)? == shared
+        std.sys.write_text("$shared.partial", "")?
+        assert (try folder_for(config, guest, lock)) is .Err(core.harness.HarnessError.Git(_))
+    }
 }

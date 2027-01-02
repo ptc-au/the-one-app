@@ -649,8 +649,6 @@ test "checkpoints preserve ignored files when .gitignore changes, avoid token co
         let git_dir = run_shell("git -C '$wt' rev-parse --absolute-git-dir")?.trim().clone()
         let leaked = run_shell("ls '$git_dir' | grep 'one-cp-' || true")?.trim().clone()
         assert leaked == ""
-
-        remove_worktree(repo, wt)?
     }
 }
 

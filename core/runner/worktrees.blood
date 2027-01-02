@@ -39,12 +39,15 @@ priv fn worktree_of(config: RunnerConfig, thread: core.domain.ThreadId) -> core.
 /// The folder that a turn works in: a shared parent checkout when inherited, or the thread's own worktree when it asks
 /// for one. A turn that can't have its worktree doesn't run, because it was promised to leave the main checkout alone.
 priv fn folder_for(config: RunnerConfig, turn: Turn, lock: WorktreeLock) -> str
-    needs { std.sys.Process, std.sys.Env, std.sys.Fs }
+    needs { std.Log, std.sys.Process, std.sys.Env, std.sys.Fs }
     fails { core.harness.HarnessError }
 {
     if turn.workdir_override is .Some(dir) {
         let present = std.sys.Fs.exists(dir) catch { std.sys.IoError { .. } => false }
-        if present { return dir.clone() }
+        if present {
+            if core.harness.is_partial_worktree(dir) { fail core.harness.HarnessError.Git("the worktree that this thread shares isn't fully restored yet") }
+            return dir.clone()
+        }
         if turn.worktree.is_none() {
             fail core.harness.HarnessError.Git("the saved worktree folder is no longer on this device")
         }
@@ -52,22 +55,34 @@ priv fn folder_for(config: RunnerConfig, turn: Turn, lock: WorktreeLock) -> str
     let .Some(branch) = turn.worktree else { return config.workdir.clone() }
     if config.data_dir.is_empty() { fail core.harness.HarnessError.Git("this runner has no data folder to keep worktrees in") }
     let wt = worktree_of(config, turn.thread_id)
-    let res: Result<str, core.harness.HarnessError> = lock.gate.with { mut _ =>
+    let res: Result<core.harness.OpenedWorktree, core.harness.HarnessError> = lock.gate.with { mut _ =>
         try core.harness.open_thread_worktree(wt, config.workdir, branch)
     }
-    res?
+    let opened = res?
+    if opened.left_draft is .Some(draft) {
+        std.Log.warn("core.runner.draft_not_restored", [
+            .Str("thread", turn.thread_id.as_str()), .Str("ref", draft), .Str("why", "the branch moved on since the thread was archived"),
+        ])
+    }
+    opened.folder.clone()
 }
 
+/// Whether there is nothing more to do. A worktree that is kept for the work in it is looked at again when the runner
+/// starts, and not after every event.
 priv fn tidy(config: RunnerConfig, thread: core.domain.ThreadId, lock: WorktreeLock) -> bool
     needs { std.Log, std.sys.Process, std.sys.Env, std.sys.Fs }
 {
     if config.data_dir.is_empty() { return true }
     let wt = worktree_of(config, thread)
-    let res: Result<(), core.harness.HarnessError> = lock.gate.with { mut _ =>
+    let res: Result<core.harness.WorktreeRemoval, core.harness.HarnessError> = lock.gate.with { mut _ =>
         try core.harness.remove_thread_worktree(wt)
     }
     match res {
-        .Ok(_) => true,
+        .Ok(.Removed) => true,
+        .Ok(.Kept { why }) => {
+            std.Log.warn("core.runner.worktree_kept", [.Str("thread", thread.as_str()), .Str("why", why)])
+            true
+        },
         .Err(e) => {
             let why = "$e"
             std.Log.warn("core.runner.worktree_left", [.Str("thread", thread.as_str()), .Str("error", why)])
@@ -109,12 +124,16 @@ pub fn sweep_orphan_worktrees(
             continue
         }
         let wt = worktree_of(config, thread)
-        let res: Result<(), core.harness.HarnessError> = lock.gate.with { mut _ =>
+        let res: Result<core.harness.WorktreeRemoval, core.harness.HarnessError> = lock.gate.with { mut _ =>
             try core.harness.remove_thread_worktree(wt)
         }
-        if res is .Err(e) {
-            let why = "$e"
-            std.Log.warn("core.runner.orphan_worktree_left", [.Str("dir", entry.name), .Str("error", why)])
+        match res {
+            .Ok(.Removed) => {},
+            .Ok(.Kept { why }) => std.Log.warn("core.runner.orphan_worktree_kept", [.Str("dir", entry.name), .Str("why", why)]),
+            .Err(e) => {
+                let why = "$e"
+                std.Log.warn("core.runner.orphan_worktree_left", [.Str("dir", entry.name), .Str("error", why)])
+            },
         }
     }
 }
@@ -172,7 +191,7 @@ fn Coordinator.worktree_in_use_by_other(c: Coordinator, snapshot: core.domain.Sn
 }
 
 /// A thread that was restored while its worktree went away gets to what was said in the meantime.
-/// Only marks the thread as tidied when removal succeeded; failed removals are retried on the next sync.
+/// Only marks the thread as tidied when its worktree is gone or kept on purpose; failed removals are retried on the next sync.
 fn Coordinator.end_tidying(mut c: Coordinator, snapshot: core.domain.Snapshot, thread: core.domain.ThreadId, ok: bool, mut out: Vec<Action>) {
     let .Some(waiting) = c.tidying.remove(thread) else { return }
     if ok {

@@ -191,7 +191,7 @@ priv fn codex_refusal(id: str, method: str) -> str {
 /// The first thing that Codex has to hear.
 fn CodexServer.greet(mut s: CodexServer, give_up: || -> bool) -> Result<(), str> fails { HarnessError } {
     let params = CodexInitializeParams {
-        client_info: CodexClientInfo { name: "the-one-app", title: "the One App", version: "2.0.0" },
+        client_info: CodexClientInfo { name: "the-one-app", title: "Tohu", version: "2.0.0" },
         capabilities: CodexCapabilities { experimental_api: true },
     }
     let greeted = s.call("initialize", params, give_up)?

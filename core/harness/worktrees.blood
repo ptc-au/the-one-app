@@ -1,6 +1,7 @@
 namespace core.harness
 
-/// The name of the checkpoint that keeps what wasn't committed when a worktree was removed.
+/// The label of a draft: what wasn't committed when a worktree was removed. Earlier versions kept one per thread, as a
+/// checkpoint with this name.
 priv const ARCHIVED: str = "archived"
 
 /// Whose worktree it is. `root` is a folder for worktrees only, and `space` keeps networks with the same thread IDs apart.
@@ -21,13 +22,58 @@ priv fn ThreadWorktree.space_dir(w: ThreadWorktree) -> str {
     hash[0..16].clone()
 }
 
-priv fn ThreadWorktree.archived_spec(w: ThreadWorktree) -> CheckpointSpec {
-    CheckpointSpec { thread_id: w.thread_id.clone(), turn_id: ARCHIVED, label: ARCHIVED, space: .Some(w.space.clone()) }
+/// Where the thread's drafts are. Each has a number, so that none takes the place of another.
+priv fn ThreadWorktree.draft_dir(w: ThreadWorktree) -> str {
+    "refs/one/archived/${safe_ref_token(w.space)}/${safe_ref_token(w.thread_id)}"
+}
+
+/// The thread's latest draft, and the ref for the next one.
+priv fn ThreadWorktree.drafts(w: ThreadWorktree, repo: str) -> (Option<str>, str) needs { std.sys.Process, std.sys.Env } fails { HarnessError } {
+    let dir = w.draft_dir()
+    let old = "${checkpoint_dir(CheckpointSpec { thread_id: w.thread_id.clone(), turn_id: ARCHIVED, space: .Some(w.space.clone()) })}/$ARCHIVED"
+    // Sorted by name, which puts the old one first.
+    let refs = [name.clone() for name in git_run(repo, ["for-each-ref", "--format=%(refname)", old, dir.clone()])?.lines()]
+    if refs.is_empty() { return (.None, "$dir/${draft_name(1)}") }
+    let latest = refs[refs.len() - 1].clone()
+    let number: u64 = match try std.text.strip_prefix(latest, "$dir/") {
+        .Ok(name) => std.num.parse_u64(name) catch { _ => fail HarnessError.Git("$latest isn't a draft") },
+        .Err(_) => 0,
+    }
+    (.Some(latest), "$dir/${draft_name(number + 1)}")
+}
+
+/// Padded, so that the refs sort by number.
+priv fn draft_name(number: u64) -> str {
+    let digits = "$number"
+    if digits.len() >= 10 { digits } else { "${"0".repeat(10 - digits.len())}$digits" }
+}
+
+/// There while the worktree at `path` is being made or removed, when its files aren't what the thread left.
+priv fn partial_marker(path: str) -> str { "$path.partial" }
+
+priv fn is_partial(path: str) -> bool needs { std.sys.Fs } fails { HarnessError } {
+    std.sys.Fs.exists(partial_marker(path)) catch { e => fail HarnessError.Git("couldn't look at $path: $e") }
+}
+
+priv fn mark_partial(path: str) needs { std.sys.Fs } fails { HarnessError } {
+    std.sys.write_text(partial_marker(path), "") catch { e => fail HarnessError.Git("couldn't make a file beside $path: $e") }
+}
+
+/// Whether `path` is a thread's worktree that nothing may run in, because it is half made or half removed.
+pub fn is_partial_worktree(path: str) -> bool needs { std.sys.Fs } { (try is_partial(path)) != .Ok(false) }
+
+/// The worktree that a thread got.
+@derive(Eq, Show)
+pub struct OpenedWorktree {
+    /// The folder in it that matches the one in the main checkout.
+    pub folder: str,
+    /// The ref of the draft that wasn't restored, because the branch went on without it.
+    pub left_draft: Option<str> = .None,
 }
 
 /// Makes the thread's worktree of the repository that `repo_dir` is in, on a new branch from its HEAD, or on the branch
-/// when it is there already. The next turns get the same worktree. Returns the folder in it that matches `repo_dir`.
-pub fn open_thread_worktree(w: ThreadWorktree, repo_dir: str, branch: str) -> str
+/// when it is there already. The next turns get the same worktree.
+pub fn open_thread_worktree(w: ThreadWorktree, repo_dir: str, branch: str) -> OpenedWorktree
     needs { std.sys.Process, std.sys.Env, std.sys.Fs }
     fails { HarnessError }
 {
@@ -36,44 +82,199 @@ pub fn open_thread_worktree(w: ThreadWorktree, repo_dir: str, branch: str) -> st
     std.sys.Fs.make_dir_all("${w.root}/${w.space_dir()}") catch { e => fail HarnessError.Git("couldn't make a folder for it: $e") }
     let path = "${resolved(w.root)?}/${w.inner_path()}"
     let repo = common_dir(repo_dir)?
-    if (try std.sys.Fs.stat(path)) is .Ok(_) {
-        if !is_worktree_root(path) || common_dir(path)? != repo { fail HarnessError.Git("$path is there already, and isn't a worktree of $repo_dir") }
-    } else {
-        // Git still knows a worktree whose folder was deleted by hand, and would refuse to make it again.
-        if git_run(repo_dir, ["worktree", "list", "--porcelain"])?.split("\n").contains("worktree $path") {
-            let _ = git_run(repo_dir, ["worktree", "remove", "--force", "--", path.clone()])?
+    clear_remains(path)?
+    let found = (try std.sys.Fs.stat(path)) is .Ok(_)
+    if found && (!is_worktree_root(path) || common_dir(path)? != repo) {
+        fail HarnessError.Git("$path is there already, and isn't a worktree of $repo_dir")
+    }
+    let left_draft: Option<str> = .None
+    if !found || is_partial(path)? {
+        if found {
+            if unsaved_nested_work(path)? is .Some(why) { fail HarnessError.Git("$path is only half restored, and can't be made again: $why") }
+            delete_worktree(repo, path)?
+        } else if git_run(repo_dir, ["worktree", "list", "--porcelain"])?.split("\n").contains("worktree $path") {
+            // Git still knows a worktree whose folder was deleted by hand, and would refuse to make it again.
+            if unpushed_in(["${admin_dir(repo, w)?}/modules"], repo)? is .Some(why) { fail HarnessError.Git("the folder $path is gone, but $why") }
+            delete_worktree(repo, path)?
         }
-        add_worktree(w, repo_dir, path, branch)?
+        mark_partial(path)?
+        left_draft = add_worktree(w, repo_dir, path, branch)?
+        // A marker that stayed would have the next turn throw away what this one does.
+        std.sys.Fs.remove(partial_marker(path)) catch { e => fail HarnessError.Git("couldn't finish $path: $e") }
     }
     // Empty at the top of the repository, and otherwise with a slash at its end.
     let prefix = git_run(repo_dir, ["rev-parse", "--show-prefix"])?.trim().clone()
-    if prefix.is_empty() { return path }
+    if prefix.is_empty() { return OpenedWorktree { folder: path, left_draft } }
     let inner = "$path/${prefix[0..prefix.len() - 1]}"
-    if (try std.sys.Fs.stat(inner)) is .Ok(found) && found.kind == .Dir { inner } else { path }
+    OpenedWorktree { folder: if (try std.sys.Fs.stat(inner)) is .Ok(at) && at.kind == .Dir { inner } else { path }, left_draft }
 }
 
-priv fn add_worktree(w: ThreadWorktree, repo_dir: str, path: str, branch: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { HarnessError } {
+/// Returns the draft that it didn't restore.
+priv fn add_worktree(w: ThreadWorktree, repo_dir: str, path: str, branch: str) -> Option<str>
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs }
+    fails { HarnessError }
+{
     if (try git_run(repo_dir, ["show-ref", "--verify", "--quiet", "refs/heads/$branch"])) is .Err(_) {
-        let _ = git_run(repo_dir, ["worktree", "add", "-b", branch.clone(), "--", path.clone(), "HEAD"])?
-        return
+        let _ = git_run(repo_dir, ["worktree", "add", "-b", branch.clone(), "--", path.clone(), "HEAD"], CHECKOUT_TIMEOUT_NS)?
+    } else {
+        let _ = git_run(repo_dir, ["worktree", "add", "--", path.clone(), branch.clone()], CHECKOUT_TIMEOUT_NS)?
     }
-    let _ = git_run(repo_dir, ["worktree", "add", "--", path.clone(), branch.clone()])?
     // A restored thread gets back what it hadn't committed, unless its branch went on without it.
-    let saved = checkpoint_ref(w.archived_spec())
-    if (try git_run(path, ["rev-parse", "--verify", "$saved^"])) is .Ok(base) && base == git_run(path, ["rev-parse", "HEAD"])? {
-        restore_checkpoint(path, saved)?
-    }
+    let (.Some(draft), _) = w.drafts(path)? else { return .None }
+    if git_run(path, ["rev-parse", "--verify", "$draft^"])? != git_run(path, ["rev-parse", "HEAD"])? { return .Some(draft) }
+    restore_checkpoint(path, draft)?
+    .None
 }
 
-/// Removes the thread's worktree, when it has one. Its branch stays, and so does what wasn't committed, as a checkpoint.
-pub fn remove_thread_worktree(w: ThreadWorktree) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { HarnessError } {
+@derive(Eq, Show)
+pub enum WorktreeRemoval {
+    Removed,
+    /// It has work that only this folder has.
+    Kept { why: str },
+}
+
+/// Removes the thread's worktree, when it has one. Its branch stays, and so does what wasn't committed, as a draft. A
+/// draft holds no work of the repositories inside the worktree, and so a worktree with such work is kept.
+pub fn remove_thread_worktree(w: ThreadWorktree) -> WorktreeRemoval needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { HarnessError } {
     let path = w.path()
-    if (try std.sys.Fs.stat(path)) is .Err(_) { return }
+    if (try std.sys.Fs.stat(path)) is .Err(_) {
+        remove_file_quiet(partial_marker(path))
+        return .Removed
+    }
     // A link in the way could lead to a folder that isn't ours to remove.
     let full = "${resolved(w.root)?}/${w.inner_path()}"
+    if resolved(path)? == full {
+        clear_remains(full)?
+        if (try std.sys.Fs.stat(full)) is .Err(_) {
+            remove_file_quiet(partial_marker(full))
+            return .Removed
+        }
+    }
     if resolved(path)? != full || !is_worktree_root(full) { fail HarnessError.Git("$path isn't a worktree of its own") }
-    let _ = capture_checkpoint(full, w.archived_spec())?
-    let _ = git_run(common_dir(full)?, ["worktree", "remove", "--force", "--force", "--", full])?
+    match try unsaved_nested_work(full) {
+        .Ok(.None) => {},
+        .Ok(.Some(why)) => return .Kept { why },
+        .Err(e) => return .Kept { why: "couldn't look for repositories in it: $e" },
+    }
+    // The files of a partial one would hide the draft that they come from.
+    if !is_partial(full)? {
+        save_draft(w, full)?
+        mark_partial(full)?
+    }
+    delete_worktree(common_dir(full)?, full)?
+    remove_file_quiet(partial_marker(full))
+    .Removed
+}
+
+priv fn save_draft(w: ThreadWorktree, path: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { HarnessError } {
+    let files = save_files(path, ARCHIVED, GIT_TIMEOUT_NS)?
+    let (_, next) = w.drafts(path)?
+    // The empty old value makes Git refuse when the ref is there already.
+    let _ = git_run(path, ["update-ref", next, files.commit_oid, ""])?
+}
+
+/// Deletes what is left of a worktree whose removal stopped after its `.git` was gone, which Git no longer does.
+priv fn clear_remains(path: str) needs { std.sys.Fs } fails { HarnessError } {
+    let here = (try std.sys.Fs.stat(path)) is .Ok(found) && found.kind == .Dir
+    if !here || !is_partial(path)? || (try std.sys.Fs.stat("$path/.git")) is .Ok(_) { return }
+    if !nested_repos(path)?.is_empty() { fail HarnessError.Git("$path is only half removed, and has a repository in it") }
+    std.sys.Fs.remove_tree(path) catch { e => fail HarnessError.Git("couldn't remove $path: $e") }
+}
+
+priv fn delete_worktree(repo: str, path: str) needs { std.sys.Process, std.sys.Env } fails { HarnessError } {
+    let _ = git_run(repo, ["worktree", "remove", "--force", "--force", "--", path.clone()], CHECKOUT_TIMEOUT_NS)?
+}
+
+/// What repositories inside the worktree have that would be lost with it: changes, or commits that no remote has. Fails
+/// when one can't be looked at.
+priv fn unsaved_nested_work(top: str) -> Option<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { HarnessError } {
+    // The repositories of submodules, also of those that aren't checked out any more, are in the worktree's Git folder.
+    let stores: Vec<str> = ["${git_dir_of(top)?}/modules"]
+    if files_in_unused_submodule(top)? is .Some(why) { return .Some(why) }
+    for repo in nested_repos(top)? {
+        let name = repo[top.len() + 1..repo.len()]
+        // With a broken `.git`, Git would answer for the repository around it.
+        if git_run(repo, ["rev-parse", "--show-toplevel"])?.trim() != repo { fail HarnessError.Git("$name isn't a working repository") }
+        let changes = git_run(
+            repo,
+            ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"],
+        )?
+        if !changes.is_empty() { return .Some("the repository $name has changes that aren't committed") }
+        if files_in_unused_submodule(repo)? is .Some(why) { return .Some(why) }
+        stores.push(git_dir_of(repo)?)
+    }
+    unpushed_in(stores, top)?
+}
+
+/// Every folder below `top` with a `.git` of its own. It doesn't follow links.
+priv fn nested_repos(top: str) -> Vec<str> needs { std.sys.Fs } fails { HarnessError } {
+    let repos: Vec<str> = []
+    let pending: Vec<str> = [top.clone()]
+    while (try pending.pop()) is .Ok(dir) {
+        let listing = std.sys.Fs.list_lossless(dir) catch { e => fail HarnessError.Git("couldn't list $dir: $e") }
+        for name in listing.invalid {
+            let found = std.sys.Fs.stat_os(std.path.OsPath.from_str(dir).join(name)) catch { e => fail HarnessError.Git("couldn't look into $dir: $e") }
+            if found.kind == .Dir { fail HarnessError.Git("$dir has a folder whose name isn't UTF-8") }
+        }
+        for entry in listing.entries {
+            if entry.name == ".git" {
+                if dir != top { repos.push(dir.clone()) }
+            } else if entry.kind == .Dir {
+                pending.push("$dir/${entry.name}")
+            }
+        }
+    }
+    repos
+}
+
+/// Git overlooks files in the folder of a submodule that isn't checked out, and so they are in no status and no draft.
+priv fn files_in_unused_submodule(repo: str) -> Option<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { HarnessError } {
+    for entry in split_nul(git_run(repo, ["ls-files", "--stage", "-z"])?)? {
+        if !entry.starts_with("160000 ") { continue }
+        let .Ok(tab) = try entry.find("\t") else { continue }
+        let dir = "$repo/${entry[tab + 1..entry.len()]}"
+        if (try std.sys.Fs.stat(dir)) is .Ok(found) && found.kind == .Dir {
+            let inside = std.sys.Fs.list(dir) catch { e => fail HarnessError.Git("couldn't list $dir: $e") }
+            if !inside.is_empty() && !inside.any({ file => file.name == ".git" }) { return .Some("$dir is a submodule that isn't checked out, and has files") }
+        }
+    }
+    .None
+}
+
+/// Looks for commits that no remote has in the Git folders at or below `stores`, and in those of their submodules.
+priv fn unpushed_in(stores: [str], work_tree: str) -> Option<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { HarnessError } {
+    let pending: Vec<str> = [dir.clone() for dir in stores]
+    while (try pending.pop()) is .Ok(dir) {
+        if !(std.sys.Fs.exists(dir) catch { e => fail HarnessError.Git("couldn't look at $dir: $e") }) { continue }
+        let entries = std.sys.Fs.list(dir) catch { e => fail HarnessError.Git("couldn't list $dir: $e") }
+        if !entries.any({ entry => entry.name == "HEAD" }) {
+            for entry in entries { if entry.kind == .Dir { pending.push("$dir/${entry.name}") } }
+            continue
+        }
+        // The reflog also has what was only ever on a detached HEAD, and older stashes.
+        let unpushed = git_run(
+            work_tree,
+            ["--git-dir", dir.clone(), "--work-tree", work_tree.clone(), "rev-list", "--max-count=1", "HEAD", "--all", "--reflog", "--not", "--remotes", "--"],
+        )?
+        if !unpushed.is_empty() { return .Some("the repository with the Git folder $dir has commits that no remote has") }
+        pending.push("$dir/modules")
+    }
+    .None
+}
+
+/// The Git folder of a worktree whose own folder is gone.
+priv fn admin_dir(repo: str, w: ThreadWorktree) -> str needs { std.sys.Fs } fails { HarnessError } {
+    let entries = std.sys.Fs.list("$repo/worktrees") catch { e => fail HarnessError.Git("couldn't list the worktrees of $repo: $e") }
+    for entry in entries {
+        let dir = "$repo/worktrees/${entry.name}"
+        let .Some(link): Option<str> = try std.sys.Fs.read_text("$dir/gitdir") else { continue }
+        if link.trim().ends_with("/${w.inner_path()}/.git") { return dir }
+    }
+    fail HarnessError.Git("couldn't find the Git folder of ${w.path()}")
+}
+
+priv fn git_dir_of(dir: str) -> str needs { std.sys.Process, std.sys.Env } fails { HarnessError } {
+    git_run(dir, ["rev-parse", "--absolute-git-dir"])?.trim().clone()
 }
 
 priv fn resolved(path: str) -> str needs { std.sys.Fs } fails { HarnessError } {
@@ -81,12 +282,12 @@ priv fn resolved(path: str) -> str needs { std.sys.Fs } fails { HarnessError } {
 }
 
 /// Whether `path` is the top of a linked worktree. The main checkout of a repository has its Git folder inside it.
-priv fn is_worktree_root(path: str) -> bool needs { std.sys.Process } {
+priv fn is_worktree_root(path: str) -> bool needs { std.sys.Process, std.sys.Env } {
     (try git_run(path, ["rev-parse", "--show-toplevel"])) is .Ok(top) && top.trim() == path
         && (try common_dir(path)) is .Ok(common) && common != "$path/.git"
 }
 
 /// The Git folder that all worktrees of a repository share.
-priv fn common_dir(dir: str) -> str needs { std.sys.Process } fails { HarnessError } {
+priv fn common_dir(dir: str) -> str needs { std.sys.Process, std.sys.Env } fails { HarnessError } {
     git_run(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim().clone()
 }

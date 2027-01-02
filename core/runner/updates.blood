@@ -226,7 +226,7 @@ priv fn apply_updates(include_clis: bool, give_up: || -> bool, tell: core.domain
     tell(.Applying)
     if outdated[0].id == core.domain.APP_COMPONENT_ID {
         if UpdateDriver.can_update_app() { tell(.Restarting) }
-        if (try UpdateDriver.update_app(give_up)) is .Err(UpdateFailed { why }) { failures.push("the One App: $why") }
+        if (try UpdateDriver.update_app(give_up)) is .Err(UpdateFailed { why }) { failures.push("Tohu: $why") }
     }
     let after = UpdateDriver.check(give_up)
     if failures.is_empty() {

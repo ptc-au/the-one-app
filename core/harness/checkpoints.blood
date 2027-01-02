@@ -4,6 +4,26 @@ priv const EMPTY_TREE_OID: str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 /// A file name holds 255 bytes, and Git adds `.lock` to it.
 priv const MAX_TOKEN_BYTES: u64 = 200
 priv const TOKEN_START_BYTES: u64 = 100
+priv const GIT_TIMEOUT_NS: u64 = 30_000_000_000
+/// For the commands that write or remove a whole checkout.
+priv const CHECKOUT_TIMEOUT_NS: u64 = 300_000_000_000
+priv const MAX_THREAD_CHECKPOINTS: u64 = 200
+priv const MAX_SPACE_CHECKPOINTS: u64 = 2_000
+
+/// What a Git hook sets for the programs it starts. Git would work on the hook's repository instead of the one in `cwd`.
+priv const REPO_VARS: [str; 11] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_PREFIX",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_NAMESPACE",
+    "GIT_GRAFT_FILE",
+    "GIT_SHALLOW_FILE",
+]
 
 @sealed
 @derive(Eq, Show, std.Json)
@@ -48,6 +68,8 @@ pub struct CheckpointSpec {
     pub prev_ref: Option<str> = .None,
     /// Keeps apart checkpoints of one repository whose thread and turn IDs can be the same.
     pub space: Option<str> = .None,
+    /// How long each Git command may take.
+    pub timeout_ns: u64 = GIT_TIMEOUT_NS,
 }
 
 /// Hex-encodes arbitrary strings into a collision-free Git-ref-safe and filename-safe token.
@@ -77,37 +99,37 @@ pub fn safe_ref_token(raw: str) -> str {
     "${token[0..TOKEN_START_BYTES]}_h${std.enc.hex_32(std.crypto.sha256(raw))}"
 }
 
+/// A Git command that works on the repository in `cwd`, whatever this process was started from. `env` has the last word.
+priv fn git_command(cwd: str, args: [str], env: [(str, str)], timeout_ns: u64) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = std.sys.command("git")
+    std.sys.in_dir(mut cmd, cwd)
+    std.sys.timeout(mut cmd, timeout_ns)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let entries = [
+        entry.clone() for entry in merged_env([("GIT_TERMINAL_PROMPT", "0"), ("LC_ALL", "C")])
+        if !REPO_VARS.any({ name => entry.starts_with("$name=") }) && !env.any({ pair => entry.starts_with("${pair.0}=") })
+    ]
+    for pair in env { entries.push("${pair.0}=${pair.1}") }
+    cmd.env = .Some(entries)
+    cmd
+}
+
 priv fn git_run_env(
     cwd: str,
     args: [str],
-    env_overrides: [(str, str)],
+    env: [(str, str)],
+    timeout_ns: u64 = GIT_TIMEOUT_NS,
 ) -> str needs { std.sys.Process, std.sys.Env } fails { HarnessError } {
-    let cmd = std.sys.command("git")
-    std.sys.in_dir(mut cmd, cwd)
-    for a in args {
-        std.sys.arg(mut cmd, a)
-    }
-    if env_overrides.len() > 0 {
-        cmd.env = .Some(merged_env(env_overrides))
-    }
-    let out = std.sys.Process.run(cmd) catch {
+    let out = std.sys.Process.run(git_command(cwd, args, env, timeout_ns)) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail HarnessError.Git("git ${args[0]} took too long in $cwd"),
         std.sys.IoError { .. } => fail HarnessError.Git("git io failed in $cwd"),
         std.sys.Nonzero { output, .. } => fail HarnessError.Git("git failed: ${output.stderr}"),
     }
     out.stdout
 }
 
-priv fn git_run(cwd: str, args: [str]) -> str needs { std.sys.Process } fails { HarnessError } {
-    let cmd = std.sys.command("git")
-    std.sys.in_dir(mut cmd, cwd)
-    for a in args {
-        std.sys.arg(mut cmd, a)
-    }
-    let out = std.sys.Process.run(cmd) catch {
-        std.sys.IoError { .. } => fail HarnessError.Git("git io failed in $cwd"),
-        std.sys.Nonzero { output, .. } => fail HarnessError.Git("git failed: ${output.stderr}"),
-    }
-    out.stdout
+priv fn git_run(cwd: str, args: [str], timeout_ns: u64 = GIT_TIMEOUT_NS) -> str needs { std.sys.Process, std.sys.Env } fails { HarnessError } {
+    git_run_env(cwd, args, [], timeout_ns)?
 }
 
 /// Makes a folder that nobody else has, for an index that isn't the user's.
@@ -133,23 +155,17 @@ priv fn remove_file_quiet(path: str) needs { std.sys.Fs } {
 }
 
 /// Whether `dir` is inside a Git working tree, so that it can be checkpointed.
-pub fn is_git_worktree(dir: str) -> bool needs { std.sys.Process } {
+pub fn is_git_worktree(dir: str) -> bool needs { std.sys.Process, std.sys.Env } {
     (try git_run(dir, ["rev-parse", "--is-inside-work-tree"])) is .Ok(out) && out.trim() == "true"
 }
 
-pub fn create_worktree(spec: WorktreeSpec) -> WorktreeInfo needs { std.sys.Process } fails { HarnessError } {
+pub fn create_worktree(spec: WorktreeSpec) -> WorktreeInfo needs { std.sys.Process, std.sys.Env } fails { HarnessError } {
     let _ = git_run(
         spec.repo_dir,
         ["worktree", "add", "-b", spec.branch.clone(), spec.worktree_dir.clone(), spec.base_ref.clone()],
+        CHECKOUT_TIMEOUT_NS,
     )?
     WorktreeInfo { path: spec.worktree_dir.clone(), branch: spec.branch.clone() }
-}
-
-pub fn remove_worktree(
-    repo_dir: str,
-    worktree_dir: str,
-) needs { std.sys.Process } fails { HarnessError } {
-    let _ = git_run(repo_dir, ["worktree", "remove", "--force", worktree_dir.clone()])?
 }
 
 priv fn parse_numstat(output: str) -> (u64, u64) {
@@ -172,30 +188,110 @@ priv fn parse_numstat(output: str) -> (u64, u64) {
     (added, removed)
 }
 
+/// Fills the index at `tmp_index` with HEAD. It starts from the worktree's own index, whose file times let `git add` skip
+/// the files that didn't change.
+priv fn read_head(toplevel: str, git_dir: str, tmp_index: str, idx_env: [(str, str)], timeout_ns: u64)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs }
+    fails { HarnessError }
+{
+    if (try reuse_index(toplevel, "$git_dir/index", tmp_index, idx_env, timeout_ns)) == .Ok(true) { return }
+    remove_file_quiet(tmp_index)
+    remove_file_quiet("$tmp_index.lock")
+    let _ = git_run_env(toplevel, ["read-tree", "HEAD"], idx_env, timeout_ns)?
+}
+
+/// Whether the copy can be used. In one with files that Git was told not to look at, such as those outside a sparse
+/// checkout, `git add` would miss changes.
+priv fn reuse_index(toplevel: str, index: str, tmp_index: str, idx_env: [(str, str)], timeout_ns: u64) -> bool
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs }
+    fails { HarnessError }
+{
+    let .Ok(found) = try std.sys.Fs.stat(index) else { return false }
+    if found.kind != .File { return false }
+    let _ = std.sys.Fs.copy_file(index, tmp_index) catch { e => fail HarnessError.Git("couldn't copy the index: $e") }
+    let _ = git_run_env(
+        toplevel,
+        ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.splitIndex=false", "read-tree", "--reset", "HEAD"],
+        idx_env,
+        timeout_ns,
+    )?
+    // Git looks into a file that is as new as the index, because it may have changed right after. A newer copy would hide
+    // such a change.
+    std.sys.Fs.set_times(tmp_index, .Omit, .At { value: found.modified }) catch { e => fail HarnessError.Git("couldn't date the index: $e") }
+    !git_run_env(toplevel, ["ls-files", "-v"], idx_env, timeout_ns)?.split("\n").any({ line => !line.is_empty() && !line.starts_with("H ") })
+}
+
 /// Stages every file. Git refuses to when there is a repository without commits inside this one, and such a repository
 /// is left out.
-priv fn stage_all(toplevel: str, idx_env: [(str, str)]) needs { std.sys.Process, std.sys.Env } fails { HarnessError } {
-    let refused = match try git_run_env(toplevel, ["add", "-A"], idx_env) {
+priv fn stage_all(toplevel: str, idx_env: [(str, str)], timeout_ns: u64) needs { std.sys.Process, std.sys.Env } fails { HarnessError } {
+    let add: Vec<str> = ["-c", "core.fsmonitor=false", "add", "-A", "--", "."]
+    let refused = match try git_run_env(toplevel, add, idx_env, timeout_ns) {
         .Ok(_) => return,
         .Err(e) => e,
     }
-    let args: Vec<str> = ["add", "-A", "--", "."]
-    for path in split_nul(git_run_env(toplevel, ["ls-files", "-z", "--others", "--exclude-standard"], idx_env)?)? {
+    let left_out: Vec<str> = []
+    for path in split_nul(git_run_env(toplevel, ["ls-files", "-z", "--others", "--exclude-standard"], idx_env, timeout_ns)?)? {
         // Git lists a repository as a folder, and everything else as files.
-        if path.ends_with("/") && (try git_run("$toplevel/$path", ["rev-parse", "--verify", "HEAD"])) is .Err(_) {
-            args.push(":(exclude,top,literal)$path")
+        if path.ends_with("/") && (try git_run("$toplevel/$path", ["rev-parse", "--verify", "HEAD"], timeout_ns)) is .Err(_) {
+            left_out.push(":(exclude,top,literal)$path")
         }
     }
-    if args.len() == 4 { fail refused }
-    let _ = git_run_env(toplevel, args.view_of(), idx_env)?
+    if left_out.is_empty() { fail refused }
+    for path in left_out { add.push(path.clone()) }
+    let _ = git_run_env(toplevel, add, idx_env, timeout_ns)?
 }
 
-priv fn checkpoint_ref(spec: CheckpointSpec) -> str {
-    let place = "${safe_ref_token(spec.thread_id)}/${safe_ref_token(spec.turn_id)}"
+/// Where the checkpoints of the thread are.
+priv fn checkpoint_dir(spec: CheckpointSpec) -> str {
     match spec.space {
-        .Some(space) => "refs/one-checkpoints/${safe_ref_token(space)}/$place",
-        .None => "refs/one-checkpoints/$place",
+        .Some(space) => "refs/one-checkpoints/${safe_ref_token(space)}/${safe_ref_token(spec.thread_id)}",
+        .None => "refs/one-checkpoints/${safe_ref_token(spec.thread_id)}",
     }
+}
+
+/// The files of a worktree as they were, in a commit on top of its HEAD that no ref leads to yet.
+priv struct SavedFiles {
+    toplevel: str,
+    head_oid: Option<str>,
+    tree_oid: str,
+    commit_oid: str,
+}
+
+priv fn save_files(worktree_dir: str, label: str, timeout_ns: u64) -> SavedFiles
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs }
+    fails { HarnessError }
+{
+    let toplevel = git_run(worktree_dir, ["rev-parse", "--show-toplevel"], timeout_ns)?.trim().clone()
+    let git_dir = git_run(toplevel, ["rev-parse", "--absolute-git-dir"], timeout_ns)?.trim().clone()
+    let head_oid: Option<str> = match try git_run(toplevel, ["rev-parse", "--verify", "HEAD"], timeout_ns) {
+        .Ok(s) => .Some(s.trim().clone()),
+        .Err(_) => .None,
+    }
+
+    let index_dir = make_index_dir(git_dir)?
+    defer remove_dir_quiet(index_dir)
+    let tmp_index = "$index_dir/index"
+
+    let idx_env: Vec<(str, str)> = [("GIT_INDEX_FILE", tmp_index.clone())]
+    if head_oid is .Some(_) { read_head(toplevel, git_dir, tmp_index, idx_env, timeout_ns)? }
+    stage_all(toplevel, idx_env, timeout_ns)?
+    let tree_oid = git_run_env(toplevel, ["write-tree"], idx_env, timeout_ns)?.trim().clone()
+
+    let commit_env: Vec<(str, str)> = [
+        ("GIT_AUTHOR_NAME", "Tohu"),
+        ("GIT_AUTHOR_EMAIL", "tohu@local"),
+        ("GIT_COMMITTER_NAME", "Tohu"),
+        ("GIT_COMMITTER_EMAIL", "tohu@local"),
+    ]
+    let commit_args: Vec<str> = ["commit-tree", tree_oid.clone()]
+    if head_oid is .Some(h) {
+        commit_args.push("-p")
+        commit_args.push(h.clone())
+    }
+    commit_args.push("-m")
+    commit_args.push(label.clone())
+    let commit_oid = git_run_env(toplevel, commit_args, commit_env, timeout_ns)?.trim().clone()
+    SavedFiles { toplevel, head_oid, tree_oid, commit_oid }
 }
 
 /// Captures the full working tree state (tracked + untracked files) into a hidden Git ref
@@ -206,50 +302,20 @@ pub fn capture_checkpoint(
     worktree_dir: str,
     spec: CheckpointSpec,
 ) -> CheckpointInfo needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { HarnessError } {
-    let toplevel = git_run(worktree_dir, ["rev-parse", "--show-toplevel"])?.trim().clone()
-    let git_dir = git_run(toplevel, ["rev-parse", "--absolute-git-dir"])?.trim().clone()
-    let head_oid: Option<str> = match try git_run(toplevel, ["rev-parse", "--verify", "HEAD"]) {
-        .Ok(s) => .Some(s.trim().clone()),
-        .Err(_) => .None,
-    }
-
-    let index_dir = make_index_dir(git_dir)?
-    defer remove_dir_quiet(index_dir)
-    let tmp_index = "$index_dir/index"
-
-    let idx_env: Vec<(str, str)> = [("GIT_INDEX_FILE", tmp_index.clone())]
-    if head_oid is .Some(_) {
-        let _ = git_run_env(toplevel, ["read-tree", "HEAD"], idx_env.view_of())?
-    }
-    stage_all(toplevel, idx_env.view_of())?
-    let tree_oid = git_run_env(toplevel, ["write-tree"], idx_env.view_of())?.trim().clone()
-
-    let commit_env: Vec<(str, str)> = [
-        ("GIT_AUTHOR_NAME", "the One App"),
-        ("GIT_AUTHOR_EMAIL", "checkpoint@one.local"),
-        ("GIT_COMMITTER_NAME", "the One App"),
-        ("GIT_COMMITTER_EMAIL", "checkpoint@one.local"),
-    ]
-    let commit_args: Vec<str> = ["commit-tree", tree_oid.clone()]
-    if head_oid is .Some(h) {
-        commit_args.push("-p")
-        commit_args.push(h.clone())
-    }
-    commit_args.push("-m")
-    commit_args.push(spec.label.clone())
-    let commit_oid = git_run_env(toplevel, commit_args.view_of(), commit_env.view_of())?.trim().clone()
-
-    let ref_name = checkpoint_ref(spec)
-    let _ = git_run(toplevel, ["update-ref", ref_name.clone(), commit_oid.clone()])?
+    let limit = spec.timeout_ns
+    let SavedFiles { toplevel, head_oid, tree_oid, commit_oid } = save_files(worktree_dir, spec.label, limit)?
+    let ref_name = "${checkpoint_dir(spec)}/${safe_ref_token(spec.turn_id)}"
+    let _ = git_run(toplevel, ["update-ref", ref_name.clone(), commit_oid.clone()], limit)?
+    prune_checkpoints(toplevel, spec, ref_name)
 
     let base_tree = match spec.prev_ref {
-        .Some(prev) => git_run(toplevel, ["rev-parse", "--verify", "$prev^{tree}"])?.trim().clone(),
+        .Some(prev) => git_run(toplevel, ["rev-parse", "--verify", "$prev^{tree}"], limit)?.trim().clone(),
         .None => match head_oid {
             .Some(h) => h.clone(),
             .None => EMPTY_TREE_OID,
         },
     }
-    let numstat = git_run(toplevel, ["diff", "--numstat", base_tree, tree_oid.clone()])?
+    let numstat = git_run(toplevel, ["diff", "--numstat", base_tree, tree_oid.clone()], limit)?
     let (added, removed) = parse_numstat(numstat)
 
     CheckpointInfo {
@@ -260,6 +326,39 @@ pub fn capture_checkpoint(
         added,
         removed,
     }
+}
+
+/// Drops the oldest checkpoints of a thread, and of a space whose many threads have a few each. `newest` always stays, and
+/// so do archived drafts. What can't be dropped now is tried again after the next checkpoint.
+priv fn prune_checkpoints(toplevel: str, spec: CheckpointSpec, newest: str) needs { std.sys.Process, std.sys.Env } {
+    let dir = checkpoint_dir(spec)
+    let scope = match spec.space { .Some(space) => "refs/one-checkpoints/${safe_ref_token(space)}", .None => dir.clone() }
+    let .Ok(refs) = try git_run(toplevel, ["for-each-ref", "--sort=-committerdate", "--format=%(refname)", scope], spec.timeout_ns) else { return }
+    let per_thread: Map<str, u64> = Map.new()
+    let total: u64 = 0
+    let old: Vec<str> = []
+    for name in refs.lines() {
+        if name == newest || name.ends_with("/$ARCHIVED") { continue }
+        let .Ok(slash) = try std.text.rfind(name, "/") else { continue }
+        let thread = name[0..slash].clone()
+        let count = (per_thread.get_cloned(thread) ?? 0) + 1
+        // `newest` takes one of the places.
+        let room = if thread == dir { MAX_THREAD_CHECKPOINTS - 1 } else { MAX_THREAD_CHECKPOINTS }
+        if count > room || total + 1 >= MAX_SPACE_CHECKPOINTS {
+            old.push("delete $name\n")
+            continue
+        }
+        per_thread.insert(thread, count)
+        total += 1
+    }
+    if old.is_empty() { return }
+    let .Ok(git) = try std.sys.spawn_stdin(git_command(toplevel, ["update-ref", "--stdin"], [], spec.timeout_ns)) else { return }
+    // Git drops all of them or none, and none when the list is cut short.
+    if (try git.write_all(std.bytes.of_str("start\n${std.text.join(old, "")}prepare\ncommit\n"))) is .Err(_) {
+        (move git).abort()
+        return
+    }
+    let .Ok(_) = try (move git).close() else { return }
 }
 
 priv fn split_nul(raw: str) -> Vec<str> fails { HarnessError } {
@@ -327,14 +426,14 @@ pub fn restore_checkpoint(
         for p in cp_gitignores {
             checkout_args.push(p.clone())
         }
-        let _ = git_run_env(toplevel, checkout_args.view_of(), idx_env.view_of())?
-        let _ = git_run_env(toplevel, ["read-tree", "--empty"], idx_env.view_of())?
+        let _ = git_run_env(toplevel, checkout_args, idx_env, CHECKOUT_TIMEOUT_NS)?
+        let _ = git_run_env(toplevel, ["read-tree", "--empty"], idx_env)?
     }
 
     let live_raw = git_run_env(
         toplevel,
         ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".gitignore", ":(glob)**/.gitignore"],
-        idx_env.view_of(),
+        idx_env,
     )?
     for p in split_nul(live_raw)? {
         if is_gitignore_path(p) && !cp_gitignores.contains(p) {
@@ -344,7 +443,7 @@ pub fn restore_checkpoint(
 
     // Snapshot current unignored working tree into the temp index so `read-tree --reset -u`
     // removes files added after the checkpoint while leaving ignored files and the real index intact.
-    stage_all(toplevel, idx_env.view_of())?
-    let _ = git_run_env(toplevel, ["read-tree", "--reset", "-u", tree_ref], idx_env.view_of())?
-    let _ = git_run_env(toplevel, ["clean", "-fd"], idx_env.view_of())?
+    stage_all(toplevel, idx_env, CHECKOUT_TIMEOUT_NS)?
+    let _ = git_run_env(toplevel, ["read-tree", "--reset", "-u", tree_ref], idx_env, CHECKOUT_TIMEOUT_NS)?
+    let _ = git_run_env(toplevel, ["clean", "-fd"], idx_env, CHECKOUT_TIMEOUT_NS)?
 }

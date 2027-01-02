@@ -81,7 +81,7 @@ pub layer UpdateDriver.Live: UpdateDriver
                 },
             }
         }
-        let out = [component(core.domain.APP_COMPONENT_ID, "the One App", core.domain.APP_VERSION, released.app_version)]
+        let out = [component(core.domain.APP_COMPONENT_ID, "Tohu", core.domain.APP_VERSION, released.app_version)]
         for cli in known_clis() {
             if give_up() { break }
             let .Some(command) = core.harness.find_cli_binary(cli.binary) else { continue }

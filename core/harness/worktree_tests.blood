@@ -35,18 +35,18 @@ test "a thread gets a worktree on a branch of its own, keeps it, and leaves the 
         let _ = sh(r"mkdir $1/worktrees", dir)?
         let before = sh(MAIN, dir)?
         let w = kid_worktree(dir)
-        let folder = open_thread_worktree(w, "$dir/repo", "fix/parser")?
+        let folder = open_thread_worktree(w, "$dir/repo", "fix/parser")?.folder
         assert folder == w.path()
         assert sh(r"cd $1 && git symbolic-ref --short HEAD && cat app/a.txt", w.path())? == "fix/parser\none"
         let _ = sh(r"cd $1 && echo two >> app/a.txt && echo new > app/b.txt && git add app/a.txt && git -c user.name=Bo -c user.email=bo@example.com commit -q -m two", w.path())?
         // The second turn finds what the first one left.
-        assert open_thread_worktree(w, "$dir/repo", "fix/parser")? == folder
+        assert open_thread_worktree(w, "$dir/repo", "fix/parser")?.folder == folder
         assert sh(r"cat $1/app/b.txt", w.path())? == "new"
         assert sh(r"git -C $1/repo worktree list | wc -l", dir)? == "2"
         assert sh(MAIN, dir)? == before
 
         // A runner that works in a folder inside the repository gets that folder.
-        assert open_thread_worktree(kid_worktree(dir, "sub"), "$dir/repo/app", "sub")?.ends_with("/sub/app")
+        assert open_thread_worktree(kid_worktree(dir, "sub"), "$dir/repo/app", "sub")?.folder.ends_with("/sub/app")
         // The same thread ID in another network is another thread.
         assert ThreadWorktree { space: "https://two.example", ..w.clone() }.path() != w.path()
     }
@@ -60,11 +60,11 @@ test "an archived thread's worktree goes, its branch stays, and a restored threa
         let _ = sh(REPO, dir)?
         let w = kid_worktree(dir)
         // One that has none is fine too.
-        remove_thread_worktree(w)?
+        assert remove_thread_worktree(w)? == .Removed
         let _ = open_thread_worktree(w, "$dir/repo", "fix")?
         let _ = sh(r"echo draft > $1/app/draft.txt", w.path())?
         let before = sh(MAIN, dir)?
-        remove_thread_worktree(w)?
+        assert remove_thread_worktree(w)? == .Removed
         assert (try std.sys.Fs.stat(w.path())) is .Err(_)
         assert sh(r"cd $1/repo && git worktree list | wc -l && git branch --list fix", dir)? == "1\n  fix"
         assert sh(MAIN, dir)? == before
@@ -92,8 +92,8 @@ test "a hostile branch or thread ID makes nothing, and nothing outside the workt
         assert sh(r"ls -A $1/worktrees && git -C $1/repo branch | wc -l", dir)? == "1" && sh(MAIN, dir)? == before
 
         for id in ["../../repo", "--force", "a/b", "..", "a\nb"] {
-            assert open_thread_worktree(kid_worktree(dir, id), "$dir/repo", "b${std.enc.hex_32(std.crypto.sha256(id))}")?.contains("$dir/worktrees/")
-            remove_thread_worktree(kid_worktree(dir, id))?
+            assert open_thread_worktree(kid_worktree(dir, id), "$dir/repo", "b${std.enc.hex_32(std.crypto.sha256(id))}")?.folder.contains("$dir/worktrees/")
+            assert remove_thread_worktree(kid_worktree(dir, id))? == .Removed
         }
         assert sh(MAIN, dir)? == before
 
@@ -108,5 +108,237 @@ test "a hostile branch or thread ID makes nothing, and nothing outside the workt
             let _ = sh(r"mv $1/kid $(mktemp -d -p $1)", space)?
         }
         assert sh(r"cat $1/own/app/a.txt $1/repo/app/a.txt", dir)? == "one\none"
+    }
+}
+
+// A repository with a submodule, whose own repository is beside it.
+priv const WITH_SUBMODULE: str = """
+git init -q -b main $$1/lib
+cd $$1/lib
+echo lib > lib.txt
+git add .
+git -c user.name=Bo -c user.email=bo@example.com commit -q -m lib
+cd $$1/repo
+git config protocol.file.allow always
+git -c protocol.file.allow=always submodule --quiet add $$1/lib vendor
+git commit -q -m vendor
+"""
+
+// For the scripts below, which start in the worktree.
+priv const IN_WORKTREE: str = """
+cd "$$1"
+lib=$$(git config -f .gitmodules submodule.vendor.url)
+git() { command git -c protocol.file.allow=always -c user.name=Bo -c user.email=bo@example.com "$$@"; }
+"""
+
+test "a worktree stays when a repository inside it has work that nothing else has" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("one-worktree")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let _ = sh(REPO, dir)?
+        let _ = sh(WITH_SUBMODULE, dir)?
+        let kept: Vec<(str, str)> = [
+            ("dirty submodule", "git submodule --quiet update --init; echo work > vendor/lib.txt"),
+            ("new file in a submodule", "git submodule --quiet update --init; echo work > vendor/new.txt"),
+            ("unpushed submodule commit", "git submodule --quiet update --init; cd vendor; echo work > lib.txt; git commit -qam work"),
+            // The repository's own commit says which one the submodule is at, and doesn't have what is in it.
+            ("recorded submodule commit", "git submodule --quiet update --init; cd vendor; echo work > lib.txt; git commit -qam work; cd ..; git commit -qam vendor"),
+            ("commit on another branch", "git submodule --quiet update --init; cd vendor; git checkout -qb side; echo work > lib.txt; git commit -qam work; git checkout -q --detach origin/main"),
+            ("stash", "git submodule --quiet update --init; cd vendor; echo work > lib.txt; git stash -q"),
+            ("submodule that isn't checked out any more", "git submodule --quiet update --init; cd vendor; echo work > lib.txt; git commit -qam work; cd ..; git submodule --quiet deinit -f vendor"),
+            ("file where a submodule isn't checked out", "echo work > vendor/new.txt"),
+            ("nested repository with commits", "git init -q own; cd own; echo work > a; git add .; git commit -qm work"),
+            ("nested repository with files", "git clone -q \"$$lib\" own; echo work > own/new.txt"),
+            ("nested repository without commits", "git init -q own; echo work > own/a"),
+            ("ignored nested repository", "echo /own > .gitignore; mkdir own; git init -q own/deep; cd own/deep; echo work > a; git add .; git commit -qm work"),
+            ("broken nested repository", "mkdir -p own/.git; echo work > own/a"),
+        ]
+        let lost: Vec<str> = []
+        for (name, script) in kept {
+            let w = kid_worktree(dir, name)
+            let _ = open_thread_worktree(w, "$dir/repo", "b${std.enc.hex_32(std.crypto.sha256(name))}")?
+            let _ = sh("$IN_WORKTREE\n$script", w.path())?
+            let all = r"cd $1; find . -type f -not -path './.git' | sort | xargs -d '\n' sha256sum"
+            let before = sh(all, w.path())?
+            if remove_thread_worktree(w)? == .Removed || sh(all, w.path())? != before { lost.push(name.clone()) }
+        }
+        assert lost == []
+        // Nothing is lost with these.
+        for script in ["true", "git submodule --quiet update --init", "git clone -q \"$$lib\" own", "ln -s \"$$lib\" link; echo /link > .gitignore"] {
+            let w = kid_worktree(dir, script)
+            let _ = open_thread_worktree(w, "$dir/repo", "b${std.enc.hex_32(std.crypto.sha256(script))}")?
+            let _ = sh("$IN_WORKTREE\n$script", w.path())?
+            assert remove_thread_worktree(w)? == .Removed
+            assert (try std.sys.Fs.stat(w.path())) is .Err(_) && !std.sys.Fs.exists(partial_marker(w.path()))?
+        }
+        // Git keeps the commits of a submodule when the folder is deleted by hand, and would drop them to make it again.
+        let w = kid_worktree(dir, "unpushed submodule commit")
+        let _ = sh(r"rm -r $1", w.path())?
+        assert (try open_thread_worktree(w, "$dir/repo", "b${std.enc.hex_32(std.crypto.sha256("unpushed submodule commit"))}")) is .Err(.Git(why)) && why.contains("no remote has")
+    }
+}
+
+test "a draft that wasn't restored stays when the thread is archived again" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("one-worktree")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let _ = sh(REPO, dir)?
+        let w = kid_worktree(dir)
+        let _ = open_thread_worktree(w, "$dir/repo", "fix")?
+        let _ = sh(r"echo first > $1/draft.txt", w.path())?
+        assert remove_thread_worktree(w)? == .Removed
+        let _ = sh(r"cd $1/repo && git checkout -q fix && echo more > more.txt && git add . && git commit -q -m more && git checkout -q main", dir)?
+
+        let opened = open_thread_worktree(w, "$dir/repo", "fix")?
+        let .Some(first) = opened.left_draft else { assert false }
+        assert sh(r"cd $1; ls draft.txt more.txt 2>/dev/null || true", w.path())? == "more.txt"
+        let _ = sh(r"echo second > $1/draft.txt", w.path())?
+        assert remove_thread_worktree(w)? == .Removed
+        assert sh("git -C $$1/repo show $first:draft.txt", dir)? == "first"
+        assert sh(r"git -C $1/repo for-each-ref refs/one/archived | wc -l", dir)? == "2"
+
+        // The latest one is what comes back.
+        assert open_thread_worktree(w, "$dir/repo", "fix")? == OpenedWorktree { folder: w.path() }
+        assert sh(r"cat $1/draft.txt", w.path())? == "second"
+    }
+}
+
+test "a worktree that was only half restored is made again before anything runs in it" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("one-worktree")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let _ = sh(REPO, dir)?
+        let w = kid_worktree(dir)
+        let _ = open_thread_worktree(w, "$dir/repo", "fix")?
+        let _ = sh(r"cd $1 && echo one > a.txt && echo '*.hard filter=hard' > .gitattributes && echo two > b.hard", w.path())?
+        assert remove_thread_worktree(w)? == .Removed
+
+        let _ = sh(r"cd $1/repo && git config filter.hard.clean cat && git config filter.hard.smudge false && git config filter.hard.required true", dir)?
+        for _ in 0..2 {
+            assert (try open_thread_worktree(w, "$dir/repo", "fix")) is .Err(.Git(_))
+            assert (try std.sys.Fs.stat(w.path())) is .Ok(_) && is_partial_worktree(w.path())
+        }
+        // What is there isn't a draft, and doesn't hide the real one.
+        assert remove_thread_worktree(w)? == .Removed
+        assert sh(r"git -C $1/repo for-each-ref refs/one/archived | wc -l", dir)? == "1"
+        assert (try open_thread_worktree(w, "$dir/repo", "fix")) is .Err(.Git(_))
+
+        let _ = sh(r"cd $1/repo && git config filter.hard.smudge cat", dir)?
+        let _ = open_thread_worktree(w, "$dir/repo", "fix")?
+        assert sh(r"cd $1 && cat a.txt b.hard && git status --porcelain", w.path())? == "one\ntwo\n?? .gitattributes\n?? a.txt\n?? b.hard"
+        assert !is_partial_worktree(w.path())
+        // The next turn finds what this one leaves.
+        let _ = sh(r"echo three > $1/a.txt", w.path())?
+        let _ = open_thread_worktree(w, "$dir/repo", "fix")?
+        assert sh(r"cat $1/a.txt", w.path())? == "three"
+
+        // A removal that stopped halfway, with and without the file that makes the folder a worktree.
+        assert remove_thread_worktree(w)? == .Removed
+        for left in ["a.txt", "a.txt .git"] {
+            let _ = open_thread_worktree(w, "$dir/repo", "fix")?
+            mark_partial(w.path())?
+            let _ = sh("cd $$1 && rm $left", w.path())?
+            let _ = open_thread_worktree(w, "$dir/repo", "fix")?
+            assert sh(r"cat $1/a.txt", w.path())? == "three"
+        }
+    }
+}
+
+// The tree of all files, made with an index that Git fills from nothing.
+priv const FRESH_TREE: str = r"cd $1/repo; export GIT_INDEX_FILE=$1/fresh; rm -f $1/fresh; git read-tree HEAD; git add -A; git write-tree"
+
+test "a checkpoint that starts from the worktree's index has the same files as one that starts from nothing" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("one-checkpoint")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let _ = sh(REPO, dir)?
+        let _ = sh(r"cd $1/repo; mkdir swap in out; echo s > swap/f; echo l > link; echo i > in/f; echo o > out/f; echo x > run.sh; echo h > hidden; git add .; git commit -q -m more", dir)?
+        let wrong: Vec<str> = []
+        for script in [
+            "true",
+            // As long as before, and written in the same second as the index, which is over when the checkpoint is made.
+            "echo one > app/a.txt; git add .; echo six > app/a.txt; sleep 1.1",
+            "echo staged > staged.txt; git add staged.txt; echo KEY > .env; git add -f .env",
+            "git add -N staged.txt; git rm -q --cached link",
+            "rm link; ln -s app link; chmod +x run.sh",
+            "rm -r swap; echo file > swap; rm in/f; mkdir in/f; echo deep > in/f/g",
+            "echo '*.txt' > .gitignore; echo no > ignored.txt",
+            "git update-index --assume-unchanged hidden; echo seen > hidden",
+            "git update-index --no-assume-unchanged hidden; git update-index --skip-worktree hidden; echo again > hidden",
+            "git update-index --split-index; echo split > hidden",
+            "git reset -q --hard; git clean -qfd; git sparse-checkout set --no-cone /app/ /in/; echo sparse > in/f",
+            "git sparse-checkout set --cone in; echo cone > in/f",
+            "git sparse-checkout disable; printf junk > .git/index",
+        ] {
+            let _ = sh("cd $$1/repo; $script", dir)?
+            let index = sh(r"sha256sum < $1/repo/.git/index", dir)?
+            let saved = capture_checkpoint("$dir/repo", CheckpointSpec { thread_id: "t", turn_id: "m" })?
+            assert sh(r"sha256sum < $1/repo/.git/index", dir)? == index
+            if saved.tree_oid != sh(FRESH_TREE, dir)? { wrong.push(script.clone()) }
+        }
+        assert wrong == []
+    }
+}
+
+test "Git that hangs fails a checkpoint in time, and a Git hook's variables change nothing" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("one-checkpoint")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let _ = sh(REPO, dir)?
+        let w = kid_worktree(dir)
+        let hook = std.sys.Env.snapshot()
+        for name in REPO_VARS { hook = (move hook).set(name, "/nonexistent")? }
+        provide { std.sys.Env.Fixed(move hook) } {
+            let _ = open_thread_worktree(w, "$dir/repo", "fix")?
+            let _ = sh(r"echo draft > $1/draft.txt", w.path())?
+            let saved = capture_checkpoint(w.path(), CheckpointSpec { thread_id: "t", turn_id: "m" })?
+            let _ = sh(r"rm $1/draft.txt", w.path())?
+            restore_checkpoint(w.path(), saved.ref_name)?
+            assert remove_thread_worktree(w)? == .Removed
+            let _ = open_thread_worktree(w, "$dir/repo", "fix")?
+            assert sh(r"cat $1/draft.txt", w.path())? == "draft"
+        }
+
+        let _ = sh(r"cd $1/repo; git config filter.hang.clean 'sleep 60'; echo '*.hang filter=hang' > .gitattributes; echo x > a.hang", dir)?
+        let started = std.sys.Clock.now()
+        let hung = try capture_checkpoint("$dir/repo", CheckpointSpec { thread_id: "t", turn_id: "hung", timeout_ns: 1_000_000_000 })
+        assert hung is .Err(.Git(why)) && why.contains("took too long")
+        assert std.sys.Clock.now() - started < 20_000_000_000
+        assert sh(r"ls $1/repo/.git | grep one-cp || true", dir)? == ""
+    }
+}
+
+// 260 checkpoints of one thread a second apart, one of another, and a draft from before drafts had refs of their own.
+priv const MANY: str = """
+cd $$1/repo
+export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a
+for i in $$(seq 1 260); do
+    echo "create refs/one-checkpoints/s/t/m$$i $$(GIT_COMMITTER_DATE="$$((1700000000 + i)) +0000" git commit-tree -m $$i HEAD^{tree})"
+done | git update-ref --stdin
+git update-ref refs/one-checkpoints/s/other/m1 refs/one-checkpoints/s/t/m1
+git update-ref refs/one-checkpoints/s/t/archived refs/one-checkpoints/s/t/m1
+git update-ref refs/one/archived/s/t/0000000001 refs/one-checkpoints/s/t/m1
+"""
+
+test "a thread keeps its latest checkpoints, and every draft" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("one-checkpoint")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let _ = sh(REPO, dir)?
+        let _ = sh(MANY, dir)?
+        let saved = capture_checkpoint("$dir/repo", CheckpointSpec { thread_id: "t", turn_id: "new", space: .Some("s") })?
+        let left = sh(r"git -C $1/repo for-each-ref --format='%(refname)'", dir)?
+        let refs = [name.clone() for name in left.lines()]
+        assert [name.clone() for name in refs if name.starts_with("refs/one-checkpoints/s/t/") && !name.ends_with("/archived")].len() == MAX_THREAD_CHECKPOINTS
+        for name in [saved.ref_name, "refs/one-checkpoints/s/t/m260", "refs/one-checkpoints/s/t/m62", "refs/one-checkpoints/s/other/m1", "refs/one-checkpoints/s/t/archived", "refs/one/archived/s/t/0000000001"] {
+            assert refs.contains(name)
+        }
+        assert !refs.contains("refs/one-checkpoints/s/t/m61")
     }
 }
