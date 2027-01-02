@@ -35,11 +35,11 @@ priv fn work(
                     let _ = reports.send((thread.clone(), .RecoveredPrompts { messages: messages.clone(), since_ms, on_start }))
                 }
             },
-            .RecoverMentions { channel, since_ms } => {
+            .RecoverMentions { channel, since_ms, since_seq } => {
                 if channel_messages_of(config, channel) is .Some(messages) {
                     // A channel has no AI thread, so there this only repeats the channel's own ID.
                     let place = core.domain.ThreadId.new(channel.as_str().to_owned())
-                    let _ = reports.send((place, .RecoveredMentions { channel: channel.clone(), messages: messages.clone(), since_ms }))
+                    let _ = reports.send((place, .RecoveredMentions { channel: channel.clone(), messages: messages.clone(), since_ms, since_seq }))
                 }
             },
             .SweepOrphans { active_threads, active_paths } => sweep_orphan_worktrees(config, active_threads, active_paths, worktree_lock),

@@ -696,3 +696,24 @@ test "a lost mention runs on the one computer that a live one would, and only fo
     assert refused.len() == 1 && refused[0] is .Post(.PostChannelMessage { content, .. }) && content.contains("you don't have access to it")
     assert own.c.is_idle()
 }
+
+test "nobody has an agent run for them in a private channel that they were shut out of since they asked" {
+    let (cy, hush) = (core.domain.PersonId.new("cy"), core.domain.ChannelId.new("hush"))
+    for role in [core.domain.Role.Admin, .Participant] {
+        let w = World.with_agent(campus())?
+        for cmd in [
+            core.domain.Command.CreatePerson { id: cy.clone(), name: "Cy", email: "cy@example.com" }, role_in(den(), "cy", .Admin), share(LAPTOP),
+            .CreateChannel { id: hush.clone(), workspace_id: den(), name: "hush", topic: "", private: true }, role_in(den(), "cy", role),
+        ] { let _ = w.run(cmd.clone())? }
+        let asked = core.domain.ChannelMessage { channel_id: hush.clone(), ..said_at("c-1", cy, "@Campus hi", 10) }
+        let found = w.c.recover_mentions(w.snapshot, hush, [asked], 5)
+        assert if role == .Admin { only_start(found).is_some() } else { found.is_empty() }
+    }
+    // A runner that doesn't see the roles from above can't tell, so it takes what the server let through.
+    let w = World.with_agent(campus())?
+    let channel = core.domain.Channel { id: hush, workspace_id: den(), name: "hush", topic: "", private: true, archived: false }
+    w.snapshot.channels.insert(channel.id.clone(), channel.clone())
+    assert was_shut_out(w.snapshot, channel, .Some(ada()))
+    w.snapshot.grants = []
+    assert !was_shut_out(w.snapshot, channel, .Some(ada()))
+}

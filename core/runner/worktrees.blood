@@ -23,8 +23,8 @@ priv enum Chore {
     RecoverWakeups(core.domain.ThreadId),
     /// Fetches a thread's messages after events got lost or the runner was away, to recover prompts that came after `since_ms`.
     RecoverPrompts { thread: core.domain.ThreadId, since_ms: i64, on_start: bool = false },
-    /// The same for what people said in a channel.
-    RecoverMentions { channel: core.domain.ChannelId, since_ms: i64 },
+    /// The same for what people said in a channel, after the message `since_seq` too.
+    RecoverMentions { channel: core.domain.ChannelId, since_ms: i64, since_seq: u64 = 0 },
     /// Sweeps stale worktree directories that no longer match an active thread or any live shared worktree path.
     SweepOrphans { active_threads: Vec<core.domain.ThreadId>, active_paths: Vec<str> },
 }

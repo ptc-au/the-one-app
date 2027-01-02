@@ -76,8 +76,8 @@ pub enum Report {
     /// Messages fetched because events got lost, or `on_start` because the runner was away, which may have prompts later than
     /// `since_ms`.
     RecoveredPrompts { messages: Vec<core.domain.Message>, since_ms: i64, on_start: bool = false },
-    /// The same for a channel, which may have mentions later than `since_ms`.
-    RecoveredMentions { channel: core.domain.ChannelId, messages: Vec<core.domain.ChannelMessage>, since_ms: i64 },
+    /// The same for a channel, which may have mentions later than `since_ms` and after the message `since_seq`.
+    RecoveredMentions { channel: core.domain.ChannelId, messages: Vec<core.domain.ChannelMessage>, since_ms: i64, since_seq: u64 = 0 },
 }
 
 /// What the coordinator wants done.
@@ -344,8 +344,8 @@ pub fn Coordinator.report(
     if report is .RecoveredPrompts { messages, since_ms, on_start } {
         return c.recover_prompts(snapshot, thread, messages, since_ms, on_start)
     }
-    if report is .RecoveredMentions { channel, messages, since_ms } {
-        return c.recover_mentions(snapshot, channel, messages, since_ms)
+    if report is .RecoveredMentions { channel, messages, since_ms, since_seq } {
+        return c.recover_mentions(snapshot, channel, messages, since_ms, since_seq)
     }
     if mention_index(c, thread) is .Some(at) {
         report_mention(mut c, snapshot, at, report, mut out)

@@ -52,6 +52,9 @@ priv struct Desk {
     caught_up: bool,
     // Events in the replica that the coordinator doesn't know yet.
     missed: Vec<core.domain.SequencedEvent>,
+    // Channels to look through for mentions once the server says that this device is online. Before that, another one would
+    // seem to be the one to answer.
+    lost_talk: Vec<LostTalk>,
     // The last minute, counted from 1970, whose schedules were looked at.
     checked_minute: Option<i64>,
     coordinator: Coordinator,
@@ -71,6 +74,7 @@ fn Desk.new(device_id: core.domain.DeviceId, runner_id: str, in_app: bool = true
         joined: false,
         caught_up: false,
         missed: [],
+        lost_talk: [],
         checked_minute: .None,
         coordinator: Coordinator.new(device_id),
         outbox: Outbox.new(runner_id),
@@ -399,7 +403,7 @@ fn Desk.hear(mut d: Desk, msg: core.wire.ServerMsg, chores: std.sync.Channel<Cho
                     let _ = chores.send(.RecoverPrompts { thread: thread.clone(), since_ms })
                 }
                 let otherwise = startup_since_ms()
-                d.recover_mentions(chores) { channel => last_known_ms(known, channel.id, otherwise) }
+                d.lost_talk.append_move(d.coordinator.channels_to_recover(d.sync.snapshot) { channel => last_known(known, channel.id, otherwise) })
             } else if has_news {
                 d.missed.clear()
             }
@@ -418,6 +422,7 @@ fn Desk.hear(mut d: Desk, msg: core.wire.ServerMsg, chores: std.sync.Channel<Cho
         .DeviceProvidersUpdated { .. } | .Pong { .. } => {},
     }
     if msg is .CommandOk { req_id, .. } | .CommandErr { req_id, .. } { d.outbox.answered(req_id) }
+    d.recover_mentions(chores)
     action
 }
 
@@ -442,10 +447,16 @@ priv fn Desk.observe_missed(mut d: Desk, chores: std.sync.Channel<Chore>, signal
 
 priv fn startup_since_ms() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000 - STARTUP_RECOVER_WINDOW_MS }
 
-priv fn Desk.recover_mentions(d: Desk, chores: std.sync.Channel<Chore>, since_of: (core.domain.Channel) -> i64) {
-    for (channel, since_ms) in d.coordinator.channels_to_recover(d.sync.snapshot, since_of) {
-        let _ = chores.send(.RecoverMentions { channel: channel.clone(), since_ms })
+priv fn Desk.recover_mentions(mut d: Desk, chores: std.sync.Channel<Chore>) {
+    if d.lost_talk.is_empty() || !d.is_online() { return }
+    for lost in std.mem.replace(mut d.lost_talk, []) {
+        let _ = chores.send(.RecoverMentions { channel: lost.channel.clone(), since_ms: lost.since_ms, since_seq: lost.since_seq })
     }
+}
+
+/// Whether the server says that this device is online.
+priv fn Desk.is_online(d: Desk) -> bool {
+    d.sync.snapshot.devices.get_view(d.coordinator.device_id) is .Some(device) && device.online
 }
 
 /// The answer to `Subscribe` is complete. Looking at all of it at once keeps a prompt from starting a turn in a thread
@@ -477,15 +488,17 @@ fn Desk.catch_up(mut d: Desk, config: RunnerConfig, chores: std.sync.Channel<Cho
     for thread in d.coordinator.idle_since(d.sync.snapshot, since_ms) {
         let _ = chores.send(.RecoverPrompts { thread: thread.clone(), since_ms, on_start: true })
     }
-    d.recover_mentions(chores) { _ => since_ms }
+    d.lost_talk.append_move(d.coordinator.channels_to_recover(d.sync.snapshot) { channel =>
+        LostTalk { channel: channel.id.clone(), since_seq: 0, since_ms }
+    })
+    d.recover_mentions(chores)
 }
 
 /// Once a minute, asks the server for the runs that are due on this device. The server gives each one out once. An agent
 /// without a device runs on one that is online, so this waits until the server says that this one is.
 fn Desk.check_schedules(mut d: Desk, chores: std.sync.Channel<Chore>, signals: Signals, machine: MachineUpdates) needs { std.Log, std.sys.Clock } {
     let minute = std.time.wall_ns() / MINUTE_NS
-    let online = d.sync.snapshot.devices.get_view(d.coordinator.device_id) is .Some(device) && device.online
-    if !online { return }
+    if !d.is_online() { return }
     if d.checked_minute is .Some(last) {
         // Reset on backward NTP clock steps (> 1 min) so schedules that have not yet recorded a future-minute
         // fire can recover instead of stalling, while server-side ScheduleAlreadyFired prevents duplicate fires

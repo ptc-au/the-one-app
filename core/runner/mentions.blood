@@ -67,7 +67,7 @@ priv fn hear_in_channel(
 ) {
     if !c.heard_in_channels.insert(said.id.clone()) { return }
     let .Some(channel) = snapshot.channels.get_view(said.channel_id) else { return }
-    if channel.archived || answer_agent(mut c, snapshot, said, mut out) { return }
+    if channel.archived || was_shut_out(snapshot, channel, said.author_id) || answer_agent(mut c, snapshot, said, mut out) { return }
     for (agent, config) in core.domain.find_mentioned_agents(snapshot, channel.workspace_id, said.text) {
         if !config.mention_trigger { continue }
         let .Some(device) = device_for(snapshot, channel.workspace_id, config, said.author_id, .Some(channel.id.clone())) else { continue }
@@ -82,6 +82,15 @@ priv fn hear_in_channel(
         c.mentions.push(work)
     }
     start_mentions(mut c, mut out)
+}
+
+/// Whether the person may not see the private channel any more that they said something in. A runner that doesn't see every role
+/// can't tell, and leaves it at what the server allowed then.
+priv fn was_shut_out(snapshot: core.domain.Snapshot, channel: core.domain.Channel, author: Option<core.domain.PersonId>) -> bool {
+    if !channel.private { return false }
+    let .Some(person) = author else { return false }
+    knows_roles_above(snapshot, core.domain.workspace_ancestors(snapshot, channel.workspace_id))
+        && !core.domain.sight_of_person(snapshot, person).has_channel(snapshot, channel.id)
 }
 
 /// The device that an agent runs on. When it has none of its own, every runner has to come to the same one: online before
@@ -252,19 +261,24 @@ priv fn author_name(mention: Mention, message: core.domain.ChannelMessage) -> st
     mention.names.get_cloned(id) ?? id
 }
 
-/// The channels that changed after the time that `since_of` gives for each, and that time, where an AI Agent may run or wait
-/// for an answer on this device.
+/// What to look through a channel for: messages after `since_seq` that are later than `since_ms`.
+@derive(Eq, Ord, Show)
+priv struct LostTalk { channel: core.domain.ChannelId, since_seq: u64, since_ms: i64 }
+
+/// The channels with messages after the place that `since_of` gives for each, where an AI Agent may run or wait for an answer
+/// on this device.
 fn Coordinator.channels_to_recover(
     c: Coordinator,
     snapshot: core.domain.Snapshot,
-    since_of: (core.domain.Channel) -> i64,
-) -> Vec<(core.domain.ChannelId, i64)> {
-    let out: Vec<(core.domain.ChannelId, i64)> = []
+    since_of: (core.domain.Channel) -> LostTalk,
+) -> Vec<LostTalk> {
+    let out: Vec<LostTalk> = []
     for channel in snapshot.channels.values_view() {
-        let since_ms = since_of(channel)
-        if channel.archived || channel.updated_at_ms <= since_ms || core.domain.is_effectively_archived(snapshot, channel.workspace_id) { continue }
+        let since = since_of(channel)
+        if channel.last_seq <= since.since_seq || channel.updated_at_ms <= since.since_ms { continue }
+        if channel.archived || core.domain.is_effectively_archived(snapshot, channel.workspace_id) { continue }
         let is_asking = c.mentions.any { w => w.waiting_question && w.place.channel_id == channel.id }
-        if is_asking || may_run_agent_in(c, snapshot, channel.workspace_id) { out.push((channel.id.clone(), since_ms)) }
+        if is_asking || may_run_agent_in(c, snapshot, channel.workspace_id) { out.push(since) }
     }
     out.sort()
     out
@@ -278,30 +292,32 @@ priv fn may_run_agent_in(c: Coordinator, snapshot: core.domain.Snapshot, workspa
     }
 }
 
-/// When the last thing happened in the channel that `known`, the state before events got lost, shows. For a channel that it
-/// doesn't show, that is the last thing anywhere, or `otherwise`.
-priv fn last_known_ms(known: core.domain.Snapshot, channel: core.domain.ChannelId, otherwise: i64) -> i64 {
-    if known.channels.get_view(channel) is .Some(was) && was.updated_at_ms > 0 { return was.updated_at_ms }
+/// The last message of the channel that `known`, the state before events got lost, shows. For a channel that it doesn't show,
+/// what counts is the time of the last thing anywhere, or `otherwise`.
+priv fn last_known(known: core.domain.Snapshot, channel: core.domain.ChannelId, otherwise: i64) -> LostTalk {
+    // Two messages can have the same time, but not the same number.
+    if known.channels.get_view(channel) is .Some(was) { return LostTalk { channel: channel.clone(), since_seq: was.last_seq, since_ms: 0 } }
     let newest: i64 = 0
     for t in known.threads.values_view() { newest = std.num.max(newest, t.updated_at_ms) }
     for one in known.channels.values_view() { newest = std.num.max(newest, one.updated_at_ms) }
-    if newest > 0 { newest } else { otherwise }
+    LostTalk { channel: channel.clone(), since_seq: 0, since_ms: if newest > 0 { newest } else { otherwise } }
 }
 
-/// Takes in what people said after `since_ms` in a channel whose events got lost, unless it was heard or answered.
+/// Takes in what people said after `since_ms` and the message `since_seq` in a channel whose events got lost, unless it was heard or answered.
 pub fn Coordinator.recover_mentions(
     mut c: Coordinator,
     snapshot: core.domain.Snapshot,
     channel: core.domain.ChannelId,
     messages: [core.domain.ChannelMessage],
     since_ms: i64,
+    since_seq: u64 = 0,
 ) -> Vec<Action> {
     let out: Vec<Action> = []
     if c.stopping { return out }
     let posted: Set<core.domain.ChannelMessageId> = Set.new()
     for m in messages { posted.insert(m.id.clone()) }
     for m in messages {
-        if m.created_at_ms <= since_ms || m.author_id.is_none() || m.agent_thing_id.is_some() { continue }
+        if m.created_at_ms <= since_ms || m.seq <= since_seq || m.author_id.is_none() || m.agent_thing_id.is_some() { continue }
         let text = prompt_text(m.content, m.parts)
         if text.is_empty() { continue }
         let root_id = match m.parent_id { .Some(root) => root.clone(), .None => m.id.clone() }

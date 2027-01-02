@@ -1437,7 +1437,7 @@ priv fn sought(chores: std.sync.Channel<Chore>) -> Vec<(str, i64)> {
     while chores.try_recv() is .Ok(chore) {
         match chore {
             .RecoverPrompts { thread, since_ms, .. } => out.push((thread.as_str().to_owned(), since_ms)),
-            .RecoverMentions { channel, since_ms } => out.push((channel.as_str().to_owned(), since_ms)),
+            .RecoverMentions { channel, since_ms, .. } => out.push((channel.as_str().to_owned(), since_ms)),
             _ => {},
         }
     }
@@ -1508,10 +1508,68 @@ test "a snapshot in place of lost events has the channels looked through from th
 
         let _ = w.miss(posting("c-2", "", ada(), "@Campus hi"), 90)?
         let _ = w.miss(.CreateChannel { id: core.domain.ChannelId.new("new"), workspace_id: den(), name: "new", topic: "", private: false }, 95)?
+        let _ = w.miss(.CreateChannel { id: core.domain.ChannelId.new("empty"), workspace_id: den(), name: "empty", topic: "", private: false }, 95)?
+        let _ = w.miss(.PostChannelMessage {
+            id: said_id("c-3"), channel_id: core.domain.ChannelId.new("new"), parent_id: .None, author_id: .Some(ada()), agent_thing_id: .None,
+            content: "@Campus hi", parts: [],
+        }, 96)?
         let _ = desk.hear(.Snapshot { seq: w.seq, snapshot: w.snapshot.clone() }, chores, signals, machine)
-        assert sought(chores) == [("general", 50), ("new", 50)]
+        assert sought(chores) == [("general", 0), ("new", 50)]
         // The same snapshot again has no news.
         let _ = desk.hear(.Snapshot { seq: w.seq, snapshot: w.snapshot.clone() }, chores, signals, machine)
+        assert sought(chores).is_empty()
+    }
+}
+
+test "a mention from the same millisecond as the last known message isn't lost" {
+    provide { std.Log.Sim, ClockIn2027 } {
+        let chores = std.sync.Channel.unbounded<Chore>()
+        defer std.sync.Channel.release(move chores)
+        let signals = Signals.new()
+        defer signals.release()
+        let machine = MachineUpdates.new()
+        defer machine.release()
+        let w = World.with_agent(campus())?
+        let _ = w.miss(posting("c-1", "", ada(), "@Campus before"), 50)?
+        let first = core.domain.ChannelMessage { seq: w.seq, ..said_at("c-1", ada(), "@Campus before", 50) }
+        let desk = Desk.new(core.domain.DeviceId.new(LAPTOP), "r-1")
+        let _ = desk.hear(.Snapshot { seq: w.seq, snapshot: w.snapshot.clone() }, chores, signals, machine)
+        let _ = w.miss(posting("c-2", "", ada(), "@Campus hi"), 50)?
+        let second = core.domain.ChannelMessage { seq: w.seq, ..said_at("c-2", ada(), "@Campus hi", 50) }
+        let _ = desk.hear(.Snapshot { seq: w.seq, snapshot: w.snapshot.clone() }, chores, signals, machine)
+
+        let .Ok(.RecoverMentions { channel, since_ms, since_seq }) = chores.try_recv() else { assert false }
+        assert channel == general() && since_seq == first.seq
+        let found = desk.coordinator.recover_mentions(w.snapshot, channel, [first, second], since_ms, since_seq)
+        assert only_start(found) is .Some(turn) && turn.text == "@Campus hi"
+    }
+}
+
+test "a starting runner looks for mentions once it is online, so that no computer that is off seems to be the one to answer" {
+    provide { std.Log.Sim, ClockIn2027 } {
+        let chores = std.sync.Channel.unbounded<Chore>()
+        defer std.sync.Channel.release(move chores)
+        let signals = Signals.new()
+        defer signals.release()
+        let machine = MachineUpdates.new()
+        defer machine.release()
+        let me = core.domain.DeviceId.new(LAPTOP)
+        let config = RunnerConfig { device_id: me.clone(), ..config_for("http://127.0.0.1:1", "/tmp") }
+        let at_ms = std.time.wall_ns() / 1_000_000 - 60_000
+        let w = World.with_agent(core.domain.AgentConfig { device_id: .None, ..campus() })?
+        for id in [me.clone(), core.domain.DeviceId.new("desktop")] { let _ = w.miss(.SetDeviceOnline { id: id.clone(), online: false }, at_ms)? }
+        let _ = w.miss(posting("c-1", "", ada(), "@Campus hi"), at_ms)?
+        let desk = Desk.new(me, "r-1")
+        let _ = desk.hear(.Snapshot { seq: w.seq, snapshot: w.snapshot.clone() }, chores, signals, machine)
+        desk.catch_up(config, chores, signals, machine)
+        assert sought(chores).is_empty()
+
+        let online = core.domain.SequencedEvent { seq: w.seq + 1, event: .DeviceOnlineChanged { id: me.clone(), online: true } }
+        let _ = desk.hear(.EventBatch { events: [online] }, chores, signals, machine)
+        let .Ok(.RecoverMentions { channel, since_ms, since_seq }) = chores.try_recv() else { assert false }
+        let found = desk.coordinator.recover_mentions(desk.sync.snapshot, channel, [said_at("c-1", ada(), "@Campus hi", at_ms)], since_ms, since_seq)
+        assert only_start(found) is .Some(turn) && turn.text == "@Campus hi"
+        let _ = desk.hear(.Pong { ts: 1 }, chores, signals, machine)
         assert sought(chores).is_empty()
     }
 }
