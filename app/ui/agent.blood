@@ -320,7 +320,7 @@ priv fn agent_device_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
             let on = cfg.device_id == .Some(dev.id.clone())
             let side = if dev.online { "Online" } else { "Offline" }
             menu_row(mut v, app, p, i + 1, device_display_name(net, dev), side, on, .AgentPickDevice { network: net_id.clone(), id: thing_id.clone(), device: .Some(dev.id.clone()) }) { mut v =>
-                dot(mut v, "dot", if dev.online { p.success } else { p.muted_foreground })
+                draw_icon(mut v, "mark", device_icon_for_network(net, dev), 14.0, if dev.online { p.foreground } else { p.muted_foreground })
             }
         }
     }

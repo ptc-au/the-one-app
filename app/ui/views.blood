@@ -36,6 +36,7 @@ pub fn draw(app: App, mut v: ui.View<Msg>) {
         draw_search(mut v, app, p)
         draw_form(mut v, app, p)
         draw_device_form(mut v, app, p)
+        draw_update_modal(mut v, app, p)
         draw_sidebar_drag_ghost(mut v, app, p)
     }
 }
@@ -338,6 +339,9 @@ priv fn phone_bar(mut v: ui.View<Msg>, app: App, p: Palette) {
             say_within(mut v, "page", last, room, TEXT_BASE, SEMIBOLD, p.foreground)
         }
         v.space()
+        if total_updates_all_networks(app) > 0 {
+            draw_update_foot_button(mut v, app, p, "phone-updates")
+        }
         let person = person_name(app)
         opener(mut v, "user-menu", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(p.accent), radius: 14.0 }) }, "Account menu", .User) { mut v =>
             if first_letter(person) is .Some(c) {

@@ -1,0 +1,564 @@
+namespace app.ui
+
+/// Modal state for confirming a multi-device or single-device update.
+@derive(Eq, Show)
+pub struct UpdateModal {
+    /// When `Some`, scoped to a single device; when `None`, targets all updatable devices across networks.
+    pub scope: Option<(core.client.NetworkId, core.domain.DeviceId)> = .None,
+    /// Whether coding agent CLIs should be updated alongside the One App.
+    pub include_clis: bool = true,
+    /// Prevents duplicate `RequestDeviceUpdate` messages from double-clicks.
+    pub submitting: bool = false,
+}
+
+priv struct UpdateTarget {
+    network: core.client.NetworkId,
+    device: core.domain.Device,
+    report: core.domain.DeviceUpdateReport,
+    is_current: bool,
+    running_threads: u64,
+}
+
+/// Total number of component updates available across all joined networks.
+pub fn total_updates_all_networks(app: App) -> u64 {
+    let total: u64 = 0u64
+    for net in app.state.networks {
+        total += net.total_updates_available()
+    }
+    total
+}
+
+/// Number of updatable devices across all joined networks.
+priv fn updatable_devices_all_networks(app: App) -> u64 {
+    let total: u64 = 0u64
+    for net in app.state.networks {
+        total += net.devices_with_updates().len()
+    }
+    total
+}
+
+/// Whether any updatable device in any joined network is currently running an update step.
+priv fn any_update_busy_all_networks(app: App) -> bool {
+    for net in app.state.networks {
+        for report in net.sync.device_updates.values_view() {
+            if report.state.is_busy() && core.domain.can_update_device(net.snapshot(), report.device_id, net.person_id) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Returns the updatable components for `report` respecting `include_clis`.
+priv fn filtered_update_components(report: core.domain.DeviceUpdateReport, include_clis: bool) -> Vec<core.domain.ComponentVersion> {
+    let out: Vec<core.domain.ComponentVersion> = []
+    for c in report.components {
+        if c.update_available && (include_clis || c.id == core.domain.APP_COMPONENT_ID) {
+            out.push(c.clone())
+        }
+    }
+    out
+}
+
+priv fn component_display_name(c: core.domain.ComponentVersion) -> str {
+    if c.id == core.domain.APP_COMPONENT_ID { "the One App" } else { c.name.clone() }
+}
+
+/// Collects targeted updatable devices, ordered so the current device (`device.id == net.device_id`) is always last.
+priv fn collect_update_targets(app: App, scope: Option<(core.client.NetworkId, core.domain.DeviceId)>) -> Vec<UpdateTarget> {
+    let others: Vec<UpdateTarget> = []
+    let current: Vec<UpdateTarget> = []
+    match scope {
+        .Some((net_id, dev_id)) => {
+            if app.state.network(net_id) is .Some(net)
+                && core.domain.can_update_device(net.snapshot(), dev_id, net.person_id)
+                && net.snapshot().devices.get_cloned(dev_id) is .Some(device)
+                && net.device_update(dev_id) is .Some(report)
+                && !report.state.is_busy()
+                && report.updates_available() > 0
+            {
+                let is_cur = device.id == net.device_id
+                let item = UpdateTarget {
+                    network: net.id.clone(),
+                    device: device.clone(),
+                    report: report.clone(),
+                    is_current: is_cur,
+                    running_threads: net.running_threads_on_device(device.id),
+                }
+                if is_cur { current.push(item) } else { others.push(item) }
+            }
+        },
+        .None => {
+            for net in app.state.networks {
+                for (device, report) in net.devices_with_updates() {
+                    if report.state.is_busy() { continue }
+                    let is_cur = device.id == net.device_id
+                    let item = UpdateTarget {
+                        network: net.id.clone(),
+                        device: device.clone(),
+                        report: report.clone(),
+                        is_current: is_cur,
+                        running_threads: net.running_threads_on_device(device.id),
+                    }
+                    if is_cur { current.push(item) } else { others.push(item) }
+                }
+            }
+        },
+    }
+    others.sort_by { a, b => a.device.name.cmp(b.device.name).then(a.device.id.cmp(b.device.id)) }
+    current.sort_by { a, b => a.device.name.cmp(b.device.name).then(a.device.id.cmp(b.device.id)) }
+    for item in move current { others.push(move item) }
+    others
+}
+
+fn App.open_update_modal(mut app: App, scope: Option<(core.client.NetworkId, core.domain.DeviceId)>) {
+    app.close_floating()
+    app.update_modal = .Some(UpdateModal { scope: scope.clone(), include_clis: true, submitting: false })
+}
+
+fn App.sidebar_update_click(mut app: App) {
+    if any_update_busy_all_networks(app) || updatable_devices_all_networks(app) == 0 {
+        app.close_floating()
+        app.select_settings_section(.Updates)
+        app.go(.Settings, true)
+    } else {
+        app.open_update_modal(.None)
+    }
+}
+
+fn App.toggle_update_include_clis(mut app: App) {
+    let .Some(modal) = app.update_modal.clone() else { return }
+    if modal.submitting { return }
+    app.update_modal = .Some(UpdateModal { include_clis: !modal.include_clis, ..modal })
+}
+
+fn App.confirm_device_update(mut app: App) {
+    let .Some(modal) = app.update_modal.clone() else { return }
+    if modal.submitting { return }
+    let targets = collect_update_targets(app, modal.scope)
+    // Group targeted device IDs by network while preserving order (current device last).
+    let by_net: Map<core.client.NetworkId, Vec<core.domain.DeviceId>> = Map.new()
+    let net_order: Vec<core.client.NetworkId> = []
+    for target in targets {
+        let comps = filtered_update_components(target.report, modal.include_clis)
+        if comps.is_empty() { continue }
+        if !by_net.contains(target.network) { net_order.push(target.network.clone()) }
+        let list = by_net.remove(target.network) ?? []
+        list.push(target.device.id.clone())
+        by_net.insert(target.network.clone(), list)
+    }
+    if net_order.is_empty() { return }
+    app.update_modal = .Some(UpdateModal { submitting: true, ..modal })
+    for net_id in net_order {
+        if app.state.network(net_id) is .Some(net) && net.connected {
+            if by_net.get_cloned(net_id) is .Some(ids) && !ids.is_empty() {
+                app.effects.push(.SendClientMsg {
+                    network: net_id.clone(),
+                    msg: net.request_device_update(ids.view_of(), modal.include_clis),
+                })
+            }
+        }
+    }
+    app.update_modal = .None
+}
+
+fn App.check_updates(mut app: App, network: core.client.NetworkId, device_ids: Vec<core.domain.DeviceId>) {
+    let .Some(net) = app.state.network(network) else { return }
+    if !net.connected { return }
+    app.effects.push(.SendClientMsg {
+        network: network.clone(),
+        msg: net.request_update_check(device_ids.view_of()),
+    })
+}
+
+/// Renders the `↑` circle update icon with an amber readiness dot in the sidebar footer or phone header.
+priv fn draw_update_foot_button(mut v: ui.View<Msg>, app: App, p: Palette, key: str) {
+    let total = total_updates_all_networks(app)
+    let busy = any_update_busy_all_networks(app)
+    if total == 0 && !busy { return }
+    let on = app.update_modal.is_some() || (app.special_page == .None && app.state.view == .Settings && app.settings.section == .Updates)
+    let label = if total > 0 { "Updates ($total)" } else { "Updates" }
+    v.stack(key, ui.Box { w: .Fixed(BUTTON_H), h: .Fixed(BUTTON_H) }) { mut v =>
+        v.row("btn", ui.Box { w: .Fixed(BUTTON_H), h: .Fixed(BUTTON_H), align: .Center, justify: .Center, style: row_style(mut v, p, on) }) { mut v =>
+            v.on_click(.SidebarUpdateClick)
+            v.describe_label(label)
+            draw_icon(mut v, "icon", .CircleArrowUp, 16.0, if on || total > 0 { p.sidebar_foreground } else { p.muted_foreground })
+        }
+        if total > 0 {
+            v.row("dot-wrap", ui.Box { w: .Fixed(BUTTON_H), h: .Fixed(BUTTON_H), align: .Start, justify: .End, pad: ui.Insets { top: 3.0, right: 3.0 } }) { mut v =>
+                dot(mut v, "amber", p.warning)
+            }
+        }
+    }
+}
+
+/// Draws the `Update N devices?` confirmation dialog on desktop, or bottom sheet on phone.
+priv fn draw_update_modal(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let .Some(modal) = app.update_modal else { return }
+    let targets = collect_update_targets(app, modal.scope)
+    let active_count: u64 = 0u64
+    let total_running: u64 = 0u64
+    for target in targets {
+        if !filtered_update_components(target.report, modal.include_clis).is_empty() {
+            active_count += 1
+            total_running += target.running_threads
+        }
+    }
+    let title = if targets.len() == 1 { "Update 1 device?" } else if targets.len() > 1 { "Update ${targets.len()} devices?" } else { "Update devices" }
+    let phone = app.state.viewport == .Phone
+    if phone {
+        sheet(mut v, app, p, title) { mut v =>
+            draw_update_modal_body(mut v, app, p, modal, targets.view_of(), active_count, total_running, true)
+        }
+    } else {
+        dialog(mut v, app, p, 600.0, ui.Insets.all(20.0)) { mut v =>
+            v.row("head", ui.Box { align: .Center, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
+                v.col("titles", ui.Box { gap: 2.0 }) { mut v =>
+                    say(mut v, "title", title, TEXT_XL, SEMIBOLD, p.popover_foreground)
+                    v.describe_heading()
+                    say(mut v, "sub", "the One App & coding agent CLIs", TEXT_SM, REGULAR, p.muted_foreground)
+                }
+                v.space()
+                icon_button(mut v, p, "close", .X, "Close", p.muted_foreground, false, .CloseFloating)
+            }
+            draw_update_modal_body(mut v, app, p, modal, targets.view_of(), active_count, total_running, false)
+        }
+    }
+}
+
+priv fn draw_update_modal_body(
+    mut v: ui.View<Msg>,
+    app: App,
+    p: Palette,
+    modal: UpdateModal,
+    targets: [UpdateTarget],
+    active_count: u64,
+    total_running: u64,
+    phone: bool,
+) {
+    let card_style = v.style(ui.Style { bg: .Some(p.card), border: .Some(p.border), border_w: 1.0, radius: RADIUS_MD })
+    let tag_style = v.style(ui.Style { bg: .Some(p.accent), border: .Some(p.border), border_w: 1.0, radius: 4.0 })
+    let room = if phone { std.num.max(180.0, v.vp().w - 72.0) } else { 520.0 }
+    v.col("body", ui.Box { gap: 12.0 }) { mut v =>
+        if targets.is_empty() {
+            say(mut v, "empty", "All eligible devices are up to date.", TEXT_SM, REGULAR, p.muted_foreground)
+        }
+        for i in 0..targets.len() {
+            let t = targets[i]
+            let comps = filtered_update_components(t.report, modal.include_clis)
+            let role_label = if t.report.has_app { "App + Runner" } else { "Runner" }
+            let icon = device_icon(t.device, .Some(t.report.has_app))
+            v.col_at("target", i, ui.Box { gap: 6.0, style: card_style, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+                v.row("top", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    draw_icon(mut v, "ic", icon, 16.0, p.foreground)
+                    say_within(mut v, "name", t.device.name, std.num.max(96.0, room - 180.0), TEXT_SM, SEMIBOLD, p.foreground)
+                    if t.is_current {
+                        v.row("last-tag", ui.Box { w: .Hug, h: .Fixed(20.0), align: .Center, style: tag_style, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                            say(mut v, "txt", "Restarts last", TEXT_2XS, MEDIUM, p.muted_foreground)
+                        }
+                    }
+                    v.space()
+                    if t.running_threads > 0 {
+                        say(mut v, "run", "${t.running_threads} running", TEXT_XS, MEDIUM, p.warning)
+                    } else {
+                        say(mut v, "idle", "Idle", TEXT_XS, REGULAR, p.muted_foreground)
+                    }
+                }
+                say(mut v, "role", role_label, TEXT_XS, REGULAR, p.muted_foreground)
+                if comps.is_empty() {
+                    say(mut v, "skip", "Skipped (coding agent CLIs unchecked)", TEXT_XS, REGULAR, p.muted_foreground)
+                } else {
+                    v.col("comps", ui.Box { gap: 4.0, pad: ui.Insets { top: 2.0 } }) { mut v =>
+                        for j in 0..comps.len() {
+                            let c = comps[j]
+                            let next = c.latest ?? ""
+                            v.row_at("c", j, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                                say(mut v, "cname", component_display_name(c), TEXT_XS, MEDIUM, p.foreground)
+                                v.space()
+                                say(mut v, "ver", "${c.current} → $next", TEXT_XS, MONO_REGULAR, p.muted_foreground)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Toggle for including coding agent CLIs.
+        let check_style = v.style(ui.Style {
+            bg: .Some(if modal.include_clis { p.primary } else { p.background }),
+            border: .Some(if modal.include_clis { p.primary } else { p.input }),
+            border_w: 1.0,
+            radius: 4.0,
+        })
+        v.row("include-clis", ui.Box { h: .Fixed(32.0), gap: 10.0, align: .Center, style: row_style(mut v, p, false), pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+            v.on_click(.ToggleUpdateIncludeClis)
+            v.describe_label("Include coding agent CLIs")
+            v.row("box", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center, style: check_style }) { mut v =>
+                if modal.include_clis { draw_icon(mut v, "chk", .Check, 12.0, p.primary_foreground) }
+            }
+            say(mut v, "lbl", "Include coding agent CLIs", TEXT_SM, REGULAR, p.foreground)
+        }
+
+        // Amber running-threads warning banner.
+        if total_running > 0 {
+            let banner_style = v.style(ui.Style {
+                bg: .Some(p.warning.with_alpha(0.10)),
+                border: .Some(p.warning.with_alpha(0.45)),
+                border_w: 1.0,
+                radius: RADIUS_MD,
+            })
+            let noun = if total_running == 1 { "AI Thread" } else { "AI Threads" }
+            let warn_text = "$total_running running $noun will finish (up to 10m) before restarting."
+            v.row("running-warn", ui.Box { gap: 10.0, align: .Center, style: banner_style, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+                draw_icon(mut v, "ic", .CircleAlert, 16.0, p.warning)
+                v.text_box("msg", warn_text, .Fill, .Hug, ink(mut v, TEXT_XS, MEDIUM, p.warning))
+            }
+        }
+
+        if !targets.is_empty() && active_count == 0 {
+            say(mut v, "none-selected", "No the One App updates selected.", TEXT_XS, REGULAR, p.muted_foreground)
+        }
+
+        rule(mut v, "foot-rule", p.border)
+        let can_submit = active_count > 0 && !modal.submitting
+        if phone {
+            v.col("actions", ui.Box { gap: 8.0 }) { mut v =>
+                draw_modal_action_button(mut v, p, "confirm-update", "Update", true, can_submit, true, .ConfirmDeviceUpdate)
+                draw_modal_action_button(mut v, p, "cancel-update", "Cancel", false, true, true, .CloseFloating)
+            }
+        } else {
+            v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.space()
+                draw_modal_action_button(mut v, p, "cancel-update", "Cancel", false, true, false, .CloseFloating)
+                draw_modal_action_button(mut v, p, "confirm-update", "Update", true, can_submit, false, .ConfirmDeviceUpdate)
+            }
+        }
+    }
+}
+
+priv fn draw_modal_action_button(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    key: str,
+    label: str,
+    solid: bool,
+    enabled: bool,
+    full_w: bool,
+    move msg: Msg,
+) {
+    let style = if solid {
+        ui.Style {
+            radius: 6.0,
+            bg: .Some(if enabled { p.primary } else { p.primary.with_alpha(0.35) }),
+        }
+    } else {
+        ui.Style {
+            radius: 6.0,
+            border: .Some(p.border),
+            border_w: 1.0,
+            hover_bg: .Some(p.accent),
+            pressed_bg: .Some(p.accent),
+        }
+    }
+    let color = if solid {
+        if enabled { p.primary_foreground } else { p.primary_foreground.with_alpha(0.6) }
+    } else {
+        p.foreground
+    }
+    let h: f32 = if full_w { 42.0 } else { 32.0 }
+    v.row(key, ui.Box { w: if full_w { .Fill } else { .Hug }, h: .Fixed(h), align: .Center, justify: .Center, style: v.style(style), pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        if enabled { v.on_click(msg) }
+        v.describe_label(label)
+        say(mut v, "text", label, TEXT_SM, MEDIUM, color)
+    }
+}
+
+/// Renders the `Settings → Updates` screen.
+priv fn draw_settings_updates(mut v: ui.View<Msg>, app: App, p: Palette, pane_w: f32) {
+    let .Some(net) = app.settings_network() else {
+        settings_header(mut v, p, "Updates", "No network connected")
+        return
+    }
+    let total_updates = net.total_updates_available()
+    let compact_head = pane_w < 460.0
+    if compact_head {
+        v.col("top", ui.Box { gap: 10.0 }) { mut v =>
+            settings_header(mut v, p, "Updates", net.info.name)
+            v.row("acts", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                text_button(mut v, p, "check-updates", "Check for updates", .Outline, .CheckUpdates { network: net.id.clone(), device_ids: [] })
+                if total_updates > 0 {
+                    text_button(mut v, p, "update-all", "Update all", .Solid, .OpenUpdateModal { scope: .None })
+                }
+            }
+        }
+    } else {
+        v.row("top", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            settings_header(mut v, p, "Updates", net.info.name)
+            v.row("acts", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                text_button(mut v, p, "check-updates", "Check for updates", .Outline, .CheckUpdates { network: net.id.clone(), device_ids: [] })
+                if total_updates > 0 {
+                    text_button(mut v, p, "update-all", "Update all", .Solid, .OpenUpdateModal { scope: .None })
+                }
+            }
+        }
+    }
+    settings_network_bar(mut v, app, p, net.id)
+
+    let devices = listed_devices(net)
+    if devices.is_empty() {
+        settings_card(mut v, p, "empty-card") { mut v =>
+            say(mut v, "empty", "No devices", TEXT_SM, REGULAR, p.muted_foreground)
+        }
+        return
+    }
+    v.col("devices", ui.Box { gap: 12.0 }) { mut v =>
+        for i in 0..devices.len() {
+            draw_update_device_card(mut v, p, net, devices[i], i, pane_w)
+        }
+    }
+}
+
+priv fn state_pill_parts(p: Palette, report: core.domain.DeviceUpdateReport) -> (str, ui.Color, ui.Color) {
+    match report.state {
+        .Checking => ("Checking…", p.muted_foreground, p.accent),
+        .Downloading => ("Downloading…", p.foreground, p.accent),
+        .Applying => ("Applying…", p.foreground, p.accent),
+        .WaitingForTurns { count } => {
+            let noun = if count == 1 { "AI Thread" } else { "AI Threads" }
+            ("Waiting for $count $noun…", p.warning, p.warning.with_alpha(0.14))
+        },
+        .Restarting => ("Restarting…", p.foreground, p.accent),
+        .UpToDate => ("Up to date", p.muted_foreground, p.accent),
+        .Failed { reason } => ("Failed: $reason", p.destructive, p.destructive.with_alpha(0.14)),
+        .Idle => if report.updates_available() > 0 {
+            ("Update available", p.warning, p.warning.with_alpha(0.14))
+        } else {
+            ("Up to date", p.muted_foreground, p.accent)
+        },
+    }
+}
+
+priv fn draw_update_device_card(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    net: core.client.JoinedNetwork,
+    d: core.domain.Device,
+    ix: u64,
+    pane_w: f32,
+) {
+    let report_opt = net.device_update(d.id)
+    let can_update = core.domain.can_update_device(net.snapshot(), d.id, net.person_id)
+    let icon = device_icon_for_network(net, d)
+    let running = net.running_threads_on_device(d.id)
+    let ws_name = core.client.workspace_name(net, d.workspace_id)
+    let status_word = if d.online { "Online" } else { "Offline" }
+    let run_suffix = if d.online && running > 0 { " · $running running" } else { "" }
+    let here_suffix = if d.id == net.device_id { " · This device" } else { "" }
+    let sub = "$ws_name · $status_word · ${platform_label(d.platform)}$run_suffix$here_suffix"
+    let narrow = pane_w < 480.0
+    let text_room = std.num.max(120.0, pane_w - if narrow { 72.0 } else { 290.0 })
+
+    settings_card(mut v, p, "upd-dev-$ix") { mut v =>
+        v.col("head-wrap", ui.Box { gap: 8.0 }) { mut v =>
+            v.row("head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                dot(mut v, "dot", if d.online { p.success } else { p.muted_foreground })
+                draw_icon(mut v, "ic", icon, 16.0, p.foreground)
+                v.col("meta", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+                    say_within(mut v, "name", d.name, text_room, TEXT_SM, SEMIBOLD, p.foreground)
+                    v.text_box("sub", sub, .Fixed(text_room), .Hug, ink(mut v, TEXT_XS, REGULAR, p.muted_foreground))
+                }
+                if !narrow {
+                    v.space()
+                    draw_device_update_controls(mut v, p, net, d, report_opt, can_update, 260.0)
+                }
+            }
+            if narrow {
+                v.row("narrow-acts", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 26.0 } }) { mut v =>
+                    draw_device_update_controls(mut v, p, net, d, report_opt, can_update, std.num.max(120.0, pane_w - 72.0))
+                }
+            }
+        }
+
+        match report_opt {
+            .Some(report) => {
+                if !report.components.is_empty() {
+                    rule(mut v, "comp-rule", p.border)
+                    v.col("comps", ui.Box { gap: 6.0 }) { mut v =>
+                        let comp_room = std.num.max(100.0, pane_w - 64.0)
+                        for j in 0..report.components.len() {
+                            let c = report.components[j]
+                            let cname = component_display_name(c)
+                            if narrow {
+                                v.col_at("c", j, ui.Box { gap: 2.0 }) { mut v =>
+                                    say_within(mut v, "n", cname, comp_room, TEXT_XS, MEDIUM, p.foreground)
+                                    draw_component_version(mut v, p, c)
+                                }
+                            } else {
+                                v.row_at("c", j, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                                    say_within(mut v, "n", cname, comp_room * 0.5, TEXT_XS, MEDIUM, p.foreground)
+                                    v.space()
+                                    draw_component_version(mut v, p, c)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            .None => {
+                rule(mut v, "none-rule", p.border)
+                let note = if d.platform is .IOS | .Android {
+                    "Updates via App Store / TestFlight"
+                } else if !d.online {
+                    "Offline"
+                } else {
+                    "No version report yet"
+                }
+                say(mut v, "note", note, TEXT_XS, REGULAR, p.muted_foreground)
+            },
+        }
+    }
+}
+
+priv fn draw_component_version(mut v: ui.View<Msg>, p: Palette, c: core.domain.ComponentVersion) {
+    if c.update_available && c.latest is .Some(latest) {
+        v.row("ver", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            say(mut v, "cur", "${c.current} →", TEXT_XS, MONO_REGULAR, p.muted_foreground)
+            say(mut v, "lat", latest, TEXT_XS, MONO_MEDIUM, p.warning)
+        }
+    } else {
+        say(mut v, "cur", c.current, TEXT_XS, MONO_REGULAR, p.muted_foreground)
+    }
+}
+
+priv fn draw_device_update_controls(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    net: core.client.JoinedNetwork,
+    d: core.domain.Device,
+    report_opt: Option<core.domain.DeviceUpdateReport>,
+    can_update: bool,
+    max_pill_w: f32,
+) {
+    let .Some(report) = report_opt else { return }
+    let (pill_text, fg, bg) = state_pill_parts(p, report)
+    let pill_style = v.style(ui.Style { bg: .Some(bg), radius: 6.0 })
+    let has_btn = can_update && !report.state.is_busy() && (report.state is .Failed { .. } || report.updates_available() > 0)
+    let pill_room = std.num.max(100.0, max_pill_w - if has_btn { 84.0 } else { 0.0 })
+    v.row("ctrl", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        v.row("pill", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, style: pill_style, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            say_within(mut v, "txt", pill_text, pill_room, TEXT_2XS, MEDIUM, fg)
+        }
+        if can_update && !report.state.is_busy() {
+            if report.state is .Failed { .. } {
+                let msg: Msg = if report.updates_available() > 0 {
+                    .OpenUpdateModal { scope: .Some((net.id.clone(), d.id.clone())) }
+                } else {
+                    .CheckUpdates { network: net.id.clone(), device_ids: [d.id.clone()] }
+                }
+                text_button(mut v, p, "retry", "Retry", .Outline, msg)
+            } else if report.updates_available() > 0 {
+                text_button(mut v, p, "update", "Update", .Outline, .OpenUpdateModal { scope: .Some((net.id.clone(), d.id.clone())) })
+            }
+        }
+    }
+}

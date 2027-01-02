@@ -247,6 +247,32 @@ priv fn shots() -> Vec<Shot> {
             h: 568.0,
         },
         Shot {
+            name: "desktop-dark-updates-tab",
+            theme: .Dark,
+            phone: false,
+            msgs: [.Show(.Settings), .SettingsSection(.Updates)],
+        },
+        Shot {
+            name: "desktop-dark-update-modal",
+            theme: .Dark,
+            phone: false,
+            msgs: [.Show(.Settings), .SettingsSection(.Updates), .OpenUpdateModal { scope: .None }],
+        },
+        Shot {
+            name: "desktop-dark-sidebar-device-icons",
+            theme: .Dark,
+            phone: false,
+            msgs: [
+                .Show(.Thing { network: on(app.ui.ACME_URL), id: core.domain.ThingId.new("device-ada-laptop") }),
+            ],
+        },
+        Shot {
+            name: "iphone-dark-updates",
+            theme: .Dark,
+            phone: true,
+            msgs: [.Show(.Settings), .SettingsSection(.Updates)],
+        },
+        Shot {
             name: "desktop-840-split-settings-people",
             theme: .Dark,
             phone: false,
@@ -575,6 +601,29 @@ priv fn seed_sample_10c(mut model: app.ui.App) {
         status: .Failed { reason: "Provider rate limit reached (HTTP 429). Retry in a moment." },
         at_ms: 8_126_000i64,
     })
+    // Enroll additional form-factor devices (Mac Studio, Linux workspace runner, iPhone, iPad) for icon & updater shots.
+    let extra_devs: [(str, str, core.domain.DevicePlatform, bool); 4] = [
+        ("studio-mac", "Mac Studio", .MacOS, true),
+        ("workspace-runner", "workspace", .Linux, true),
+        ("ada-iphone", "Ada's iPhone", .IOS, false),
+        ("ada-ipad", "Ada's iPad", .IOS, true),
+    ]
+    for (did, dname, dplat, donline) in extra_devs {
+        let dev_id = core.domain.DeviceId.new(did)
+        let tid = core.domain.ThingId.new("device-$did")
+        push_sample_ev(mut model.state.networks[idx], .DeviceEnrolled {
+            id: dev_id.clone(),
+            owner_id: .Some(core.domain.PersonId.new("ada")),
+            workspace_id: core.domain.WorkspaceId.new("ada-home"),
+            thing_id: tid,
+            name: dname.clone(),
+            platform: dplat,
+            capabilities: dplat.default_capabilities(),
+            iroh_endpoint_id: "iroh-$did",
+        })
+        push_sample_ev(mut model.state.networks[idx], .DeviceOnlineChanged { id: dev_id, online: donline })
+    }
+
     let _ = model.receive(acme, .PresenceUpdate {
         entries: [core.wire.PresenceEntry {
             client_id: 1u64,
@@ -583,6 +632,87 @@ priv fn seed_sample_10c(mut model: app.ui.App) {
             workspace_id: .Some(core.domain.WorkspaceId.new("mobile")),
             thread_id: .Some(core.domain.ThreadId.new("s-copy-demo")),
         }],
+        updates: [
+            .DeviceUpdateStatus { report: core.domain.DeviceUpdateReport {
+                device_id: core.domain.DeviceId.new("ada-laptop"),
+                app_version: "0.1.0",
+                components: [
+                    core.domain.ComponentVersion {
+                        id: core.domain.APP_COMPONENT_ID,
+                        name: "the One App",
+                        current: "0.1.0",
+                        latest: .Some("0.2.0"),
+                        update_available: true,
+                    },
+                    core.domain.ComponentVersion {
+                        id: "claude-code",
+                        name: "Claude Code",
+                        current: "2.1.9",
+                        latest: .Some("2.2.0"),
+                        update_available: true,
+                    },
+                    core.domain.ComponentVersion {
+                        id: "codex",
+                        name: "Codex",
+                        current: "0.180.0",
+                        latest: .Some("0.181.0"),
+                        update_available: true,
+                    },
+                ],
+                state: .Idle,
+                running_threads: 0u64,
+                checked_at_ms: 8_120_000i64,
+                has_app: true,
+            } },
+            .DeviceUpdateStatus { report: core.domain.DeviceUpdateReport {
+                device_id: core.domain.DeviceId.new("studio-mac"),
+                app_version: "0.2.0",
+                components: [
+                    core.domain.ComponentVersion {
+                        id: core.domain.APP_COMPONENT_ID,
+                        name: "the One App",
+                        current: "0.2.0",
+                        latest: .None,
+                        update_available: false,
+                    },
+                    core.domain.ComponentVersion {
+                        id: "claude-code",
+                        name: "Claude Code",
+                        current: "2.2.0",
+                        latest: .None,
+                        update_available: false,
+                    },
+                ],
+                state: .UpToDate,
+                running_threads: 0u64,
+                checked_at_ms: 8_120_000i64,
+                has_app: true,
+            } },
+            .DeviceUpdateStatus { report: core.domain.DeviceUpdateReport {
+                device_id: core.domain.DeviceId.new("workspace-runner"),
+                app_version: "0.1.0",
+                components: [
+                    core.domain.ComponentVersion {
+                        id: core.domain.APP_COMPONENT_ID,
+                        name: "the One App",
+                        current: "0.1.0",
+                        latest: .Some("0.2.0"),
+                        update_available: true,
+                    },
+                    core.domain.ComponentVersion {
+                        id: "opencode",
+                        name: "OpenCode",
+                        current: "1.4.1",
+                        latest: .Some("1.4.2"),
+                        update_available: true,
+                    },
+                ],
+                state: .Idle,
+                running_threads: 3u64,
+                checked_at_ms: 8_120_000i64,
+                has_app: false,
+            } },
+        ],
     })
 }
 

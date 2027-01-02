@@ -1,9 +1,9 @@
 namespace app.ui
 
 @derive(Copy, Eq, Hash, Show)
-priv enum Icon {
+pub enum Icon {
     Plus, Search, Folder, FolderOpen, FileText, LayoutGrid, Layers, Settings, ArrowLeft, ArrowRight, ArrowUp, Terminal, X,
-    ChevronRight, ChevronDown, UserPlus, Laptop, Monitor, GitCompare, Menu, Circle, CircleDot, CircleAlert, MessageSquare,
+    ChevronRight, ChevronDown, UserPlus, Laptop, Monitor, Smartphone, Tablet, Server, CircleArrowUp, GitCompare, Menu, Circle, CircleDot, CircleAlert, MessageSquare,
     Plug, ScrollText, CornerDownRight, RotateCw, PanelLeft, Inbox, Archive, Columns, MoreHorizontal, Check,
     Hash, AtSign, Bot, Users, Clock, Lock, Pin, Eye, EyeOff, Copy,
 }
@@ -29,6 +29,10 @@ priv fn draw_icon(mut v: ui.View<Msg>, key: str, icon: Icon, size: f32, color: u
             .UserPlus => trace(mut c, size, color, USER_PLUS),
             .Laptop => trace(mut c, size, color, LAPTOP),
             .Monitor => trace(mut c, size, color, MONITOR),
+            .Smartphone => trace(mut c, size, color, SMARTPHONE),
+            .Tablet => trace(mut c, size, color, TABLET),
+            .Server => trace(mut c, size, color, SERVER),
+            .CircleArrowUp => trace(mut c, size, color, CIRCLE_ARROW_UP),
             .GitCompare => trace(mut c, size, color, GIT_COMPARE),
             .Menu => trace(mut c, size, color, MENU),
             .Circle => trace(mut c, size, color, CIRCLE),
@@ -77,6 +81,56 @@ priv fn thing_icon(kind: str) -> Icon {
     else if kind == core.domain.AGENT_KIND { .Bot }
     else if kind == core.domain.SECRET_KIND { .Lock }
     else { .Layers }
+}
+
+/// Maps a device to its Lucide clean-stroke form-factor icon.
+/// Uses explicit form-factor keywords first, then platform and `has_app` status.
+pub fn device_icon(device: core.domain.Device, has_app: Option<bool> = .None) -> Icon {
+    let n = device.name.lower()
+    if n.contains("ipad") || n.contains("tablet") { return .Tablet }
+    if n.contains("iphone") || n.contains("phone") { return .Smartphone }
+    if n.contains("macbook") || n.contains("laptop") || n.contains("notebook") { return .Laptop }
+    if n.contains("mac studio")
+        || n.contains("studio mac")
+        || n.contains("imac")
+        || n.contains("mac mini")
+        || n.contains("mac pro")
+        || n.contains("desktop")
+        || n.contains("windows pc")
+        || n.contains("workstation")
+    {
+        return .Monitor
+    }
+    if n.contains("workspace")
+        || n.contains("runner")
+        || n.contains("server")
+        || n.contains("vps")
+        || n.contains("container")
+        || n.contains("headless")
+        || n.contains("docker")
+    {
+        return .Server
+    }
+    match device.platform {
+        .IOS | .Android => .Smartphone,
+        .MacOS => .Laptop,
+        .Windows => .Monitor,
+        .Linux => if has_app == .Some(true) { .Monitor } else { .Server },
+    }
+}
+
+/// Resolves a device's Lucide icon using live `DeviceUpdateReport.has_app` when available.
+pub fn device_icon_for_network(net: core.client.JoinedNetwork, device: core.domain.Device) -> Icon {
+    let has_app = net.device_update(device.id).map({ move r => r.has_app })
+    device_icon(device, has_app)
+}
+
+/// Resolves a Thing's icon in a network, using the device's form-factor icon for device Things.
+priv fn thing_icon_in(net: core.client.JoinedNetwork, thing: core.domain.Thing) -> Icon {
+    if thing.kind == "device" && core.client.device_of(net, thing.id) is .Some(dev) {
+        return device_icon_for_network(net, dev)
+    }
+    thing_icon(thing.kind)
 }
 
 /// The kinds of Things that a person can make by hand, as the server calls them.

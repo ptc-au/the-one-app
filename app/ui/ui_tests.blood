@@ -4270,3 +4270,254 @@ test "sidebar drag scrolled via wheel mid-drag targets the visually hovered Work
         assert s.asked() == [(acme_id(), core.domain.Command.MoveWorkspace { id: ws("apex"), new_parent_id: ws(target_id) })]
     }
 }
+
+priv fn make_test_device(id: str, name: str, platform: core.domain.DevicePlatform) -> core.domain.Device {
+    core.domain.Device {
+        id: core.domain.DeviceId.new(id),
+        owner_id: .Some(core.domain.PersonId.new("ada")),
+        workspace_id: core.domain.WorkspaceId.global(),
+        thing_id: core.domain.ThingId.new("device-$id"),
+        name: name.clone(),
+        platform,
+        capabilities: platform.default_capabilities(),
+        iroh_endpoint_id: "iroh-$id",
+        online: true,
+    }
+}
+
+test "device_icon classifies laptop, desktop, phone, tablet, and server form factors" {
+    assert device_icon(make_test_device("d1", "Ada's MacBook Pro", .MacOS), .Some(true)) == .Laptop
+    assert device_icon(make_test_device("d2", "Mac Studio", .MacOS), .Some(true)) == .Monitor
+    assert device_icon(make_test_device("d3", "Ada's iPhone", .IOS), .None) == .Smartphone
+    assert device_icon(make_test_device("d4", "Ada's iPad Pro", .IOS), .None) == .Tablet
+    assert device_icon(make_test_device("d5", "workspace", .Linux), .Some(false)) == .Server
+    assert device_icon(make_test_device("d6", "PTC Runner", .Linux), .Some(false)) == .Server
+    assert device_icon(make_test_device("d7", "Ubuntu Box", .Linux), .Some(false)) == .Server
+    assert device_icon(make_test_device("d8", "Ubuntu Desktop", .Linux), .Some(true)) == .Monitor
+    assert device_icon(make_test_device("d9", "Workstation", .Windows), .Some(true)) == .Monitor
+}
+
+priv fn seed_update_devices_and_reports(
+    mut s: Screen,
+    state_current: core.domain.DeviceUpdateState,
+    state_runner: core.domain.DeviceUpdateState,
+    running_on_runner: u64,
+) {
+    let seq = s.app.state.networks[0].sync.last_seq
+    let runner_id = core.domain.DeviceId.new("ws-runner")
+    let runner_thing = core.domain.ThingId.new("device-ws-runner")
+    let phone_id = core.domain.DeviceId.new("ada-iphone")
+    let phone_thing = core.domain.ThingId.new("device-ada-iphone")
+    let evs: Vec<core.domain.SequencedEvent> = [
+        core.domain.SequencedEvent {
+            seq: seq + 1,
+            event: .DeviceEnrolled {
+                id: runner_id.clone(),
+                owner_id: .Some(core.domain.PersonId.new("ada")),
+                workspace_id: ws("product"),
+                thing_id: runner_thing,
+                name: "workspace",
+                platform: .Linux,
+                capabilities: core.domain.DeviceCapabilities.desktop(),
+                iroh_endpoint_id: "iroh-ws-runner",
+            },
+        },
+        core.domain.SequencedEvent {
+            seq: seq + 2,
+            event: .DeviceOnlineChanged { id: runner_id.clone(), online: true },
+        },
+        core.domain.SequencedEvent {
+            seq: seq + 3,
+            event: .DeviceEnrolled {
+                id: phone_id.clone(),
+                owner_id: .Some(core.domain.PersonId.new("ada")),
+                workspace_id: ws("product"),
+                thing_id: phone_thing,
+                name: "Ada's iPhone",
+                platform: .IOS,
+                capabilities: core.domain.DeviceCapabilities.mobile(),
+                iroh_endpoint_id: "iroh-ada-iphone",
+            },
+        },
+        core.domain.SequencedEvent {
+            seq: seq + 4,
+            event: .DeviceOnlineChanged { id: phone_id, online: false },
+        },
+    ]
+    let _ = s.app.receive(acme_id(), .EventBatch { events: evs })
+    let _ = s.app.receive(acme_id(), .PresenceUpdate {
+        entries: [],
+        updates: [
+            .DeviceUpdateStatus { report: core.domain.DeviceUpdateReport {
+                device_id: core.domain.DeviceId.new("ada-laptop"),
+                app_version: "0.1.0",
+                components: [
+                    core.domain.ComponentVersion {
+                        id: core.domain.APP_COMPONENT_ID,
+                        name: "the One App",
+                        current: "0.1.0",
+                        latest: .Some("0.2.0"),
+                        update_available: true,
+                    },
+                    core.domain.ComponentVersion {
+                        id: "codex",
+                        name: "Codex",
+                        current: "0.180.0",
+                        latest: .Some("0.181.0"),
+                        update_available: true,
+                    },
+                ],
+                state: state_current.clone(),
+                running_threads: 0u64,
+                checked_at_ms: 8_100_000i64,
+                has_app: true,
+            } },
+            .DeviceUpdateStatus { report: core.domain.DeviceUpdateReport {
+                device_id: runner_id,
+                app_version: "0.1.0",
+                components: [
+                    core.domain.ComponentVersion {
+                        id: "claude-code",
+                        name: "Claude Code",
+                        current: "2.1.9",
+                        latest: .Some("2.2.0"),
+                        update_available: true,
+                    },
+                ],
+                state: state_runner.clone(),
+                running_threads: running_on_runner,
+                checked_at_ms: 8_100_000i64,
+                has_app: false,
+            } },
+        ],
+    })
+    let _ = s.app.take_effects()
+    s.redraw()
+}
+
+test "sidebar update button hidden at 0 updates, shown when updates available, opens modal with Restarts last & amber warning" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    assert total_updates_all_networks(s.app) == 0
+    assert s.find("Updates (3)").is_none()
+
+    seed_update_devices_and_reports(mut s, .Idle, .Idle, 3u64)
+    assert total_updates_all_networks(s.app) == 3
+
+    // Sidebar footer button appears and opens the Update 2 devices? modal.
+    assert s.click("Updates (3)")
+    assert s.app.update_modal.is_some()
+    assert s.says("Update 2 devices?")
+    assert s.says("Restarts last")
+    assert s.says("3 running AI Threads will finish (up to 10m) before restarting.")
+    assert s.says("Include coding agent CLIs")
+
+    // Verify current device (ada-laptop) is ordered LAST in targets.
+    let targets = collect_update_targets(s.app, .None)
+    assert targets.len() == 2
+    assert targets[0].device.id == core.domain.DeviceId.new("ws-runner")
+    assert !targets[0].is_current
+    assert targets[1].device.id == core.domain.DeviceId.new("ada-laptop")
+    assert targets[1].is_current
+
+    // Click Update -> emits SendClientMsg with RequestDeviceUpdate in exact order (runner first, current device last).
+    assert s.click("Update")
+    assert s.app.update_modal.is_none()
+    let effs = s.app.take_effects()
+    assert effs.contains(.SendClientMsg {
+        network: acme_id(),
+        msg: .RequestDeviceUpdate {
+            device_ids: [core.domain.DeviceId.new("ws-runner"), core.domain.DeviceId.new("ada-laptop")],
+            include_clis: true,
+        },
+    })
+}
+
+test "unchecking Include coding agent CLIs filters out CLI-only devices and Check for updates emits RequestUpdateCheck" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    seed_update_devices_and_reports(mut s, .Idle, .Idle, 0u64)
+
+    s.app.update(.Show(.Settings))
+    s.app.update(.SettingsSection(.Updates))
+    s.redraw()
+
+    assert s.click("Check for updates")
+    let check_effs = s.app.take_effects()
+    assert check_effs.contains(.SendClientMsg {
+        network: acme_id(),
+        msg: .RequestUpdateCheck { device_ids: [] },
+    })
+
+    // Open modal and uncheck Include coding agent CLIs -> only ada-laptop has one-app update!
+    assert s.click("Update all")
+    assert s.click("Include coding agent CLIs")
+    assert s.click("Update")
+    let upd_effs = s.app.take_effects()
+    assert upd_effs.contains(.SendClientMsg {
+        network: acme_id(),
+        msg: .RequestDeviceUpdate {
+            device_ids: [core.domain.DeviceId.new("ada-laptop")],
+            include_clis: false,
+        },
+    })
+}
+
+test "viewer without update permission cannot see Update button on Settings -> Updates" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    seed_update_devices_and_reports(mut s, .Idle, .Idle, 0u64)
+    let seq = s.app.state.networks[0].sync.last_seq
+    let _ = s.app.receive(acme_id(), .EventBatch {
+        events: [
+            core.domain.SequencedEvent {
+                seq: seq + 1,
+                event: .RoleGrantSet {
+                    target: .Workspace(core.domain.WorkspaceId.global()),
+                    subject: .Person(core.domain.PersonId.new("viewer-only")),
+                    role: .Viewer,
+                },
+            },
+        ],
+    })
+    s.app.state.networks[0].person_id = core.domain.PersonId.new("viewer-only")
+    assert !core.domain.can_update_device(s.app.state.networks[0].snapshot(), core.domain.DeviceId.new("ada-laptop"), core.domain.PersonId.new("viewer-only"))
+    s.app.update(.Show(.Settings))
+    s.app.update(.SettingsSection(.Updates))
+    s.redraw()
+    assert s.find("Update").is_none()
+    assert s.find("Update all").is_none()
+}
+
+test "Settings -> Updates live states render cleanly at 1280px, 840px, 390px, and 320px" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    seed_update_devices_and_reports(mut s, .WaitingForTurns { count: 2u64 }, .Failed { reason: "Network timeout" }, 2u64)
+    s.app.update(.Show(.Settings))
+    s.app.update(.SettingsSection(.Updates))
+    s.redraw()
+
+    assert s.says("Waiting for 2 AI Threads…")
+    assert s.says("Failed: Network timeout")
+    assert s.says("Retry")
+    assert s.says("Updates via App Store / TestFlight")
+
+    // Check narrow desktop (840px)
+    s.app.update(.Resized { w: 840.0, h: 700.0 })
+    s.redraw()
+    assert s.says("Updates")
+
+    // Check iPhone 390px and 320px
+    let p = screen(.Dark, .Phone)?
+    defer p.scene.close()
+    seed_update_devices_and_reports(mut p, .Downloading, .Checking, 0u64)
+    p.app.update(.Show(.Settings))
+    p.app.update(.SettingsSection(.Updates))
+    p.redraw()
+    assert p.says("Downloading…")
+    assert p.says("Checking…")
+
+    p.app.update(.Resized { w: 320.0, h: 568.0 })
+    p.redraw()
+    assert p.says("Updates")
+}

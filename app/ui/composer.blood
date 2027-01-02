@@ -8,6 +8,7 @@ priv struct Composer {
     model_label: str,
     effort_label: str = "Default",
     device: str,
+    device_icon: Icon = .Laptop,
     /// Whether the text could be sent now.
     ready: bool,
     stops: bool,
@@ -168,7 +169,7 @@ priv fn draw_composer(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
         v.row("with", ui.Box { h: .Fixed(if c.compact { 30.0 } else { 36.0 }), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
             model_effort_chip(mut v, app, p, c.harness, c.model_label, c.effort_label, c.picker_target)
             v.space()
-            chip(mut v, app, p, "device", c.device, .Device, c.picker_target) { mut v => draw_icon(mut v, "icon", .Laptop, 14.0, p.muted_foreground) }
+            chip(mut v, app, p, "device", c.device, .Device, c.picker_target) { mut v => draw_icon(mut v, "icon", c.device_icon, 14.0, p.muted_foreground) }
         }
     }
 }

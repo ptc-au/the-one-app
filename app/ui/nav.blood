@@ -342,11 +342,14 @@ priv fn page_mark(mut v: ui.View<Msg>, app: App, page: core.client.ActiveView, c
             thread_mark(mut v, app, harness, color)
         },
         .Thing { network, id } => {
-            let kind = match app.state.network(network) {
-                .Some(net) => match net.snapshot().things.get_cloned(id) { .Some(thing) => thing.kind.clone(), .None => "" },
-                .None => "",
+            let icon: Icon = match app.state.network(network) {
+                .Some(net) => match net.snapshot().things.get_cloned(id) {
+                    .Some(thing) => thing_icon_in(net, thing),
+                    .None => .Layers,
+                },
+                .None => .Layers,
             }
-            draw_icon(mut v, "mark", thing_icon(kind), 16.0, color)
+            draw_icon(mut v, "mark", icon, 16.0, color)
         },
         .Channel { .. } => draw_icon(mut v, "mark", .Hash, 16.0, color),
         .ChannelThread { .. } => draw_icon(mut v, "mark", .MessageSquare, 16.0, color),

@@ -799,6 +799,13 @@ priv fn thread_composer(
         .Some(q) if online => if q.options.len() > 0 { "Or type your own answer..." } else { "Write your answer..." },
         _ => "Message ${harness_name(harness)}...",
     }
+    let dev_icon: Icon = match eff_dev_id.clone() {
+        .Some(did) => match net.snapshot().devices.get_view(did) {
+            .Some(d) => device_icon_for_network(net, d),
+            .None => .Laptop,
+        },
+        .None => .Laptop,
+    }
     draw_composer(mut v, app, p, Composer {
         page: thread_page,
         hint,
@@ -806,6 +813,7 @@ priv fn thread_composer(
         model_label: model_lbl,
         effort_label: opt_lbl,
         device,
+        device_icon: dev_icon,
         ready: online && typed,
         stops: thread.status == .Working || (thread.status is .NeedsYou { .. } && !typed),
         compact,

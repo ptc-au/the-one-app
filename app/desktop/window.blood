@@ -339,6 +339,11 @@ priv fn carry_out(
                     ask(workers.view_linear(), network, .Send(.Presence { workspace_id: workspace.clone(), thread_id: thread.clone() }))
                 }
             },
+            .SendClientMsg { network, msg } => {
+                if model.state.network(network) is .Some(net) && net.connected {
+                    ask(workers.view_linear(), network, .Send(msg.clone()))
+                }
+            },
             // Plugin bundles aren't downloaded yet, so the window mounts none.
             .Plugin { .. } => {},
             .Save { network } => if !changed.contains(network) { changed.push(network.clone()) },

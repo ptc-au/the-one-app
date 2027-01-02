@@ -233,7 +233,7 @@ priv fn draw_device_row(mut v: ui.View<Msg>, p: Palette, net: core.client.Joined
     v.col_at("dev", ix, ui.Box { gap: 8.0 }) { mut v =>
         v.row("main", ui.Box { gap: 10.0, align: .Center }) { mut v =>
             dot(mut v, "dot", if d.online { p.success } else { p.muted_foreground })
-            draw_icon(mut v, "ic", .Laptop, 16.0, p.muted_foreground)
+            draw_icon(mut v, "ic", device_icon_for_network(net, d), 16.0, p.muted_foreground)
             v.col("meta", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
                 say_within(mut v, "name", d.name, room, TEXT_SM, MEDIUM, p.foreground)
                 v.text_box("sub", details, .Fixed(room), .Hug, ink(mut v, TEXT_XS, REGULAR, p.muted_foreground))

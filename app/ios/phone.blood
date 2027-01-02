@@ -241,6 +241,14 @@ priv fn Phone.carry_out(mut phone: Phone, handle: u64) needs { ui.WindowHost } {
                     })
                 }
             },
+            .SendClientMsg { network, msg } => {
+                if phone.model.state.network(network) is .Some(net) && net.connected {
+                    phone.ask(.Ask {
+                        network: network.clone(),
+                        what: .Send(msg.clone()),
+                    })
+                }
+            },
             // No server lists its plugins' builds yet, so the window mounts none.
             .Plugin { .. } => {},
             .Save { network } => if !changed.contains(network) { changed.push(network.clone()) },

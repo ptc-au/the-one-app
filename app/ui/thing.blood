@@ -847,7 +847,7 @@ priv fn draw_thing_header(
                 v.text_box("name", thing.name, .Fill, .Hug, ink(mut v, TEXT_2XL, SEMIBOLD, p.foreground))
                 v.describe_heading()
                 v.row("about", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    draw_icon(mut v, "icon", thing_icon(thing.kind), 16.0, p.muted_foreground)
+                    draw_icon(mut v, "icon", thing_icon_in(net, thing), 16.0, p.muted_foreground)
                     let state = if thing.disabled { " · Disabled" } else { "" }
                     say(mut v, "kind", "${kind_name(thing.kind)} in $ws_name$state", TEXT_SM, REGULAR, p.muted_foreground)
                     if device_is_online(net, thing) { dot(mut v, "online", p.success) }
@@ -879,7 +879,7 @@ priv fn draw_thing_header(
                     v.text_box("name", thing.name, .Fill, .Hug, ink(mut v, TEXT_2XL, SEMIBOLD, p.foreground))
                     v.describe_heading()
                     v.row("about", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                        draw_icon(mut v, "icon", thing_icon(thing.kind), 16.0, p.muted_foreground)
+                        draw_icon(mut v, "icon", thing_icon_in(net, thing), 16.0, p.muted_foreground)
                         let state = if thing.disabled { " · Disabled" } else { "" }
                         say(mut v, "kind", "${kind_name(thing.kind)} in $ws_name$state", TEXT_SM, REGULAR, p.muted_foreground)
                         if device_is_online(net, thing) { dot(mut v, "online", p.success) }

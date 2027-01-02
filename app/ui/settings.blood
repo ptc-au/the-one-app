@@ -5,6 +5,7 @@ pub enum SettingsSection {
     Profile,
     Preferences,
     Shortcuts,
+    Updates,
     General,
     People,
     Plugins,
@@ -50,6 +51,7 @@ priv fn settings_section_name(section: SettingsSection) -> str {
         .Profile => "Profile",
         .Preferences => "Preferences",
         .Shortcuts => "Keyboard shortcuts",
+        .Updates => "Updates",
         .General => "General",
         .People => "People and groups",
         .Plugins => "Plugins",
@@ -63,6 +65,7 @@ priv fn settings_section_icon(section: SettingsSection) -> Icon {
         .Profile => .Users,
         .Preferences => .Monitor,
         .Shortcuts => .Terminal,
+        .Updates => .CircleArrowUp,
         .General => .Settings,
         .People => .UserPlus,
         .Plugins => .LayoutGrid,
@@ -198,6 +201,7 @@ priv fn draw_settings_index(mut v: ui.View<Msg>, app: App, p: Palette, w: f32) {
             settings_nav_row(mut v, app, p, .Profile, phone)
             settings_nav_row(mut v, app, p, .Preferences, phone)
             settings_nav_row(mut v, app, p, .Shortcuts, phone)
+            settings_nav_row(mut v, app, p, .Updates, phone)
             v.spacer("gap1", .Fill, .Fixed(8.0))
             settings_group_label(mut v, p, "Network")
             settings_nav_row(mut v, app, p, .General, phone)
@@ -227,6 +231,15 @@ priv fn settings_nav_row(mut v: ui.View<Msg>, app: App, p: Palette, section: Set
         draw_icon(mut v, "icon", settings_section_icon(section), 16.0, if on { p.sidebar_foreground } else { p.muted_foreground })
         say(mut v, "label", name, if phone { TEXT_BASE } else { TEXT_SM }, if on { MEDIUM } else { REGULAR }, if on { p.sidebar_foreground } else { p.muted_foreground })
         v.space()
+        if section == .Updates {
+            let n = total_updates_all_networks(app)
+            if n > 0 {
+                v.row("upd-badge", ui.Box { w: .Hug, h: .Fixed(18.0), gap: 4.0, align: .Center, style: v.style(ui.Style { bg: .Some(p.warning.with_alpha(0.14)), radius: 9.0 }), pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                    dot(mut v, "dot", p.warning)
+                    say(mut v, "n", "$n", TEXT_2XS, SEMIBOLD, p.warning)
+                }
+            }
+        }
         if phone { draw_icon(mut v, "chev", .ChevronRight, 14.0, p.muted_foreground) }
     }
 }
@@ -236,6 +249,7 @@ priv fn draw_settings_detail(mut v: ui.View<Msg>, app: App, p: Palette, pane_w: 
         .Profile => draw_settings_profile(mut v, app, p, pane_w),
         .Preferences => draw_settings_preferences(mut v, app, p, pane_w),
         .Shortcuts => draw_settings_shortcuts(mut v, app, p, pane_w),
+        .Updates => draw_settings_updates(mut v, app, p, pane_w),
         .General => draw_settings_general(mut v, app, p, pane_w),
         .People => draw_settings_people(mut v, app, p, pane_w),
         .Plugins => draw_settings_plugins(mut v, app, p, pane_w),
@@ -736,7 +750,7 @@ priv fn draw_settings_plugins(mut v: ui.View<Msg>, app: App, p: Palette, pane_w:
                 let text_room = std.num.max(100.0, pane_w - 64.0)
                 v.col_at("plug", i, ui.Box { gap: 8.0 }) { mut v =>
                     v.row("head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                        draw_icon(mut v, "ic", thing_icon(t.kind), 16.0, p.muted_foreground)
+                        draw_icon(mut v, "ic", thing_icon_in(net, t), 16.0, p.muted_foreground)
                         v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
                             say_within(mut v, "name", t.name, text_room, TEXT_SM, MEDIUM, if t.disabled { p.muted_foreground } else { p.foreground })
                             say_within(mut v, "sub", "$cat_lbl · $ws_name · $state", text_room, TEXT_XS, REGULAR, p.muted_foreground)
@@ -749,7 +763,7 @@ priv fn draw_settings_plugins(mut v: ui.View<Msg>, app: App, p: Palette, pane_w:
                 }
             } else {
                 v.row_at("plug", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                    draw_icon(mut v, "ic", thing_icon(t.kind), 16.0, p.muted_foreground)
+                    draw_icon(mut v, "ic", thing_icon_in(net, t), 16.0, p.muted_foreground)
                     v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
                         say(mut v, "name", t.name, TEXT_SM, MEDIUM, if t.disabled { p.muted_foreground } else { p.foreground })
                         say(mut v, "sub", "$cat_lbl · $ws_name · $state", TEXT_XS, REGULAR, p.muted_foreground)
@@ -825,7 +839,7 @@ priv fn draw_settings_things(mut v: ui.View<Msg>, app: App, p: Palette, pane_w: 
                 let text_room = std.num.max(100.0, pane_w - 64.0)
                 v.col_at("th", i, ui.Box { gap: 8.0 }) { mut v =>
                     v.row("head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                        draw_icon(mut v, "ic", thing_icon(t.kind), 16.0, p.muted_foreground)
+                        draw_icon(mut v, "ic", thing_icon_in(net, t), 16.0, p.muted_foreground)
                         v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
                             say_within(mut v, "name", t.name, text_room, TEXT_SM, MEDIUM, if t.disabled { p.muted_foreground } else { p.foreground })
                             say_within(mut v, "sub", "${kind_name(t.kind)} · $ws_name$suffix", text_room, TEXT_XS, REGULAR, p.muted_foreground)
@@ -840,7 +854,7 @@ priv fn draw_settings_things(mut v: ui.View<Msg>, app: App, p: Palette, pane_w: 
                 }
             } else {
                 v.row_at("th", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                    draw_icon(mut v, "ic", thing_icon(t.kind), 16.0, p.muted_foreground)
+                    draw_icon(mut v, "ic", thing_icon_in(net, t), 16.0, p.muted_foreground)
                     v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
                         say(mut v, "name", t.name, TEXT_SM, MEDIUM, if t.disabled { p.muted_foreground } else { p.foreground })
                         say(mut v, "sub", "${kind_name(t.kind)} · $ws_name$suffix", TEXT_XS, REGULAR, p.muted_foreground)

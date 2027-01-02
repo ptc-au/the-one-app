@@ -14,6 +14,10 @@ priv fn draw_workspace(mut v: ui.View<Msg>, app: App, p: Palette, net: core.clie
                 let (model_lbl, opt_lbl) = active_model_display(.Some(net), dev_id, app.harness, app.model, app.model_options, app.effort)
                 let ws_page = core.client.ActiveView.Workspace { network: net.id.clone(), id: id.clone() }
                 let ws_draft = app.drafts.get_cloned(draft_of(ws_page)) ?? ""
+                let dev_icon: Icon = match device {
+                    .Some(one) => device_icon_for_network(net, one),
+                    .None => .Laptop,
+                }
                 draw_composer(mut v, app, p, Composer {
                     page: ws_page.clone(),
                     hint: "Message ${harness_name(app.harness)}...",
@@ -21,6 +25,7 @@ priv fn draw_workspace(mut v: ui.View<Msg>, app: App, p: Palette, net: core.clie
                     model_label: model_lbl,
                     effort_label: opt_lbl,
                     device: match device { .Some(one) => device_display_name(net, one), .None => "No usable device online" },
+                    device_icon: dev_icon,
                     ready: device.is_some() && !ws_draft.trim().is_empty(),
                     stops: false,
                     picker_target: .NewInWorkspace { network: net.id.clone(), workspace: id.clone() },
@@ -115,7 +120,7 @@ priv fn thing_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.Jo
     v.row_ix(ix, ui.Box { h: .Fixed(40.0), gap: 12.0, align: .Center, style: row_style(mut v, p, false), pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
         v.on_click(.Show(.Thing { network: net.id.clone(), id: thing.id.clone() }))
         v.describe_label("Open ${thing.name}")
-        draw_icon(mut v, "icon", thing_icon(thing.kind), 16.0, p.muted_foreground)
+        draw_icon(mut v, "icon", thing_icon_in(net, thing), 16.0, p.muted_foreground)
         say_within(mut v, "name", thing.name, if app.state.viewport == .Phone { 150.0 } else { 360.0 }, TEXT_SM, MEDIUM, color)
         if device_is_online(net, thing) { dot(mut v, "online", p.success) }
         v.space()

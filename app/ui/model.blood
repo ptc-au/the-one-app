@@ -321,6 +321,12 @@ pub enum Msg {
     TurnOffHere(core.domain.ThingId),
     TurnOnHere(core.domain.ThingId),
     Plugin { slot: u64, event: core.plugins.PluginUiEvent },
+
+    OpenUpdateModal { scope: Option<(core.client.NetworkId, core.domain.DeviceId)> },
+    ToggleUpdateIncludeClis,
+    ConfirmDeviceUpdate,
+    CheckUpdates { network: core.client.NetworkId, device_ids: Vec<core.domain.DeviceId> },
+    SidebarUpdateClick,
 }
 
 /// What the model wants from the outside. The shell does it, and answers through the model's methods.
@@ -333,6 +339,8 @@ pub enum Effect {
     FetchChannelMessages { network: core.client.NetworkId, channel: core.domain.ChannelId },
     /// Tell the network where this person is.
     Presence { network: core.client.NetworkId, workspace: Option<core.domain.WorkspaceId>, thread: Option<core.domain.ThreadId> },
+    /// Send a raw `ClientMsg` (e.g. `RequestUpdateCheck` / `RequestDeviceUpdate`) over the active WebSocket.
+    SendClientMsg { network: core.client.NetworkId, msg: core.wire.ClientMsg },
     /// A plugin's own button or field was used. Answer with `plugin_event`.
     Plugin { slot: u64, event: core.plugins.PluginUiEvent },
     /// Something about the network that the cache keeps has changed.
@@ -503,6 +511,7 @@ pub struct App {
     pub agent_schedule_form: Option<AgentScheduleForm> = .None,
     pub thread_schedule_form: Option<ThreadScheduleForm> = .None,
     pub device_form: Option<DeviceForm> = .None,
+    pub update_modal: Option<UpdateModal> = .None,
     /// What the open list of workspaces is for.
     pub moving: Option<(core.client.NetworkId, Movable)> = .None,
     /// Revealed secret held strictly in transient memory; cleared on navigation, hide, split close, or network switch.
@@ -1538,6 +1547,11 @@ pub fn App.update(mut app: App, move msg: Msg) {
         },
         .SettingsSetPersonRole { person, role } => app.settings_set_person_role(person, role),
         .SettingsThingsFilter(kind) => { app.settings.things_filter = kind },
+        .OpenUpdateModal { scope } => app.open_update_modal(scope),
+        .ToggleUpdateIncludeClis => app.toggle_update_include_clis(),
+        .ConfirmDeviceUpdate => app.confirm_device_update(),
+        .CheckUpdates { network, device_ids } => app.check_updates(network, device_ids),
+        .SidebarUpdateClick => app.sidebar_update_click(),
         .SettingsToggleThing { network, id } => app.settings_toggle_thing(network, id),
         .SettingsShortcutsQuery(query) => { app.settings.shortcuts_query = query },
         .SettingsPeopleQuery(text) => { app.settings.people_query = text },
@@ -2108,6 +2122,7 @@ fn App.close_floating(mut app: App) {
     app.search = .None
     app.form = .None
     app.device_form = .None
+    app.update_modal = .None
     app.moving = .None
     app.drawer = false
     app.sidebar_drag = .None
