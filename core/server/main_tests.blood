@@ -40,9 +40,9 @@ test "server_config enforces bounded connections, timeouts, and body limit" {
     let cfg = server_config(0x7f000001u32, 8080u16)
     assert cfg.addr == 0x7f000001u32
     assert cfg.port == 8080u16
-    assert cfg.max_conns == SERVER_MAX_CONNS && cfg.max_conns == 256u64
-    assert cfg.config.idle_ms == SERVER_IDLE_MS && cfg.config.idle_ms == 15_000u64
+    assert cfg.max_conns == SERVER_MAX_CONNS && cfg.max_conns == 2_048u64
+    assert cfg.config.idle_ms == SERVER_IDLE_MS && cfg.config.idle_ms == 60_000u64
     assert cfg.config.read_progress_ms == SERVER_READ_PROGRESS_MS && cfg.config.read_progress_ms == 5_000u64
     assert cfg.config.write_ms == SERVER_WRITE_MS && cfg.config.write_ms == 15_000u64
-    assert cfg.config.max_body == SERVER_MAX_BODY_BYTES && cfg.config.max_body == 2_621_440u64
+    assert cfg.config.max_body == SERVER_MAX_BODY_BYTES && cfg.config.max_body == 6_291_456u64
 }

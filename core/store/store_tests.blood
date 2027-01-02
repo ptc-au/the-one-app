@@ -1105,7 +1105,7 @@ test "SQLite migrate refuses opening a newer database schema version without mod
         let before = load_snapshot()?
         let _ = sql"INSERT INTO schema_migrations (version, name, checksum) VALUES (999, 'future_schema_v999', 'deadbeef')".exec()?
         assert (try migrate()) == .Err(sql.Error.MigrationMismatch { version: 999i64 })
-        assert schema_version_error(999i64) == "database schema version 999 is newer than this build supports (max 15)"
+        assert schema_version_error(999i64) == "database schema version 999 is newer than this build supports (max 16)"
         assert load_snapshot()? == before
         assert sql"SELECT MAX(version) FROM schema_migrations".scalar<i64>()? == 999i64
     }
@@ -1248,6 +1248,72 @@ test "v13 database upgrades to v14, backfills cancel_requested from events, and 
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         furnish_v13()?
         check_v14_upgrade()?
+    }
+}
+
+/// Exact original v4 SQL (from 4bccb87) pinned here so any accidental edit to `MIGRATION_V4`
+/// breaks the v15->v16 upgrade checksum check in tests before hitting real databases.
+priv const PINNED_ORIGINAL_V4: str = """
+CREATE TABLE IF NOT EXISTS network_config (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    name TEXT NOT NULL DEFAULT 'the One App',
+    icon TEXT NOT NULL DEFAULT 'ring',
+    iroh_relay_url TEXT NOT NULL DEFAULT '',
+    invite_token TEXT NOT NULL DEFAULT '',
+    updated_at_ms BIGINT NOT NULL DEFAULT 0
+);
+
+INSERT INTO network_config (id, name, icon, iroh_relay_url, invite_token, updated_at_ms)
+VALUES (1, 'the One App', 'ring', '', '', 0)
+ON CONFLICT (id) DO NOTHING;
+"""
+
+/// Builds a pre-existing v15 database with the original v4 checksum recorded.
+pub fn furnish_v15() needs { sql.Db } fails { sql.Error } {
+    let new_epoch = if sql.Db.dialect() == sql.Dialect.Postgres { "gen_random_uuid()::text" } else { "lower(hex(randomblob(16)))" }
+    let v14_sql = if sql.Db.dialect() == sql.Dialect.Postgres { MIGRATION_V14_PG } else { MIGRATION_V14_SQLITE }
+    let v15_migs: Vec<sql.Migration> = [
+        sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
+        sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
+        sql.Migration { version: 3i64, name: "device_thread_parts_v3", up: MIGRATION_V3 },
+        sql.Migration { version: 4i64, name: "network_config_v4", up: PINNED_ORIGINAL_V4 },
+        sql.Migration { version: 5i64, name: "message_created_at_v5", up: MIGRATION_V5 },
+        sql.Migration { version: 6i64, name: "thread_updated_at_v6", up: MIGRATION_V6 },
+        sql.Migration { version: 7i64, name: "db_epoch_v7", up: migration_v7(new_epoch) },
+        sql.Migration { version: 8i64, name: "channels_v8", up: MIGRATION_V8 },
+        sql.Migration { version: 9i64, name: "schedules_and_delegation_v9", up: MIGRATION_V9 },
+        sql.Migration { version: 10i64, name: "secrets_and_comments_v10", up: MIGRATION_V10 },
+        sql.Migration { version: 11i64, name: "thread_model_options_v11", up: MIGRATION_V11 },
+        sql.Migration { version: 12i64, name: "thread_driver_session_v12", up: MIGRATION_V12 },
+        sql.Migration { version: 13i64, name: "device_things_v13", up: MIGRATION_V13 },
+        sql.Migration { version: 14i64, name: "thread_cancel_requested_v14", up: v14_sql },
+        sql.Migration { version: 15i64, name: "command_receipts_v15", up: MIGRATION_V15 },
+    ]
+    let _ = sql.migrate(v15_migs.view_of())?
+}
+
+pub fn check_v16_upgrade(custom_name: Option<str>) needs { sql.Db, std.Log } fails { StoreError } {
+    if custom_name is .Some(name) {
+        let _ = sql"UPDATE network_config SET name = ${name} WHERE id = 1".exec() catch { e => fail StoreError.Sql(e) }
+    }
+    migrate() catch { e => fail StoreError.Sql(e) }
+    migrate() catch { e => fail StoreError.Sql(e) }
+    let cfg = load_network_config()?
+    let expected = custom_name ?? "Tohu"
+    assert cfg.name == expected
+    let max_v = sql"SELECT MAX(version) FROM schema_migrations".scalar<i64>() catch { e => fail StoreError.Sql(e) }
+    assert max_v == 16i64
+}
+
+test "v15 database upgrades cleanly to v16, renames default network to Tohu, and preserves custom names" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish_v15()?
+        assert load_network_config()?.name == "the One App"
+        check_v16_upgrade(.None)?
+    }
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish_v15()?
+        check_v16_upgrade(.Some("My Net"))?
     }
 }
 

@@ -473,12 +473,12 @@ priv fn run_init(args: InitArgs)
 }
 
 /// Tighter HTTP server limits so unauthenticated peers cannot hold thousands of idle connections
-/// or stall request bodies indefinitely.
-pub const SERVER_MAX_CONNS: u64 = 256
-pub const SERVER_IDLE_MS: u64 = 15_000
+/// or stall request bodies indefinitely, while allowing steady 2 MiB JSON-escaped uploads.
+pub const SERVER_MAX_CONNS: u64 = 2_048
+pub const SERVER_IDLE_MS: u64 = 60_000
 pub const SERVER_READ_PROGRESS_MS: u64 = 5_000
 pub const SERVER_WRITE_MS: u64 = 15_000
-pub const SERVER_MAX_BODY_BYTES: u64 = 2_621_440
+pub const SERVER_MAX_BODY_BYTES: u64 = 6_291_456
 
 /// Builds the hardened `http.ServerConfig` used by `one-server`.
 pub fn server_config(addr: u32, port: u16) -> http.ServerConfig {

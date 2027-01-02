@@ -73,9 +73,14 @@ pub layer ControlPlane(inbox: view HubInbox, on_loopback: bool): http.Exchange n
         }
     }
 
-    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        let refusal = refuse(req, on_loopback) catch { e => return .Reply(store_failed(e)) }
-        if move refusal is .Some(reply) { return .Reply(move reply) }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        // Matched requests dispatched through the HTTP reactor (`request_id != 0` and `route_id != NO_ROUTE`)
+        // have already passed `check_head`; only re-check unmatched routes or direct unit-test calls.
+        let head_checked = meta.request_id != 0u64 && meta.route_id != http.NO_ROUTE
+        if !head_checked {
+            let refusal = refuse(req, on_loopback) catch { e => return .Reply(store_failed(e)) }
+            if move refusal is .Some(reply) { return .Reply(move reply) }
+        }
         if req.route_id() == ROUTE_WS { return upgrade(req) }
         .Reply(respond(req, inbox) catch { e => store_failed(e) })
     }

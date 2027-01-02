@@ -1695,25 +1695,42 @@ test "AppendMessage enforces content and total payload size caps" {
     })?
     let ctx = MessageContext { message_exists: false, next_seq: 1 }
 
-    // Normal large message (256 KiB) succeeds.
-    let ok_content = repeat_ascii("a", 262_144u64)
+    // Exact MAX_MESSAGE_CONTENT_BYTES (1 MiB) succeeds; +1 byte is rejected cleanly.
+    let exact_content = repeat_ascii("a", MAX_MESSAGE_CONTENT_BYTES)
     assert decide_with_message_context(snap, .AppendMessage {
-        id: MessageId.new("m-ok"), thread_id: tid.clone(), author_id: .Some(ada.clone()), role: "user",
-        content: ok_content, parts: [],
+        id: MessageId.new("m-exact-content"), thread_id: tid.clone(), author_id: .Some(ada.clone()), role: "user",
+        content: exact_content.clone(), parts: [],
     }, .Some(ctx), 10) is .Ok(_)
 
-    // Content exceeding MAX_MESSAGE_CONTENT_BYTES (1 MiB + 1) is rejected cleanly.
     let too_big_content = repeat_ascii("b", MAX_MESSAGE_CONTENT_BYTES + 1u64)
     assert decide_with_message_context(snap, .AppendMessage {
         id: MessageId.new("m-big-content"), thread_id: tid.clone(), author_id: .Some(ada.clone()), role: "user",
         content: too_big_content, parts: [],
     }, .Some(ctx), 11) is .Err(.InvalidPayload { .. })
 
-    // Content under 1 MiB + parts exceeding MAX_MESSAGE_TOTAL_BYTES (2 MiB) is rejected cleanly.
-    let half_mb = repeat_ascii("c", 524_288u64)
-    let big_part = repeat_ascii("d", 1_600_000u64)
+    // Exact MAX_MESSAGE_TOTAL_BYTES (2 MiB including per-part overhead) succeeds; +1 byte fails.
+    let exact_part_bytes = MAX_MESSAGE_TOTAL_BYTES - MAX_MESSAGE_CONTENT_BYTES - MESSAGE_PART_OVERHEAD_BYTES
     assert decide_with_message_context(snap, .AppendMessage {
-        id: MessageId.new("m-big-parts"), thread_id: tid.clone(), author_id: .Some(ada.clone()), role: "assistant",
-        content: half_mb, parts: [MessagePart.Text { text: big_part }],
-    }, .Some(ctx), 12) is .Err(.InvalidPayload { .. })
+        id: MessageId.new("m-exact-total"), thread_id: tid.clone(), author_id: .Some(ada.clone()), role: "assistant",
+        content: exact_content.clone(), parts: [MessagePart.Text { text: repeat_ascii("c", exact_part_bytes) }],
+    }, .Some(ctx), 12) is .Ok(_)
+
+    assert decide_with_message_context(snap, .AppendMessage {
+        id: MessageId.new("m-over-total"), thread_id: tid.clone(), author_id: .Some(ada.clone()), role: "assistant",
+        content: exact_content, parts: [MessagePart.Text { text: repeat_ascii("d", exact_part_bytes + 1u64) }],
+    }, .Some(ctx), 13) is .Err(.InvalidPayload { .. })
+
+    // Oversized role (> 64 bytes) is rejected cleanly.
+    assert decide_with_message_context(snap, .AppendMessage {
+        id: MessageId.new("m-big-role"), thread_id: tid.clone(), author_id: .Some(ada.clone()), role: repeat_ascii("r", 65u64),
+        content: "hi", parts: [],
+    }, .Some(ctx), 14) is .Err(.InvalidPayload { .. })
+
+    // 1,000 empty parts exceed MAX_MESSAGE_PARTS and are rejected cleanly.
+    let many_empty: Vec<MessagePart> = []
+    for _ in 0..1_000u64 { many_empty.push(MessagePart.Text { text: "" }) }
+    assert decide_with_message_context(snap, .AppendMessage {
+        id: MessageId.new("m-many-parts"), thread_id: tid.clone(), author_id: .Some(ada.clone()), role: "assistant",
+        content: "", parts: move many_empty,
+    }, .Some(ctx), 15) is .Err(.InvalidPayload { .. })
 }

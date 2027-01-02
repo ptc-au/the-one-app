@@ -160,20 +160,20 @@ priv fn Pen.end_link(mut pen: Pen) {
     pen.spans.push(Span { text: " ($dest)", faded: true })
 }
 
-/// Whether the combined text of `spans` ends with `suffix`, walking backwards in O(suffix.len()).
+/// Whether the combined text of `spans` ends with `suffix`, walking backwards in O(suffix.len())
+/// without copying any span text.
 priv fn spans_ends_with(spans: [Span], suffix: str) -> bool {
-    let need = std.bytes.of_str(suffix)
-    let rem = need.len()
+    let rem = suffix.len()
     if rem == 0 { return true }
     let i = spans.len()
     while i > 0 && rem > 0 {
         i -= 1
-        let part = std.bytes.of_str(spans[i].text)
-        let take = std.num.min(rem, part.len())
-        let part_start = part.len() - take
+        let part_len = spans[i].text.len()
+        let take = std.num.min(rem, part_len)
+        let part_start = part_len - take
         let need_start = rem - take
         for j in 0..take {
-            if part[part_start + j] != need[need_start + j] { return false }
+            if spans[i].text.byte(part_start + j) != suffix.byte(need_start + j) { return false }
         }
         rem -= take
     }

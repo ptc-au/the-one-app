@@ -700,3 +700,36 @@ test "v13 database upgrades to v14 on Postgres, backfills cancel_requested from 
         }
     }
 }
+
+@tag("pg")
+test "v15 database upgrades cleanly to v16 on Postgres, renames default network to Tohu, and preserves custom names" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, crypto.Unaudited, tls.Disabled } {
+        let .Some(url) = std.sys.Env.var("ONE_PG_URL") else {
+            std.test.fail_msg("ONE_PG_URL must be set to run @tag(\"pg\") tests")
+            return
+        }
+        let admin_pool = sql.pg.Pool.open_url(url)?
+        defer sql.pg.Pool.close(move admin_pool)
+        let cases: Vec<(str, Option<str>)> = [
+            ("one_v15_to_v16_default", .None),
+            ("one_v15_to_v16_custom", .Some("My Net")),
+        ]
+        for (db_name, custom) in cases {
+            provide { sql.pg.Pooled(admin_pool) } {
+                let _ = sql.exec_script("DROP DATABASE IF EXISTS $db_name WITH (FORCE);")?
+                let _ = sql.exec_script("CREATE DATABASE $db_name;")?
+            }
+            {
+                let pool = sql.pg.Pool.open_url(replace_pg_db_name(url, db_name))?
+                defer sql.pg.Pool.close(move pool)
+                provide { sql.pg.Pooled(pool) } {
+                    furnish_v15()?
+                    check_v16_upgrade(custom)?
+                }
+            }
+            provide { sql.pg.Pooled(admin_pool) } {
+                let _ = sql.exec_script("DROP DATABASE IF EXISTS $db_name WITH (FORCE);")?
+            }
+        }
+    }
+}

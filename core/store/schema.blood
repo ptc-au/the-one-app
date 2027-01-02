@@ -155,7 +155,7 @@ ALTER TABLE messages ADD COLUMN parts_json TEXT NOT NULL DEFAULT '[]';
 priv const MIGRATION_V4: str = """
 CREATE TABLE IF NOT EXISTS network_config (
     id INTEGER PRIMARY KEY CHECK (id = 1),
-    name TEXT NOT NULL DEFAULT 'Tohu',
+    name TEXT NOT NULL DEFAULT 'the One App',
     icon TEXT NOT NULL DEFAULT 'ring',
     iroh_relay_url TEXT NOT NULL DEFAULT '',
     invite_token TEXT NOT NULL DEFAULT '',
@@ -163,7 +163,7 @@ CREATE TABLE IF NOT EXISTS network_config (
 );
 
 INSERT INTO network_config (id, name, icon, iroh_relay_url, invite_token, updated_at_ms)
-VALUES (1, 'Tohu', 'ring', '', '', 0)
+VALUES (1, 'the One App', 'ring', '', '', 0)
 ON CONFLICT (id) DO NOTHING;
 """
 
@@ -288,10 +288,14 @@ CREATE INDEX idx_command_receipts_seq ON command_receipts (seq);
 UPDATE threads SET device_id = NULL WHERE device_id IS NOT NULL AND device_id NOT IN (SELECT id FROM devices);
 """
 
+priv const MIGRATION_V16: str = """
+UPDATE network_config SET name = 'Tohu' WHERE id = 1 AND name = 'the One App';
+"""
+
 priv const PG_MIGRATE_ADVISORY_LOCK_KEY: i64 = 739_104_211i64
 
 /// Highest database schema migration version supported by this build.
-pub const LATEST_SCHEMA_VERSION: i64 = 15i64
+pub const LATEST_SCHEMA_VERSION: i64 = 16i64
 
 /// Descriptive error message when a database has a schema version newer than this build supports.
 pub fn schema_version_error(found: i64) -> str {
@@ -534,6 +538,7 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
     let latest = to_v13.clone()
     latest.push(sql.Migration { version: 14i64, name: "thread_cancel_requested_v14", up: v14_sql })
     latest.push(sql.Migration { version: 15i64, name: "command_receipts_v15", up: MIGRATION_V15 })
+    latest.push(sql.Migration { version: 16i64, name: "default_network_name_tohu_v16", up: MIGRATION_V16 })
     let applied = if sql.Db.dialect() == sql.Dialect.Postgres {
         sql.tx_write { mut tx =>
             let _ = tx.exec(sql"SELECT pg_advisory_xact_lock(${PG_MIGRATE_ADVISORY_LOCK_KEY})")?

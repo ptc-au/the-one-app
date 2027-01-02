@@ -195,21 +195,36 @@ test "a snapshot from before channels still decodes" {
 
 test "PostChannelMessage enforces content and total payload size caps" {
     let snap = channel_world()?
-    // Normal large message (256 KiB) succeeds.
-    let ok_content = repeat_ascii("a", 262_144u64)
-    assert decide_with_message_context(snap, post("m-ok", .None, .Some(bo()), .None, ok_content), place(.Missing)) is .Ok(_)
+    // Exact MAX_MESSAGE_CONTENT_BYTES (1 MiB) succeeds; +1 byte is rejected cleanly.
+    let exact_content = repeat_ascii("a", MAX_MESSAGE_CONTENT_BYTES)
+    assert decide_with_message_context(snap, post("m-exact", .None, .Some(bo()), .None, exact_content.clone()), place(.Missing)) is .Ok(_)
 
-    // Content exceeding MAX_MESSAGE_CONTENT_BYTES (1 MiB + 1) is rejected cleanly.
     let too_big_content = repeat_ascii("b", MAX_MESSAGE_CONTENT_BYTES + 1u64)
     assert decide_with_message_context(snap, post("m-big", .None, .Some(bo()), .None, too_big_content), place(.Missing)) is .Err(.InvalidPayload { .. })
 
-    // Content + parts exceeding MAX_MESSAGE_TOTAL_BYTES (2 MiB) is rejected cleanly.
-    let half_mb = repeat_ascii("c", 524_288u64)
-    let big_part = repeat_ascii("d", 1_600_000u64)
-    let over_total = Command.PostChannelMessage {
-        id: message_id("m-parts"), channel_id: general(), parent_id: .None,
+    // Exact MAX_MESSAGE_TOTAL_BYTES (2 MiB including per-part overhead) succeeds; +1 byte fails.
+    let exact_part_bytes = MAX_MESSAGE_TOTAL_BYTES - MAX_MESSAGE_CONTENT_BYTES - MESSAGE_PART_OVERHEAD_BYTES
+    let exact_total = Command.PostChannelMessage {
+        id: message_id("m-exact-total"), channel_id: general(), parent_id: .None,
         author_id: .Some(bo()), agent_thing_id: .None,
-        content: half_mb, parts: [MessagePart.Text { text: big_part }],
+        content: exact_content.clone(), parts: [MessagePart.Text { text: repeat_ascii("c", exact_part_bytes) }],
+    }
+    assert decide_with_message_context(snap, exact_total, place(.Missing)) is .Ok(_)
+
+    let over_total = Command.PostChannelMessage {
+        id: message_id("m-over-total"), channel_id: general(), parent_id: .None,
+        author_id: .Some(bo()), agent_thing_id: .None,
+        content: exact_content, parts: [MessagePart.Text { text: repeat_ascii("d", exact_part_bytes + 1u64) }],
     }
     assert decide_with_message_context(snap, over_total, place(.Missing)) is .Err(.InvalidPayload { .. })
+
+    // 1,000 empty parts exceed MAX_MESSAGE_PARTS and are rejected cleanly.
+    let many_empty: Vec<MessagePart> = []
+    for _ in 0..1_000u64 { many_empty.push(MessagePart.Text { text: "" }) }
+    let too_many_parts = Command.PostChannelMessage {
+        id: message_id("m-many-parts"), channel_id: general(), parent_id: .None,
+        author_id: .Some(bo()), agent_thing_id: .None,
+        content: "", parts: move many_empty,
+    }
+    assert decide_with_message_context(snap, too_many_parts, place(.Missing)) is .Err(.InvalidPayload { .. })
 }

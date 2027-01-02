@@ -69,3 +69,34 @@ test "read_markdown scales linearly on 16,000 repeated links" {
         assert large_ms <= base_ms * 3u64 + 15u64
     }
 }
+
+test "read_markdown scales linearly on 16,000 repeated [url](url) links without copying growing span" {
+    provide { std.sys.Host } {
+        let small = std.bytes.Bytes.new()
+        for _ in 0..8_000u64 { small.push_str("[https://example.com/a](https://example.com/a) ") }
+        let small_text = small.into_str_lossy()
+
+        let large = std.bytes.Bytes.new()
+        for _ in 0..16_000u64 { large.push_str("[https://example.com/a](https://example.com/a) ") }
+        let large_text = large.into_str_lossy()
+
+        let t0 = std.sys.Clock.now()
+        let small_blocks = read_markdown(small_text)
+        let t1 = std.sys.Clock.now()
+        let large_blocks = read_markdown(large_text)
+        let t2 = std.sys.Clock.now()
+
+        assert small_blocks.len() == 1 && large_blocks.len() == 1
+        // All [url](url) links match their destination and coalesce into a single plain span without " (url)".
+        assert large_blocks[0].kind is .Words { spans, .. }
+            && spans.len() == 1
+            && !spans[0].text.contains("(https://example.com/a)")
+            && spans[0].text.starts_with("https://example.com/a ")
+
+        let small_ms = (t1 - t0) / 1_000_000u64
+        let large_ms = (t2 - t1) / 1_000_000u64
+        assert large_ms < 500u64
+        let base_ms = if small_ms > 5u64 { small_ms } else { 5u64 }
+        assert large_ms <= base_ms * 3u64 + 15u64
+    }
+}

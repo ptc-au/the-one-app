@@ -3,8 +3,11 @@ namespace core.domain
 priv const MAX_ID_BYTES: u64 = 256
 priv const MAX_NAME_BYTES: u64 = 4_096
 priv const MAX_EMOJI_BYTES: u64 = 64
+priv const MAX_ROLE_BYTES: u64 = 64
 pub const MAX_MESSAGE_CONTENT_BYTES: u64 = 1_048_576
 pub const MAX_MESSAGE_TOTAL_BYTES: u64 = 2_097_152
+pub const MAX_MESSAGE_PARTS: u64 = 512
+pub const MESSAGE_PART_OVERHEAD_BYTES: u64 = 64
 
 priv fn message_part_bytes(part: MessagePart) -> u64 {
     match part {
@@ -28,9 +31,14 @@ priv fn require_message_size(content: str, parts: [MessagePart]) -> Result<(), D
             reason: "message content exceeds $MAX_MESSAGE_CONTENT_BYTES bytes",
         })
     }
+    if parts.len() > MAX_MESSAGE_PARTS {
+        return .Err(DomainError.InvalidPayload {
+            reason: "message has too many parts (max $MAX_MESSAGE_PARTS)",
+        })
+    }
     let total = content.len()
     for part in parts {
-        total += message_part_bytes(part)
+        total += MESSAGE_PART_OVERHEAD_BYTES + message_part_bytes(part)
         if total > MAX_MESSAGE_TOTAL_BYTES {
             return .Err(DomainError.InvalidPayload {
                 reason: "message payload exceeds $MAX_MESSAGE_TOTAL_BYTES bytes",
@@ -1035,7 +1043,7 @@ pub fn decide_with_message_context(
 
         Command.AppendMessage { id, thread_id, author_id, role, content, parts } => {
             require_id(id.as_str(), "id")?
-            require_non_empty(role, "role")?
+            require_short_text(role, "role", MAX_ROLE_BYTES)?
             if content.len() == 0 && parts.is_empty() {
                 return .Err(DomainError.EmptyField { field: "content" })
             }
