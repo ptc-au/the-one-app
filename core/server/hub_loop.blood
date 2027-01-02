@@ -20,9 +20,13 @@ pub fn run_hub(move hub: Hub, move poller: std.sys.Poller, inbox: HubInbox) need
     let ready: Vec<std.sys.PollEvent> = []
     while !inbox.is_stopping() {
         ready.clear()
-        let _ = std.sys.Poll.wait(mut poller, mut ready, .Some(TURN_NS))?
+        let behind = hub.behind()
+        let _ = std.sys.Poll.wait(mut poller, mut ready, .Some(if behind.is_empty() { TURN_NS } else { 0 }))?
         let now = std.sys.Clock.now()
+        for client_id in behind { hub.receive(client_id, b"", now) }
         for ev in ready {
+            // Nothing more is read from a client until what it sent before is handled, or that would pile up.
+            if behind.contains(ev.token.raw) { continue }
             if ev.readable || ev.hangup || ev.error { read_socket(mut hub, sockets, ev.token.raw, now) }
         }
         adopt_sockets(mut hub, mut poller, mut sockets, inbox, now)

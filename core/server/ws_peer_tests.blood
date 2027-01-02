@@ -107,3 +107,16 @@ test "a huge catch-up leaves room for what follows, but only once" {
     q.send_text("one too many")
     assert q.is_finished()
 }
+
+test "a catch-up bigger than the hard limit drops the client" {
+    let p = WsPeer.new()
+    let quarter = "x".repeat(MAX_CATCH_UP_BYTES / 4)
+    p.send_catch_up([quarter.clone(), quarter.clone(), quarter.clone()])
+    assert !p.is_finished()
+    p.send_catch_up([])
+    assert !p.is_finished()
+
+    let q = WsPeer.new()
+    q.send_catch_up([quarter.clone(), quarter.clone(), quarter.clone(), quarter.clone(), quarter])
+    assert q.is_finished() && q.pending().len() <= MAX_CATCH_UP_BYTES
+}

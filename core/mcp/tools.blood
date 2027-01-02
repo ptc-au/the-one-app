@@ -1,5 +1,10 @@
 namespace core.mcp
 
+priv const DEFAULT_MESSAGES: u64 = 200
+priv const MAX_MESSAGES: u64 = 500
+// As much as one page of messages over REST.
+priv const PAGE_BYTES: u64 = 4_194_304
+
 @derive(Eq, Show)
 pub struct McpContext {
     pub thread_id: Option<str> = .None,
@@ -72,6 +77,8 @@ priv struct ThreadsListArgs {
 @derive(std.Json, std.JsonSchema)
 priv struct ThreadGetArgs {
     thread_id: Option<str> = .None,
+    after_seq: Option<u64> = .None,
+    limit: Option<u64> = .None,
 }
 
 @derive(std.Json, std.JsonSchema)
@@ -105,6 +112,7 @@ priv struct ThreadDelegateArgs {
     harness: Option<str> = .None,
     model: Option<str> = .None,
     effort: Option<str> = .None,
+    model_options: Option<Map<str, str>> = .None,
     device_id: Option<str> = .None,
     branch: Option<str> = .None,
     worktree_path: Option<str> = .None,
@@ -224,6 +232,8 @@ priv struct ChannelsListReply {
 priv struct ThreadGetReply {
     thread: core.domain.Thread,
     messages: Vec<core.domain.Message>,
+    /// Whether the thread goes on after these messages.
+    has_more: bool,
 }
 
 priv fn schema<T: std.JsonSchema>() -> mcp.Schema fails { mcp.Error } {
@@ -274,7 +284,7 @@ pub fn builtin_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
         ),
         mcp.Tool.new(
             "thread_get",
-            "Read a thread and its messages (defaults to current injected thread).",
+            "Read a thread and its messages, oldest first (defaults to current injected thread). One call returns up to `limit` messages (200 unless given, 500 at most), or fewer when they are long. While has_more is true, call again with after_seq set to the seq of the last message you got.",
             schema<ThreadGetArgs>()?,
         ),
         mcp.Tool.new(
@@ -294,7 +304,7 @@ pub fn builtin_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
         ),
         mcp.Tool.new(
             "thread_delegate",
-            "Give a task to another agent in a new child thread of this one, and start it. Read what it answers with thread_get. You get a message here when it completes, fails or waits for a person, so don't poll. Harness, model, effort and device default to the parent thread's. isolation \"worktree\" gives it a Git worktree of its own, on a new branch called `branch` or on one that gets a name, so that it can change files while others do.",
+            "Give a task to another agent in a new child thread of this one, and start it. Read what it answers with thread_get. You get a message here when it completes, fails or waits for a person, so don't poll. Harness, model, effort, model_options and device default to the parent thread's. model_options are by option ID, as in thread_configure. isolation \"worktree\" gives it a Git worktree of its own, on a new branch called `branch` or on one that gets a name, so that it can change files while others do.",
             schema<ThreadDelegateArgs>()?,
         ),
         mcp.Tool.new(
@@ -449,6 +459,17 @@ priv fn is_self_or_descendant(snap: core.domain.Snapshot, ancestor_id: core.doma
     false
 }
 
+/// The child's model options. Inherited ones must not win over an effort that the call asks for.
+priv fn options_for_child(args: ThreadDelegateArgs, parent: core.domain.Thread, same_harness: bool) -> Map<str, str> {
+    if args.model_options is .Some(given) { return given.clone() }
+    if !same_harness { return Map.new() }
+    let options = parent.model_options.clone()
+    if args.effort is .Some(effort) {
+        for key in ["effort", "thought_level"] { if options.contains(key) { options.insert(key.clone(), effort.clone()) } }
+    }
+    options
+}
+
 priv fn delegate(args: ThreadDelegateArgs, ctx: McpContext) -> mcp.Tool.Result needs { sql.Db, std.Log, std.sys.Clock } {
     let .Some(parent_str) = resolve_opt(args.parent_thread_id, ctx.thread_id) else {
         return mcp.Tool.Result.error("parent_thread_id is required")
@@ -465,9 +486,13 @@ priv fn delegate(args: ThreadDelegateArgs, ctx: McpContext) -> mcp.Tool.Result n
     if parent.cancel_requested {
         return mcp.Tool.Result.error("The parent thread was cancelled")
     }
-    if ctx.thread_id is .Some(own) && snap.threads.get_view(core.domain.ThreadId.new(own)) is .Some(caller)
-        && caller.workspace_id != parent.workspace_id {
-        return mcp.Tool.Result.error("The parent thread is in another workspace")
+    // Under any other parent, a thread could get around the limits on depth and on active children.
+    if ctx.thread_id is .Some(own) {
+        let own_id = core.domain.ThreadId.new(own)
+        require_thread(snap, actor, own_id, .Viewer) catch { e => return mcp.Tool.Result.error(e.why) }
+        if !is_self_or_descendant(snap, own_id, parent_id) {
+            return mcp.Tool.Result.error("A thread can only delegate from itself or its delegated descendants")
+        }
     }
     let is_idempotent = args.client_request_id.is_some()
     let hash = match args.client_request_id {
@@ -498,7 +523,8 @@ priv fn delegate(args: ThreadDelegateArgs, ctx: McpContext) -> mcp.Tool.Result n
     }
     let harness = resolve_opt(args.harness, parent.harness)
     // One agent's model means nothing to another.
-    let model = if harness == parent.harness { resolve_opt(args.model, parent.model) } else { args.model.clone() }
+    let same_harness = harness == parent.harness
+    let model = if same_harness { resolve_opt(args.model, parent.model) } else { args.model.clone() }
     // In shared mode, inherit parent's checkout only when running on the same device and the parent has a placed worktree_path.
     let share_parent_checkout = !is_isolated && device_id == parent.device_id && parent.worktree_path.is_some()
     let branch = if is_isolated {
@@ -525,6 +551,7 @@ priv fn delegate(args: ThreadDelegateArgs, ctx: McpContext) -> mcp.Tool.Result n
             harness: move harness,
             model: move model,
             effort: resolve_opt(args.effort, parent.effort),
+            model_options: options_for_child(args, parent, same_harness),
             parent_thread_id: .Some(parent_id),
             role: args.role.clone(),
             branch,
@@ -721,8 +748,9 @@ pub fn dispatch_tool(
         let .Some(thread) = snap.threads.get_cloned(sid) else {
             return mcp.Tool.Result.error(core.domain.DomainError.ThreadNotFound { id: sid }.describe())
         }
-        let messages = core.store.thread_messages(sid) catch { e => return err_store(e) }
-        return ok_json(ThreadGetReply { thread, messages })
+        let limit = std.num.clamp(args.limit ?? DEFAULT_MESSAGES, 1, MAX_MESSAGES)
+        let page = core.store.thread_messages_page(sid, args.after_seq ?? 0, limit, PAGE_BYTES) catch { e => return err_store(e) }
+        return ok_json(ThreadGetReply { thread, messages: page.messages, has_more: page.has_more })
     }
 
     if name == "thread_create" {

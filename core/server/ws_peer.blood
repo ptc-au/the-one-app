@@ -3,6 +3,9 @@ namespace core.server
 // A client that lets this much pile up is dropped. It catches up when it reconnects.
 priv const MAX_BACKLOG_BYTES: u64 = 16_777_216
 
+// Nobody is owed more than this, not even in a catch-up.
+priv const MAX_CATCH_UP_BYTES: u64 = 67_108_864
+
 /// Server side of one WebSocket connection, without the socket: bytes in, text messages out,
 /// and a buffer of bytes waiting to be sent.
 pub struct WsPeer {
@@ -102,6 +105,9 @@ priv fn receive_text_frame(mut p: WsPeer, frame: http.WsFrame) -> Option<str> {
     }
 }
 
+/// Whether there are bytes that `next_text` hasn't got to.
+pub fn WsPeer.has_unread(p: WsPeer) -> bool { p.is_open() && p.rx_at < p.rx.len() }
+
 priv fn WsPeer.is_open(p: WsPeer) -> bool {
     !p.closing && !p.dropped
 }
@@ -120,10 +126,15 @@ pub fn WsPeer.send_text(mut p: WsPeer, text: str) {
 }
 
 /// Sends messages that may together be bigger than the whole backlog limit. Until they have left, only what
-/// is queued behind them counts as backlog. A second catch-up queued before then gets no such pass.
+/// is queued behind them counts as backlog. A second catch-up queued before then gets no such pass. A client that would be
+/// owed more than `MAX_CATCH_UP_BYTES` is dropped.
 pub fn WsPeer.send_catch_up(mut p: WsPeer, texts: [str]) {
     let first = p.catch_up_left == 0
     for text in texts {
+        if p.tx.len() + text.len() > MAX_CATCH_UP_BYTES {
+            p.dropped = true
+            return
+        }
         p.send_text(text)
         if first { p.catch_up_left = p.tx.len() }
     }

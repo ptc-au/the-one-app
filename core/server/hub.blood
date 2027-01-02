@@ -2,10 +2,17 @@ namespace core.server
 
 // A reconnecting app further behind than this gets a snapshot instead of every missed event.
 priv const MAX_CATCH_UP_EVENTS: u64 = 1_000
+// A runner gets more, because it takes its prompts from the events. After a snapshot it has to look for them itself.
+priv const MAX_RUNNER_CATCH_UP_EVENTS: u64 = 2_000
+// Missed events that are bigger than this together are left out for a snapshot too. This is well below what gets a client
+// dropped, or it would come back for the same events forever.
+priv const MAX_REPLAY_BYTES: u64 = 33_554_432
 // Small messages let a slow client show progress, and stay far below the size that clients refuse.
 priv const MAX_BATCH_EVENTS: u64 = 50
 priv const MAX_BATCH_BYTES: u64 = 262_144
 pub const MAX_PEERS: u64 = 512
+// The rest of what a client sent waits for the next turn of the loop, so that everyone else gets one in between.
+priv const MAX_FRAMES_PER_TICK: u64 = 64
 priv const SUBSCRIBE_DEADLINE_NS: u64 = 15_000_000_000
 priv const CLOSING_DEADLINE_NS: u64 = 5_000_000_000
 priv const PING_AFTER_NS: u64 = 20_000_000_000
@@ -20,6 +27,8 @@ priv struct Peer {
     priv device_id: Option<core.domain.DeviceId>,
     // Set while this client is the one that runs its device's threads.
     priv runs: Option<core.domain.DeviceId>,
+    // Which runner it is, while `runs` is set.
+    priv runner_id: str,
     priv subscribed: bool,
     // What this client may see of `Hub.snapshot`.
     priv sight: core.domain.Sight,
@@ -27,6 +36,8 @@ priv struct Peer {
     priv heard_ns: u64,
     priv closing_since_ns: Option<u64>,
     priv pinged: bool,
+    // Whether it sent more than was handled in its last turn.
+    priv behind: bool,
     // The devices whose versions this client knows.
     priv updates_shown: Set<core.domain.DeviceId>,
 }
@@ -44,7 +55,7 @@ pub struct Hub {
     priv seq: u64,
     priv invite_token: str,
     priv epoch: str,
-    // The runner that each device had last, which may be gone.
+    // The runner that each enrolled device had last, which may be gone.
     priv runners: Map<core.domain.DeviceId, str>,
     // What each connected runner said that its device can use, as the message that clients get.
     priv device_providers: Map<core.domain.DeviceId, str>,
@@ -100,12 +111,14 @@ pub fn Hub.attach(mut hub: Hub, now_ns: u64) -> Option<u64> {
         person_id: .None,
         device_id: .None,
         runs: .None,
+        runner_id: "",
         subscribed: false,
         sight: core.domain.sight_of_nobody(),
         attached_ns: now_ns,
         heard_ns: now_ns,
         closing_since_ns: .None,
         pinged: false,
+        behind: false,
         updates_shown: Set.new(),
     })
     .Some(client_id)
@@ -119,9 +132,14 @@ pub fn Hub.detach(mut hub: Hub, client_id: u64) needs { sql.Db, std.Log, std.sys
     if lost is .Some(device) { runner_left(mut hub, device) }
 }
 
+/// Nobody knows any more what the device can use.
+priv fn forget_providers(mut hub: Hub, device: core.domain.DeviceId) {
+    if hub.device_providers.remove(device).is_some() { broadcast_about(mut hub, device, providers_text(device, [])) }
+}
+
 /// The device's runner is gone, and may come back. Its device is offline until then.
 priv fn runner_left(mut hub: Hub, device: core.domain.DeviceId) needs { sql.Db, std.Log, std.sys.Clock } {
-    if hub.device_providers.remove(device).is_some() { broadcast_about(mut hub, device, providers_text(device, [])) }
+    forget_providers(mut hub, device)
     forget_update(mut hub, device)
     let may_return = hub.offline_grace_ns > 0
     if may_return { hub.lost_at.insert(device.clone(), std.sys.Clock.now() + hub.offline_grace_ns) }
@@ -148,6 +166,7 @@ priv fn set_offline(device: core.domain.DeviceId, keep_threads: bool) needs { sq
     }
 }
 
+/// Handles what a client sent, up to `MAX_FRAMES_PER_TICK` messages. `Hub.behind` names it while there is more.
 pub fn Hub.receive(mut hub: Hub, client_id: u64, data: [u8], now_ns: u64) needs { sql.Db, std.Log, std.sys.Clock } {
     let .Some(i) = peer_index(hub, client_id) else { return }
     if !hub.peers[i].ws.is_closing() {
@@ -155,16 +174,22 @@ pub fn Hub.receive(mut hub: Hub, client_id: u64, data: [u8], now_ns: u64) needs 
         hub.peers[i].pinged = false
     }
     hub.peers[i].ws.receive(data)
-    while hub.peers[i].ws.next_text() is .Some(text) {
+    let handled: u64 = 0
+    while handled < MAX_FRAMES_PER_TICK && hub.peers[i].ws.next_text() is .Some(text) {
+        handled += 1
         match try std.json.decode<core.wire.ClientMsg>(text) {
             .Ok(msg) => handle(mut hub, i, msg),
             .Err(bad) => hub.peers[i].send(core.wire.ServerMsg.ProtocolError { message: bad.format() }),
         }
     }
+    hub.peers[i].behind = handled == MAX_FRAMES_PER_TICK && hub.peers[i].ws.has_unread()
     if hub.peers[i].ws.is_closing() && hub.peers[i].closing_since_ns.is_none() {
         hub.peers[i].closing_since_ns = .Some(now_ns)
     }
 }
+
+/// The clients that sent more than was handled, whose next turn is due without anything new from them.
+pub fn Hub.behind(hub: Hub) -> Vec<u64> { [p.client_id for p in hub.peers if p.behind] }
 
 /// Sends subscribers every event committed since the last call and settles/prunes the outbox.
 /// An event that can't be read is made up for with a snapshot, so that live sync goes on.
@@ -187,6 +212,7 @@ pub fn Hub.publish(mut hub: Hub) needs { sql.Db, std.Log } fails { core.store.St
         if hub.peers[i].subscribed { send_events(mut hub, i, before, events, shared) }
     }
     close_removed(mut hub, before)
+    note_runners(mut hub)
     let _ = core.store.mark_outbox_published(last)?
     let _ = core.store.prune_done_outbox(.Some(last))?
 }
@@ -279,6 +305,16 @@ priv fn close_removed(mut hub: Hub, before: core.domain.Snapshot) {
         let _ = hub.runners.remove(device)
         let _ = hub.lost_at.remove(device)
     }
+    hub.held_updates.retain { h => !gone.contains(h.device) }
+}
+
+/// Keeps the runners that connected before their device was enrolled.
+priv fn note_runners(mut hub: Hub) {
+    for p in hub.peers {
+        if p.runs is .Some(device) && hub.snapshot.devices.contains(device) && !hub.runners.contains(device) {
+            hub.runners.insert(device.clone(), p.runner_id.clone())
+        }
+    }
 }
 
 /// Publishes events of which some can't be read. What those did is only in the database's own state.
@@ -298,6 +334,7 @@ priv fn publish_past_unreadable(mut hub: Hub) needs { sql.Db, std.Log } fails { 
         show_live_state(mut hub, i, before, old)
     }
     close_removed(mut hub, before)
+    note_runners(mut hub)
     let _ = core.store.mark_outbox_published(seq)?
     let _ = core.store.prune_done_outbox(.Some(seq))?
 }
@@ -394,6 +431,10 @@ fn Peer.fail_store(mut p: Peer, what: str, e: core.store.StoreError) needs { std
 priv fn handle(mut hub: Hub, i: u64, msg: core.wire.ClientMsg) needs { sql.Db, std.Log, std.sys.Clock } {
     match msg {
         core.wire.ClientMsg.Subscribe { after_seq, person_id, device_id, epoch, runner_id } => {
+            if device_id is .Some(device) && runner_id is .Some(runner) && check_runner(device, runner) is .Err(e) {
+                hub.peers[i].send(core.wire.ServerMsg.ProtocolError { message: e.describe() })
+                return
+            }
             let runs: Option<core.domain.DeviceId> = if runner_id.is_some() { device_id.clone() } else { .None }
             // Events that were left out for who it was before can't be told apart from ones it has.
             let is_someone_else = hub.peers[i].subscribed && (hub.peers[i].person_id != person_id.clone() || hub.peers[i].runs != runs)
@@ -406,8 +447,7 @@ priv fn handle(mut hub: Hub, i: u64, msg: core.wire.ClientMsg) needs { sql.Db, s
             }
             let same_log = epoch.is_empty() || epoch == hub.epoch
             let (from, limit) = match (device_id, runner_id) {
-                // A snapshot would hide what people asked the runner to do while it was away.
-                (.Some(device), .Some(runner)) => (if take_over(mut hub, i, device, runner) { 0 } else { after_seq }, std.u64.MAX),
+                (.Some(device), .Some(runner)) => (if take_over(mut hub, i, device, runner) { 0 } else { after_seq }, MAX_RUNNER_CATCH_UP_EVENTS),
                 _ => (after_seq, MAX_CATCH_UP_EVENTS),
             }
             subscribe(mut hub, i, if same_log && !is_someone_else { from } else { 0 }, limit)
@@ -430,10 +470,20 @@ priv fn handle(mut hub: Hub, i: u64, msg: core.wire.ClientMsg) needs { sql.Db, s
     }
 }
 
+priv fn check_runner(device: core.domain.DeviceId, runner: str) -> Result<(), core.domain.DomainError> {
+    core.domain.require_id(device.as_str(), "device_id")?
+    core.domain.require_id(runner, "runner_id")
+}
+
 /// Makes client `i` the only one that runs the device's threads. Returns whether another runner had it last. What
 /// people said to that one must not reach this one as news, or it would be done twice.
 priv fn take_over(mut hub: Hub, i: u64, device: core.domain.DeviceId, runner: str) -> bool needs { sql.Db, std.Log, std.sys.Clock } {
-    let replaced = hub.runners.get_view(device) is .Some(last) && last != runner
+    // Only the connection knows the runner of a device that isn't enrolled.
+    let last: Option<str> = match hub.peers.find_index({ p => p.runs == .Some(device.clone()) }) {
+        .Some(at) => .Some(hub.peers[at].runner_id.clone()),
+        .None => hub.runners.get_cloned(device),
+    }
+    let replaced = last is .Some(id) && id != runner
     let evicted = false
     for at in 0..hub.peers.len() {
         if at == i || hub.peers[at].runs != .Some(device.clone()) { continue }
@@ -447,14 +497,19 @@ priv fn take_over(mut hub: Hub, i: u64, device: core.domain.DeviceId, runner: st
         }
     }
     hub.peers[i].runs = .Some(device.clone())
-    hub.runners.insert(device.clone(), runner.clone())
+    hub.peers[i].runner_id = runner.clone()
+    if hub.snapshot.devices.contains(device) { hub.runners.insert(device.clone(), runner.clone()) }
     let _ = hub.lost_at.remove(device)
-    if replaced { forget_update(mut hub, device) }
+    if replaced {
+        forget_providers(mut hub, device)
+        forget_update(mut hub, device)
+    }
     if evicted { set_offline(device, false) }
     replaced
 }
 
-/// Brings client `i` up to date from `after_seq` on. It gets a snapshot after 0, or when it missed more than `limit`.
+/// Brings client `i` up to date from `after_seq` on. It gets a snapshot after 0, or when it missed more than
+/// `limit` events or `MAX_REPLAY_BYTES`.
 priv fn subscribe(mut hub: Hub, i: u64, after_seq: u64, limit: u64) needs { sql.Db, std.Log } {
     let reply = catch_up(mut hub, i, after_seq, limit) catch {
         e => {
@@ -490,15 +545,22 @@ priv fn catch_up(mut hub: Hub, i: u64, after_seq: u64, limit: u64) -> Vec<str> n
     hub.peers[i].sight = sight.clone()
     let whole = snapshot_text(hub, sight)
     if after_seq == 0 || after_seq > hub.seq || hub.seq - after_seq > limit { return [whole] }
+    if core.store.log_size(after_seq)? > MAX_REPLAY_BYTES { return [whole] }
     let log = core.store.read_log(after_seq)?
     // Another process may have committed more since. That comes with the next publish.
     let events = [e.clone() for e in log.events if e.seq <= hub.seq]
     let shown = core.domain.visible_events(hub.snapshot, sight, events)
-    if log.unreadable.get_cloned(0) is .Some(lost) && lost <= hub.seq { return texts_past_unreadable(hub, sight, shown, lost) }
-    let out = event_batches(shown)
-    // The events come first even then, because a runner takes its prompts from them.
-    if events.any({ e => hub.peers[i].looks_again_after(e.event) }) { out.push(whole) }
-    out
+    let out: Vec<str> = []
+    if log.unreadable.get_cloned(0) is .Some(lost) && lost <= hub.seq {
+        out = texts_past_unreadable(hub, sight, shown, lost)
+    } else {
+        out = event_batches(shown)
+        // The events come first even then, because a runner takes its prompts from them.
+        if events.any({ e => hub.peers[i].looks_again_after(e.event) }) { out.push(whole.clone()) }
+    }
+    let bytes: u64 = 0
+    for text in out { bytes += text.len() }
+    if bytes > MAX_REPLAY_BYTES { [whole] } else { out }
 }
 
 /// Splits events over messages of a bounded size. One event that is bigger goes alone, and no events make one empty batch.

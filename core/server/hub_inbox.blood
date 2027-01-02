@@ -7,20 +7,26 @@ pub struct HubInbox {
     priv stopping: std.sync.Atomic<bool>,
 }
 
-pub fn HubInbox.open(mut poller: std.sys.Poller) -> HubInbox fails { std.sys.IoError } {
+/// At most `capacity` sockets wait for the hub.
+pub fn HubInbox.open(mut poller: std.sys.Poller, capacity: u64 = MAX_PEERS) -> HubInbox fails { std.sys.IoError } {
     let waker = poller.waker(std.sys.WAKE_TOKEN)?
     HubInbox {
-        upgraded: std.sync.Channel.unbounded<(std.os.Fd, std.bytes.Bytes)>(),
+        upgraded: std.sync.Channel.new<(std.os.Fd, std.bytes.Bytes)>(capacity),
         waker,
         stopping: std.sync.Atomic.new<bool>(false),
     }
 }
 
-/// Hands over a WebSocket and any bytes that arrived behind its upgrade request.
-pub fn HubInbox.adopt(inbox: HubInbox, move fd: std.os.Fd, move early: std.bytes.Bytes) needs { std.sys.Net } {
-    match inbox.upgraded.send((move fd, move early)) {
+/// Hands over a WebSocket and any bytes that arrived behind its upgrade request. Closes it when too many wait already.
+pub fn HubInbox.adopt(inbox: HubInbox, move fd: std.os.Fd, move early: std.bytes.Bytes) needs { std.sys.Net, std.Log } {
+    match inbox.upgraded.try_send((move fd, move early)) {
         .Ok(_) => inbox.waker.wake(),
-        .Err(std.sync.SendError.Closed { item } | std.sync.SendError.Full { item }) => {
+        .Err(std.sync.SendError.Closed { item }) => {
+            let (lost, _) = move item
+            std.sys.Net.close_quiet(move lost)
+        },
+        .Err(std.sync.SendError.Full { item }) => {
+            std.Log.warn("core.server.hub.inbox_full", [.Uint("waiting", inbox.upgraded.len())])
             let (lost, _) = move item
             std.sys.Net.close_quiet(move lost)
         },

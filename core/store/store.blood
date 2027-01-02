@@ -1096,6 +1096,15 @@ pub fn read_log(seq: u64) -> EventLog needs { sql.Db, std.Log } fails { StoreErr
     log
 }
 
+/// How many characters of JSON the event log has after `seq`, to tell whether it is too much to read at once.
+pub fn log_size(seq: u64) -> u64 needs { sql.Db } fails { StoreError } {
+    if seq > std.i64.MAX.to_u64() { return 0 }
+    let size = sql"SELECT CAST(COALESCE(SUM(LENGTH(payload_json)), 0) AS BIGINT) FROM events WHERE seq > ${seq.to_i64()}".scalar<i64>() catch {
+        e => fail StoreError.Sql(e),
+    }
+    size.to_u64()
+}
+
 priv fn log_unreadable(seq: u64) needs { std.Log } { std.Log.error("core.store.event.unreadable", [.Uint("seq", seq)]) }
 
 priv fn log_after(seq: u64) -> EventLog needs { sql.Db } fails { StoreError } {

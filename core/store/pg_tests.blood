@@ -164,6 +164,7 @@ test "postgres concurrent migrate and concurrent writers serialize cleanly and r
 
             // Verify event replay matches load_snapshot() on Postgres (including mixed-case group_members).
             let stored = events_since(0)?
+            assert log_size(0)? > 0 && log_size(stored[stored.len() - 1].seq)? == 0
             let replayed = core.domain.Snapshot.empty()
             for item in stored {
                 core.domain.apply_event(mut replayed, item.event)

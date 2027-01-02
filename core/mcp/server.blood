@@ -43,6 +43,18 @@ priv const MCP_INIT_ERR_JSON: str = """
 {"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"mcp server initialization failed"}}
 """
 
+priv const BATCH_ERR_JSON: str = """
+{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"batch requests are not supported"}}
+"""
+
+priv fn is_batch(body: [u8]) -> bool {
+    let (space, tab, feed, back, bracket): (u8, u8, u8, u8, u8) = (' ', '\t', '\n', '\r', '[')
+    for byte in body {
+        if byte != space && byte != tab && byte != feed && byte != back { return byte == bracket }
+    }
+    false
+}
+
 priv fn is_handshake_method(body: [u8]) -> bool {
     match try jsonrpc.parse_message_bytes(body) {
         .Ok(jsonrpc.Message.Request { request }) => request.method == "initialize",
@@ -57,6 +69,11 @@ pub fn handle_jsonrpc(
     body: [u8],
     ctx: McpContext = McpContext {},
 ) -> std.bytes.Bytes needs { sql.Db, std.Log, std.sys.Clock } {
+    if is_batch(body) {
+        let out = std.bytes.Bytes.new()
+        out.push_str(BATCH_ERR_JSON)
+        return out
+    }
     let srv = McpServer.new(ctx) catch {
         e => {
             std.Log.error("core.mcp.init_failed", [.Str("error", e.message)])

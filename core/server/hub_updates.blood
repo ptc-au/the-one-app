@@ -45,8 +45,9 @@ priv fn report_device_update(mut hub: Hub, i: u64, report: core.domain.DeviceUpd
     hub.send_held(std.sys.Clock.now())
 }
 
-/// The device's runner is gone, so nobody knows its versions any more.
+/// The device's runner is gone, so nobody knows its versions any more, and its next one must not get an old order to update.
 priv fn forget_update(mut hub: Hub, device: core.domain.DeviceId) needs { std.sys.Clock } {
+    hub.held_updates.retain { h => h.device != device }
     if hub.device_updates.remove(device).is_none() { return }
     for at in 0..hub.peers.len() { show_updates(mut hub, at, [device.clone()], true) }
     hub.send_held(std.sys.Clock.now())

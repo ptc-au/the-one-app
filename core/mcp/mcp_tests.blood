@@ -711,3 +711,110 @@ test "an agent doesn't change the folder of a thread on a device that its person
         assert ids("pat", "devices_list", "{\"workspace_id\":\"office\"}", "devices") == []
     }
 }
+
+priv fn new_thread(id: str, parent: Option<core.domain.ThreadId>) -> core.domain.Command {
+    .CreateThread {
+        id: core.domain.ThreadId.new(id), workspace_id: core.domain.WorkspaceId.new("office"), actor_id: core.domain.PersonId.new("ed"),
+        device_id: .Some(core.domain.DeviceId.new("ed-pc")), title: id.clone(), parent_thread_id: parent.clone(),
+    }
+}
+
+priv fn under(parent: str) -> str { "{\"title\":\"T\",\"prompt\":\"P\",\"parent_thread_id\":\"$parent\"}" }
+
+test "a thread delegates only from itself or from threads below it" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish()?
+        for (id, parent) in [("child", "plan"), ("sibling", "plan"), ("grandchild", "child")] {
+            let _ = core.store.apply(new_thread(id, .Some(core.domain.ThreadId.new(parent))))?
+        }
+        let _ = core.store.apply(new_thread("stranger", .None))?
+        let before = core.store.head_seq()?
+        for parent in ["plan", "sibling", "stranger"] {
+            assert delegate_from("ed", .Some("child"), under(parent)) is .Err(why) && why.contains("only delegate from itself")
+        }
+        for own in ["none", ""] { assert delegate_from("ed", .Some(own.clone()), under("plan")) is .Err(why) && why.contains("doesn't exist") }
+        assert core.store.head_seq()? == before
+
+        assert delegate_from("ed", .Some("child"), "{\"title\":\"Own\",\"prompt\":\"P\"}") is .Ok(_)
+        for parent in ["child", "grandchild"] { assert delegate_from("ed", .Some("child"), under(parent)) is .Ok(_) }
+    }
+}
+
+priv fn seqs_in(reply: std.json.Value) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if obj_get(reply, "messages") is .Some(std.json.Value.List { items }) {
+        for i in 0..items.len() { out.push(std.json.decode<u64>(std.json.encode(obj_get(items[i], "seq") ?? std.json.Value.Null)) ?? 0) }
+    }
+    out
+}
+
+priv fn say(n: u64, text: str) -> core.domain.Command {
+    .AppendMessage {
+        id: core.domain.MessageId.new("m-$n"), thread_id: core.domain.ThreadId.new("plan"), author_id: .None, role: "assistant", content: text.clone(), parts: [],
+    }
+}
+
+test "thread_get gives a long thread in pages" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish()?
+        for n in 1u64..=6 { let _ = core.store.apply(say(n, "x".repeat(1_000_000)))? }
+        let got: Vec<u64> = []
+        let sizes: Vec<u64> = []
+        loop {
+            let after = if got.is_empty() { "" } else { ",\"after_seq\":${got[got.len() - 1]}" }
+            let .Ok(reply) = call("ed", "thread_get", "{\"thread_id\":\"plan\"$after}") else { assert false }
+            assert std.json.encode(reply).len() < PAGE_BYTES + 10_000
+            let page = seqs_in(reply)
+            sizes.push(page.len())
+            got.append_move(page)
+            if obj_get(reply, "has_more") == .Some(.Bool { value: false }) { break }
+        }
+        assert sizes == [4u64, 2] && got == [1u64, 2, 3, 4, 5, 6]
+
+        for n in 7u64..=MAX_MESSAGES + 10 { let _ = core.store.apply(say(n, "hi"))? }
+        for (limit, count) in [("", DEFAULT_MESSAGES), (",\"limit\":0", 1), (",\"limit\":3", 3), (",\"limit\":9999", MAX_MESSAGES)] {
+            let .Ok(reply) = call("ed", "thread_get", "{\"thread_id\":\"plan\",\"after_seq\":6$limit}") else { assert false }
+            assert seqs_in(reply).len() == count && obj_get(reply, "has_more") == .Some(.Bool { value: true })
+        }
+    }
+}
+
+test "a delegated thread gets its parent's model options, unless the call or another harness says otherwise" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish()?
+        let options: Map<str, str> = Map.new()
+        options.insert("variant", "fast")
+        options.insert("thought_level", "low")
+        let _ = core.store.apply(.ConfigureThread {
+            thread_id: core.domain.ThreadId.new("plan"), actor_id: .Some(core.domain.PersonId.new("ed")), device_id: .None, harness: .Some("codex"),
+            model: .Some("big"), model_options: .Some(options),
+        })?
+        let cases: Vec<(str, str, str, str)> = [
+            ("", "fast", "low", "low"),
+            (",\"effort\":\"high\"", "fast", "high", "high"),
+            (",\"model_options\":{\"variant\":\"slow\",\"thought_level\":\"max\"}", "slow", "max", "max"),
+            (",\"harness\":\"claude-code\"", "", "", "low"),
+        ]
+        for (rest, variant, level, effort) in cases {
+            let title = "Child $rest".replace("\"", "")
+            assert delegate_from("ed", .Some("plan"), "{\"title\":\"$title\",\"prompt\":\"P\"$rest}") is .Ok(_)
+            let made = [t.clone() for t in core.store.load_snapshot()?.threads.values_view() if t.title == title]
+            assert made.len() == 1 && made[0].effort == .Some(effort.clone())
+            assert (made[0].model_options.get_cloned("variant") ?? "") == variant && (made[0].model_options.get_cloned("thought_level") ?? "") == level
+        }
+    }
+}
+
+test "a JSON-RPC batch is refused as a whole" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish()?
+        let before = core.store.head_seq()?
+        let one = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"workspace_create\",\"arguments\":{\"id\":\"w\",\"parent_id\":\"office\",\"name\":\"W\"}}}"
+        for batch in ["[$one,$one]", " \r\n\t[$one]", "[]"] {
+            let reply = std.json.Value.parse(std.bytes.to_str(handle_jsonrpc(std.bytes.of_str(batch), McpContext { actor_id: .Some("ed") }).view_of())?)?
+            let error = obj_get(reply, "error") ?? std.json.Value.Null
+            assert std.json.encode(obj_get(error, "code") ?? std.json.Value.Null) == "-32600" && obj_get(reply, "id") == .Some(.Null)
+        }
+        assert core.store.head_seq()? == before
+    }
+}

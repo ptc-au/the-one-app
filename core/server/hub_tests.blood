@@ -709,3 +709,160 @@ test "unsubscribed peer is dropped at subscribe deadline and noisy closing peer 
         assert hub.is_finished(noisy)
     }
 }
+
+/// Puts `n` more events in the log that rename a workspace to `name`.
+priv fn pad_log(n: u64, name: str) needs { sql.Db } fails { sql.Error, core.store.StoreError } {
+    let head = core.store.head_seq()?.to_i64()
+    let json = std.json.encode(core.domain.Event.WorkspaceRenamed { id: core.domain.WorkspaceId.global(), name: name.clone() })
+    for at in head + 1..=head + n.to_i64() { let _ = sql"INSERT INTO events (seq, payload_json) VALUES (${at}, ${json})".exec()? }
+    let _ = sql"UPDATE store_meta SET next_event_seq = ${head + n.to_i64() + 1} WHERE id = 1".exec()?
+}
+
+test "a runner that missed too many events gets a snapshot" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        busy_box()?
+        pad_log(MAX_RUNNER_CATCH_UP_EVENTS, "Renamed")?
+        let hub = Hub.open()?
+        let head = core.store.head_seq()?
+        let runner = attach_ok(mut hub, 0)
+        tell(mut hub, runner, run_as(head - MAX_RUNNER_CATCH_UP_EVENTS, "one"))
+        let missed: u64 = 0
+        for msg in told(mut hub, runner)? { if msg is .EventBatch { events } { missed += events.len() } }
+        assert missed == MAX_RUNNER_CATCH_UP_EVENTS
+        tell(mut hub, runner, run_as(1, "one"))
+        let heard = news(told(mut hub, runner)?)
+        assert heard.len() == 1 && heard[0] is .Snapshot { seq, .. } && seq == head
+    }
+}
+
+test "missed events that are too big together come as a snapshot, which keeps the connection" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        busy_box()?
+        pad_log(3, "x".repeat(MAX_REPLAY_BYTES / 3))?
+        let hub = Hub.open()?
+        let head = core.store.head_seq()?
+        let (runner, app) = (attach_ok(mut hub, 0), attach_ok(mut hub, 0))
+        for (client, fits, too_big) in [(runner, run_as(head - 2, "one"), run_as(head - 3, "one")), (app, subscribe_as("p-1", head - 2), subscribe_as("p-1", head - 3))] {
+            tell(mut hub, client, fits)
+            let small = news(told(mut hub, client)?)
+            assert small.len() == 2 && small[0] is .EventBatch { .. }
+            tell(mut hub, client, too_big)
+            let big = news(told(mut hub, client)?)
+            assert big.len() == 1 && big[0] is .Snapshot { .. } && !hub.is_finished(client)
+        }
+    }
+}
+
+priv fn run_on(id: str, runner: str) -> core.wire.ClientMsg {
+    .Subscribe { after_seq: 0, person_id: .None, device_id: .Some(device(id)), runner_id: .Some(runner.clone()) }
+}
+
+test "only runners of enrolled devices are remembered, and only under a sound ID" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        busy_box()?
+        let hub = Hub.open()?
+        let c = attach_ok(mut hub, 0)
+        for i in 0u64..20 { tell(mut hub, c, run_on("ghost-$i", "one")) }
+        assert hub.runners.is_empty()
+        let _ = told(mut hub, c)?
+        for (id, runner) in [("box", ""), ("box", "r".repeat(257)), ("box", "a\0b"), ("", "one"), ("d".repeat(257), "one")] {
+            let bad = attach_ok(mut hub, 0)
+            tell(mut hub, bad, run_on(id, runner))
+            let heard = told(mut hub, bad)?
+            assert heard.len() == 1 && heard[0] is .ProtocolError { .. }
+            assert hub.runners.is_empty() && hub.peers.all { p => p.client_id != bad || (p.runs.is_none() && !p.subscribed) }
+            hub.detach(bad)
+        }
+        tell(mut hub, c, run_on("box", "r".repeat(256)))
+        assert hub.runners.len() == 1
+
+        // It is forgotten with its device.
+        let _ = core.store.apply(.RemoveDevice { id: device("box") })?
+        hub.publish()?
+        assert hub.runners.is_empty()
+    }
+}
+
+test "a runner that came before its device was enrolled is known once it is" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        let hub = open_for_eve()?
+        let first = attach_ok(mut hub, 0)
+        tell(mut hub, first, run_on("rig", "one"))
+        // Another runner takes over even while nobody knows the device.
+        let second = attach_ok(mut hub, 0)
+        tell(mut hub, second, run_on("rig", "two"))
+        assert hub.peers.all { p => p.ws.is_closing() == (p.client_id == first) } && hub.runners.is_empty()
+        let _ = core.store.apply(enroll("rig", "eve", core.domain.WorkspaceId.global()))?
+        hub.publish()?
+        assert hub.runners.get_cloned(device("rig")) == .Some("two")
+        hub.detach(second)
+        // So a third one doesn't get what was said to the second as news.
+        let third = attach_ok(mut hub, 0)
+        tell(mut hub, third, .Subscribe { after_seq: core.store.head_seq()?, person_id: .None, device_id: .Some(device("rig")), runner_id: .Some("three") })
+        assert told(mut hub, third)?[0] is .Snapshot { .. }
+    }
+}
+
+test "a new runner of a device starts without the providers of the one it replaced" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        busy_box()?
+        let hub = Hub.open()?
+        let app = attach_ok(mut hub, 0)
+        tell(mut hub, app, subscribe_as("p-1", 0))
+        let old = attach_ok(mut hub, 0)
+        tell(mut hub, old, run_as(0, "one"))
+        tell(mut hub, old, .ReportProviders { device_id: device("box"), providers: core.domain.builtin_provider_snapshots() })
+        let sync = core.wire.ClientSync.new()
+        for m in told(mut hub, app)? { let _ = sync.receive(m) }
+        assert sync.device_providers.contains(device("box"))
+
+        // The same runner on a new connection keeps them.
+        let again = attach_ok(mut hub, 0)
+        tell(mut hub, again, run_as(0, "one"))
+        assert hub.device_providers.contains(device("box"))
+        let newer = attach_ok(mut hub, 0)
+        tell(mut hub, newer, run_as(0, "two"))
+        assert hub.device_providers.is_empty()
+        for m in told(mut hub, app)? { let _ = sync.receive(m) }
+        assert !sync.device_providers.contains(device("box"))
+    }
+}
+
+test "a client that sends a flood of messages gets one turn at a time" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        core.store.migrate()?
+        let hub = Hub.open()?
+        let (noisy, calm) = (attach_ok(mut hub, 0), attach_ok(mut hub, 0))
+        let flood: Vec<u8> = []
+        let count = MAX_FRAMES_PER_TICK * 3 + 1
+        for ts in 0..count { flood.push_bytes(text_frame(.Ping { ts }).view_of()) }
+        hub.receive(noisy, flood, 0)
+        assert told(mut hub, noisy)?.len() == MAX_FRAMES_PER_TICK && hub.behind() == [noisy]
+        tell(mut hub, calm, .Ping { ts: 1 })
+        assert told(mut hub, calm)?.len() == 1 && hub.behind() == [noisy]
+
+        let heard = MAX_FRAMES_PER_TICK
+        while !hub.behind().is_empty() {
+            hub.receive(noisy, b"", 0)
+            for msg in told(mut hub, noisy)? {
+                assert msg == .Pong { ts: heard }
+                heard += 1
+            }
+        }
+        assert heard == count
+    }
+}
+
+test "sockets that the hub hasn't taken yet are bounded" {
+    provide { std.sys.Host, std.Log.Sim } {
+        let poller = std.sys.Poll.open()?
+        defer { let _ = try std.sys.Poll.close(mut poller) }
+        let inbox = HubInbox.open(mut poller, 2)?
+        defer inbox.close()
+        for _ in 0u64..5 {
+            let fd = std.sys.bind_udp(std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.from_bits(0x7f000001u32), port: 0 })?
+            inbox.adopt(move fd, std.bytes.Bytes.new())
+        }
+        assert inbox.upgraded.len() == 2
+    }
+}

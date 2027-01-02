@@ -205,12 +205,9 @@ priv fn respond(req: http.Request, inbox: HubInbox) -> http.Response needs { sql
             http.Response.json(200, core.domain.visible_events(snap, sight_for(req, snap), page.events)).with_header(HAS_MORE, if page.has_more { "true" } else { "false" })
         },
         ROUTE_MCP => {
-            let agent: Option<str> = match req.header("X-Agent-Thing-Id") { .Some(id) => .Some(id.trim().clone()), .None => .None }
-            if agent is .Some(id) && core.domain.require_id(id, "X-Agent-Thing-Id") is .Err(e) { return domain_error(e) }
-            let ctx = core.mcp.McpContext {
-                thread_id: req.header("X-Thread-Id"),
-                actor_id: req.header("X-Actor-Id"),
-                agent_thing_id: agent,
+            let ctx = match mcp_context(req.header("X-Thread-Id"), req.header("X-Actor-Id"), req.header("X-Agent-Thing-Id")) {
+                .Ok(valid) => valid,
+                .Err(e) => return domain_error(e),
             }
             let out = core.mcp.handle_jsonrpc(req.body_bytes(), ctx)
             if out.len() == 0 {
@@ -231,6 +228,25 @@ priv fn respond(req: http.Request, inbox: HubInbox) -> http.Response needs { sql
             http.Response.status_json(404)
         },
     }
+}
+
+/// Who an MCP call is from, by its headers. A blank thread or actor counts as none, but a blank agent is refused, so that
+/// an agent's message never passes for a person's.
+priv fn mcp_context(thread: Option<str>, actor: Option<str>, agent: Option<str>) -> Result<core.mcp.McpContext, core.domain.DomainError> {
+    let agent_thing_id: Option<str> = match agent { .Some(id) => .Some(id.trim().clone()), .None => .None }
+    if agent_thing_id is .Some(id) { core.domain.require_id(id, "X-Agent-Thing-Id")? }
+    .Ok(core.mcp.McpContext {
+        thread_id: header_id(thread, "X-Thread-Id")?,
+        actor_id: header_id(actor, "X-Actor-Id")?,
+        agent_thing_id,
+    })
+}
+
+priv fn header_id(value: Option<str>, name: str) -> Result<Option<str>, core.domain.DomainError> {
+    let id = (value ?? "").trim().clone()
+    if id.is_empty() { return .Ok(.None) }
+    core.domain.require_id(id, name)?
+    .Ok(.Some(id))
 }
 
 /// Who sent a request: the person in X-Actor-Id, or else the runner of the device in X-Device-Id. Someone who says neither

@@ -227,3 +227,28 @@ test "asking again while the own device waits for the others doesn't update it e
         assert hub.held_updates.is_empty()
     }
 }
+
+test "an update that waits is forgotten when its device loses its runner or is removed" {
+    for how in ["left", "replaced", "removed"] {
+        provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+            move_in()?
+            let hub = Hub.open()?
+            let (mac, box) = (join_runner(mut hub, "mac", "one"), join_runner(mut hub, "box", "one"))
+            for (runner, id) in [(mac, "mac"), (box, "box")] { tell(mut hub, runner, .ReportDeviceUpdate { report: report(id, .Idle, 1i64) }) }
+            let app = join_app(mut hub, "ada", "mac")
+            tell(mut hub, app, .RequestDeviceUpdate { device_ids: [device("mac"), device("box")], include_clis: true })
+            assert hub.held_updates.len() == 1
+            if how == "removed" {
+                let _ = core.store.apply(.RemoveDevice { id: device("mac") })?
+                hub.publish()?
+            } else if how == "left" {
+                hub.detach(mac)
+            }
+            let back = join_runner(mut hub, "mac", if how == "left" { "one" } else { "two" })
+            assert hub.held_updates.is_empty()
+            tell(mut hub, box, .ReportDeviceUpdate { report: report("box", .UpToDate, 2i64) })
+            hub.send_held(HOLD_NS)
+            assert orders(mut hub, back)?.is_empty()
+        }
+    }
+}

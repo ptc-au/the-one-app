@@ -306,6 +306,34 @@ priv fn use_channel_route(base: str, ws: core.domain.WorkspaceId, who: core.doma
         for kind in ["channels", "threads"] { assert read_as("$base/api/$kind/$bad/messages")?.status == 400 }
     }
     use_agent_header(base, ws, who)?
+    use_mcp_headers(base, who)?
+}
+
+priv const MCP_WORKSPACES: str = """
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"workspaces_list","arguments":{}}}
+"""
+
+/// The headers that say who an MCP call is from are trimmed, and refused when no ID can look like that.
+priv fn use_mcp_headers(base: str, who: core.domain.PersonId) needs { http.Client } fails { http.ClientError } {
+    let (me, long) = (who.as_str().to_owned(), "x".repeat(257))
+    let cases: Vec<(str, str, u16)> = [("  $me  ", " s-1 ", 200), (me.clone(), "", 200), (me, long.clone(), 400), (long, "s-1", 400)]
+    for (actor, thread, status) in cases {
+        let options = http.RequestOptions { headers: [("X-Actor-Id", actor.clone()), ("X-Thread-Id", thread.clone())] }
+        let reply = http.Client.post("$base/mcp", http.ClientBody.Text(MCP_WORKSPACES), options)?
+        assert reply.status == status
+        if status == 200 { assert reply.text()?.contains("structuredContent") && !reply.text()?.contains("who is asking") }
+    }
+}
+
+test "MCP headers are trimmed, and ones with a NUL byte are refused with 400" {
+    let .Ok(ctx) = mcp_context(.Some(" t-1 "), .Some("\tp-1 "), .None) else { assert false }
+    assert ctx == core.mcp.McpContext { thread_id: .Some("t-1"), actor_id: .Some("p-1") }
+    assert mcp_context(.Some("  "), .Some(""), .None) == .Ok(core.mcp.McpContext {})
+    for (thread, actor) in [("t\0bad", "p-1"), ("t-1", "p\0bad")] {
+        let .Err(e) = mcp_context(.Some(thread.clone()), .Some(actor.clone()), .None) else { assert false }
+        assert domain_error(e).status == 400
+    }
+    assert mcp_context(.None, .None, .Some(" ")) is .Err(_)
 }
 
 test "an ID in an address is percent-encoded UTF-8 without NUL bytes" {
@@ -811,8 +839,7 @@ priv fn use_guarded(port: u16)
 
     // Early pre-body token rejection: send ONLY headers with a 1 MiB Content-Length and ZERO body bytes.
     // ControlPlane.check_head must immediately reject with 401 without waiting for or buffering the body.
-    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.from_bits(0x7f000001u32), port }
-    let fd = std.sys.Net.connect(addr, .None) catch { _ => fail ScriptFailed { why: "connect failed" } }
+    let fd = connect_raw(port)?
     defer std.sys.Net.close_quiet(move fd)
     let head = "POST /api/commands HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nContent-Type: application/json\r\nContent-Length: 1048576\r\n\r\n"
     std.sys.Net.send(fd, std.bytes.of_str(head)) catch { _ => fail ScriptFailed { why: "send failed" } }
@@ -821,6 +848,47 @@ priv fn use_guarded(port: u16)
     let raw_reply = buf.into_str_lossy()
     assert raw_reply.starts_with("HTTP/1.1 401")
     assert raw_reply.contains("bad_token")
+    send_nul_header(port)?
+    flood_over_socket(port)?
+}
+
+priv fn connect_raw(port: u16) -> std.os.Fd needs { std.sys.Net } fails { ScriptFailed } {
+    std.sys.Net.connect(std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.from_bits(0x7f000001u32), port }, .None) catch { _ => fail ScriptFailed { why: "connect failed" } }
+}
+
+priv fn send_nul_header(port: u16) needs { std.sys.Net } fails { ScriptFailed } {
+    let fd = connect_raw(port)?
+    defer std.sys.Net.close_quiet(move fd)
+    let request = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nAuthorization: Bearer secret\r\nX-Actor-Id: ada\r\nX-Thread-Id: t\0bad\r\nContent-Length: 2\r\n\r\n{}"
+    std.sys.Net.send(fd, std.bytes.of_str(request)) catch { _ => fail ScriptFailed { why: "send failed" } }
+    let heard = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv(fd, mut heard) catch { _ => fail ScriptFailed { why: "recv failed" } }
+    assert heard.into_str_lossy().starts_with("HTTP/1.1 400")
+}
+
+/// More messages than the hub handles in one turn are all answered, though the socket has nothing new after them.
+priv fn flood_over_socket(port: u16) needs { std.sys.Net } fails { ScriptFailed } {
+    let fd = connect_raw(port)?
+    defer std.sys.Net.close_quiet(move fd)
+    let head = "GET /ws?token=secret HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+    std.sys.Net.send(fd, std.bytes.of_str(head)) catch { _ => fail ScriptFailed { why: "send failed" } }
+    let heard = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv(fd, mut heard) catch { _ => fail ScriptFailed { why: "recv failed" } }
+    assert heard.into_str_lossy().starts_with("HTTP/1.1 101")
+    let count = MAX_FRAMES_PER_TICK * 10 + 1
+    let flood: Vec<u8> = []
+    for ts in 0..count { flood.push_bytes(text_frame(.Ping { ts }).view_of()) }
+    std.sys.Net.send(fd, flood) catch { _ => fail ScriptFailed { why: "send failed" } }
+    let (answers, next) = (std.bytes.Bytes.new(), 0u64)
+    while next < count {
+        let n = std.sys.Net.recv(fd, mut answers) catch { _ => fail ScriptFailed { why: "recv failed" } }
+        if n == 0 { fail ScriptFailed { why: "the server hung up" } }
+        while http.ws_decode_frame(answers.view_of(), core.wire.MAX_MESSAGE_BYTES) is .Frame { frame, consumed } {
+            assert frame.payload.view_of() == std.bytes.of_str(std.json.encode(core.wire.ServerMsg.Pong { ts: next }))
+            answers.consume(consumed)
+            next += 1
+        }
+    }
 }
 
 test "a server with a token refuses whoever lacks it, and every server refuses other websites" {
