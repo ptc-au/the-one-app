@@ -424,3 +424,79 @@ test "a channel reply skips a whole 64 KiB of blanks" {
     }
     assert posted == [first, "y"]
 }
+
+test "what someone says in their private workspace never runs on the computer of an Admin from above" {
+    let w = World.new()?
+    let (root, home) = (core.domain.WorkspaceId.global(), core.domain.WorkspaceId.new("personal-eve"))
+    let (ann, eve) = (core.domain.PersonId.new("ann"), core.domain.PersonId.new("eve"))
+    let (aaa, deve, hub) = (core.domain.DeviceId.new("aaa"), core.domain.DeviceId.new("deve"), core.domain.DeviceId.new("a-hub"))
+    for cmd in [
+        core.domain.Command.CreatePerson { id: ann.clone(), name: "Ann", email: "ann@example.com" },
+        .CreatePerson { id: eve.clone(), name: "Eve", email: "eve@example.com" },
+        .SetRoleGrant { target: .Workspace(root.clone()), subject: .Person(ann.clone()), role: .Admin },
+        .SetRoleGrant { target: .Workspace(root.clone()), subject: .Person(eve.clone()), role: .Editor },
+        .CreateWorkspace { id: home.clone(), parent_id: root.clone(), name: "Eve", private: true },
+        .SetRoleGrant { target: .Workspace(home.clone()), subject: .Person(eve.clone()), role: .Admin },
+        shared_box("aaa", .Some(ann.clone()), root), shared_box("deve", .Some(eve.clone()), home),
+        .SetDeviceOnline { id: aaa.clone(), online: true }, .SetDeviceOnline { id: deve.clone(), online: true },
+    ] { let _ = w.run(cmd.clone())? }
+    let config = core.domain.AgentConfig { device_id: .None, ..campus() }
+
+    for online in [true, false] {
+        let _ = w.run(.SetDeviceOnline { id: deve.clone(), online })?
+        for id in [aaa.clone(), deve.clone()] {
+            let seen = core.domain.visible_in(w.snapshot, core.domain.sight_of_runner(w.snapshot, id))
+            // Nor does a scheduled run, which nobody asks for.
+            for actor in [Option<core.domain.PersonId>.Some(eve.clone()), .None] { assert device_for(seen, home, config, actor) == .Some(deve.clone()) }
+            // Ann's own words may run on Ann's own computer.
+            assert device_for(seen, home, config, .Some(ann.clone())) == .Some(aaa.clone())
+        }
+    }
+    let gone = w.snapshot.clone()
+    core.domain.apply_event(mut gone, .DeviceRemoved { id: deve.clone() })
+    assert device_for(gone, home, config, .Some(eve.clone())).is_none()
+
+    // With a role that Eve gave Ann there, both computers are in reach, and the closest one that is on answers.
+    let _ = w.run(.SetRoleGrant { target: .Workspace(home.clone()), subject: .Person(ann.clone()), role: .Participant })?
+    for (online, taker) in [(true, deve.clone()), (false, aaa.clone())] {
+        let _ = w.run(.SetDeviceOnline { id: deve.clone(), online })?
+        for id in [aaa.clone(), deve.clone()] {
+            let seen = core.domain.visible_in(w.snapshot, core.domain.sight_of_runner(w.snapshot, id))
+            assert device_for(seen, home, config, .Some(eve.clone())) == .Some(taker.clone())
+        }
+    }
+
+    // In an open workspace the closest one answers too, whatever its ID.
+    for cmd in [shared_box("z-den", .None, den()), shared_box("a-hub", .None, root), .SetDeviceOnline { id: core.domain.DeviceId.new("z-den"), online: true }, .SetDeviceOnline { id: hub, online: true }] {
+        let _ = w.run(cmd.clone())?
+    }
+    assert device_for(w.snapshot, den(), config, .Some(eve)) == .Some(core.domain.DeviceId.new("z-den"))
+}
+
+test "a runner that can't see the computers in between doesn't take a mention from one of them" {
+    let w = World.new()?
+    let (root, mid, low, cy) = (core.domain.WorkspaceId.global(), core.domain.WorkspaceId.new("mid"), core.domain.WorkspaceId.new("low"), core.domain.PersonId.new("cy"))
+    let (ours, theirs) = (core.domain.DeviceId.new("a-ada"), core.domain.DeviceId.new("m-box"))
+    for cmd in [
+        core.domain.Command.CreatePerson { id: cy.clone(), name: "Cy", email: "cy@example.com" },
+        .SetRoleGrant { target: .Workspace(root.clone()), subject: .Person(cy.clone()), role: .Editor },
+        .CreateWorkspace { id: mid.clone(), parent_id: root.clone(), name: "Mid", private: true },
+        .CreateWorkspace { id: low.clone(), parent_id: mid.clone(), name: "Low", private: false },
+        .SetRoleGrant { target: .Workspace(mid.clone()), subject: .Person(cy.clone()), role: .Editor },
+        .SetRoleGrant { target: .Workspace(low.clone()), subject: .Person(ada()), role: .Editor },
+        shared_box("a-ada", .Some(ada()), root), shared_box("m-box", .None, mid),
+        .SetDeviceOnline { id: ours.clone(), online: true }, .SetDeviceOnline { id: theirs.clone(), online: true },
+        // Ada's computer knows by this thread that Mid is there, but not what is in it.
+        .CreateThread { id: core.domain.ThreadId.new("mid-chat"), workspace_id: mid, actor_id: cy.clone(), device_id: .Some(ours.clone()), title: "Mid" },
+    ] { let _ = w.run(cmd.clone())? }
+    let config = core.domain.AgentConfig { device_id: .None, ..campus() }
+    for (actor, taker) in [(cy, theirs.clone()), (ada(), ours.clone())] {
+        let takers: Vec<core.domain.DeviceId> = []
+        for id in [ours.clone(), theirs.clone()] {
+            let sight = core.domain.sight_of_runner(w.snapshot, id)
+            assert sight.workspaces.contains(low)
+            if device_for(core.domain.visible_in(w.snapshot, sight), low, config, .Some(actor.clone())) == .Some(id.clone()) { takers.push(id.clone()) }
+        }
+        assert takers == [taker.clone()]
+    }
+}

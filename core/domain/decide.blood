@@ -381,6 +381,15 @@ priv fn settle_if_busy(mut events: Vec<Event>, thread: Thread, now_ms: i64) {
     }
 }
 
+/// Whoever restores a thread starts its schedule again only if they may use the device that it runs on.
+priv fn pause_unaccessible_schedule(mut events: Vec<Event>, snap: Snapshot, thread: Thread, actor: Actor, now_ms: i64) {
+    if thread.schedule_cron.is_none() || thread.schedule_paused { return }
+    let .Some(did) = thread.device_id else { return }
+    let .Some(asker) = actor.person() else { return }
+    if require_device_access(snap, did, .Some(asker), thread.workspace_id) is .Ok(_) { return }
+    events.push(Event.ThreadScheduleSet { thread_id: thread.id.clone(), cron: thread.schedule_cron.clone(), paused: true, at_ms: now_ms })
+}
+
 /// Why a thread failed whose device left in the middle of its turn.
 pub const OFFLINE_REASON: str = "Device went offline"
 
@@ -513,15 +522,17 @@ pub fn decide_with_message_context(
             let after = snap.clone()
             apply_events(mut after, events)
             require_overrides_in_reach(after)?
-            let busy: Vec<Thread> = []
+            let restored: Vec<Thread> = []
             for thread in snap.threads.values_view() {
                 let back = is_effectively_archived(snap, thread.workspace_id) && !is_effectively_archived(after, thread.workspace_id)
-                if back && !thread.archived && thread.status is ThreadStatus.Working | ThreadStatus.NeedsYou { .. } {
-                    busy.push(thread.clone())
-                }
+                if back && !thread.archived { restored.push(thread.clone()) }
             }
-            busy.sort_by { a, b => a.id.cmp(b.id) }
-            for thread in busy { settle_if_busy(mut events, thread, now_ms) }
+            restored.sort_by { a, b => a.id.cmp(b.id) }
+            for thread in restored {
+                settle_if_busy(mut events, thread, now_ms)
+                // The device may be in the restored workspace too, where nobody can use it until then.
+                pause_unaccessible_schedule(mut events, after, thread, actor, now_ms)
+            }
             .Ok(decision_new(move events, [OutboxEffect.NotifyWorkspaceChanged { workspace_id: id.clone() }]))
         },
 
@@ -1141,6 +1152,7 @@ pub fn decide_with_message_context(
             require_unique_branch(snap, id, thread.device_id, thread.branch, thread.worktree_path)?
             let events: Vec<Event> = [Event.ThreadUnarchived { id: id.clone(), at_ms: now_ms }]
             settle_if_busy(mut events, thread, now_ms)
+            pause_unaccessible_schedule(mut events, snap, thread, actor, now_ms)
             .Ok(decision_new(move events, [OutboxEffect.NotifyWorkspaceChanged { workspace_id: move ws_id }]))
         },
 

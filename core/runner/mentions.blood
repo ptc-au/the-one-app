@@ -85,8 +85,9 @@ priv fn hear_in_channel(
 }
 
 /// The device that an agent runs on. When it has none of its own, every runner has to come to the same one: online before
-/// offline, the workspace's own or inherited before the person's own elsewhere, then by ID. Only devices whose runner hears
-/// what is said in the workspace count, and someone else's device elsewhere doesn't, because the runners may not see it.
+/// offline, then the closest workspace from this one up, then the person's own elsewhere, then by ID. Only devices whose
+/// runner hears what is said in the workspace count, and someone else's device elsewhere doesn't, because the runners may not
+/// see it. An Admin who only reaches into a private workspace from above doesn't get what others say there onto their device.
 priv fn device_for(
     snapshot: core.domain.Snapshot,
     workspace: core.domain.WorkspaceId,
@@ -95,20 +96,25 @@ priv fn device_for(
     channel: Option<core.domain.ChannelId> = .None,
 ) -> Option<core.domain.DeviceId> {
     if config.device_id is .Some(id) { return .Some(id.clone()) }
-    let found: Vec<(u64, core.domain.DeviceId)> = []
+    let chain = core.domain.workspace_ancestors(snapshot, workspace)
+    let found: Vec<(bool, u64, core.domain.DeviceId)> = []
     for device in snapshot.devices.values_view() {
         if !device.capabilities.run_harness { continue }
         if core.domain.require_device_access(snapshot, device.id, actor, workspace) is .Err(_) { continue }
         let sight = core.domain.sight_of_runner(snapshot, device.id)
         if !sight.workspaces.contains(workspace) { continue }
         if channel is .Some(id) && !sight.has_channel(snapshot, id) { continue }
-        let elsewhere = core.domain.require_device_access(snapshot, device.id, .None, workspace) is .Err(_)
-        if elsewhere && device.owner_id != actor { continue }
-        let rank: u64 = (if device.online { 0 } else { 2 }) + (if elsewhere { 1 } else { 0 })
-        found.push((rank, device.id.clone()))
+        // A runner that doesn't see into every workspace up to its own may miss a closer device, so it counts as elsewhere.
+        let distance = chain.find_index { id => id == device.workspace_id } ?? chain.len()
+        for i in 0..distance { if !sight.workspaces.contains(chain[i]) { distance = chain.len() } }
+        if device.owner_id != actor {
+            if device.owner_id is .Some(owner) && core.domain.is_inherited_admin_only(snapshot, owner, workspace) { continue }
+            if distance == chain.len() { continue }
+        }
+        found.push((!device.online, distance, device.id.clone()))
     }
     found.sort()
-    if found.len() == 0 { .None } else { .Some(found[0].1.clone()) }
+    if found.len() == 0 { .None } else { .Some(found[0].2.clone()) }
 }
 
 priv fn device_name(snapshot: core.domain.Snapshot, id: core.domain.DeviceId) -> str {

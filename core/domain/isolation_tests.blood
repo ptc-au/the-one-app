@@ -600,3 +600,49 @@ test "an Admin from above can't lock people out of a private workspace with thei
     for cmd in [drop_ed.clone(), share(plans, "eve", .None)] { assert refused(snap, "ann", cmd) is .Some(.Forbidden { .. }) }
     assert refused(snap, "eve", drop_ed).is_none()
 }
+
+test "a thread that someone restores runs on its schedule again only if they may use its device" {
+    let base = neighbours()?
+    let chat = ThreadId.new("chat")
+    act(mut base, "eve", make_ws("room", "team"))?
+    for (id, place) in [("chat", "room"), ("also", "team"), ("plain", "team")] {
+        act(mut base, "eve", run_on(id, "eve", laptop_of("eve"), WorkspaceId.new(place)))?
+        if id != "plain" { act(mut base, "eve", .SetThreadSchedule { thread_id: ThreadId.new(id), cron: .Some("* * * * *") })? }
+    }
+    for (archive, restore, back) in [
+        (Command.ArchiveThread { id: chat.clone() }, Command.UnarchiveThread { id: chat.clone() }, ["chat"].to_vec()),
+        (.ArchiveWorkspace { id: in_team() }, .UnarchiveWorkspace { id: in_team() }, ["also", "chat"].to_vec()),
+    ] {
+        for (name, paused) in [("ed", true), ("ann", true), ("eve", false)] {
+            let snap = base.clone()
+            act(mut snap, "eve", archive)?
+            let done = run_as(snap, .Person(who(name)), restore)?
+            let stopped = [thread_id.as_str().to_owned() for e in done.events if e is .ThreadScheduleSet { thread_id, paused: true, .. }]
+            assert if paused { stopped == back } else { stopped.is_empty() }
+            apply_events(mut snap, done.events)
+            for id in back {
+                let thread = snap.threads.get(ThreadId.new(id))?
+                assert !thread.archived && thread.schedule_cron == .Some("* * * * *") && thread.schedule_paused == paused
+            }
+            assert !is_effectively_archived(snap, WorkspaceId.new("room"))
+        }
+    }
+
+    // A thread that stays archived keeps its schedule as it is, until someone restores it.
+    let apart = base.clone()
+    act(mut apart, "eve", .ArchiveThread { id: chat.clone() })?
+    act(mut apart, "eve", .ArchiveWorkspace { id: in_team() })?
+    act(mut apart, "ed", .UnarchiveWorkspace { id: in_team() })?
+    assert apart.threads.get(chat)?.archived && !apart.threads.get(chat)?.schedule_paused
+    act(mut apart, "ed", .UnarchiveThread { id: chat.clone() })?
+    assert apart.threads.get(chat)?.schedule_paused
+
+    // A device that comes back together with the thread is as usable as it was.
+    act(mut base, "eve", send_laptop("eve", in_team()))?
+    for name in ["eve", "ed"] {
+        let snap = base.clone()
+        act(mut snap, "eve", .ArchiveWorkspace { id: in_team() })?
+        act(mut snap, name, .UnarchiveWorkspace { id: in_team() })?
+        assert !snap.threads.get(chat)?.schedule_paused
+    }
+}
