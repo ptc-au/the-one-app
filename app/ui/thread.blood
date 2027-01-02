@@ -827,14 +827,27 @@ priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
     let compact_composer = (phone && avail_for_bottom < 260.0) || visible_h <= 420.0
     let ultra_tight = phone && avail_for_bottom < 150.0
     let composer_reserve: f32 = if ultra_tight { 72.0 } else if compact_composer { 112.0 } else { 180.0 }
+    let approval_waiting = !(dev is .Offline(_)) && question is .Some(q) && is_approval(q.options)
+    let tight_approval = approval_waiting && (visible_h < 360.0 || avail_for_bottom - composer_reserve < 88.0)
+    let hide_composer_for_approval = tight_approval && !phone && avail_for_bottom < 96.0
+    let inline_composer_for_approval = tight_approval && !hide_composer_for_approval
+    let hide_thread_header = ultra_tight || (tight_approval && avail_for_bottom < 220.0)
+    let thread_header_reserve: f32 = if hide_thread_header { 0.0 } else { 40.0 }
+    let avail_below_header = std.num.max(48.0, avail_for_bottom - thread_header_reserve)
     let max_q_from_vis = std.num.clamp((visible_h - composer_reserve) * 0.62, 88.0, 340.0)
-    let question_budget = avail_for_bottom - composer_reserve
-    let question_in_bottom = question_budget >= 88.0
-    let question_max_h = std.num.min(max_q_from_vis, std.num.max(88.0, question_budget))
+    let question_budget = avail_below_header - (if hide_composer_for_approval { 0.0 } else if inline_composer_for_approval { 38.0 } else { composer_reserve })
+    let question_in_bottom = approval_waiting || question_budget >= 88.0
+    let question_max_h = if hide_composer_for_approval {
+        std.num.min(340.0, std.num.max(60.0, avail_below_header - 6.0))
+    } else if inline_composer_for_approval {
+        std.num.min(340.0, std.num.max(60.0, avail_below_header - 38.0))
+    } else {
+        std.num.min(max_q_from_vis, std.num.max(88.0, question_budget))
+    }
     let in_stream_q_max_h = std.num.max(160.0, max_q_from_vis)
 
     v.col("thread", ui.Box { h: .Fill }) { mut v =>
-        if !ultra_tight {
+        if !hide_thread_header {
             draw_thread_header(mut v, app, p, net, thread, page_w, pad_l, pad_r)
         }
         v.scroll("messages", ui.Box { h: .Fill }) { mut v =>
@@ -897,10 +910,12 @@ priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
                 } else if question_in_bottom && question is .Some(q) {
                     draw_question(mut v, p, net.id, thread.id, q, room, visible_h, question_max_h)
                 }
-                if !(phone && (ultra_tight || (compact_composer && question.is_some()))) {
+                if !tight_approval && !(phone && (ultra_tight || (compact_composer && question.is_some()))) {
                     draw_presence_and_share(mut v, app, p, net, thread.workspace_id)
                 }
-                thread_composer(mut v, app, p, net, thread, dev, question, compact_composer, ultra_tight)
+                if !hide_composer_for_approval {
+                    thread_composer(mut v, app, p, net, thread, dev, question, compact_composer, ultra_tight, inline_composer_for_approval)
+                }
             }
         }
     }
@@ -916,6 +931,7 @@ priv fn thread_composer(
     question: Option<ActiveQuestion>,
     compact: bool,
     hide_with: bool,
+    inline_single_row: bool = false,
 ) {
     let (harness, model, effort, eff_dev_id) = app.effective_thread_config(net.id, thread)
     let eff_opts = app.effective_thread_model_options(net.id, thread)
@@ -954,6 +970,7 @@ priv fn thread_composer(
         provider_block,
         compact,
         hide_with,
+        inline_single_row,
         picker_target: .Existing { network: net.id.clone(), thread: thread.id.clone() },
     })
 }

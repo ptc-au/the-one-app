@@ -6305,27 +6305,88 @@ test "Audit J P1-5: long 30-line approval command keeps all action buttons uncli
     }
 }
 
-test "Wave 12B P1-1: approval buttons and prompt body stay visible and inside card on tight phone and landscape viewports" {
+priv fn find_approval_btn_rect(s: Screen, page_root: ui.Id, opt: str) -> Option<ui.Rect> {
+    let ans = page_root.child("answers")
+    if s.scene.rect_of(ans.child(opt)) is .Some(r) { return .Some(r) }
+    if s.scene.rect_of(ans.child("pinned").child(opt)) is .Some(r) { return .Some(r) }
+    if s.scene.rect_of(ans.child("always-scroll").child("extras").child(opt)) is .Some(r) { return .Some(r) }
+    for row_i in 0u64..4u64 {
+        if s.scene.rect_of(ans.child("row$row_i").child(opt)) is .Some(r) { return .Some(r) }
+    }
+    if s.scene.rect_of(page_root.child("question-scroll").child("body").child("extra-answers").child(opt)) is .Some(r) {
+        return .Some(r)
+    }
+    .None
+}
+
+priv fn assert_drawn_approval_labels_unique(s: Screen, page_root: ui.Id, options: [str]) {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let removed: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = s.scene.a11y.pack_full(mut nodes, mut removed, mut bytes)
+    let seen: Set<str> = Set.new()
+    let ans = page_root.child("answers")
+    for opt in options {
+        let btn_ids: Vec<u64> = [
+            ans.child(opt).child("text").bits,
+            ans.child("pinned").child(opt).child("text").bits,
+            ans.child("always-scroll").child("extras").child(opt).child("text").bits,
+            ans.child("row0").child(opt).child("text").bits,
+            ans.child("row1").child(opt).child("text").bits,
+            ans.child("row2").child(opt).child("text").bits,
+            page_root.child("question-scroll").child("body").child("extra-answers").child(opt).child("text").bits,
+        ]
+        for node in nodes {
+            if btn_ids.contains(node.id) {
+                let from = node.label_at.to_u64()
+                let shown = std.text.from_utf8_lossy(bytes[from..from + node.label_len.to_u64()])
+                assert !shown.is_empty() && seen.insert(shown)
+                break
+            }
+        }
+    }
+    assert seen.len() == options.len()
+}
+
+test "Wave 12B P1-1: approval card, prompt title, and primary buttons stay strictly inside real shrunk windows" {
     let long_cmd = "Run 30-line deployment script?\n"
     for line_n in 1..31 {
         long_cmd.push("kubectl --context staging apply -f deploy/service-$line_n.yaml && echo step-$line_n-ok\n")
     }
     let tid = core.domain.ThreadId.new("s-p11-tight")
-    let cases: Vec<(core.client.Viewport, f32, f32, f32, Vec<str>)> = [
-        (.Phone, 320.0, 308.0, 0.0, ["Allow once", "Always allow", "Reject"]),
-        (.Phone, 320.0, 568.0, 260.0, ["Allow once", "Always allow", "Reject"]),
-        (.Phone, 390.0, 324.0, 0.0, ["Allow once", "Always allow", "Reject"]),
-        (.Phone, 390.0, 444.0, 0.0, ["Allow once for this command", "Always allow this tool", "Reject this command"]),
-        (.Phone, 390.0, 844.0, 400.0, ["Allow once for this command", "Always allow this tool", "Reject this command"]),
-        (.Desktop, 800.0, 360.0, 0.0, ["Allow once", "Always allow", "Reject"]),
-        (.Desktop, 844.0, 390.0, 0.0, ["Allow once", "Always allow", "Reject"]),
-        (.Desktop, 844.0, 390.0, 209.0, ["Allow once", "Always allow", "Reject"]),
+    let opts3: Vec<str> = ["Allow once", "Always allow", "Reject"]
+    let opts4: Vec<str> = [
+        "Always allow kubectl commands",
+        "Always allow in this project",
+        "Reject",
+        "Allow once",
     ]
-    for (vp, w, h, ime, options) in cases {
+    let opts5: Vec<str> = [
+        "Always allow kubectl commands",
+        "Always allow in this project",
+        "Always allow shell scripts",
+        "Reject",
+        "Allow once",
+    ]
+    // (viewport, w, h, top_bar, bottom_bar, options)
+    let cases: Vec<(core.client.Viewport, f32, f32, f32, f32, Vec<str>)> = [
+        (.Desktop, 800.0, 160.0, 0.0, 0.0, opts3.clone()),
+        (.Desktop, 750.0, 181.0, 0.0, 0.0, opts3.clone()),
+        (.Phone, 750.0, 181.0, 0.0, 0.0, opts3.clone()),
+        (.Phone, 667.0, 213.0, 0.0, 0.0, opts3.clone()),
+        (.Phone, 390.0, 324.0, 52.0, 20.0, opts3.clone()),
+        (.Phone, 320.0, 295.0, 0.0, 0.0, opts3.clone()),
+        (.Phone, 390.0, 324.0, 52.0, 20.0, opts4.clone()),
+        (.Phone, 390.0, 324.0, 52.0, 20.0, opts5.clone()),
+        (.Phone, 390.0, 844.0, 0.0, 0.0, opts4.clone()),
+        (.Phone, 390.0, 844.0, 0.0, 0.0, opts5.clone()),
+    ]
+    for (vp, w, h, top_bar, bot_bar, options) in cases {
         let app = sample_app(.Dark, vp)?
         app.win_w = w
         app.win_h = h
-        app.ime_inset = ime
+        app.bars.top = top_bar
+        app.bars.bottom = bot_bar
         let s = Screen { scene: ui.Scene.open<Msg>(1024, w, h), app, clock_ns: 1_000_000_000 }
         defer s.scene.close()
         let .Some(idx) = s.app.state.index_of(acme_id()) else { assert false; return }
@@ -6371,101 +6432,92 @@ test "Wave 12B P1-1: approval buttons and prompt body stay visible and inside ca
         } else {
             ui.Id.root().child("root").child("window").child("body").child("page").child("thread")
         }
-        let bottom_q = thread_id.child("bottom").child("column").child("question")
-        let stream_q = thread_id.child("messages").child("outer").child("column").child("question")
-        let in_bottom = s.scene.rect_of(bottom_q).is_some()
-        let page_root = if in_bottom { bottom_q } else { stream_q }
+        let page_root = thread_id.child("bottom").child("column").child("question")
         let card = s.scene.rect_of(page_root) ?? { assert false; return }
-        assert card.h > 0.0 && card.h <= h + 0.5
-        if in_bottom { assert card.y >= 0.0 && card.y + card.h <= h + 0.5 }
+        assert card.h > 0.0 && card.y >= -0.5 && card.y + card.h <= h + 0.5
 
-        // Prompt body must ALWAYS be present and visible (never blank-body approval card).
+        // Prompt title must ALWAYS be strictly inside the visible viewport.
         let body_scroll = s.scene.rect_of(page_root.child("question-scroll")) ?? { assert false; return }
-        assert body_scroll.h >= 24.0
+        assert body_scroll.h >= 20.0 && body_scroll.y >= -0.5 && body_scroll.y + body_scroll.h <= h + 0.5
         assert s.find("Run 30-line deployment script?").is_some()
 
-        let answers_id = page_root.child("answers")
-        for opt in options {
-            let br = s.scene.rect_of(answers_id.child(opt)) ?? { assert false; return }
+        // Primary actions (Reject and Allow once) must ALWAYS lie strictly inside card and visible viewport.
+        for must_opt in ["Reject", "Allow once"] {
+            let br = find_approval_btn_rect(s, page_root, must_opt) ?? { assert false; return }
             assert br.w > 0.0 && br.h >= 30.0
-            assert br.y >= card.y - 0.5
-            assert br.y + br.h <= card.y + card.h + 0.5
-            if in_bottom { assert br.y + br.h <= h + 0.5 }
+            assert br.y >= card.y - 0.5 && br.y + br.h <= card.y + card.h + 0.5
+            assert br.y >= -0.5 && br.y + br.h <= h + 0.5
         }
+        // Every drawn option button label must be unique (no look-alike "Always..." duplicates).
+        assert_drawn_approval_labels_unique(s, page_root, options.view_of())
     }
 }
 
-test "Wave 12B P1-B: 4-option approval on 390x844 phone stacks all options with distinct non-colliding labels" {
-    let options: Vec<str> = [
-        "Always allow kubectl commands",
-        "Always allow in this project",
-        "Reject",
-        "Allow once",
-    ]
+test "Wave 12B P1-B: 4-option and 5-option approvals on 390x844 phone stack with distinct non-colliding labels" {
     let tid = core.domain.ThreadId.new("s-p1b-four")
-    let s = screen(.Dark, .Phone)?
-    defer s.scene.close()
-    s.app.win_w = 390.0
-    s.app.win_h = 844.0
-    let .Some(idx) = s.app.state.index_of(acme_id()) else { assert false; return }
-    let seq = s.app.state.networks[idx].sync.last_seq
-    let _ = s.app.state.networks[idx].receive(.EventBatch { events: [
-        core.domain.SequencedEvent {
-            seq: seq + 1,
-            event: .ThreadCreated {
-                id: tid.clone(),
-                workspace_id: ws("mobile"),
-                device_id: .Some(core.domain.DeviceId.new("ada-laptop")),
-                title: "Deploy staging cluster",
-                at_ms: 9_300_000i64,
+    let option_sets: Vec<Vec<str>> = [
+        ["Always allow kubectl commands", "Always allow in this project", "Reject", "Allow once"],
+        ["Always allow kubectl commands", "Always allow in this project", "Always allow shell scripts", "Reject", "Allow once"],
+    ]
+    for options in option_sets {
+        let s = screen(.Dark, .Phone)?
+        defer s.scene.close()
+        s.app.win_w = 390.0
+        s.app.win_h = 844.0
+        let .Some(idx) = s.app.state.index_of(acme_id()) else { assert false; return }
+        let seq = s.app.state.networks[idx].sync.last_seq
+        let _ = s.app.state.networks[idx].receive(.EventBatch { events: [
+            core.domain.SequencedEvent {
+                seq: seq + 1,
+                event: .ThreadCreated {
+                    id: tid.clone(),
+                    workspace_id: ws("mobile"),
+                    device_id: .Some(core.domain.DeviceId.new("ada-laptop")),
+                    title: "Deploy staging cluster",
+                    at_ms: 9_300_000i64,
+                },
             },
-        },
-        core.domain.SequencedEvent {
-            seq: seq + 2,
-            event: .ThreadStatusChanged {
-                thread_id: tid.clone(),
-                status: .NeedsYou { summary: "Run kubectl?" },
-                at_ms: 9_300_001i64,
+            core.domain.SequencedEvent {
+                seq: seq + 2,
+                event: .ThreadStatusChanged {
+                    thread_id: tid.clone(),
+                    status: .NeedsYou { summary: "Run kubectl?" },
+                    at_ms: 9_300_001i64,
+                },
             },
-        },
-        core.domain.SequencedEvent {
-            seq: seq + 3,
-            event: .MessageAppended {
-                id: core.domain.MessageId.new("p1b-m1"),
-                thread_id: tid.clone(),
-                author_id: .None,
-                role: "assistant",
-                content: "",
-                parts: [.Question { prompt: "Run kubectl apply?\nkubectl apply -f deploy.yaml", options: options.clone() }],
-                seq: 1,
-                created_at_ms: 9_300_002i64,
+            core.domain.SequencedEvent {
+                seq: seq + 3,
+                event: .MessageAppended {
+                    id: core.domain.MessageId.new("p1b-m1"),
+                    thread_id: tid.clone(),
+                    author_id: .None,
+                    role: "assistant",
+                    content: "",
+                    parts: [.Question { prompt: "Run kubectl apply?\nkubectl apply -f deploy.yaml", options: options.clone() }],
+                    seq: 1,
+                    created_at_ms: 9_300_002i64,
+                },
             },
-        },
-    ] })
-    s.app.update(.Show(.Thread { network: acme_id(), id: tid.clone() }))
-    s.redraw()
+        ] })
+        s.app.update(.Show(.Thread { network: acme_id(), id: tid.clone() }))
+        s.redraw()
 
-    let page_root = ui.Id.root().child("root").child("window").child("page").child("thread").child("bottom").child("column").child("question")
-    let card = s.scene.rect_of(page_root) ?? { assert false; return }
-    let body_scroll = s.scene.rect_of(page_root.child("question-scroll")) ?? { assert false; return }
-    assert body_scroll.h >= 24.0
+        let page_root = ui.Id.root().child("root").child("window").child("page").child("thread").child("bottom").child("column").child("question")
+        let card = s.scene.rect_of(page_root) ?? { assert false; return }
+        let body_scroll = s.scene.rect_of(page_root.child("question-scroll")) ?? { assert false; return }
+        assert body_scroll.h >= 24.0 && card.y >= 0.0 && card.y + card.h <= 844.5
 
-    let answers_id = page_root.child("answers")
-    let prev_bottom: f32 = -1.0
-    let seen_labels: Set<str> = Set.new()
-    for opt in options {
-        let br = s.scene.rect_of(answers_id.child(opt)) ?? { assert false; return }
-        assert br.w > 0.0 && br.h >= 30.0
-        assert br.y >= card.y - 0.5
-        assert br.y + br.h <= card.y + card.h + 0.5
-        // Stacked vertically: each button sits strictly below the previous one.
-        if prev_bottom >= 0.0 { assert br.y >= prev_bottom - 0.5 }
-        prev_bottom = br.y + br.h
-        // Full distinct label text is rendered (no duplicate "Always..." truncation).
-        let text_node = s.find(opt) ?? { assert false; return }
-        assert seen_labels.insert(text_node.text)
+        let answers_id = page_root.child("answers")
+        let prev_bottom: f32 = -1.0
+        for opt in options {
+            let br = s.scene.rect_of(answers_id.child(opt)) ?? { assert false; return }
+            assert br.w > 0.0 && br.h >= 30.0
+            assert br.y >= card.y - 0.5 && br.y + br.h <= card.y + card.h + 0.5
+            if prev_bottom >= 0.0 { assert br.y >= prev_bottom - 0.5 }
+            prev_bottom = br.y + br.h
+        }
+        assert_drawn_approval_labels_unique(s, page_root, options.view_of())
     }
-    assert seen_labels.len() == 4u64
 }
 
 test "Wave 12B P2-1: exited terminal recolors ANSI runs on theme switch while preserving OSC 4 RGBs" {

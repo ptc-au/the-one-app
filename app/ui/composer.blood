@@ -15,6 +15,7 @@ priv struct Composer {
     provider_block: ComposerProviderBlock = .None,
     compact: bool = false,
     hide_with: bool = false,
+    inline_single_row: bool = false,
     picker_target: PickerTarget,
 }
 
@@ -115,12 +116,29 @@ priv fn draw_composer(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
         ui.Insets { left: 10.0, top: 12.0, right: 10.0, bottom: 8.0 }
     }
     let gap: f32 = if c.compact { 4.0 } else { 8.0 }
+    let stop_msg: Msg = match page {
+        .Thread { network, id } => .StopThreadFor { network: network.clone(), thread: id.clone() },
+        _ => .StopThread,
+    }
+    if c.inline_single_row && c.provider_block == .None {
+        v.row("composer", ui.Box { h: .Fixed(28.0), gap: 6.0, align: .Center, style, pad: ui.Insets.xy(8.0, 2.0) }) { mut v =>
+            if app.terminal_focused { v.on_click(.ClearTerminalFocus) }
+            let page_f = page.clone()
+            typed(mut v, p, prompt_key, c.hint, draft_text, FieldLook { h: 24.0, size: TEXT_SM, pad: 4.0, boxed: false }) { move text => .ThreadDraft { page: page_f.clone(), text } }
+            v.on_key(.Enter, ui.Mods {}, .ThreadEnter(page.clone()))
+            if c.stops && c.ready {
+                stop_button(mut v, p, stop_msg)
+                send_button(mut v, p, true, .ThreadSend(page.clone()))
+            } else if c.stops {
+                stop_button(mut v, p, stop_msg)
+            } else {
+                send_button(mut v, p, c.ready, .ThreadSend(page.clone()))
+            }
+        }
+        return
+    }
     v.col("composer", ui.Box { gap, style, pad }) { mut v =>
         if app.terminal_focused { v.on_click(.ClearTerminalFocus) }
-        let stop_msg: Msg = match page {
-            .Thread { network, id } => .StopThreadFor { network: network.clone(), thread: id.clone() },
-            _ => .StopThread,
-        }
         match c.provider_block {
             .NoProviders => {
                 if phone {
