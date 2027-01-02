@@ -834,59 +834,39 @@ priv fn parse_unified_diff(diff_text: str) -> Vec<app.ui.ChangedFile> {
 
 // --- Local PTY + VT Terminal Worker ---
 
-priv fn ansi16_color(idx: u8, theme: core.client.ThemeMode) -> Option<u32> {
-    if idx >= 16u8 { return .None }
-    match theme {
-        .Dark => match idx {
-            0u8 => .Some(0x18181bu32),
-            1u8 => .Some(0xf87171u32),
-            2u8 => .Some(0x4ade80u32),
-            3u8 => .Some(0xfacc15u32),
-            4u8 => .Some(0x60a5fau32),
-            5u8 => .Some(0xc084fcu32),
-            6u8 => .Some(0x22d3eeu32),
-            7u8 => .Some(0xe4e4e7u32),
-            8u8 => .Some(0x71717au32),
-            9u8 => .Some(0xfca5a5u32),
-            10u8 => .Some(0x86efacu32),
-            11u8 => .Some(0xfde047u32),
-            12u8 => .Some(0x93c5fdu32),
-            13u8 => .Some(0xd8b4feu32),
-            14u8 => .Some(0x67e8f9u32),
-            15u8 => .Some(0xffffffu32),
-            _ => .None,
-        },
-        .Light => match idx {
-            0u8 => .Some(0x18181bu32),
-            1u8 => .Some(0xdc2626u32),
-            2u8 => .Some(0x15803du32),
-            3u8 => .Some(0x9a6700u32),
-            4u8 => .Some(0x1d4ed8u32),
-            5u8 => .Some(0x7e22ceu32),
-            6u8 => .Some(0x0e7490u32),
-            7u8 => .Some(0x52525bu32),
-            8u8 => .Some(0x71717au32),
-            9u8 => .Some(0xb91c1cu32),
-            10u8 => .Some(0x166534u32),
-            11u8 => .Some(0x854d0eu32),
-            12u8 => .Some(0x2563ebu32),
-            13u8 => .Some(0x9333eau32),
-            14u8 => .Some(0x0f766eu32),
-            15u8 => .Some(0x18181bu32),
-            _ => .None,
-        },
-    }
+priv fn has_osc4_override(term: vt.Terminal, idx: u8) -> bool {
+    if idx >= 16u8 { return false }
+    let def = vt.Palette.default_dark().get(.Palette(idx))
+    let cur = term.palette_color(.Palette(idx))
+    cur.r != def.r || cur.g != def.g || cur.b != def.b
 }
 
-priv fn resolve_vt_color(term: vt.Terminal, color: vt.Color, theme: core.client.ThemeMode = .Dark) -> Option<u32> {
+priv fn resolve_vt_color(term: vt.Terminal, color: vt.Color, theme: core.client.ThemeMode = .Dark, is_bg: bool = false) -> Option<u32> {
     match color {
         .Default => .None,
         .Indexed(idx) => {
-            if ansi16_color(idx, theme) is .Some(hex) { return .Some(hex) }
+            if idx < 16u8 && !has_osc4_override(term, idx) {
+                return if is_bg { app.ui.ansi16_bg(idx, false) } else { app.ui.ansi16_fg(idx, theme) }
+            }
             let rgb = term.palette_color(.Palette(idx))
             .Some((rgb.r.to_u32() << 16u32) | (rgb.g.to_u32() << 8u32) | rgb.b.to_u32())
         },
         .Rgb { r, g, b } => .Some((r.to_u32() << 16u32) | (g.to_u32() << 8u32) | b.to_u32()),
+    }
+}
+
+priv fn raw_vt_rgb(term: vt.Terminal, color: vt.Color) -> (Option<u32>, Option<u8>) {
+    match color {
+        .Default => (.None, .None),
+        .Indexed(idx) => {
+            if idx < 16u8 && !has_osc4_override(term, idx) {
+                (.None, .Some(idx))
+            } else {
+                let rgb = term.palette_color(.Palette(idx))
+                (.Some((rgb.r.to_u32() << 16u32) | (rgb.g.to_u32() << 8u32) | rgb.b.to_u32()), .None)
+            }
+        },
+        .Rgb { r, g, b } => (.Some((r.to_u32() << 16u32) | (g.to_u32() << 8u32) | b.to_u32()), .None),
     }
 }
 
@@ -896,32 +876,25 @@ priv fn snapshot_vt(term: vt.Terminal, workdir: str, theme: core.client.ThemeMod
     for row in snap.rows {
         let runs: Vec<app.ui.TermRun> = []
         for run in row.runs {
-            let raw_fg = run.style.fg()
-            let raw_bg = run.style.bg()
-            let has_bg = !(raw_bg is .Default)
-            let fg: Option<u32> = if theme == .Light && has_bg {
-                match raw_fg {
-                    .Indexed(15u8) => .Some(0xffffffu32),
-                    .Indexed(7u8) => .Some(0xf4f4f5u32),
-                    _ => resolve_vt_color(term, raw_fg, theme),
-                }
-            } else {
-                resolve_vt_color(term, raw_fg, theme)
-            }
-            let bg: Option<u32> = if theme == .Light && raw_bg is .Indexed(2u8) && raw_fg is .Indexed(0u8) {
-                .Some(0x4ade80u32)
-            } else {
-                resolve_vt_color(term, raw_bg, theme)
-            }
+            let (raw_fg, fg_ansi) = raw_vt_rgb(term, run.style.fg())
+            let (raw_bg, bg_ansi) = raw_vt_rgb(term, run.style.bg())
             let bold = (run.style.attrs & vt.ATTR_BOLD) != 0u16
             let reverse = (run.style.attrs & vt.ATTR_REVERSE) != 0u16
             let hidden = (run.style.attrs & vt.ATTR_HIDDEN) != 0u16
+            let (fg, bg) = if reverse {
+                let (rfg, rbg) = app.ui.resolve_ansi_pair(raw_bg, raw_fg, bg_ansi, fg_ansi, theme)
+                (rbg, rfg)
+            } else {
+                app.ui.resolve_ansi_pair(raw_fg, raw_bg, fg_ansi, bg_ansi, theme)
+            }
             runs.push(app.ui.TermRun {
                 start_col: run.start_col,
                 end_col: run.end_col,
                 text: run.text.clone(),
                 fg,
                 bg,
+                fg_ansi,
+                bg_ansi,
                 bold,
                 reverse,
                 hidden,

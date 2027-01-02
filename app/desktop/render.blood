@@ -4,7 +4,7 @@ namespace app.desktop
 priv struct BadRender { why: str }
 
 /// What one picture shows.
-priv struct Shot { name: str, theme: core.client.ThemeMode, phone: bool, msgs: Vec<app.ui.Msg>, w: f32 = 0.0, h: f32 = 0.0, select_range: Option<(u64, u64)> = .None }
+priv struct Shot { name: str, theme: core.client.ThemeMode, phone: bool, msgs: Vec<app.ui.Msg>, w: f32 = 0.0, h: f32 = 0.0, ime_inset: f32 = 0.0, select_range: Option<(u64, u64)> = .None }
 
 priv fn on(network: str) -> core.client.NetworkId { core.client.NetworkId.new(network) }
 
@@ -155,6 +155,22 @@ priv fn shots() -> Vec<Shot> {
         Shot { name: "desktop-light-thread-approval", theme: .Light, phone: false, msgs: [thread("s6")] },
         Shot { name: "desktop-dark-long-approval", theme: .Dark, phone: false, msgs: [thread("s-long")] },
         Shot { name: "iphone-dark-long-approval", theme: .Dark, phone: true, msgs: [thread("s-long")] },
+        Shot {
+            name: "iphone-320-kb-long-approval",
+            theme: .Dark,
+            phone: true,
+            w: 320.0,
+            h: 308.0,
+            msgs: [.Resized { w: 320.0, h: 308.0 }, thread("s-long")],
+        },
+        Shot {
+            name: "desktop-800x360-long-approval",
+            theme: .Dark,
+            phone: false,
+            w: 800.0,
+            h: 360.0,
+            msgs: [.Resized { w: 800.0, h: 360.0 }, thread("s-long")],
+        },
         Shot { name: "desktop-dark-split-thing", theme: .Dark, phone: false, msgs: [thread("s3"), .OpenSplit(.Thing { network: on(app.ui.ACME_URL), id: core.domain.ThingId.new("roadmap") })] },
         Shot { name: "desktop-dark-split-files", theme: .Dark, phone: false, msgs: [thread("s3"), .OpenSplit(.Tool { network: on(app.ui.ACME_URL), workspace: core.domain.WorkspaceId.new("mobile"), thread: .Some(core.domain.ThreadId.new("s3")), tool: .Files })] },
         Shot { name: "desktop-dark-inbox", theme: .Dark, phone: false, msgs: [.ShowInbox] },
@@ -439,6 +455,7 @@ priv fn render(shot: Shot, path: str)
         seed_sample_coding(mut model)
     }
     model.is_macos = true
+    model.ime_inset = shot.ime_inset
     seed_sample_10c(mut model)
     for msg in shot.msgs { model.update(msg.clone()) }
     if !shot.phone {
@@ -849,6 +866,7 @@ priv fn seed_sample_terminal(mut model: app.ui.App, theme: core.client.ThemeMode
     term.feed_str("\u{001b}[33mwarn\u{001b}[0m: deprecated flag --legacy-auth ignored\r\n")
     term.feed_str("\u{001b}[97mSummary:\u{001b}[0m \u{001b}[32m41 passed\u{001b}[0m, \u{001b}[31m1 failed\u{001b}[0m in 0.4s\r\n")
     term.feed_str("\u{001b}[7m NORMAL \u{001b}[0m \u{001b}[7m src/sync.blood \u{001b}[0m  \u{001b}[35mfix/login-refresh\u{001b}[0m\r\n")
+    term.feed_str("\u{001b}[30;107m 30;107 \u{001b}[0m \u{001b}[107m 107 \u{001b}[0m \u{001b}[40m 40 \u{001b}[0m \u{001b}[30;47m 30;47 \u{001b}[0m \u{001b}[37;41m 37;41 \u{001b}[0m \u{001b}[37;42m 37;42 \u{001b}[0m\r\n")
     term.feed_str("\u{001b}[36m~/acme-mobile\u{001b}[0m $ ")
     let snap = snapshot_vt(term, "~/acme-mobile", theme)
     for key in keys {

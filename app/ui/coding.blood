@@ -118,6 +118,10 @@ pub struct TermRun {
     pub text: str,
     pub fg: Option<u32> = .None,
     pub bg: Option<u32> = .None,
+    /// Unmodified standard ANSI 0..15 indices (when not overridden by OSC 4), so live and exited
+    /// terminals recolor immediately on theme switch without clobbering custom OSC 4 palettes.
+    pub fg_ansi: Option<u8> = .None,
+    pub bg_ansi: Option<u8> = .None,
     pub bold: bool = false,
     pub reverse: bool = false,
     pub hidden: bool = false,
@@ -1284,6 +1288,135 @@ priv fn draw_diff_pane(mut v: ui.View<Msg>, p: Palette, file: ChangedFile) {
     }
 }
 
+// --- Terminal ANSI Theme Resolution ---
+
+priv fn rgb_luminance_approx(hex: u32) -> f32 {
+    let r = ((hex >> 16u32) & 0xffu32).to_f32() / 255.0
+    let g = ((hex >> 8u32) & 0xffu32).to_f32() / 255.0
+    let b = (hex & 0xffu32).to_f32() / 255.0
+    0.2126 * r * r + 0.7152 * g * g + 0.0722 * b * b
+}
+
+/// Standard ANSI 0..15 foreground palette, tuned per theme for >= 4.5:1 contrast on default background.
+pub fn ansi16_fg(idx: u8, theme: core.client.ThemeMode) -> Option<u32> {
+    if idx >= 16u8 { return .None }
+    match theme {
+        .Dark => match idx {
+            0u8 => .Some(0x18181bu32),
+            1u8 => .Some(0xf87171u32),
+            2u8 => .Some(0x4ade80u32),
+            3u8 => .Some(0xfacc15u32),
+            4u8 => .Some(0x60a5fau32),
+            5u8 => .Some(0xc084fcu32),
+            6u8 => .Some(0x22d3eeu32),
+            7u8 => .Some(0xe4e4e7u32),
+            8u8 => .Some(0x7c7c86u32),
+            9u8 => .Some(0xfca5a5u32),
+            10u8 => .Some(0x86efacu32),
+            11u8 => .Some(0xfde047u32),
+            12u8 => .Some(0x93c5fdu32),
+            13u8 => .Some(0xd8b4feu32),
+            14u8 => .Some(0x67e8f9u32),
+            15u8 => .Some(0xffffffu32),
+            _ => .None,
+        },
+        .Light => match idx {
+            0u8 => .Some(0x18181bu32),
+            1u8 => .Some(0xcf222eu32),
+            2u8 => .Some(0x15803du32),
+            3u8 => .Some(0x9a6700u32),
+            4u8 => .Some(0x1d4ed8u32),
+            5u8 => .Some(0x7e22ceu32),
+            6u8 => .Some(0x0e7490u32),
+            7u8 => .Some(0x52525bu32),
+            8u8 => .Some(0x6b7280u32),
+            9u8 => .Some(0xb91c1cu32),
+            10u8 => .Some(0x166534u32),
+            11u8 => .Some(0x854d0eu32),
+            12u8 => .Some(0x2563ebu32),
+            13u8 => .Some(0x9333eau32),
+            14u8 => .Some(0x0f766eu32),
+            15u8 => .Some(0x18181bu32),
+            _ => .None,
+        },
+    }
+}
+
+/// Standard ANSI 0..15 background palette: 7 and 15 stay light in both themes, red/green/blue/magenta
+/// stay deep enough for crisp white text, and black-on-color pairs use high-contrast pastel hues.
+pub fn ansi16_bg(idx: u8, fg_is_black: bool) -> Option<u32> {
+    if idx >= 16u8 { return .None }
+    if fg_is_black {
+        match idx {
+            1u8 => return .Some(0xfca5a5u32),
+            2u8 => return .Some(0x4ade80u32),
+            3u8 => return .Some(0xfacc15u32),
+            4u8 => return .Some(0x93c5fdu32),
+            5u8 => return .Some(0xd8b4feu32),
+            6u8 => return .Some(0x67e8f9u32),
+            _ => {},
+        }
+    }
+    match idx {
+        0u8 => .Some(0x18181bu32),
+        1u8 => .Some(0xb91c1cu32),
+        2u8 => .Some(0x166534u32),
+        3u8 => .Some(0xfacc15u32),
+        4u8 => .Some(0x1d4ed8u32),
+        5u8 => .Some(0x7e22ceu32),
+        6u8 => .Some(0x0e7490u32),
+        7u8 => .Some(0xe4e4e7u32),
+        8u8 => .Some(0x3f3f46u32),
+        9u8 => .Some(0xdc2626u32),
+        10u8 => .Some(0x4ade80u32),
+        11u8 => .Some(0xfde047u32),
+        12u8 => .Some(0x2563ebu32),
+        13u8 => .Some(0x9333eau32),
+        14u8 => .Some(0x22d3eeu32),
+        15u8 => .Some(0xffffffu32),
+        _ => .None,
+    }
+}
+
+/// Resolves a terminal run's effective `(fg, bg)` RGB hex colors for `theme`, using separate fg/bg
+/// ANSI 16 palettes when unmodified ANSI indices are present, preserving OSC 4 / truecolor RGBs,
+/// and guaranteeing readable default-fg contrast against explicit colored backgrounds.
+pub fn resolve_ansi_pair(
+    raw_fg: Option<u32>,
+    raw_bg: Option<u32>,
+    fg_ansi: Option<u8>,
+    bg_ansi: Option<u8>,
+    theme: core.client.ThemeMode,
+) -> (Option<u32>, Option<u32>) {
+    let fg_is_black = fg_ansi is .Some(0u8);
+    let bg: Option<u32> = match bg_ansi {
+        .Some(idx) => ansi16_bg(idx, fg_is_black),
+        .None => raw_bg,
+    }
+    let fg: Option<u32> = match fg_ansi {
+        .Some(idx) => {
+            if bg is .Some(bg_hex) {
+                let bg_dark = rgb_luminance_approx(bg_hex) <= 0.35
+                if bg_dark && idx == 15u8 { .Some(0xffffffu32) }
+                else if bg_dark && idx == 7u8 { .Some(0xe4e4e7u32) }
+                else { ansi16_fg(idx, theme) }
+            } else {
+                ansi16_fg(idx, theme)
+            }
+        },
+        .None => match raw_fg {
+            .Some(hex) => .Some(hex),
+            .None => match bg {
+                .Some(bg_hex) => {
+                    if rgb_luminance_approx(bg_hex) > 0.35 { .Some(0x18181bu32) } else { .Some(0xfafafau32) }
+                },
+                .None => .None,
+            },
+        },
+    }
+    (fg, bg)
+}
+
 // --- Terminal Tab ---
 
 priv fn draw_terminal_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: WorkspaceKey, wt_label: Option<str>) {
@@ -1325,12 +1458,20 @@ priv fn draw_terminal_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: Worksp
                         if run.start_col > at {
                             v.spacer("sp$k", .Fixed((run.start_col - at).to_f32() * col_w), .Fixed(1.0))
                         }
-                        let raw_fg = match run.fg { .Some(hex) => ui.Color.from_rgb(hex, 1.0), .None => p.foreground }
-                        let raw_bg: Option<ui.Color> = match run.bg { .Some(hex) => .Some(ui.Color.from_rgb(hex, 1.0)), .None => .None }
-                        let (fg, bg): (ui.Color, Option<ui.Color>) = if run.reverse {
-                            (raw_bg ?? p.background, .Some(raw_fg))
+                        let (eff_fg_hex, eff_bg_hex) = if run.reverse {
+                            let (rfg, rbg) = resolve_ansi_pair(run.bg, run.fg, run.bg_ansi, run.fg_ansi, app.state.theme)
+                            (rfg, rbg)
                         } else {
-                            (raw_fg, raw_bg)
+                            resolve_ansi_pair(run.fg, run.bg, run.fg_ansi, run.bg_ansi, app.state.theme)
+                        }
+                        let (fg, bg): (ui.Color, Option<ui.Color>) = if run.reverse {
+                            let f = match eff_fg_hex { .Some(hex) => ui.Color.from_rgb(hex, 1.0), .None => p.background }
+                            let b = match eff_bg_hex { .Some(hex) => ui.Color.from_rgb(hex, 1.0), .None => p.foreground }
+                            (f, .Some(b))
+                        } else {
+                            let f = match eff_fg_hex { .Some(hex) => ui.Color.from_rgb(hex, 1.0), .None => p.foreground }
+                            let b: Option<ui.Color> = match eff_bg_hex { .Some(hex) => .Some(ui.Color.from_rgb(hex, 1.0)), .None => .None }
+                            (f, b)
                         }
                         let final_fg = if run.hidden { bg ?? p.background } else { fg }
                         let face = if run.bold { MONO_MEDIUM } else { MONO_REGULAR }

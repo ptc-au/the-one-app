@@ -1268,6 +1268,64 @@ test "Audit I-13: safe_join and is_within_root support Windows separators and dr
     assert base_name("C:\\work\\my-repo\\") == "my-repo"
 }
 
+priv fn srgb_lin(ch: u32) -> f32 {
+    let c = ch.to_f32() / 255.0
+    if c <= 0.03928 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+priv fn rel_luminance(hex: u32) -> f32 {
+    let r = srgb_lin((hex >> 16u32) & 0xffu32)
+    let g = srgb_lin((hex >> 8u32) & 0xffu32)
+    let b = srgb_lin(hex & 0xffu32)
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+priv fn wcag_contrast(c1: u32, c2: u32) -> f32 {
+    let l1 = rel_luminance(c1)
+    let l2 = rel_luminance(c2)
+    let hi = std.num.max(l1, l2)
+    let lo = std.num.min(l1, l2)
+    (hi + 0.05) / (lo + 0.05)
+}
+
+test "Wave 12B P1-2/P2-2/P2-5: ANSI fg x bg matrix meets >= 4.5:1 in dark and light modes and respects OSC 4" {
+    let pairs: Vec<(str, str)> = [
+        ("30;107", "\u{001b}[30;107m X \u{001b}[0m"),
+        ("107", "\u{001b}[107m X \u{001b}[0m"),
+        ("40", "\u{001b}[40m X \u{001b}[0m"),
+        ("30;47", "\u{001b}[30;47m X \u{001b}[0m"),
+        ("30;42", "\u{001b}[30;42m X \u{001b}[0m"),
+        ("37;41", "\u{001b}[37;41m X \u{001b}[0m"),
+        ("97;41", "\u{001b}[97;41m X \u{001b}[0m"),
+        ("37;42", "\u{001b}[37;42m X \u{001b}[0m"),
+    ]
+    for theme in [core.client.ThemeMode.Dark, core.client.ThemeMode.Light] {
+        let def_fg: u32 = if theme == .Dark { 0xfafafau32 } else { 0x09090bu32 }
+        let def_bg: u32 = if theme == .Dark { 0x000000u32 } else { 0xffffffu32 }
+        for (_, seq) in pairs {
+            let term = vt.Terminal.new(24u64, 80u64)
+            term.feed_str(seq)
+            let snap = snapshot_vt(term, "/tmp", theme)
+            assert snap.lines.len() >= 1 && snap.lines[0].runs.len() >= 1
+            let run = snap.lines[0].runs[0]
+            let fg = run.fg ?? def_fg
+            let bg = run.bg ?? def_bg
+            assert wcag_contrast(fg, bg) >= 4.5
+        }
+    }
+
+    // OSC 4 custom palette override for color 1 must NOT be clobbered by theme ANSI defaults.
+    let osc_term = vt.Terminal.new(24u64, 80u64)
+    osc_term.feed_str("\u{001b}]4;1;rgb:12/34/56\u{0007}\u{001b}[31mcustom\u{001b}[0m")
+    for theme in [core.client.ThemeMode.Dark, core.client.ThemeMode.Light] {
+        let snap = snapshot_vt(osc_term, "/tmp", theme)
+        assert snap.lines.len() >= 1 && snap.lines[0].runs.len() >= 1
+        let run = snap.lines[0].runs[0]
+        assert run.fg == .Some(0x123456u32)
+        assert run.fg_ansi.is_none()
+    }
+}
+
 test "Audit J P1-3: resolve_vt_color and snapshot_vt produce distinct accessible dark and light ANSI palettes" {
     let term = vt.Terminal.new(24u64, 80u64)
     let dark_yellow = resolve_vt_color(term, .Indexed(3u8), .Dark) ?? { assert false; return }

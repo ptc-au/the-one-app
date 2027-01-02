@@ -824,13 +824,13 @@ priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
     }
     let bottom_pad: f32 = if phone { app.bars.bottom } else { 4.0 }
     let avail_for_bottom = std.num.max(48.0, visible_h - chrome_h - bottom_pad)
-    let compact_composer = phone && avail_for_bottom < 220.0
+    let compact_composer = (phone && avail_for_bottom < 260.0) || visible_h <= 420.0
     let ultra_tight = phone && avail_for_bottom < 150.0
     let composer_reserve: f32 = if ultra_tight { 72.0 } else if compact_composer { 112.0 } else { 180.0 }
-    let max_q_from_vis = std.num.clamp((visible_h - composer_reserve) * 0.55, 64.0, 340.0)
+    let max_q_from_vis = std.num.clamp((visible_h - composer_reserve) * 0.62, 64.0, 340.0)
     let question_budget = avail_for_bottom - composer_reserve
-    let question_in_bottom = question_budget >= 40.0
-    let question_max_h = std.num.min(max_q_from_vis, std.num.max(40.0, question_budget))
+    let question_in_bottom = question_budget >= 56.0
+    let question_max_h = std.num.min(max_q_from_vis, std.num.max(56.0, question_budget))
 
     v.col("thread", ui.Box { h: .Fill }) { mut v =>
         if !ultra_tight {

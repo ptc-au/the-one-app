@@ -23,55 +23,65 @@ priv fn draw_question(
     let approval = is_approval(q.options)
     // On short viewports (landscape phones or phones with an open keyboard), keep the question card compact
     // and capped to `max_h` so the composer input below it always stays visible, while pinning the action
-    // buttons outside (below) the scrollable command/body region so they are never clipped.
-    let compact = visible_h > 0.0 && visible_h <= 380.0
+    // buttons outside (below) the scrollable command/body region so they are never clipped or spilled.
+    let compact = (visible_h > 0.0 && visible_h <= 420.0) || max_h <= 220.0
     let gap: f32 = if compact { 6.0 } else { 12.0 }
     let pad_pt: f32 = if compact { 8.0 } else { 16.0 }
-    let opts_max_h: f32 = if compact { 68.0 } else { 180.0 }
-    let approval_max_h: f32 = if compact { 68.0 } else { 150.0 }
-    let inner_budget = std.num.max(40.0, max_h - pad_pt * 2.0)
-    let action_cap = std.num.max(32.0, inner_budget - gap - 44.0)
-    let (actions_max_h, reserved_actions_h): (f32, f32) = if q.options.len() == 0 {
-        (0.0, 0.0)
+    let opts_max_h: f32 = if compact { 128.0 } else { 180.0 }
+    let approval_max_h: f32 = if compact { 120.0 } else { 150.0 }
+    let inner_budget = std.num.max(32.0, max_h - pad_pt * 2.0)
+    let avail_row_w = std.num.max(120.0, room - pad_pt * 2.0)
+    let (use_stacked, actions_max_h, reserved_actions_h): (bool, f32, f32) = if q.options.len() == 0 {
+        (false, 0.0, 0.0)
     } else if approval {
         let wide: f32 = 0.0
         for o in q.options {
             wide += v.measure_text(o, font_for(TEXT_SM, MEDIUM)) + 32.0
         }
-        let stacked = wide > room - 32.0
         let n = q.options.len().to_f32()
-        let raw_h = if stacked { n * 32.0 + std.num.max(0.0, n - 1.0) * 8.0 } else { 32.0 }
-        let cap = std.num.min(approval_max_h, action_cap)
-        (cap, std.num.min(raw_h, cap))
+        let stacked_h = n * 32.0 + std.num.max(0.0, n - 1.0) * 8.0
+        let wants_stack = wide > avail_row_w
+        // Only stack approval buttons when ALL stacked buttons fit without clipping alongside at least
+        // a 24px body strip; otherwise lay them out in a single compact horizontal row (32px) so
+        // Reject and Allow once are ALWAYS 100% visible and never hidden in a tiny scroll box.
+        let can_stack = wants_stack && stacked_h <= approval_max_h && stacked_h + gap + 24.0 <= inner_budget
+        if can_stack {
+            (true, stacked_h, stacked_h)
+        } else {
+            (false, 32.0, 32.0)
+        }
     } else {
         let raw_h = q.options.len().to_f32() * 32.0
+        let action_cap = std.num.max(32.0, inner_budget - gap - 36.0)
         let cap = std.num.min(opts_max_h, action_cap)
-        (cap, std.num.min(raw_h, cap))
+        (false, cap, std.num.min(raw_h, cap))
     }
-    let body_max_h = std.num.max(40.0, inner_budget - (if reserved_actions_h > 0.0 { gap + reserved_actions_h } else { 0.0 }))
+    let body_max_h = std.num.max(0.0, inner_budget - (if reserved_actions_h > 0.0 { gap + reserved_actions_h } else { 0.0 }))
     let style = v.style(ui.Style { bg: .Some(p.popover), border: .Some(p.border), border_w: 1.0, radius: RADIUS_LG })
     v.col("question", ui.Box { max_h, gap, pad: ui.Insets.all(pad_pt), style }) { mut v =>
-        v.scroll("question-scroll", ui.Box { max_h: body_max_h }) { mut v =>
-            v.col("body", ui.Box { gap }) { mut v =>
-                v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    draw_icon(mut v, "icon", if approval { .Terminal } else { .MessageSquare }, 16.0, p.muted_foreground)
-                    say(mut v, "what", if approval { "Permission" } else { "Question" }, TEXT_SM, REGULAR, p.muted_foreground)
-                    v.space()
-                    say(mut v, "waiting", if approval { "Waiting for approval" } else { "Waiting for an answer" }, TEXT_SM, REGULAR, p.muted_foreground)
-                }
-                // An agent puts what it asks on the first line, and the command under it.
-                let end = q.prompt.find("\n") ?? q.prompt.len()
-                v.text_box("prompt", q.prompt[0..end], .Fill, .Hug, ink(mut v, if compact { TEXT_SM } else { TEXT_BASE }, SEMIBOLD, p.foreground))
-                let rest = q.prompt[end..q.prompt.len()].trim().clone()
-                if !rest.is_empty() {
-                    v.col("detail", ui.Box { style: v.style(ui.Style { bg: .Some(p.accent), radius: 6.0 }), pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
-                        v.text_box("text", rest, .Fill, .Hug, ink(mut v, TEXT_SM, MONO_REGULAR, p.foreground))
+        if body_max_h >= 20.0 {
+            v.scroll("question-scroll", ui.Box { h: .Hug, max_h: body_max_h }) { mut v =>
+                v.col("body", ui.Box { gap }) { mut v =>
+                    v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        draw_icon(mut v, "icon", if approval { .Terminal } else { .MessageSquare }, 16.0, p.muted_foreground)
+                        say(mut v, "what", if approval { "Permission" } else { "Question" }, TEXT_SM, REGULAR, p.muted_foreground)
+                        v.space()
+                        say(mut v, "waiting", if approval { "Waiting for approval" } else { "Waiting for an answer" }, TEXT_SM, REGULAR, p.muted_foreground)
+                    }
+                    // An agent puts what it asks on the first line, and the command under it.
+                    let end = q.prompt.find("\n") ?? q.prompt.len()
+                    v.text_box("prompt", q.prompt[0..end], .Fill, .Hug, ink(mut v, if compact { TEXT_SM } else { TEXT_BASE }, SEMIBOLD, p.foreground))
+                    let rest = q.prompt[end..q.prompt.len()].trim().clone()
+                    if !rest.is_empty() {
+                        v.col("detail", ui.Box { style: v.style(ui.Style { bg: .Some(p.accent), radius: 6.0 }), pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
+                            v.text_box("text", rest, .Fill, .Hug, ink(mut v, TEXT_SM, MONO_REGULAR, p.foreground))
+                        }
                     }
                 }
             }
         }
         if approval {
-            approval_buttons(mut v, p, network, thread, q.options, room, actions_max_h)
+            approval_buttons(mut v, p, network, thread, q.options, avail_row_w, use_stacked)
         } else {
             answer_rows(mut v, p, network, thread, q.options, actions_max_h)
         }
@@ -87,7 +97,7 @@ priv fn answer_rows(
     max_h: f32,
 ) {
     if options.len() == 0 { return }
-    v.scroll("answers-scroll", ui.Box { max_h }) { mut v =>
+    v.scroll("answers-scroll", ui.Box { h: .Hug, max_h }) { mut v =>
         v.col("answers", ui.Box {}) { mut v =>
             for i in 0..options.len() {
                 v.row_ix(i, ui.Box { h: .Fixed(32.0), gap: 12.0, align: .Center, style: row_style(mut v, p, false) }) { mut v =>
@@ -108,8 +118,8 @@ priv fn approval_buttons(
     network: core.client.NetworkId,
     thread: core.domain.ThreadId,
     options: [str],
-    room: f32,
-    max_h: f32,
+    avail_w: f32,
+    stacked: bool,
 ) {
     let order = [o.clone() for o in options if allows_always(o)]
     let wide: f32 = 0.0
@@ -118,19 +128,51 @@ priv fn approval_buttons(
         wide += v.measure_text(o, font_for(TEXT_SM, MEDIUM)) + 32.0
     }
     for o in options { if allows(o) && !allows_always(o) { order.push(o.clone()) } }
-    let stacked = wide > room - 32.0
     if stacked {
-        v.scroll("approvals-scroll", ui.Box { max_h }) { mut v =>
-            v.col("answers", ui.Box { gap: 8.0, align: .End }) { mut v => for o in order { approval_button(mut v, p, network, thread, o) } }
+        v.col("answers", ui.Box { gap: 8.0, align: .End }) { mut v =>
+            for o in order { approval_button(mut v, p, network, thread, o, .None) }
+        }
+    } else if wide > avail_w && order.len() > 0 {
+        let gap: f32 = 6.0
+        let n = order.len().to_f32()
+        let per_btn = std.num.max(44.0, (avail_w - gap * std.num.max(0.0, n - 1.0)) / n)
+        let text_max = std.num.max(24.0, per_btn - 16.0)
+        v.row("answers", ui.Box { gap, justify: .End }) { mut v =>
+            for o in order { approval_button(mut v, p, network, thread, o, .Some(text_max)) }
         }
     } else {
-        v.row("answers", ui.Box { gap: 8.0, justify: .End }) { mut v => for o in order { approval_button(mut v, p, network, thread, o) } }
+        v.row("answers", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+            for o in order { approval_button(mut v, p, network, thread, o, .None) }
+        }
     }
 }
 
-priv fn approval_button(mut v: ui.View<Msg>, p: Palette, network: core.client.NetworkId, thread: core.domain.ThreadId, option: str) {
+priv fn approval_button(
+    mut v: ui.View<Msg>,
+    p: Palette,
+    network: core.client.NetworkId,
+    thread: core.domain.ThreadId,
+    option: str,
+    max_text_w: Option<f32>,
+) {
     let look: ButtonLook = if allows_always(option) { .Ghost } else if allows(option) { .Solid } else { .Outline }
-    text_button(mut v, p, option, option, look, .AnswerOptionFor { network: network.clone(), thread: thread.clone(), answer: option.clone() })
+    match max_text_w {
+        .None => text_button(mut v, p, option, option, look, .AnswerOptionFor { network: network.clone(), thread: thread.clone(), answer: option.clone() }),
+        .Some(mw) => {
+            let ground = ui.Style { radius: 6.0, hover_bg: .Some(p.accent), pressed_bg: .Some(p.accent) }
+            let style = match look {
+                .Solid => ui.Style { radius: 6.0, bg: .Some(p.primary) },
+                .Outline => ui.Style { border: .Some(p.border), border_w: 1.0, ..ground },
+                .Ghost => ground,
+            }
+            let color = if look == .Solid { p.primary_foreground } else { p.foreground }
+            v.row(option, ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, justify: .Center, style: v.style(style), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.on_click(.AnswerOptionFor { network: network.clone(), thread: thread.clone(), answer: option.clone() })
+                v.describe_label(option)
+                say_within(mut v, "text", option, mw, TEXT_SM, MEDIUM, color)
+            }
+        },
+    }
 }
 
 /// Says that the thread's device is gone. With no name, no device at all can run it.

@@ -6180,35 +6180,52 @@ test "Audit J P1-3: terminal wraps non-default bg and reversed runs in backgroun
     assert plain.x + plain.w <= bg_rev.x + 1.0
 }
 
-test "Audit J P1-4: pinned sidebar titles do not overlap vertically on 390x844 phone viewport" {
+test "Audit J P1-4: pinned sidebar titles stay single-line and do not overlap vertically on 390x844 phone viewport" {
     let s = screen(.Dark, .Phone)?
     defer s.scene.close()
     s.app.win_w = 390.0
     s.app.win_h = 844.0
+    let .Some(idx) = s.app.state.index_of(acme_id()) else { assert false; return }
+    let seq = s.app.state.networks[idx].sync.last_seq
+    let long_tid = core.domain.ThreadId.new("s-long-pin")
+    let _ = s.app.state.networks[idx].receive(.EventBatch { events: [
+        core.domain.SequencedEvent {
+            seq: seq + 1,
+            event: .ThreadCreated {
+                id: long_tid.clone(),
+                workspace_id: ws("mobile"),
+                device_id: .Some(core.domain.DeviceId.new("ada-laptop")),
+                title: "Investigate sync reconnect race condition",
+                at_ms: 9_100_000i64,
+            },
+        },
+    ] })
     let s1 = core.domain.ThreadId.new("s1")
     let s2 = core.domain.ThreadId.new("s2")
-    let s3 = core.domain.ThreadId.new("s3")
-    s.app.restore_pinned_threads(acme_id(), [s1.clone(), s2.clone(), s3.clone()])
+    s.app.restore_pinned_threads(acme_id(), [long_tid.clone(), s1.clone(), s2.clone()])
     s.app.update(.Show(.Home))
     s.redraw()
 
     let pinned_base = ui.Id.root()
         .child("root").child("window").child("rail").child("scroll").child("tree")
         .child("net-${acme_id().as_str()}").child("pinned")
+    let r_long = s.scene.rect_of(pinned_base.child("pin-s-long-pin").child("row").child("txt").child("title")) ?? { assert false; return }
     let r1 = s.scene.rect_of(pinned_base.child("pin-s1").child("row").child("txt").child("title")) ?? { assert false; return }
     let r2 = s.scene.rect_of(pinned_base.child("pin-s2").child("row").child("txt").child("title")) ?? { assert false; return }
-    let r3 = s.scene.rect_of(pinned_base.child("pin-s3").child("row").child("txt").child("title")) ?? { assert false; return }
+    let row_long = s.scene.rect_of(pinned_base.child("pin-s-long-pin").child("row")) ?? { assert false; return }
     let row1 = s.scene.rect_of(pinned_base.child("pin-s1").child("row")) ?? { assert false; return }
     let row2 = s.scene.rect_of(pinned_base.child("pin-s2").child("row")) ?? { assert false; return }
-    let row3 = s.scene.rect_of(pinned_base.child("pin-s3").child("row")) ?? { assert false; return }
 
-    assert r1.h > 0.0 && r2.h > 0.0 && r3.h > 0.0
+    let max_single_line_h = line_height_for(rail_size(s.app)) * 1.5
+    assert r_long.h > 0.0 && r_long.h <= max_single_line_h
+    assert r1.h > 0.0 && r1.h <= max_single_line_h
+    assert r2.h > 0.0 && r2.h <= max_single_line_h
     // Each title must stay inside its own row and never overlap the next pinned row's title.
+    assert r_long.y + r_long.h <= row_long.y + row_long.h + 0.5
     assert r1.y + r1.h <= row1.y + row1.h + 0.5
     assert r2.y + r2.h <= row2.y + row2.h + 0.5
-    assert r3.y + r3.h <= row3.y + row3.h + 0.5
+    assert r_long.y + r_long.h <= r1.y
     assert r1.y + r1.h <= r2.y
-    assert r2.y + r2.h <= r3.y
 }
 
 test "Audit J P1-5: long 30-line approval command keeps all action buttons unclipped on desktop and phone" {
@@ -6286,4 +6303,121 @@ test "Audit J P1-5: long 30-line approval command keeps all action buttons uncli
             assert br.y + br.h <= h + 0.5
         }
     }
+}
+
+test "Wave 12B P1-1: approval buttons stay visible and inside card on 320x568+kb, 390x844+kb long labels, and 800x360 landscape" {
+    let long_cmd = "Run 30-line deployment script?\n"
+    for line_n in 1..31 {
+        long_cmd.push("kubectl --context staging apply -f deploy/service-$line_n.yaml && echo step-$line_n-ok\n")
+    }
+    let tid = core.domain.ThreadId.new("s-p11-tight")
+    let cases: Vec<(core.client.Viewport, f32, f32, f32, Vec<str>)> = [
+        (.Phone, 320.0, 308.0, 0.0, ["Allow once", "Always allow", "Reject"]),
+        (.Phone, 320.0, 568.0, 260.0, ["Allow once", "Always allow", "Reject"]),
+        (.Phone, 390.0, 444.0, 0.0, ["Allow once for this command", "Always allow this tool", "Reject this command"]),
+        (.Phone, 390.0, 844.0, 400.0, ["Allow once for this command", "Always allow this tool", "Reject this command"]),
+        (.Desktop, 800.0, 360.0, 0.0, ["Allow once", "Always allow", "Reject"]),
+        (.Desktop, 844.0, 390.0, 0.0, ["Allow once", "Always allow", "Reject"]),
+    ]
+    for (vp, w, h, ime, options) in cases {
+        let app = sample_app(.Dark, vp)?
+        app.win_w = w
+        app.win_h = h
+        app.ime_inset = ime
+        let s = Screen { scene: ui.Scene.open<Msg>(1024, w, h), app, clock_ns: 1_000_000_000 }
+        defer s.scene.close()
+        let .Some(idx) = s.app.state.index_of(acme_id()) else { assert false; return }
+        let seq = s.app.state.networks[idx].sync.last_seq
+        let _ = s.app.state.networks[idx].receive(.EventBatch { events: [
+            core.domain.SequencedEvent {
+                seq: seq + 1,
+                event: .ThreadCreated {
+                    id: tid.clone(),
+                    workspace_id: ws("mobile"),
+                    device_id: .Some(core.domain.DeviceId.new("ada-laptop")),
+                    title: "Deploy staging cluster",
+                    at_ms: 9_200_000i64,
+                },
+            },
+            core.domain.SequencedEvent {
+                seq: seq + 2,
+                event: .ThreadStatusChanged {
+                    thread_id: tid.clone(),
+                    status: .NeedsYou { summary: "Run deployment script?" },
+                    at_ms: 9_200_001i64,
+                },
+            },
+            core.domain.SequencedEvent {
+                seq: seq + 3,
+                event: .MessageAppended {
+                    id: core.domain.MessageId.new("p11-m1"),
+                    thread_id: tid.clone(),
+                    author_id: .None,
+                    role: "assistant",
+                    content: "",
+                    parts: [.Question { prompt: long_cmd.clone(), options: options.clone() }],
+                    seq: 1,
+                    created_at_ms: 9_200_002i64,
+                },
+            },
+        ] })
+        s.app.update(.Show(.Thread { network: acme_id(), id: tid.clone() }))
+        s.redraw()
+
+        let page_root = if vp == .Phone {
+            ui.Id.root().child("root").child("window").child("page").child("thread").child("bottom").child("column").child("question")
+        } else {
+            ui.Id.root().child("root").child("window").child("body").child("page").child("thread").child("bottom").child("column").child("question")
+        }
+        let card = s.scene.rect_of(page_root) ?? { assert false; return }
+        let vis_h = s.app.visible_h(h)
+        assert card.h > 0.0 && card.h <= vis_h + 0.5 && card.y >= 0.0 && card.y + card.h <= h + 0.5
+
+        let answers_id = page_root.child("answers")
+        for opt in options {
+            let br = s.scene.rect_of(answers_id.child(opt)) ?? { assert false; return }
+            assert br.w > 0.0 && br.h >= 30.0
+            assert br.y >= card.y - 0.5
+            assert br.y + br.h <= card.y + card.h + 0.5
+            assert br.y + br.h <= h + 0.5
+        }
+    }
+}
+
+test "Wave 12B P2-1: exited terminal recolors ANSI runs on theme switch while preserving OSC 4 RGBs" {
+    let run_ansi = TermRun { start_col: 0, end_col: 7, text: "Summary", fg: .Some(0xffffffu32), fg_ansi: .Some(15u8) }
+    let run_osc4 = TermRun { start_col: 8, end_col: 14, text: "custom", fg: .Some(0x123456u32), fg_ansi: .None }
+
+    let (dark_ansi_fg, _) = resolve_ansi_pair(run_ansi.fg, run_ansi.bg, run_ansi.fg_ansi, run_ansi.bg_ansi, .Dark)
+    let (light_ansi_fg, _) = resolve_ansi_pair(run_ansi.fg, run_ansi.bg, run_ansi.fg_ansi, run_ansi.bg_ansi, .Light)
+    assert dark_ansi_fg == .Some(0xffffffu32)
+    assert light_ansi_fg == .Some(0x18181bu32)
+
+    let (dark_osc4_fg, _) = resolve_ansi_pair(run_osc4.fg, run_osc4.bg, run_osc4.fg_ansi, run_osc4.bg_ansi, .Dark)
+    let (light_osc4_fg, _) = resolve_ansi_pair(run_osc4.fg, run_osc4.bg, run_osc4.fg_ansi, run_osc4.bg_ansi, .Light)
+    assert dark_osc4_fg == .Some(0x123456u32) && light_osc4_fg == .Some(0x123456u32)
+
+    // Exited terminal in App renders cleanly across live Dark -> Light -> Dark theme switches.
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.local_coding = true
+    s.app.update(.Show(.Thread { network: acme_id(), id: core.domain.ThreadId.new("s3") }))
+    s.app.update(.Open(.Tool { network: acme_id(), workspace: ws("mobile"), thread: .Some(core.domain.ThreadId.new("s3")), tool: .Terminal }))
+    let key = changes_key(s.app, acme_id(), ws("mobile"), .Some(core.domain.ThreadId.new("s3")))
+    let tid = match s.app.coding.terms.get_view(key) { .Some(st) => st.term_id, .None => 0u64 }
+    s.app.terminal_snapshot(key.network, key.workspace, tid, TermSnapshot {
+        rows: 24,
+        cols: 80,
+        lines: [TermRow { runs: [run_ansi, run_osc4] }],
+        cursor_row: 0,
+        cursor_col: 14,
+        cursor_visible: false,
+        cwd: "~/acme-mobile",
+    }, key.worktree)
+    s.app.terminal_exited(key.network, key.workspace, tid, .Some(0u32), key.worktree)
+    s.app.update(.SettingsTheme(.Light))
+    s.redraw()
+    assert s.app.state.theme == .Light
+    let row0 = ui.Id.root().child("root").child("window").child("body").child("page").child("term-tab").child("viewport").index(0u64)
+    assert s.scene.rect_of(row0.child("r0")).is_some() && s.scene.rect_of(row0.child("r1")).is_some()
 }
