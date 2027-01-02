@@ -184,7 +184,7 @@ priv fn use_rest(port: u16) needs { http.Client, std.sys.Clock } fails { http.Cl
     let dev = core.domain.DeviceId.new("dev-rest")
     let _ = rest_command(base, core.domain.Command.CreatePerson { id: alice.clone(), name: "Alice", email: "alice@example.com" })?
     let _ = rest_command(base, core.domain.Command.SetRoleGrant { target: .Workspace(core.domain.WorkspaceId.global()), subject: .Person(alice.clone()), role: .Editor })?
-    let _ = rest_command(base, core.domain.Command.EnrollDevice {
+    let enroll = std.json.encode(core.domain.Command.EnrollDevice {
         id: dev.clone(),
         owner_id: .Some(alice.clone()),
         workspace_id: .None,
@@ -193,7 +193,9 @@ priv fn use_rest(port: u16) needs { http.Client, std.sys.Clock } fails { http.Cl
         platform: core.domain.DevicePlatform.MacOS,
         capabilities: core.domain.DeviceCapabilities.desktop(),
         iroh_endpoint_id: "iroh-rest-1",
-    })?
+    })
+    let as_alice = http.RequestOptions { headers: [("X-Actor-Id", "p-alice")] }
+    assert http.Client.post("$base/api/commands", http.ClientBody.Text(enroll), as_alice)?.status == 200
     let _ = rest_command(base, core.domain.Command.SetDeviceOnline { id: dev.clone(), online: true })?
     let _ = rest_command(base, core.domain.Command.CreateThread {
         id: thread.clone(),

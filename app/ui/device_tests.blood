@@ -81,6 +81,16 @@ test "Add a device puts it in the chosen workspace" {
     assert s.app.device_form.is_none()
 }
 
+test "Add a device starts on a workspace that takes the person's devices" {
+    let s = device_settings(.Desktop)?
+    defer s.scene.close()
+    for place in ["global", "board"] { lower(mut s, place) }
+    s.redraw()
+    assert s.click("Add a device")
+    assert s.app.device_form is .Some(form) && form.workspace == ws("ada-home")
+    assert s.says("Add to workspace: Private") && s.says("https://acme.example/join?token=token&as=ada&workspace=ada-home")
+}
+
 test "Add a device makes a private workspace, and picks it" {
     let s = device_settings(.Desktop)?
     defer s.scene.close()

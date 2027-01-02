@@ -672,7 +672,7 @@ pub fn decide_with_message_context(
                 }
             }
             let ws_id = workspace_id.clone() ?? WorkspaceId.global()
-            if workspace_id.is_some() && actor is .Some(person) {
+            if actor is .Some(person) {
                 require_participant(snap, person, ws_id, .WorkspaceNotFound { id: ws_id.clone() })?
             }
             require_active_workspace(snap, ws_id)?

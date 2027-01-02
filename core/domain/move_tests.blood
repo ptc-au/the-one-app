@@ -103,3 +103,22 @@ test "an AI Thread moves with the ones it delegated, for who takes part in both 
         assert snap.threads.get_cloned(ThreadId.new(id)) is .Some(t) && t.workspace_id == WorkspaceId.new("team") && t.device_id == .Some(DeviceId.new("laptop"))
     }
 }
+
+test "a device is enrolled only by who takes part where it goes, and the root is no exception" {
+    let snap = movers()?
+    let root = WorkspaceId.global()
+    decide_and_apply(mut snap, .CreatePerson { id: PersonId.new("vic"), name: "Vic", email: "vic@example.com" })?
+    decide_and_apply(mut snap, network_role("vic", .Viewer))?
+    for place in [Option<WorkspaceId>.Some(root.clone()), .None] {
+        let phone: Command = .EnrollDevice {
+            id: DeviceId.new("phone"), owner_id: .None, workspace_id: place.clone(), thing_id: .None,
+            name: "Phone", platform: .IOS, capabilities: DeviceCapabilities.mobile(), iroh_endpoint_id: "ep-phone",
+        }
+        assert as_person(snap, "vic", phone) == .Err(.ParticipantRequired { workspace_id: root.clone() })
+        // Ben has no role on the root, and "" is someone who doesn't say who they are.
+        for who in ["ben", ""] { assert as_person(snap, who, phone) == .Err(.WorkspaceNotFound { id: root.clone() }) }
+        let joined = snap.clone()
+        decide_and_apply(mut joined, network_role("vic", .Participant))?
+        assert as_person(joined, "vic", phone) is .Ok(_)
+    }
+}

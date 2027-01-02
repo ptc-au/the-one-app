@@ -40,7 +40,19 @@ fn App.move_to(mut app: App, network: core.client.NetworkId, what: Movable, to: 
 
 fn App.open_device_form(mut app: App, network: core.client.NetworkId) {
     app.close_floating()
-    app.device_form = .Some(DeviceForm { network: network.clone(), workspace: core.domain.WorkspaceId.global() })
+    let .Some(net) = app.state.network(network) else { return }
+    let workspace = first_place(net)
+    app.device_form = .Some(DeviceForm { network: network.clone(), workspace })
+}
+
+/// The network's root, or else the first workspace that takes this person's devices.
+priv fn first_place(net: core.client.JoinedNetwork) -> core.domain.WorkspaceId {
+    let root = core.domain.WorkspaceId.global()
+    if takes_devices_of(net, root) { return root }
+    for one in collect_accessible_workspaces(net) {
+        if takes_devices_of(net, one.id) { return one.id.clone() }
+    }
+    root
 }
 
 fn App.choose_device_place(mut app: App, workspace: core.domain.WorkspaceId) {
