@@ -4635,6 +4635,28 @@ test "multi-network AllNetworks update modal shows network labels and held Resta
     assert s.find("Update all").is_none()
 }
 
+test "ProtocolError clears pending Starting state on update cards so the user can retry" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    seed_update_devices_and_reports(mut s, .Idle, .Idle, 0u64)
+
+    s.app.update(.Show(.Settings))
+    s.app.update(.SettingsSection(.Updates))
+    s.app.update(.SettingsNetwork(acme_id()))
+    s.app.update(.OpenUpdateModal { scope: .SingleDevice(acme_id(), core.domain.DeviceId.new("ada-laptop")) })
+    s.redraw()
+    assert s.click("Update")
+    let _ = s.app.take_effects()
+    s.redraw()
+    assert s.says("Starting…")
+
+    // Server refuses with ProtocolError -> Starting… clears and Update button returns.
+    let _ = s.app.receive(acme_id(), .ProtocolError { message: "Update refused by server" })
+    s.redraw()
+    assert !s.says("Starting…")
+    assert s.find("Update").is_some()
+}
+
 test "viewer without update permission cannot see Update, Update all, Check for updates, or sidebar update button" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()

@@ -806,7 +806,7 @@ priv fn thread_composer(
         },
         .None => .Laptop,
     }
-    let no_providers = !app.has_usable_provider_for_thread(net, thread)
+    let provider_block = app.thread_provider_block(net, thread)
     draw_composer(mut v, app, p, Composer {
         page: thread_page,
         hint,
@@ -815,9 +815,9 @@ priv fn thread_composer(
         effort_label: opt_lbl,
         device,
         device_icon: dev_icon,
-        ready: !no_providers && online && typed,
+        ready: provider_block == .None && online && typed,
         stops: thread.status == .Working || (thread.status is .NeedsYou { .. } && !typed),
-        no_providers,
+        provider_block,
         compact,
         hide_with,
         picker_target: .Existing { network: net.id.clone(), thread: thread.id.clone() },

@@ -84,18 +84,37 @@ fn App.target_providers(app: App) -> Vec<core.domain.ServerProvider> {
     core.domain.builtin_provider_snapshots()
 }
 
+@derive(Eq)
+priv enum ComposerProviderBlock {
+    /// Current provider is enabled and installed on the target device.
+    None,
+    /// Zero enabled+installed providers exist on the target device.
+    NoProviders,
+    /// Other enabled+installed providers exist, but this thread's provider is disabled or unavailable.
+    ProviderDisabled(str),
+}
+
 /// Whether `workspace` has at least one enabled, installed provider on its target device.
 fn App.has_offered_provider_for(app: App, net: core.client.JoinedNetwork, workspace: core.domain.WorkspaceId) -> bool {
     let providers = core.client.providers_for_device(net, app.run_device(net, workspace).map({ move d => d.id }))
     !app.offered_providers(providers.view_of()).is_empty()
 }
 
-/// Whether an existing thread's provider is enabled and the thread's device has at least one enabled provider.
-fn App.has_usable_provider_for_thread(app: App, net: core.client.JoinedNetwork, thread: core.domain.Thread) -> bool {
+/// Describes whether an existing thread's composer is blocked by provider availability.
+fn App.thread_provider_block(app: App, net: core.client.JoinedNetwork, thread: core.domain.Thread) -> ComposerProviderBlock {
     let (harness, _, _, eff_dev_id) = app.effective_thread_config(net.id, thread)
-    if !app.provider_prefs.is_enabled(harness) { return false }
     let providers = core.client.providers_for_device(net, eff_dev_id)
-    !app.offered_providers(providers.view_of()).is_empty()
+    let offered = app.offered_providers(providers.view_of())
+    if offered.is_empty() { return .NoProviders }
+    if !app.provider_prefs.is_enabled(harness) || !offered.any(|p| p.id == harness) {
+        return .ProviderDisabled(harness)
+    }
+    .None
+}
+
+/// Whether an existing thread's provider is enabled and offered on its device.
+fn App.has_usable_provider_for_thread(app: App, net: core.client.JoinedNetwork, thread: core.domain.Thread) -> bool {
+    app.thread_provider_block(net, thread) == .None
 }
 
 /// Gives the next thread its defaults, unless the person picked something for it. A provider that was turned off or is not installed on the target device is left.

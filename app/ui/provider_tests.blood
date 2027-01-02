@@ -411,3 +411,74 @@ test "turning off all providers disables the composer, blocks Send and Enter, an
     assert s.click("Enable a provider in Settings")
     assert s.app.state.view == .Settings && s.app.settings.section == .Providers
 }
+
+test "turning off one provider keeps the model picker visible on its existing AI Thread so you can switch to another enabled provider" {
+    let s = with_providers(.Desktop)?
+    defer s.scene.close()
+    let th_page = core.client.ActiveView.Thread { network: acme_id(), id: chat("s5") }
+    s.app.update(.Show(th_page.clone()))
+    s.app.update(.PickThreadHarnessModel { network: acme_id(), thread: chat("s5"), harness: "opencode", model: "router/model-0" })
+    let _ = s.serve()?
+    s.redraw()
+
+    // Disable OpenCode while Codex and other providers remain enabled.
+    s.app.update(.ToggleProvider("opencode"))
+    let _ = s.app.take_effects()
+    s.redraw()
+    assert s.says("OpenCode is turned off. Choose another model below or enable it in Settings.")
+    assert !s.says("No providers enabled")
+
+    // Sending while still on disabled OpenCode is blocked.
+    s.app.update(.Draft("Should not send on disabled OpenCode"))
+    s.app.update(.ThreadSend(th_page.clone()))
+    s.app.update(.ThreadEnter(th_page.clone()))
+    assert s.asked().is_empty()
+
+    // The model picker chip remains visible and usable so the user can switch the thread to Codex and send.
+    assert s.click("Router 0")
+    assert s.app.picker == .Some(.Harness)
+    assert s.click("Codex") && s.click("GPT-6.3-Astra")
+    let _ = s.serve()?
+    s.redraw()
+    assert !s.says("OpenCode is turned off. Choose another model below or enable it in Settings.")
+    assert s.says("Message Codex...")
+    s.app.update(.ThreadSend(th_page.clone()))
+    let sent = s.asked()
+    assert sent.len() == 1 && sent[0].1 is .AppendMessage { .. }
+}
+
+test "start-screen composer refreshes provider when the active device goes offline via EventBatch" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let claude_only = [
+        provider_as("claude-code", .Authenticated),
+        provider_as("codex", .Unknown, false),
+        provider_as("antigravity", .Unknown, false),
+        provider_as("opencode", .Unknown, false),
+        provider_as("pi", .Unknown, false),
+        provider_as("cursor", .Unknown, false),
+    ]
+    let codex_only = [
+        provider_as("claude-code", .Unknown, false),
+        provider_as("codex", .Authenticated),
+        provider_as("antigravity", .Unknown, false),
+        provider_as("opencode", .Unknown, false),
+        provider_as("pi", .Unknown, false),
+        provider_as("cursor", .Unknown, false),
+    ]
+    let _ = s.app.receive(acme_id(), .DeviceProvidersUpdated { device_id: core.domain.DeviceId.new("ada-laptop"), providers: claude_only.to_vec() })
+    let _ = s.app.receive(acme_id(), .DeviceProvidersUpdated { device_id: core.domain.DeviceId.new("studio"), providers: codex_only.to_vec() })
+    s.redraw()
+    assert s.app.harness == "claude-code" && s.says("Message Claude Code...")
+
+    // Laptop goes offline via EventBatch -> target device shifts to Studio (Codex-only), composer refreshes to Codex.
+    let seq = s.app.state.networks[0].sync.last_seq + 1
+    let offline = core.domain.Event.DeviceOnlineChanged { id: core.domain.DeviceId.new("ada-laptop"), online: false }
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [core.domain.SequencedEvent { seq, event: offline }] })
+    s.redraw()
+    assert s.app.harness == "codex" && s.says("Message Codex...")
+    s.app.update(.Draft("Run on Studio"))
+    s.app.update(.Send)
+    let sent = s.asked()
+    assert sent.len() == 3 && sent[1].1 is .ConfigureThread { harness: .Some("codex"), .. }
+}

@@ -18,7 +18,7 @@ priv fn draw_workspace(mut v: ui.View<Msg>, app: App, p: Palette, net: core.clie
                     .Some(one) => device_icon_for_network(net, one),
                     .None => .Laptop,
                 }
-                let no_providers = !app.has_offered_provider_for(net, id)
+                let provider_block: ComposerProviderBlock = if app.has_offered_provider_for(net, id) { .None } else { .NoProviders }
                 draw_composer(mut v, app, p, Composer {
                     page: ws_page.clone(),
                     hint: "Message ${harness_name(app.harness)}...",
@@ -27,9 +27,9 @@ priv fn draw_workspace(mut v: ui.View<Msg>, app: App, p: Palette, net: core.clie
                     effort_label: opt_lbl,
                     device: match device { .Some(one) => device_display_name(net, one), .None => "No usable device online" },
                     device_icon: dev_icon,
-                    ready: !no_providers && device.is_some() && !ws_draft.trim().is_empty(),
+                    ready: provider_block == .None && device.is_some() && !ws_draft.trim().is_empty(),
                     stops: false,
-                    no_providers,
+                    provider_block,
                     picker_target: .NewInWorkspace { network: net.id.clone(), workspace: id.clone() },
                 })
                 // Under the composer, so that it doesn't move while someone types in it.

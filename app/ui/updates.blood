@@ -63,7 +63,7 @@ fn App.clear_pending_updates_for_network(mut app: App, network: core.client.Netw
 }
 
 fn App.reconcile_pending_updates(mut app: App, network: core.client.NetworkId, msg: core.wire.ServerMsg) {
-    if msg is .CommandErr { .. } {
+    if msg is .CommandErr { .. } | .ProtocolError { .. } {
         app.clear_pending_updates_for_network(network)
         return
     }

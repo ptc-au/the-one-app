@@ -12,7 +12,7 @@ priv struct Composer {
     /// Whether the text could be sent now.
     ready: bool,
     stops: bool,
-    no_providers: bool = false,
+    provider_block: ComposerProviderBlock = .None,
     compact: bool = false,
     hide_with: bool = false,
     picker_target: PickerTarget,
@@ -117,34 +117,61 @@ priv fn draw_composer(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
     let gap: f32 = if c.compact { 4.0 } else { 8.0 }
     v.col("composer", ui.Box { gap, style, pad }) { mut v =>
         if app.terminal_focused { v.on_click(.ClearTerminalFocus) }
-        if c.no_providers {
-            if phone {
-                v.col("no-providers", ui.Box { gap: 8.0, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
-                    say(mut v, "title", "No providers enabled", TEXT_SM, MEDIUM, p.foreground)
-                    text_button(mut v, p, "enable-provider", "Enable a provider in Settings", .Outline, .OpenSettings(.Providers))
+        match c.provider_block {
+            .NoProviders => {
+                if phone {
+                    v.col("no-providers", ui.Box { gap: 8.0, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
+                        say(mut v, "title", "No providers enabled", TEXT_SM, MEDIUM, p.foreground)
+                        text_button(mut v, p, "enable-provider", "Enable a provider in Settings", .Outline, .OpenSettings(.Providers))
+                    }
+                } else {
+                    v.row("no-providers", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
+                        say(mut v, "title", "No providers enabled", TEXT_SM, MEDIUM, p.foreground)
+                        v.space()
+                        text_button(mut v, p, "enable-provider", "Enable a provider in Settings", .Outline, .OpenSettings(.Providers))
+                    }
                 }
-            } else {
-                v.row("no-providers", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
-                    say(mut v, "title", "No providers enabled", TEXT_SM, MEDIUM, p.foreground)
-                    v.space()
-                    text_button(mut v, p, "enable-provider", "Enable a provider in Settings", .Outline, .OpenSettings(.Providers))
+            },
+            .ProviderDisabled(disabled_id) => {
+                let notice = "${harness_name(disabled_id)} is turned off. Choose another model below or enable it in Settings."
+                if phone {
+                    v.col("provider-disabled", ui.Box { gap: 8.0, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
+                        v.text_box("title", notice, .Fill, .Hug, ink(mut v, TEXT_SM, REGULAR, p.foreground))
+                        text_button(mut v, p, "enable-provider", "Enable in Settings", .Outline, .OpenSettings(.Providers))
+                    }
+                } else {
+                    v.row("provider-disabled", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
+                        v.text_box("title", notice, .Fill, .Hug, ink(mut v, TEXT_SM, REGULAR, p.foreground))
+                        text_button(mut v, p, "enable-provider", "Enable in Settings", .Outline, .OpenSettings(.Providers))
+                    }
                 }
-            }
-        } else {
-            let on_offer = app.mentions_for(page).len() > 0
-            if uses_multiline_composer_for(app, draft_text) && app.draft_docs.get_view(draft_key) is .Some(entry) {
-                let font = font_for(TEXT_BASE, REGULAR)
-                let text_color = if draft_text.is_empty() { p.muted_foreground } else { p.foreground }
-                let ed_style = v.style(ui.Style {
-                    font,
-                    color: .Some(text_color),
-                    caret_ink: .Some(p.foreground),
-                    bg: .Some(ui.Color.clear()),
-                    pad: ui.Insets.xy(6.0, 2.0),
-                })
-                let page_ed = page.clone()
-                v.scroll("prompt-scroll", ui.Box { min_h: 28.0, max_h: 140.0 }) { mut v =>
-                    v.editor(prompt_key, c.hint, entry.doc, entry.pane, ui.EditorSpec { w: .Fill, h: .Hug, font: .Some(font), style: ed_style }) { move change => .ThreadDraftEdit { page: page_ed.clone(), change } }
+            },
+            .None => {
+                let on_offer = app.mentions_for(page).len() > 0
+                if uses_multiline_composer_for(app, draft_text) && app.draft_docs.get_view(draft_key) is .Some(entry) {
+                    let font = font_for(TEXT_BASE, REGULAR)
+                    let text_color = if draft_text.is_empty() { p.muted_foreground } else { p.foreground }
+                    let ed_style = v.style(ui.Style {
+                        font,
+                        color: .Some(text_color),
+                        caret_ink: .Some(p.foreground),
+                        bg: .Some(ui.Color.clear()),
+                        pad: ui.Insets.xy(6.0, 2.0),
+                    })
+                    let page_ed = page.clone()
+                    v.scroll("prompt-scroll", ui.Box { min_h: 28.0, max_h: 140.0 }) { mut v =>
+                        v.editor(prompt_key, c.hint, entry.doc, entry.pane, ui.EditorSpec { w: .Fill, h: .Hug, font: .Some(font), style: ed_style }) { move change => .ThreadDraftEdit { page: page_ed.clone(), change } }
+                        v.on_key(.Enter, ui.Mods {}, .ThreadEnter(page.clone()))
+                        if on_offer {
+                            v.on_key(.Down, ui.Mods {}, .ThreadMoveMention { page: page.clone(), down: true })
+                            v.on_key(.Up, ui.Mods {}, .ThreadMoveMention { page: page.clone(), down: false })
+                            v.on_key(.Escape, ui.Mods {}, .CloseFloating)
+                        }
+                    }
+                } else {
+                    let field_h: f32 = if c.compact { 28.0 } else if phone { 32.0 } else { 24.0 }
+                    let page_f = page.clone()
+                    typed(mut v, p, prompt_key, c.hint, draft_text, FieldLook { h: field_h, size: TEXT_BASE, pad: 6.0, boxed: false }) { move text => .ThreadDraft { page: page_f.clone(), text } }
                     v.on_key(.Enter, ui.Mods {}, .ThreadEnter(page.clone()))
                     if on_offer {
                         v.on_key(.Down, ui.Mods {}, .ThreadMoveMention { page: page.clone(), down: true })
@@ -152,36 +179,26 @@ priv fn draw_composer(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
                         v.on_key(.Escape, ui.Mods {}, .CloseFloating)
                     }
                 }
-            } else {
-                let field_h: f32 = if c.compact { 28.0 } else if phone { 32.0 } else { 24.0 }
-                let page_f = page.clone()
-                typed(mut v, p, prompt_key, c.hint, draft_text, FieldLook { h: field_h, size: TEXT_BASE, pad: 6.0, boxed: false }) { move text => .ThreadDraft { page: page_f.clone(), text } }
-                v.on_key(.Enter, ui.Mods {}, .ThreadEnter(page.clone()))
-                if on_offer {
-                    v.on_key(.Down, ui.Mods {}, .ThreadMoveMention { page: page.clone(), down: true })
-                    v.on_key(.Up, ui.Mods {}, .ThreadMoveMention { page: page.clone(), down: false })
-                    v.on_key(.Escape, ui.Mods {}, .CloseFloating)
+                let stop_msg: Msg = match page {
+                    .Thread { network, id } => .StopThreadFor { network: network.clone(), thread: id.clone() },
+                    _ => .StopThread,
                 }
-            }
-            let stop_msg: Msg = match page {
-                .Thread { network, id } => .StopThreadFor { network: network.clone(), thread: id.clone() },
-                _ => .StopThread,
-            }
-            v.row("bar", ui.Box { h: .Fixed(if c.compact { 26.0 } else { 32.0 }), gap: 6.0, align: .Center }) { mut v =>
-                icon_button(mut v, p, "mention", .Plus, "Mention a Thing", p.foreground, false, .ThreadStartMention(page.clone()))
-                v.space()
-                if c.stops && c.ready {
-                    stop_button(mut v, p, stop_msg)
-                    send_button(mut v, p, true, .ThreadSend(page.clone()))
-                } else if c.stops {
-                    stop_button(mut v, p, stop_msg)
-                } else {
-                    send_button(mut v, p, c.ready, .ThreadSend(page.clone()))
+                v.row("bar", ui.Box { h: .Fixed(if c.compact { 26.0 } else { 32.0 }), gap: 6.0, align: .Center }) { mut v =>
+                    icon_button(mut v, p, "mention", .Plus, "Mention a Thing", p.foreground, false, .ThreadStartMention(page.clone()))
+                    v.space()
+                    if c.stops && c.ready {
+                        stop_button(mut v, p, stop_msg)
+                        send_button(mut v, p, true, .ThreadSend(page.clone()))
+                    } else if c.stops {
+                        stop_button(mut v, p, stop_msg)
+                    } else {
+                        send_button(mut v, p, c.ready, .ThreadSend(page.clone()))
+                    }
                 }
-            }
+            },
         }
     }
-    if !c.hide_with && !c.no_providers {
+    if !c.hide_with && c.provider_block != .NoProviders {
         v.row("with", ui.Box { h: .Fixed(if c.compact { 30.0 } else { 36.0 }), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
             model_effort_chip(mut v, app, p, c.harness, c.model_label, c.effort_label, c.picker_target)
             v.space()

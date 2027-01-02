@@ -1182,7 +1182,7 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
     let .Some(i) = app.state.index_of(network) else { return .Ready }
     let error_before = app.state.networks[i].last_error.clone()
     let action = app.state.networks[i].receive(msg)
-    if msg is .DeviceProvidersUpdated { .. } | .PresenceUpdate { .. } | .Snapshot { .. } { app.use_provider_defaults() }
+    if msg is .DeviceProvidersUpdated { .. } | .PresenceUpdate { .. } | .Snapshot { .. } | .EventBatch { .. } | .CommandOk { .. } { app.use_provider_defaults() }
     app.reconcile_pending_updates(network, msg)
     match msg {
         .CommandErr { req_id, .. } => {
