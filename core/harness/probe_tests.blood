@@ -77,3 +77,101 @@ test "Pi and Antigravity show the models that they really have, and only when th
         assert pi.state == .Error && agy.state == .Error && std.perf.now_ns() < began + 3_000_000_000
     }
 }
+
+priv const CLAUDE_INIT: str = r#"#!/usr/bin/env python3
+import json, os, sys, time
+if sys.argv[1:] == ["--version"]: sys.exit(print("2.1.358 (Claude Code)"))
+assert sys.argv[1:3] == ["--print", "--verbose"] and '{"disableAllHooks":true}' in sys.argv
+mode = os.environ["MODE"]
+open(os.environ["HOME"] + "/pid-claude", "w").write(str(os.getpid()))
+if mode == "broken": sys.exit("Error: Cannot find module '/gone/cli.js'")
+if mode == "hangs": time.sleep(60)
+while mode == "floods": print("y" * 1000)
+asked = json.loads(sys.stdin.readline())
+assert asked["type"] == "control_request" and asked["request"] == {"subtype": "initialize"}
+def model(value, resolved, name, **more): return {"value": value, "resolvedModel": resolved, "displayName": name, **more}
+every = {"supportsEffort": True, "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]}
+models = [
+    model("default", "claude-sonnet-5-6", "Default (recommended)", **every),
+    model("opus", "claude-opus-5-6", "Opus 5.6", **every),
+    model("claude-opus-5-5", "claude-opus-5-5", "Claude Opus 5.5", supportsFastMode=True, **every),
+    model("sonnet", "claude-sonnet-5-6", "Sonnet 5.6", supportsEffort=True, supportedEffortLevels=["low", "high", "ultracode"]),
+    model("claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", "Haiku 4.5", supportedEffortLevels=None, supportsThinkingOff=True),
+    {"value": "plain", "displayName": "Plain"},
+    model("again", "claude-opus-5-6", "Opus 5.6"),
+    model("long", "m" * 200, "Its ID is too long"),
+]
+account = {"apiProvider": "firstParty", "tokenSource": "none"} if mode == "signed out" else {"apiProvider": "firstParty", "email": "ada@example.com"}
+print("not JSON")
+print(json.dumps({"type": "system", "subtype": "ui_invalidate"}))
+reply = {"subtype": "success", "request_id": asked["request_id"], "response": {"models": models, "account": account}}
+if mode == "refuses": reply = {"subtype": "error", "request_id": asked["request_id"], "error": "not today"}
+print(json.dumps({"type": "control_response", "response": reply}), flush=True)
+if mode == "stays": time.sleep(60)
+sys.stdin.read()
+"#
+
+priv fn probe_claude_as(dir: str, mode: str, give_up: || -> bool) -> core.domain.ServerProvider
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs }
+    fails { std.NotFound, std.Malformed }
+{
+    let env = std.sys.Env.snapshot().set("HOME", dir)?.set("MODE", mode)?
+    provide { NoLocalHttp, std.sys.Env.Fixed(env) } { provider_named(probe_local_providers(dir, give_up), "claude-code")? }
+}
+
+test "Claude Code shows the models that it really has by version, and never stays behind" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-probe")?
+        defer temp.close_quiet()
+        write_programs(temp.path(), [(name.clone(), "exit 1") for name in ["codex", "opencode", "cursor-agent", "pi", "agy"]])?
+        std.sys.Fs.write_atomic("${temp.path()}/.local/bin/claude", std.bytes.of_str(CLAUDE_INIT).view_of())?
+        let _ = run_shell("chmod +x '${temp.path()}'/.local/bin/claude")?
+        let curated = (builtin_provider_snapshot("claude-code") ?? { assert false; return }).models
+
+        let claude = probe_claude_as(temp.path(), "works", { => false })?
+        assert claude.state == .Ready && claude.auth_status == .Authenticated && claude.message.is_none()
+        assert [m.slug.clone() for m in claude.models] == ["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-haiku-4-5-20251001", "plain"]
+        assert [m.name.clone() for m in claude.models] == ["Claude Opus 5.6", "Claude Opus 5.5", "Claude Sonnet 5.6", "Claude Haiku 4.5", "Claude Plain"]
+        assert [model_short_label(m) for m in claude.models] == ["Opus 5.6", "Opus 5.5", "Sonnet 5.6", "Haiku 4.5", "Plain"]
+        assert [m.is_default for m in claude.models] == [false, false, true, false, false]
+        assert claude.models[0].options.len() == 1 && claude.models[0].options[0] is .Select { id: "effort", options, is_reasoning: true, .. }
+            && [o.id.clone() for o in options] == ["low", "medium", "high", "xhigh", "max"]
+        assert claude.models[1].options.len() == 2 && claude.models[1].options[1] is .Boolean { id: "fastMode", .. }
+        assert claude.models[2].options[0] is .Select { options, .. } && [o.id.clone() for o in options] == ["low", "high"]
+        assert claude.models[3].options.len() == 1 && claude.models[3].options[0] is .Boolean { id: "thinking", current_value: true, .. }
+        assert claude.models[4].options.is_empty() && validate_provider_list([claude]) is .Ok(_)
+        assert !is_alive(temp.path(), "pid-claude")?
+
+        let claude = probe_claude_as(temp.path(), "signed out", { => false })?
+        assert claude.state == .Error && claude.auth_status == .Unauthenticated && claude.models.len() == 5
+        assert claude.message == .Some("Claude Code is not authenticated. Run `claude auth login` and try again.")
+
+        // One that answers and then doesn't leave is ended, and its answer still counts.
+        let began = std.perf.now_ns()
+        assert probe_claude_as(temp.path(), "stays", { => false })?.models.len() == 5
+        assert std.perf.now_ns() < began + 10_000_000_000 && !is_alive(temp.path(), "pid-claude")?
+
+        for (mode, why) in [
+            ("broken", "Error: Cannot find module '/gone/cli.js'"), ("refuses", "not today"),
+            ("floods", "it printed too much"), ("hangs", "didn't answer in time"),
+        ] {
+            let began = std.perf.now_ns()
+            let claude = probe_claude_as(temp.path(), mode, { => mode == "hangs" && std.perf.now_ns() >= began + 1_500_000_000 })?
+            assert std.perf.now_ns() < began + 10_000_000_000
+            assert claude.installed && claude.state == .Warning && claude.auth_status == .Unknown && claude.models == curated
+            assert claude.message is .Some(said) && said.starts_with("claude didn't list its models: ") && said.ends_with(why)
+            assert !is_alive(temp.path(), "pid-claude")?
+        }
+    }
+}
+
+test "only a Claude that has no token, key or other login is signed out" {
+    for (account, signed_in) in [
+        ("{}", true), ("{\"tokenSource\":\"none\"}", false), ("{\"tokenSource\":\"claude.ai\"}", true),
+        ("{\"tokenSource\":\"none\",\"apiKeySource\":\"none\"}", false), ("{\"tokenSource\":\"none\",\"apiKeySource\":\"ANTHROPIC_API_KEY\"}", true),
+        ("{\"tokenSource\":\"none\",\"email\":\"ada@example.com\"}", true), ("{\"tokenSource\":\"none\",\"subscriptionType\":\"max\"}", true),
+        ("{\"tokenSource\":\"none\",\"apiProvider\":\"bedrock\"}", true),
+    ] {
+        assert claude_signed_in(std.json.Value.parse(account)?) == signed_in
+    }
+}

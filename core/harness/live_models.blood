@@ -88,6 +88,58 @@ priv fn codex_models(entries: [std.json.Value]) -> Vec<core.domain.ServerProvide
     out
 }
 
+/// What the picker shows for the models in Claude's answer to `initialize`. Each one goes by its full ID, because an
+/// alias such as `opus` becomes another model with an update.
+priv fn claude_models(entries: [std.json.Value]) -> Vec<core.domain.ServerProviderModel> {
+    let first = ""
+    for entry in entries { if json_str(entry, "value") == .Some("default") { first = claude_slug(entry) } }
+    let out: Vec<core.domain.ServerProviderModel> = []
+    let seen: Set<str> = Set.new()
+    for entry in entries {
+        if out.len() == MAX_MODELS_PER_PROVIDER { break }
+        // This one only points at another model.
+        if json_str(entry, "value") == .Some("default") { continue }
+        let slug = claude_slug(entry)
+        // A cut ID would name another model.
+        if slug.is_empty() || slug.len() > MAX_PROVIDER_STR_BYTES || !seen.insert(slug.clone()) { continue }
+        let shown = filled_text(json_str(entry, "displayName")) ?? slug.clone()
+        let short = if shown.starts_with("Claude ") { shown["Claude ".len()..shown.len()].clone() } else { shown }
+        out.push(core.domain.ServerProviderModel {
+            is_default: slug == first,
+            slug,
+            name: clip_provider_str("Claude $short"),
+            short_name: .Some(clip_provider_str(short)),
+            options: claude_model_options(entry),
+        })
+    }
+    out
+}
+
+priv fn claude_slug(entry: std.json.Value) -> str {
+    (filled_text(json_str(entry, "resolvedModel")) ?? json_str(entry, "value") ?? "").trim().clone()
+}
+
+priv fn claude_model_options(entry: std.json.Value) -> Vec<core.domain.ProviderOptionDescriptor> {
+    let out: Vec<core.domain.ProviderOptionDescriptor> = []
+    if json_bool(entry, "supportsEffort") == .Some(true) {
+        // A thread can't be saved with any other one.
+        let efforts = [one.clone() for one in json_texts(entry, "supportedEffortLevels") if core.domain.parse_effort(one) == .Some(one.clone())]
+        if !efforts.is_empty() { out.push(reasoning_option("effort", efforts, "")) }
+    }
+    if json_bool(entry, "supportsFastMode") == .Some(true) { out.push(.Boolean { id: "fastMode", label: "Fast Mode" }) }
+    if json_bool(entry, "supportsThinkingOff") == .Some(true) { out.push(.Boolean { id: "thinking", label: "Thinking", current_value: true }) }
+    out
+}
+
+/// Whether the account in Claude's answer to `initialize` is signed in. Only a token source of `none` says that it isn't,
+/// and an API key or another cloud's login can still do without one.
+priv fn claude_signed_in(account: std.json.Value) -> bool {
+    if (json_str(account, "apiProvider") ?? "firstParty") != "firstParty" || json_str(account, "tokenSource") != .Some("none") { return true }
+    (filled_text(json_str(account, "apiKeySource")) ?? "none") != "none"
+        || filled_text(json_str(account, "email")).is_some()
+        || filled_text(json_str(account, "subscriptionType")).is_some()
+}
+
 /// What the picker shows for the models of Pi's `get_available_models`. `state` is what it says about a new session.
 priv fn pi_models(entries: [std.json.Value], state: std.json.Value) -> Vec<core.domain.ServerProviderModel> {
     let first = json_at(state, "model")

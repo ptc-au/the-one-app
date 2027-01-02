@@ -185,6 +185,88 @@ priv const MAX_PRINTED_BYTES: u64 = 2_097_152
 priv const VERSION_NS: u64 = 5_000_000_000
 priv const PROBE_NS: u64 = 20_000_000_000
 priv const PROBE_STOP_NS: u64 = 2_000_000_000
+priv const CLAUDE_MANAGED_MCP: [str; 2] = ["/etc/claude-code/managed-mcp.json", "/Library/Application Support/ClaudeCode/managed-mcp.json"]
+
+/// Claude's answer to `initialize`, which has its models and its account. Without a prompt it asks nothing of its API.
+priv fn probe_claude(command: str, cwd: str, give_up: || -> bool) -> std.json.Value
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { HarnessError }
+{
+    let until = std.perf.now_ns() + PROBE_NS
+    let cmd = std.sys.command(command)
+    for a in ["--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--replay-user-messages", "--no-session-persistence"] {
+        std.sys.arg(mut cmd, a)
+    }
+    // Looking at the models must not run a person's hooks or start their MCP servers each time.
+    std.sys.arg(mut cmd, "--settings")
+    std.sys.arg(mut cmd, "{\"disableAllHooks\":true}")
+    // Claude refuses this flag on a computer whose MCP servers are managed.
+    if !CLAUDE_MANAGED_MCP.any({ path => is_executable_file(path) }) { std.sys.arg(mut cmd, "--strict-mcp-config") }
+    if !cwd.is_empty() { std.sys.in_dir(mut cmd, cwd) }
+    cmd.env = .Some(merged_env([
+        ("PATH", expanded_search_path()),
+        ("ENABLE_CLAUDEAI_MCP_SERVERS", "false"),
+        ("CLAUDE_CODE_AUTO_CONNECT_IDE", "0"),
+        ("CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL", "1"),
+    ]))
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { e => fail HarnessError.Process("couldn't start: $e") }
+    let stderr_buf = std.bytes.Bytes.new()
+    let answer = try ask_claude_to_initialize(mut child, mut stderr_buf, { => give_up() || std.perf.now_ns() >= until })
+    child.close_stdin()
+    // One that closed its output is on its way out, and says why with its exit.
+    let stuck = match answer { .Ok(_) => false, .Err(_) => true }
+    let code = wait_cli_exit(move child, mut stderr_buf, stuck, PROBE_STOP_NS)
+    match answer? {
+        .Some(found) => found,
+        .None => fail HarnessError.Process(error_line(stderr_buf.into_str_lossy()) ?? "exited with code ${code ?? -1}"),
+    }
+}
+
+/// Nothing when Claude ends before it answers.
+priv fn ask_claude_to_initialize(mut child: std.sys.IoChild, mut stderr_buf: std.bytes.Bytes, give_up: || -> bool) -> Option<std.json.Value>
+    fails { HarnessError }
+{
+    let pending = std.bytes.Bytes.new()
+    let _ = write_line(mut child, encode_claude_request("initialize"), mut pending, mut stderr_buf, 0, give_up)?
+    let printed: u64 = 0
+    while !give_up() {
+        match hear_line(mut child, mut pending, mut stderr_buf, MAX_PRINTED_BYTES - printed)? {
+            .Line { text } => {
+                printed += text.len() + 1
+                require_held(printed, MAX_PRINTED_BYTES)?
+                let .Ok(message) = try std.json.Value.parse(text) else { continue }
+                if json_str(message, "type") != .Some("control_response") { continue }
+                let reply = json_at(message, "response")
+                if json_str(reply, "request_id") != .Some("one-initialize") { continue }
+                if json_str(reply, "subtype") != .Some("success") { fail HarnessError.Protocol(json_str(reply, "error") ?? "it refused to start") }
+                return .Some(json_at(reply, "response"))
+            },
+            .Quiet => {},
+            .Gone => return .None,
+        }
+    }
+    fail HarnessError.Protocol("didn't answer in time")
+}
+
+/// A Claude that says its version can still do work when it doesn't say what its models are, so that is only a warning.
+priv fn claude_provider(move base: core.domain.ServerProvider, answer: Result<std.json.Value, HarnessError>) -> core.domain.ServerProvider {
+    let found = match answer {
+        .Ok(found) => found,
+        .Err(e) => return core.domain.ServerProvider { state: .Warning, message: .Some(clip_provider_str("claude didn't list its models: ${e.why()}")), ..base },
+    }
+    let live = claude_models(json_list(found, "models"))
+    let models = if live.is_empty() { base.models.clone() } else { live }
+    if !claude_signed_in(json_at(found, "account")) {
+        return core.domain.ServerProvider {
+            state: .Error,
+            auth_status: .Unauthenticated,
+            message: .Some("Claude Code is not authenticated. Run `claude auth login` and try again."),
+            models,
+            ..base
+        }
+    }
+    core.domain.ServerProvider { state: .Ready, auth_status: .Authenticated, models, ..base }
+}
 
 /// The models that this computer's Codex offers, with the efforts that each one takes.
 priv fn probe_codex_models(command: str, cwd: str, give_up: || -> bool) -> Vec<core.domain.ServerProviderModel>
@@ -296,7 +378,7 @@ priv fn probe_agy_models(command: str, give_up: || -> bool) -> Vec<core.domain.S
 }
 
 /// Probes locally installed CLIs (`claude`, `codex`, `opencode`, `pi`, `agy`, `cursor-agent`)
-/// and the live model catalogs of Codex, OpenCode, Antigravity and Pi. The curated models stand in for a catalog that can't be read.
+/// and the live model catalogs of Claude Code, Codex, OpenCode, Antigravity and Pi. The curated models stand in for a catalog that can't be read.
 /// `cwd` is where the agents work, because OpenCode can have other models there.
 pub fn probe_local_providers(cwd: str, give_up: || -> bool, version_ns: u64 = VERSION_NS) -> Vec<core.domain.ServerProvider>
     needs { LocalHttp, std.sys.Env, std.sys.Fs, std.sys.Process }
@@ -324,6 +406,10 @@ pub fn probe_local_providers(cwd: str, give_up: || -> bool, version_ns: u64 = VE
         // A program can be there and not work, such as a Node.js one whose files are gone.
         if run_probe_cmd(command, ["--version"], version_ns, give_up) is .Err(why) {
             out.push(core.domain.ServerProvider { state: .Error, message: .Some(clip_provider_str("$bin doesn't work: $why")), ..base })
+            continue
+        }
+        if id == "claude-code" {
+            out.push(claude_provider(move base, try probe_claude(command, cwd, give_up)))
             continue
         }
         let listed: Result<Vec<core.domain.ServerProviderModel>, HarnessError> = match id {

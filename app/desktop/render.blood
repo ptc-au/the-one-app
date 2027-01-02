@@ -107,7 +107,7 @@ priv fn shots() -> Vec<Shot> {
         Shot { name: "desktop-dark-harness", theme: .Dark, phone: false, msgs: [.Draft("Write the release notes"), menu(.Harness, 400.0, 488.0)] },
         Shot { name: "desktop-dark-model-search", theme: .Dark, phone: false, msgs: [
             thread("s3"),
-            .PickThreadHarnessModel { network: on(app.ui.ACME_URL), thread: core.domain.ThreadId.new("s3"), harness: "claude-code", model: "opus" },
+            .PickThreadHarnessModel { network: on(app.ui.ACME_URL), thread: core.domain.ThreadId.new("s3"), harness: "claude-code", model: "claude-opus-5-6" },
             .PickThreadModelOption { network: on(app.ui.ACME_URL), thread: core.domain.ThreadId.new("s3"), option_id: "effort", value: .Some("medium") },
             .OpenScopedPicker {
                 picker: .Harness,
@@ -184,7 +184,7 @@ priv fn shots() -> Vec<Shot> {
         Shot { name: "iphone-dark-harness", theme: .Dark, phone: true, msgs: [thread("s3"), menu(.Harness, 0.0, 0.0)] },
         Shot { name: "iphone-dark-model-search", theme: .Dark, phone: true, msgs: [
             thread("s3"),
-            .PickThreadHarnessModel { network: on(app.ui.ACME_URL), thread: core.domain.ThreadId.new("s3"), harness: "claude-code", model: "opus" },
+            .PickThreadHarnessModel { network: on(app.ui.ACME_URL), thread: core.domain.ThreadId.new("s3"), harness: "claude-code", model: "claude-opus-5-6" },
             .PickThreadModelOption { network: on(app.ui.ACME_URL), thread: core.domain.ThreadId.new("s3"), option_id: "effort", value: .Some("medium") },
             .OpenScopedPicker {
                 picker: .Harness,
@@ -235,7 +235,7 @@ priv fn shots() -> Vec<Shot> {
             msgs: [
                 .Resized { w: 320.0, h: 568.0 },
                 thread("s3"),
-                .PickThreadHarnessModel { network: on(app.ui.ACME_URL), thread: core.domain.ThreadId.new("s3"), harness: "claude-code", model: "opus" },
+                .PickThreadHarnessModel { network: on(app.ui.ACME_URL), thread: core.domain.ThreadId.new("s3"), harness: "claude-code", model: "claude-opus-5-6" },
                 .PickThreadModelOption { network: on(app.ui.ACME_URL), thread: core.domain.ThreadId.new("s3"), option_id: "effort", value: .Some("medium") },
                 .OpenScopedPicker {
                     picker: .Harness,
@@ -423,7 +423,7 @@ priv fn seed_sample_10c(mut model: app.ui.App) {
     // Add a 60-line command approval thread for bounded prompt scroll screenshot.
     let long_id = core.domain.ThreadId.new("s-long")
     push_sample_ev(mut model.state.networks[idx], .ThreadCreated { id: long_id.clone(), workspace_id: core.domain.WorkspaceId.new("mobile"), device_id: .Some(core.domain.DeviceId.new("ada-laptop")), title: "Deploy staging cluster", at_ms: 7_500_000i64 })
-    push_sample_ev(mut model.state.networks[idx], .ThreadConfigured { thread_id: long_id.clone(), device_id: .None, harness: .Some("claude-code"), model: .Some("opus"), at_ms: 7_500_000i64 })
+    push_sample_ev(mut model.state.networks[idx], .ThreadConfigured { thread_id: long_id.clone(), device_id: .None, harness: .Some("claude-code"), model: .Some("claude-opus-5-6"), at_ms: 7_500_000i64 })
     push_sample_ev(mut model.state.networks[idx], .ThreadStatusChanged { thread_id: long_id.clone(), status: .NeedsYou { summary: "Run deployment script?" }, at_ms: 7_600_000i64 })
     let long_cmd = "Run 60-line deployment script?\n"
     for line_n in 1..61 {
@@ -542,7 +542,7 @@ priv fn seed_sample_10c(mut model: app.ui.App) {
         thread_id: copy_id.clone(),
         device_id: .None,
         harness: .Some("claude-code"),
-        model: .Some("opus"),
+        model: .Some("claude-opus-5-6"),
         at_ms: 8_100_000i64,
     })
     push_sample_ev(mut model.state.networks[idx], .MessageAppended {

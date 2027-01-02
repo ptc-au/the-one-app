@@ -63,7 +63,10 @@ test "every built-in agent has named models, and an unknown one goes by its ID" 
             assert model_label(spec.id, model.id) == model.label
         }
     }
-    assert model_label("claude-code", "opus") == "Opus"
+    assert model_label("claude-code", "claude-opus-5-6") == "Opus 5.6" && model_label("claude-code", "claude-haiku-4-5") == "Haiku 4.5"
+    for harness in ["claude-code", "antigravity"] {
+        for model in models_for_harness(harness) { assert ["4", "5"].any({ v => model.label.contains(v) }) }
+    }
     assert model_label("claude-code", "claude-custom-1") == "claude-custom-1"
     assert model_label("codex", "opus") == "opus" && model_label("nobody", "m") == "m"
     assert default_model("nobody").is_none()

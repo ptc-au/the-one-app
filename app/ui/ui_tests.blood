@@ -298,11 +298,11 @@ test "someone is added with the chosen role" {
 test "a thread starts on a usable device, and opens once the server has it" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
-    assert s.says("Opus") && s.says("This device")
+    assert s.says("Opus 5.6") && s.says("This device")
 
-    assert s.click("Opus")
-    assert s.says("Codex") && s.says("Antigravity") && !s.says("Pi CLI") && s.says("OpenCode") && s.says("Cursor")
-    assert s.click("GPT-6.3-Astra")
+    assert s.click("Opus 5.6")
+    assert s.says("Codex") && s.says("Antigravity") && s.says("Pi") && s.says("OpenCode") && s.says("Cursor")
+    assert s.type_in("Search models...", "astra") && s.click("GPT-6.3-Astra")
     assert s.click("This device")
     assert !s.says("Yours")
     assert s.click("Studio Mac mini")
@@ -467,7 +467,7 @@ test "a picker opens right under its chip, by pointer and by keyboard" {
     for by_key in [false, true] {
         let s = screen(.Dark, .Desktop)?
         defer s.scene.close()
-        for chip in ["Opus", "This device"] {
+        for chip in ["Opus 5.6", "This device"] {
             let (x, y): (f32, f32) = match s.find(chip) { .Some(at) => (at.x, at.y), .None => (0.0, 0.0) }
             if by_key {
                 let chips: Vec<ui.Id> = [one.id for one in s.spoken() if one.text == chip]
@@ -1041,16 +1041,16 @@ test "Slice 10C: model picker dispatches ConfigureThread with harness and model"
     s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
     s.redraw()
     assert s.click("OpenCode")
-    assert s.says("Claude Code") && s.says("Sonnet")
-    assert s.click("Sonnet")
+    assert s.says("Claude Code") && s.says("Sonnet 5.6")
+    assert s.click("Sonnet 5.6")
     assert s.serve()? == [core.domain.Command.ConfigureThread {
         thread_id: chat("s3"),
         actor_id: .None,
         device_id: .None,
         harness: .Some("claude-code"),
-        model: .Some("sonnet"),
+        model: .Some("claude-sonnet-5-6"),
     }]
-    assert s.says("Sonnet")
+    assert s.says("Sonnet 5.6")
 }
 
 test "Slice 10C: Archive view lists archived items and Restore dispatches Unarchive commands" {
@@ -1426,11 +1426,11 @@ test "Wave 3: Mac Cmd+C does not send Ctrl+C, terminal paste emits TerminalPaste
     assert s.click("Claude Code")
     assert s.says("ACP")
     // Rapid switch: s1 starts as claude-code / None. Switch to sonnet (B), then immediately back to claude-code / None (A) before B settles!
-    s.app.update(.PickHarnessModel { harness: "claude-code", model: "sonnet" })
+    s.app.update(.PickHarnessModel { harness: "claude-code", model: "claude-sonnet-5-6" })
     s.app.update(.PickHarnessModel { harness: "claude-code", model: "" })
     let rapid = s.asked()
     assert rapid.len() == 2
-    assert rapid[0].1 is .ConfigureThread { model: .Some("sonnet"), .. }
+    assert rapid[0].1 is .ConfigureThread { model: .Some("claude-sonnet-5-6"), .. }
     assert rapid[1].1 is .ConfigureThread { model: .None, .. }
 
     // 4. Right-click ShareWorkspace opens Share popover WITHOUT navigating away from current thread tab!
@@ -2008,7 +2008,7 @@ test "Slice 12B: subagent sidebar nesting without duplication, parent card, chil
     assert s.says("· 1 working")
     assert s.says("builder")
     assert s.says("reviewer")
-    assert s.says("Opus · Working")
+    assert s.says("Opus 5.6 · Working")
     assert s.says("gpt-5.4 · Completed")
     // Collapse Subagents card and verify exact count == 1 in sidebar (NEVER duplicated at top level of workspace!).
     s.app.update(.ToggleSubagentsCard { network: acme_id(), thread: orch.clone() })
@@ -2839,7 +2839,7 @@ test "Slice T1: searchable model picker with 260 OpenCode models, Show all toggl
     assert s.says("DeepSeek V4.1 Flash")
 
     // Switch to Antigravity -> dynamic "Thought level" option appears, setting High then resetting to Default clears it cleanly!
-    s.app.update(.PickThreadHarnessModel { network: acme_id(), thread: chat("s3"), harness: "antigravity", model: "gemini-4-neon-high" })
+    s.app.update(.PickThreadHarnessModel { network: acme_id(), thread: chat("s3"), harness: "antigravity", model: "gemini-4-neon" })
     let _ = s.serve()?
     s.app.update(.OpenScopedPicker {
         picker: .Harness,
@@ -3233,7 +3233,7 @@ test "Slice T1 P1-6, P2-11, P2-13, P2-14: prune incompatible model_options, wrap
     assert t2.model_options.is_empty() && t2.effort.is_none()
 
     // P1-6 (cross-provider): Claude opus (effort=max) -> Codex drops max; Claude opus (effort=medium) -> Codex preserves medium!
-    s.app.update(.PickThreadHarnessModel { network: acme_id(), thread: chat("s3"), harness: "claude-code", model: "opus" })
+    s.app.update(.PickThreadHarnessModel { network: acme_id(), thread: chat("s3"), harness: "claude-code", model: "claude-opus-5-6" })
     let _ = s.serve()?
     s.app.update(.PickThreadModelOption { network: acme_id(), thread: chat("s3"), option_id: "effort", value: .Some("max") })
     let _ = s.serve()?
@@ -3242,7 +3242,7 @@ test "Slice T1 P1-6, P2-11, P2-13, P2-14: prune incompatible model_options, wrap
     let t3 = s.app.state.networks[0].snapshot().threads.get_cloned(chat("s3")) ?? { assert false; return }
     assert t3.model_options.is_empty() && t3.effort.is_none()
 
-    s.app.update(.PickThreadHarnessModel { network: acme_id(), thread: chat("s3"), harness: "claude-code", model: "opus" })
+    s.app.update(.PickThreadHarnessModel { network: acme_id(), thread: chat("s3"), harness: "claude-code", model: "claude-opus-5-6" })
     let _ = s.serve()?
     s.app.update(.PickThreadModelOption { network: acme_id(), thread: chat("s3"), option_id: "effort", value: .Some("medium") })
     let _ = s.serve()?
@@ -3253,13 +3253,13 @@ test "Slice T1 P1-6, P2-11, P2-13, P2-14: prune incompatible model_options, wrap
 
     // P1-6 (new-thread composer): Claude max -> Codex drops max; Claude medium -> Codex keeps medium.
     s.app.update(.Show(page(acme_id(), "product")))
-    s.app.update(.PickNewHarnessModel { harness: "claude-code", model: "opus" })
+    s.app.update(.PickNewHarnessModel { harness: "claude-code", model: "claude-opus-5-6" })
     s.app.update(.PickNewModelOption { option_id: "effort", value: .Some("max") })
     assert s.app.effort == .Some("max")
     s.app.update(.PickNewHarnessModel { harness: "codex", model: "gpt-6.3-astra" })
     assert s.app.model_options.is_empty() && s.app.effort.is_none()
 
-    s.app.update(.PickNewHarnessModel { harness: "claude-code", model: "opus" })
+    s.app.update(.PickNewHarnessModel { harness: "claude-code", model: "claude-opus-5-6" })
     s.app.update(.PickNewModelOption { option_id: "effort", value: .Some("medium") })
     s.app.update(.PickNewHarnessModel { harness: "codex", model: "gpt-6.3-astra" })
     assert s.app.model_options.get_cloned("effort") == .Some("medium") && s.app.effort == .Some("medium")
@@ -3277,8 +3277,8 @@ test "Slice T1 P1-6, P2-11, P2-13, P2-14: prune incompatible model_options, wrap
         state: .Ready,
         models: [
             core.domain.ServerProviderModel {
-                slug: "opus",
-                name: "Claude Opus",
+                slug: "claude-opus-5-6",
+                name: "Claude Opus 5.6",
                 is_default: true,
                 options: [.Select {
                     id: "effort",
@@ -3300,7 +3300,7 @@ test "Slice T1 P1-6, P2-11, P2-13, P2-14: prune incompatible model_options, wrap
         providers: [long_prov],
     })
     se.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
-    se.app.update(.PickThreadHarnessModel { network: acme_id(), thread: chat("s3"), harness: "claude-code", model: "opus" })
+    se.app.update(.PickThreadHarnessModel { network: acme_id(), thread: chat("s3"), harness: "claude-code", model: "claude-opus-5-6" })
     let _ = se.serve()?
     se.app.update(.OpenScopedPicker {
         picker: .Harness,

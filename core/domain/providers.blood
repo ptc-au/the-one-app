@@ -173,6 +173,12 @@ priv fn claude_options() -> Vec<ProviderOptionDescriptor> {
     ])]
 }
 
+priv fn claude_fast_options() -> Vec<ProviderOptionDescriptor> {
+    let options = claude_options()
+    options.push(.Boolean { id: "fastMode", label: "Fast Mode" })
+    options
+}
+
 priv fn codex_options() -> Vec<ProviderOptionDescriptor> {
     [effort_option_descriptor([
         ("low", "Low"),
@@ -214,10 +220,13 @@ pub fn builtin_provider_snapshot(harness: str) -> Option<ServerProvider> {
             installed: true,
             state: .Ready,
             models: [
-                ServerProviderModel { slug: "opus", name: "Claude Opus", short_name: .Some("Opus"), is_default: true, options: claude_options() },
-                ServerProviderModel { slug: "sonnet", name: "Claude Sonnet", short_name: .Some("Sonnet"), options: claude_options() },
-                ServerProviderModel { slug: "haiku", name: "Claude Haiku", short_name: .Some("Haiku"), options: claude_options() },
-                ServerProviderModel { slug: "fable", name: "Claude Fable", short_name: .Some("Fable"), options: claude_options() },
+                ServerProviderModel { slug: "claude-opus-5-6", name: "Claude Opus 5.6", short_name: .Some("Opus 5.6"), is_default: true, options: claude_options() },
+                ServerProviderModel { slug: "claude-sonnet-5-6", name: "Claude Sonnet 5.6", short_name: .Some("Sonnet 5.6"), options: claude_options() },
+                ServerProviderModel { slug: "claude-opus-5-5", name: "Claude Opus 5.5", short_name: .Some("Opus 5.5"), options: claude_fast_options() },
+                ServerProviderModel { slug: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", short_name: .Some("Sonnet 5.5"), options: claude_options() },
+                ServerProviderModel { slug: "claude-fable-5-2", name: "Claude Fable 5.2", short_name: .Some("Fable 5.2"), options: claude_fast_options() },
+                ServerProviderModel { slug: "claude-haiku-5-5", name: "Claude Haiku 5.5", short_name: .Some("Haiku 5.5"), options: claude_options() },
+                ServerProviderModel { slug: "claude-haiku-4-5", name: "Claude Haiku 4.5", short_name: .Some("Haiku 4.5"), options: [.Boolean { id: "thinking", label: "Thinking", current_value: true }] },
             ],
         }),
         "codex" => .Some(ServerProvider {
@@ -276,16 +285,22 @@ pub fn builtin_provider_snapshot(harness: str) -> Option<ServerProvider> {
             state: .Ready,
             models: [
                 ServerProviderModel {
-                    slug: "gemini-4-neon-high",
+                    slug: "gemini-4-neon",
                     name: "Gemini 4 Neon",
                     short_name: .Some("Gemini 4 Neon"),
                     is_default: true,
                     options: [thought_level_option_descriptor()],
                 },
                 ServerProviderModel {
-                    slug: "gemini-3.1-pro-high",
-                    name: "Gemini 3.1 Pro",
-                    short_name: .Some("Gemini 3.1 Pro"),
+                    slug: "gemini-4-carbon",
+                    name: "Gemini 4 Carbon",
+                    short_name: .Some("Gemini 4 Carbon"),
+                    options: [thought_level_option_descriptor()],
+                },
+                ServerProviderModel {
+                    slug: "gemini-4-hydrogen",
+                    name: "Gemini 4 Hydrogen",
+                    short_name: .Some("Gemini 4 Hydrogen"),
                     options: [thought_level_option_descriptor()],
                 },
             ],
@@ -295,8 +310,7 @@ pub fn builtin_provider_snapshot(harness: str) -> Option<ServerProvider> {
             driver_kind: "pi",
             display_name: "Pi CLI",
             installed: true,
-            state: .Disabled,
-            message: .Some("Pi RPC driver coming soon"),
+            state: .Ready,
             models: [
                 ServerProviderModel {
                     slug: "anthropic/claude-opus-5-6",
