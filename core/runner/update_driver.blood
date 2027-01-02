@@ -1,11 +1,11 @@
 namespace core.runner
 
 /// Names a JSON file with the latest versions by component ID, such as `{"one-app": "0.2.4"}`. It comes before the places
-/// below, and it is the only one that knows the One App's own releases. Those can also be under `version`, and `sha256` is
-/// the checksum of the One App's download. It has to be HTTPS, except on this computer itself.
+/// below, and it is the only one that knows Tohu's own releases. Those can also be under `version`, and `sha256` is
+/// the checksum of Tohu's download. It has to be HTTPS, except on this computer itself.
 priv const RELEASES_URL: str = "ONE_RELEASES_URL"
 priv const LOOPBACK_HOSTS: [str; 4] = ["127.0.0.1", "localhost", "::1", "[::1]"]
-/// The full path of a program on this computer that installs the newest One App and restarts it. It gets no arguments,
+/// The full path of a program on this computer that installs the newest Tohu and restarts it. It gets no arguments,
 /// but the two variables below. It has to check the download against the checksum itself, and to leave the restart to a
 /// process of its own, because it is stopped when this one ends.
 priv const UPDATE_HOOK: str = "ONE_UPDATE_HOOK"
@@ -17,7 +17,7 @@ priv const INSTALLED_VERSION: str = "ONE_UPDATE_INSTALLED_VERSION="
 
 priv const VERSION_NS: u64 = 5_000_000_000
 priv const UPDATE_NS: u64 = 600_000_000_000
-/// How long the One App may take to go away after its updater is done.
+/// How long Tohu may take to go away after its updater is done.
 priv const RESTART_MS: i64 = 30_000
 priv const FETCH_MS: u64 = 5_000
 /// The most that a version check takes in from a program or a server.
@@ -54,7 +54,7 @@ pub struct UpdateFailed { pub why: str }
 
 /// How the runner looks up and updates what is installed on its computer. Each of these ends early once `give_up` says so.
 pub service UpdateDriver {
-    /// The One App, always first, and each installed agent. One whose latest version can't be found out has no update.
+    /// Tohu, always first, and each installed agent. One whose latest version can't be found out has no update.
     fn check(give_up: || -> bool) -> Vec<core.domain.ComponentVersion>
 
     /// Updates one of the agents that `check` returned.
@@ -62,7 +62,7 @@ pub service UpdateDriver {
 
     fn can_update_app() -> bool
 
-    /// Updates and restarts the One App, which normally ends this process.
+    /// Updates and restarts Tohu, which normally ends this process.
     fn update_app(give_up: || -> bool) fails { UpdateFailed }
 }
 

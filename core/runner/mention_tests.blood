@@ -717,3 +717,25 @@ test "nobody has an agent run for them in a private channel that they were shut 
     w.snapshot.grants = []
     assert !was_shut_out(w.snapshot, channel, .Some(ada()))
 }
+
+test "during reconnect while offline, permission replies answer immediately and new mentions wait until online" {
+    let w = World.with_agent(core.domain.AgentConfig { device_id: .None, ..campus() })?
+    // Start a mention while laptop is online and desktop is offline, then have the agent ask a question.
+    let _ = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new("desktop"), online: false })?
+    let .Some(turn) = only_start(w.post("m-1", "", "@Campus deploy")?) else { assert false; return }
+    let _ = w.serve(w.hear(turn.thread_id, .Asked { summary: "Deploy?", options: choices(), question_seq: 1 }))?
+
+    // Mid-session disconnect: server marks laptop offline too.
+    let _ = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: false })?
+
+    // Answering the active waiting agent's question must still deliver immediately while offline.
+    let ans = w.post("m-2", "m-1", "Allow once")?
+    assert ans == [Action.Answer { turn_id: turn.id.clone(), option_id: .Some("yes-1"), question_seq: 1 }]
+
+    // A new unpinned @Campus mention arriving while offline is deferred, not dropped or poisoned.
+    assert w.post("m-3", "", "@Campus follow up")?.is_empty()
+
+    // Once laptop comes back online, the deferred mention starts cleanly once.
+    let back = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: true })?
+    assert only_start(back) is .Some(follow) && follow.text == "@Campus follow up"
+}

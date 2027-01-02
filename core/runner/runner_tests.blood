@@ -1574,6 +1574,62 @@ test "a starting runner looks for mentions once it is online, so that no compute
     }
 }
 
+test "live channel mention arriving during reconnect before DeviceOnlineChanged starts once online without poisoning heard_in_channels" {
+    provide { std.Log.Sim, ClockIn2027 } {
+        let chores = std.sync.Channel.unbounded<Chore>()
+        defer std.sync.Channel.release(move chores)
+        let signals = Signals.new()
+        defer signals.release()
+        let machine = MachineUpdates.new()
+        defer machine.release()
+        let me = core.domain.DeviceId.new(LAPTOP)
+        let config = RunnerConfig { device_id: me.clone(), ..config_for("http://127.0.0.1:1", "/tmp") }
+        let at_ms = std.time.wall_ns() / 1_000_000 - 60_000
+        let w = World.with_agent(core.domain.AgentConfig { device_id: .None, ..campus() })?
+        for id in [me.clone(), core.domain.DeviceId.new("desktop")] { let _ = w.miss(.SetDeviceOnline { id: id.clone(), online: false }, at_ms)? }
+        let desk = Desk.new(me, "r-reconn")
+        let _ = desk.hear(.Snapshot { seq: w.seq, snapshot: w.snapshot.clone() }, chores, signals, machine)
+        desk.catch_up(config, chores, signals, machine)
+        // Drain startup chores (SweepOrphans etc.).
+        let _ = sought(chores)
+
+        // Live EventBatch with unpinned @Campus mention arrives while both desktop and laptop are still offline.
+        let mention_ev = core.domain.SequencedEvent {
+            seq: w.seq + 1,
+            event: .ChannelMessagePosted {
+                id: said_id("c-live"),
+                channel_id: general(),
+                parent_id: .None,
+                author_id: .Some(ada()),
+                agent_thing_id: .None,
+                content: "@Campus hi",
+                parts: [],
+                seq: 1,
+            },
+        }
+        let _ = desk.hear(.EventBatch { events: [mention_ev] }, chores, signals, machine)
+        // Must not start prematurely while offline, and must not poison heard_in_channels.
+        assert desk.coordinator.is_idle()
+        assert chores.try_recv().is_err()
+
+        // Once DeviceOnlineChanged(laptop, true) arrives, the deferred mention starts cleanly once.
+        let online_ev = core.domain.SequencedEvent { seq: w.seq + 2, event: .DeviceOnlineChanged { id: me.clone(), online: true } }
+        let _ = desk.hear(.EventBatch { events: [online_ev] }, chores, signals, machine)
+        let started: Vec<Turn> = []
+        while chores.try_recv() is .Ok(chore) {
+            if chore is .Run(turn) { started.push(turn) }
+        }
+        assert started.len() == 1 && started[0].text == "@Campus hi"
+
+        // Replaying via recover_mentions or another DeviceOnlineChanged must not duplicate the turn.
+        let dup_recover = desk.coordinator.recover_mentions(desk.sync.snapshot, general(), [said_at("c-live", ada(), "@Campus hi", at_ms)], 0, 0)
+        assert dup_recover.is_empty()
+        let online_again = core.domain.SequencedEvent { seq: w.seq + 3, event: .DeviceOnlineChanged { id: me, online: true } }
+        let _ = desk.hear(.EventBatch { events: [online_again] }, chores, signals, machine)
+        assert chores.try_recv().is_err()
+    }
+}
+
 test "run_chore_turn never retries after a tool step and fails cleanly without spawning when handoff fetch fails" {
     provide {
         std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,

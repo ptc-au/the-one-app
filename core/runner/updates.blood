@@ -212,7 +212,7 @@ fn Updater.do_one(u: Updater, task: UpdateTask, machine: MachineUpdates) needs {
     }
 }
 
-/// Updates everything that has an update, the One App last because it restarts. One failure doesn't stop the others.
+/// Updates everything that has an update, Tohu last because it restarts. One failure doesn't stop the others.
 priv fn apply_updates(include_clis: bool, give_up: || -> bool, tell: core.domain.DeviceUpdateState -> ()) -> UpdateNews needs { UpdateDriver } {
     let before = UpdateDriver.check(give_up)
     let outdated = [c.clone() for c in before if c.update_available && (include_clis || c.id == core.domain.APP_COMPONENT_ID)]

@@ -15,7 +15,7 @@ priv fn find_version(printed: str) -> Option<str> {
 
 priv fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
 
-/// The latest versions by component ID, and what the One App's own release should be.
+/// The latest versions by component ID, and what Tohu's own release should be.
 priv struct Releases { versions: Map<str, str>, app_version: Option<str>, app_sha256: Option<str> }
 
 fn Releases.none() -> Releases { Releases { versions: Map.new(), app_version: .None, app_sha256: .None } }

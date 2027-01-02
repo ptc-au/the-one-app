@@ -860,3 +860,53 @@ test "link arriving queue is capped at MAX_PENDING" {
         }
     }
 }
+
+/// H-16 deterministic unit test: `Link.step` prunes dead entries mixed with live entries
+/// without dropping live ones, and enforces `MAX_PENDING` when live entries fill the queue.
+test "Link.step prunes mixed dead entries and preserves live entries up to MAX_PENDING" {
+    provide { std.sys.Host, std.os.Libc, crypto.Unaudited } {
+        let d = Driver.new()
+        defer d.close()
+        let config = EndpointConfig { alpn: ALPN, relay: .Direct }
+        let (a, b) = (d.start(config)?, d.start(config)?)
+        let b_addr = d.addr(b)?
+        let a_conn = d.connect(a, b_addr, ALPN, WAIT_MS)?
+        let b_conn = d.accept(b, WAIT_MS)?
+
+        d.lock { mut net =>
+            try {
+                let .Some(live) = net.connections.get_view(b_conn) else { fail MeshError.NotFound }
+                let live_id = live.id
+                let i = net.link_index(b)?
+
+                // Mix 40 dead entries + 12 live entries (total 52): `Link.step(0)` must prune all 40 dead
+                // entries and keep all 12 live entries.
+                for raw in 100u64..140u64 {
+                    net.links[i].arriving.push(p2p_core.ConnId { slot: raw.to_u32(), gen: 7 })
+                }
+                for _ in 0u64..12u64 {
+                    net.links[i].arriving.push(live_id)
+                }
+                assert net.links[i].arriving.len() == 52u64
+                let _ = net.links[i].step(0)
+                assert net.links[i].arriving.len() == 12u64
+
+                // Fill to MAX_PENDING live entries + extra dead entries: `Link.step(0)` prunes the dead ones
+                // and leaves the queue bounded at MAX_PENDING.
+                while net.links[i].arriving.len() < MAX_PENDING {
+                    net.links[i].arriving.push(live_id)
+                }
+                for raw in 200u64..216u64 {
+                    net.links[i].arriving.push(p2p_core.ConnId { slot: raw.to_u32(), gen: 9 })
+                }
+                assert net.links[i].arriving.len() == MAX_PENDING + 16u64
+                let _ = net.links[i].step(0)
+                assert net.links[i].arriving.len() == MAX_PENDING
+            }
+        }?
+        d.lock_links { mut net =>
+            net.close_connection(a_conn)
+            net.close_connection(b_conn)
+        }
+    }
+}

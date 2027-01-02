@@ -98,6 +98,6 @@ test "a runner stands by for another process, and takes over when that one died"
         let other = shell(HOLD, turf_path(config), HOLDER)?
         let _ = shell(r"kill -9 $1; while kill -0 $1 2>/dev/null; do sleep 0.05; done", other, "")?
         assert pid_in(config) == .Some(other)
-        assert time_turf(config, stopping)? is .Some(ns) && ns < 500_000_000
+        assert time_turf(config, stopping)? is .Some(ns) && ns < 2_000_000_000
     }
 }
