@@ -282,6 +282,38 @@ test "a whole snapshot settles cut-off threads, leaves running ones, and brings 
     assert w.status() == .Working && w.c.synced(w.snapshot, w.seq).len() == 0
 }
 
+test "a device that comes back online doesn't call a stopping turn busy, though a new message waits" {
+    let w = World.new()?
+    let _ = w.serve(w.say("m-1", "user", "Long job")?)?
+    assert w.run(.CancelThread { thread_id: chat() })? == [Action.Cancel { turn_id: turn_id("m-1") }]
+    // The new message clears the request to stop in the snapshot, while the old turn still winds down.
+    assert w.serve(w.say("m-2", "user", "Do this instead")?)?.len() == 0
+    assert w.snapshot.threads.get_view(chat()) is .Some(t) && !t.cancel_requested
+    assert w.turn() is .Some(.Running { cancel_requested: true })
+
+    let back = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: false })?
+    assert back == [Action.Post(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: true })]
+    let _ = w.serve(back)?
+    assert starts(w.serve(w.report(ended(.Cancelled)))?, "m-2", "Do this instead")
+}
+
+test "a device that missed a stop while it was offline stops the turn, and doesn't call it busy" {
+    let w = World.new()?
+    let _ = w.serve(w.say("m-1", "user", "Long job")?)?
+    for event in [
+        core.domain.Event.ThreadCancelRequested { thread_id: chat() },
+        .DeviceOnlineChanged { id: core.domain.DeviceId.new(LAPTOP), online: false },
+    ] {
+        w.seq += 1
+        core.domain.apply_event(mut w.snapshot, event)
+    }
+    assert w.turn() is .Some(.Running { cancel_requested: false })
+    assert w.c.synced(w.snapshot, w.seq) == [
+        Action.Post(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: true }),
+        .Cancel { turn_id: turn_id("m-1") },
+    ]
+}
+
 test "a stopping runner starts nothing more, and says so where a person waits for it" {
     let w = World.new()?
     let _ = w.serve(w.say("m-1", "user", "Go")?)?

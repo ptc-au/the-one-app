@@ -411,3 +411,16 @@ test "a 1.2 MiB UTF-8 channel mention reply splits cleanly at char boundaries an
     assert rebuilt.finish() == big
     assert w.c.is_idle()
 }
+
+test "a channel reply skips a whole 64 KiB of blanks" {
+    let w = World.with_agent(campus())?
+    let .Some(turn) = only_start(w.post("m-1", "", "@Campus dump it")?) else { assert false; return }
+    let first = "x".repeat(MAX_TEXT_BYTES)
+    let actions = w.hear(turn.thread_id, .Said { text: "$first${" ".repeat(MAX_TEXT_BYTES)}y" })
+    actions.append_move(w.hear(turn.thread_id, ended(.Completed)))
+    let posted: Vec<str> = []
+    for action in actions {
+        if action is .Post(.PostChannelMessage { content, .. }) { posted.push(content.clone()) }
+    }
+    assert posted == [first, "y"]
+}

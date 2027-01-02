@@ -1,7 +1,7 @@
 namespace core.server
 
 @derive(Eq, Show, cli.Command)
-@cli.Command(about: "Run the One App server (subcommands: serve [default], init)")
+@cli.Command(about: "Run the Tohu server (subcommands: serve [default], init)")
 pub struct ServeArgs {
     @cli.Command(default: "127.0.0.1:8080", value_name: "HOST:PORT", help: "address to listen on") pub listen: str,
     @cli.Command(default: "memory", value_name: "DB", help: "SQLite file path, memory, or a postgres:// URL") pub db: str,
@@ -9,7 +9,7 @@ pub struct ServeArgs {
 }
 
 @derive(Eq, Show, cli.Command)
-@cli.Command(about: "Initialize or update a One App network database headlessly")
+@cli.Command(about: "Initialize or update a Tohu network database headlessly")
 pub struct InitArgs {
     @cli.Command(value_name: "DB", help: "SQLite file path or a postgres:// URL (required)") pub db: str,
     @cli.Command(value_name: "NAME", help: "network display name") pub name: Option<str>,
@@ -280,7 +280,7 @@ priv fn sql_error_text(e: sql.Error) -> str {
         | sql.Error.Decode
         | sql.Error.Transaction
         | sql.Error.Usage
-        | sql.Error.Internal => "the database couldn't be set up, so it may not be a valid One App database",
+        | sql.Error.Internal => "the database couldn't be set up, so it may not be a valid Tohu database",
     }
 }
 

@@ -99,7 +99,27 @@ priv struct FuzzNetTrack {
     next_ws_num: u64,
     next_msg_seq: u64,
     pins: Vec<(i64, str)>,
-    drafts: Map<str, str>,
+    /// What the cache has to hold, kept by the fuzzer's own rules and never read back from the cache.
+    drafts: Map<str, FuzzDraft>,
+    messages: Vec<core.domain.Message>,
+}
+
+priv struct FuzzDraft { body: str, at_ms: i64 }
+
+/// Keeps the newest drafts, and always the one saved last. Of equally old ones, the lowest scope goes first.
+priv fn FuzzNetTrack.put_draft(mut t: FuzzNetTrack, scope: str, body: str, at_ms: i64) {
+    t.drafts.insert(scope.clone(), FuzzDraft { body: body.clone(), at_ms })
+    if t.drafts.len() <= MAX_DRAFTS_PER_NETWORK { return }
+    let oldest: Option<(i64, str)> = .None
+    for (key, draft) in t.drafts.entries() {
+        if key == scope { continue }
+        let older = match oldest {
+            .Some((ms, name)) => draft.at_ms < ms || draft.at_ms == ms && key < name,
+            .None => true,
+        }
+        if older { oldest = .Some((draft.at_ms, key.clone())) }
+    }
+    if oldest is .Some((_, name)) { let _ = t.drafts.remove(name) }
 }
 
 priv fn FuzzNetTrack.new(idx: u64, epoch: str) -> FuzzNetTrack fails { core.domain.DomainError } {
@@ -118,6 +138,7 @@ priv fn FuzzNetTrack.new(idx: u64, epoch: str) -> FuzzNetTrack fails { core.doma
         next_msg_seq: 1u64,
         pins: [],
         drafts: Map.new(),
+        messages: [],
     }
 }
 
@@ -127,23 +148,15 @@ priv fn expected_pin_ids(pins: [(i64, str)]) -> Vec<core.domain.ThreadId> {
     [core.domain.ThreadId.new(p.1) for p in copy]
 }
 
-priv fn assert_draft_invariants(net_id: NetworkId, last_saved: Option<(str, str)>) needs { sql.Db } fails { CacheError } {
+priv fn assert_drafts_match(net_id: NetworkId, expected: Map<str, FuzzDraft>) needs { sql.Db } fails { CacheError } {
     let raw_id = net_id.as_str().to_owned()
     let count = sql"SELECT COUNT(*) FROM drafts WHERE network_id = ${raw_id}".scalar<i64>() catch { e => fail CacheError.Sql(e) }
-    assert count >= 0i64 && count.to_u64() <= MAX_DRAFTS_PER_NETWORK
-
+    assert expected.len() <= MAX_DRAFTS_PER_NETWORK
+    assert count.to_u64() == expected.len()
     let loaded = load_drafts(net_id)?
-    assert loaded.len() <= MAX_DRAFTS_PER_NETWORK
-    assert loaded.len() == count.to_u64()
-
-    for (k, body) in loaded.entries() {
-        assert !k.is_empty()
-        assert !body.trim().is_empty()
-        assert body.len() <= MAX_DRAFT_BYTES
-    }
-
-    if last_saved is .Some((scope, expected_body)) {
-        assert loaded.get_cloned(scope) == .Some(expected_body.clone())
+    assert loaded.len() == expected.len()
+    for (scope, draft) in expected.entries() {
+        assert loaded.get_cloned(scope) == .Some(draft.body.clone())
     }
 }
 
@@ -193,11 +206,8 @@ priv fn assert_reopen_matches(
         let pins = load_pinned_threads(id)?
         assert pins == expected_pin_ids(tr.pins.view_of())
 
-        let drafts = load_drafts(id)?
-        assert drafts.len() == tr.drafts.len()
-        for (k, v) in tr.drafts.entries() {
-            assert drafts.get_cloned(k) == .Some(v.clone())
-        }
+        assert_drafts_match(id, tr.drafts)?
+        assert restored.messages_of(core.domain.ThreadId.new("t-0")) == tr.messages
     }
 }
 
@@ -215,7 +225,8 @@ priv fn fuzz_draft_body(mut rng: FuzzRng, step: u64) -> str {
     }
 }
 
-priv fn run_client_fuzz_seed(seed: u64, steps: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { CacheError, core.domain.DomainError, sql.Error } {
+/// Returns how many messages went through the cache.
+priv fn run_client_fuzz_seed(seed: u64, steps: u64) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { CacheError, core.domain.DomainError, sql.Error } {
     let rng = FuzzRng.new(seed)
     let (pid, tseed) = std.sys.Fs.temp_seed("one-client-fuzz-$seed")
     let db_path = "/tmp/one-client-fuzz-$seed-$pid-$tseed.db"
@@ -233,6 +244,7 @@ priv fn run_client_fuzz_seed(seed: u64, steps: u64) needs { std.sys.Fs, std.sys.
     let expected_theme: Option<ThemeMode> = .None
     let clock_ms = 100_000i64
     let epoch_gen = 1u64
+    let messages_saved = 0u64
 
     // Initial DB creation and network persistence.
     provide { sql.sqlite.Open(db_path, .{}) } {
@@ -282,6 +294,7 @@ priv fn run_client_fuzz_seed(seed: u64, steps: u64) needs { std.sys.Fs, std.sys.
                                 private: rng.bool(),
                             },
                         })
+                        let appended: Vec<core.domain.Message> = []
                         if rng.bool() {
                             let mseq = tracks[idx].next_msg_seq
                             tracks[idx].next_msg_seq += 1u64
@@ -298,6 +311,16 @@ priv fn run_client_fuzz_seed(seed: u64, steps: u64) needs { std.sys.Fs, std.sys.
                                     seq: mseq,
                                     created_at_ms: clock_ms,
                                 },
+                            })
+                            appended.push(core.domain.Message {
+                                id: core.domain.MessageId.new("m-$mseq"),
+                                thread_id: core.domain.ThreadId.new("t-0"),
+                                author_id: .Some(person("ada")),
+                                role: "user",
+                                content: "msg-$mseq",
+                                parts: [],
+                                seq: mseq,
+                                created_at_ms: clock_ms,
                             })
                         }
                         if rng.bool() {
@@ -316,6 +339,8 @@ priv fn run_client_fuzz_seed(seed: u64, steps: u64) needs { std.sys.Fs, std.sys.
                             save_network(tracks[idx].net)?
                             let msgs = tracks[idx].net.messages_in(events.view_of())
                             if msgs.len() > 0 { save_messages(net_id, msgs.view_of())? }
+                            messages_saved += appended.len()
+                            tracks[idx].messages.append_move(appended)
                             tracks[idx].saved_seq = tracks[idx].net.sync.last_seq
                             tracks[idx].saved_epoch = tracks[idx].net.sync.epoch.clone()
                             tracks[idx].saved_snapshot = tracks[idx].net.snapshot().to_owned()
@@ -407,6 +432,7 @@ priv fn run_client_fuzz_seed(seed: u64, steps: u64) needs { std.sys.Fs, std.sys.
                             if swap_epoch && !tracks[idx].saved_epoch.is_empty() && tracks[idx].saved_epoch != new_epoch {
                                 tracks[idx].pins = []
                                 tracks[idx].drafts = Map.new()
+                                tracks[idx].messages = []
                             }
                             tracks[idx].saved_seq = new_seq
                             tracks[idx].saved_epoch = new_epoch
@@ -432,20 +458,17 @@ priv fn run_client_fuzz_seed(seed: u64, steps: u64) needs { std.sys.Fs, std.sys.
                             _ => 0i64,
                         }
                         let ok = save_draft(net_id, scope, body, ts)?
-                        let last_valid: Option<(str, str)> = if body.trim().is_empty() {
+                        if body.trim().is_empty() {
                             assert ok
                             let _ = tracks[idx].drafts.remove(scope)
-                            .None
                         } else if body.len() > MAX_DRAFT_BYTES {
                             assert !ok
                             let _ = tracks[idx].drafts.remove(scope)
-                            .None
                         } else {
                             assert ok
-                            tracks[idx].drafts = load_drafts(net_id)?
-                            .Some((scope.clone(), body.clone()))
+                            tracks[idx].put_draft(scope, body, ts)
                         }
-                        assert_draft_invariants(net_id, last_valid)?
+                        assert_drafts_match(net_id, tracks[idx].drafts)?
                     },
 
                     // 10: Burst >100 drafts on one network to exercise LRU eviction + backward timestamp
@@ -463,10 +486,12 @@ priv fn run_client_fuzz_seed(seed: u64, steps: u64) needs { std.sys.Fs, std.sys.
                             let body = "b-$b"
                             let ts = if b == burst - 1u64 { 1i64 } else { 50_000i64 + b.to_i64() }
                             assert save_draft(net_id, scope, body, ts)?
+                            tracks[idx].put_draft(scope, body, ts)
                         }
-                        let newest_scope = "lru-${step}-${burst - 1u64}"
-                        assert_draft_invariants(net_id, .Some((newest_scope, "b-${burst - 1u64}")))?
-                        tracks[idx].drafts = load_drafts(net_id)?
+                        assert load_drafts(net_id)?.len() == 100u64
+                        // The last one stays, though its time is the oldest.
+                        assert tracks[idx].drafts.contains("lru-${step}-${burst - 1u64}")
+                        assert_drafts_match(net_id, tracks[idx].drafts)?
                     },
 
                     // 11: delete_draft
@@ -474,7 +499,7 @@ priv fn run_client_fuzz_seed(seed: u64, steps: u64) needs { std.sys.Fs, std.sys.
                         let scope = "scope-${rng.pick(12u64)}"
                         delete_draft(net_id, scope)?
                         let _ = tracks[idx].drafts.remove(scope)
-                        assert_draft_invariants(net_id, .None)?
+                        assert_drafts_match(net_id, tracks[idx].drafts)?
                     },
 
                     // 12: pin_thread / unpin_thread
@@ -514,6 +539,7 @@ priv fn run_client_fuzz_seed(seed: u64, steps: u64) needs { std.sys.Fs, std.sys.
                         tracks[idx].persisted = false
                         tracks[idx].pins = []
                         tracks[idx].drafts = Map.new()
+                        tracks[idx].messages = []
                         assert_network_forgotten(net_id)?
 
                         // Verify every other persisted network is 100% untouched.
@@ -521,11 +547,7 @@ priv fn run_client_fuzz_seed(seed: u64, steps: u64) needs { std.sys.Fs, std.sys.
                             if other == idx || !tracks[other].persisted { continue }
                             let oid = fuzz_net_id(other)
                             assert load_pinned_threads(oid)? == expected_pin_ids(tracks[other].pins.view_of())
-                            let odrafts = load_drafts(oid)?
-                            assert odrafts.len() == tracks[other].drafts.len()
-                            for (k, v) in tracks[other].drafts.entries() {
-                                assert odrafts.get_cloned(k) == .Some(v.clone())
-                            }
+                            assert_drafts_match(oid, tracks[other].drafts)?
                         }
 
                         // Sometimes re-save it right away so subsequent steps keep pounding all 3 networks.
@@ -549,6 +571,8 @@ priv fn run_client_fuzz_seed(seed: u64, steps: u64) needs { std.sys.Fs, std.sys.
                                 tracks[i].saved_seq = 0u64
                                 tracks[i].saved_epoch = ""
                                 tracks[i].saved_snapshot = core.domain.Snapshot.empty()
+                                // A rebuild keeps drafts and pins. Messages are fetched again.
+                                tracks[i].messages = []
                             }
                         }
                         assert_reopen_matches(tracks.view_of(), expected_theme)?
@@ -558,7 +582,7 @@ priv fn run_client_fuzz_seed(seed: u64, steps: u64) needs { std.sys.Fs, std.sys.
                 // Per-step invariants across all 3 networks
                 for i in 0u64..3u64 {
                     assert tracks[i].net.sync.last_seq >= tracks[i].last_seq_in_epoch
-                    assert_draft_invariants(fuzz_net_id(i), .None)?
+                    assert_drafts_match(fuzz_net_id(i), tracks[i].drafts)?
                 }
 
                 step += 1u64
@@ -571,13 +595,14 @@ priv fn run_client_fuzz_seed(seed: u64, steps: u64) needs { std.sys.Fs, std.sys.
         migrate_cache()?
         assert_reopen_matches(tracks.view_of(), expected_theme)?
     }
+    messages_saved
 }
 
 test "seeded chaos fuzzer: client sync, SQLite cache, drafts LRU, lookalike hosts, and rebuilds" {
     provide { std.sys.Host, std.Log.Sim } {
         let seeds: [u64; 5] = [101u64, 202u64, 303u64, 404u64, 505u64]
         for seed in seeds {
-            run_client_fuzz_seed(seed, 80u64)?
+            assert run_client_fuzz_seed(seed, 80u64)? > 0u64
         }
     }
 }

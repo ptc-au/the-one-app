@@ -23,7 +23,7 @@ swap_in "$BIN.new" "$BIN"
 
 cat > "$UNIT" <<UNIT
 [Unit]
-Description=Runs the One App's threads on this computer
+Description=Runs Tohu's threads on this computer
 
 [Service]
 ExecStart=$(quoted "$BIN") --from-app-data $(quoted "$DATA_DIR") --workdir $(quoted "$WORKDIR")

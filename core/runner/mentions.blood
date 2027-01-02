@@ -418,7 +418,8 @@ priv fn post_reply(mut w: MentionWork, mut out: Vec<Action>) {
             let rest = text.trim().clone()
             while rest.len() > 0 {
                 let end = if rest.len() > MAX_TEXT_BYTES { rest.floor_char_boundary(MAX_TEXT_BYTES) } else { rest.len() }
-                all_parts.push(.Text { text: rest[0..end].clone() })
+                // A long run of blanks can fill a whole piece, which would look like an empty reply.
+                if !rest[0..end].trim().is_empty() { all_parts.push(.Text { text: rest[0..end].clone() }) }
                 rest = rest[end..rest.len()].clone()
             }
         } else {

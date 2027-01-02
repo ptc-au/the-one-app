@@ -2,7 +2,7 @@ namespace core.runner_cli
 
 @derive(Eq, Show, cli.Command)
 @cli.Command(
-    about: "Run the One App's threads on this computer",
+    about: "Run Tohu's threads on this computer",
     after_help: "To serve several networks, repeat --server (or use --server-file / ONE_RUNNER_SERVER), with a --device for each in the same order. To serve all that the app has joined, now and later, use --from-app-data.",
 )
 pub struct RunnerArgs {

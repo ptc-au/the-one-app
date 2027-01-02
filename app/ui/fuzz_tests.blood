@@ -103,6 +103,11 @@ priv fn apply_cache_effects(mut app: App) needs { sql.Db } fails { core.client.C
     }
 }
 
+priv fn assert_nav_shows_view(app: App) {
+    assert app.nav.at < app.nav.visits.len()
+    assert app.nav.visits[app.nav.at] == app.state.view
+}
+
 priv fn assert_memory_bounds(app: App) {
     assert app.nav.visits.len() <= MAX_NAV_HISTORY
     assert app.draft_docs.len() <= MAX_DRAFT_DOCS
@@ -157,8 +162,7 @@ priv fn assert_zero_leaks_for_network(app: App, id: core.client.NetworkId) {
 
     for tab in app.nav.tabs { assert tab.network() != .Some(id.clone()) }
     for visit in app.nav.visits { assert visit.network() != .Some(id.clone()) }
-    assert app.nav.visits.len() > 0 && app.nav.at < app.nav.visits.len()
-    assert app.nav.visits[app.nav.at] == app.state.view
+    assert_nav_shows_view(app)
     if !(app.state.view is .Home | .JoinNetwork) {
         assert app.nav.tabs.contains(app.state.view)
     }
@@ -192,7 +196,11 @@ priv fn assert_drafts_match_sqlite(app: App, nid: core.client.NetworkId) needs {
     }
 }
 
-priv fn run_ui_fuzz_seed(seed: u64, steps: u64, initial_vp: core.client.Viewport)
+/// How often a run got to what is easily missed.
+@derive(Copy)
+priv struct UiFuzzSeen { left_last: u64, moved_while_gone: u64 }
+
+priv fn run_ui_fuzz_seed(seed: u64, steps: u64, initial_vp: core.client.Viewport, mut seen: UiFuzzSeen)
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random }
     fails { core.domain.DomainError, core.client.CacheError, sql.Error }
 {
@@ -223,7 +231,39 @@ priv fn run_ui_fuzz_seed(seed: u64, steps: u64, initial_vp: core.client.Viewport
             let at = rng.pick(2u64)
             let nid = fuzz_nid(at)
 
-            match rng.pick(22u64) {
+            // A network that was left stays away for some steps. Nothing but history leads there then.
+            if s.app.state.network(nid).is_none() {
+                let before = s.app.nav.at
+                match rng.pick(6u64) {
+                    0 | 1 => s.app.update(.GoBack),
+                    2 | 3 => s.app.update(.GoForward),
+                    4 => {
+                        let other = fuzz_nid(1u64 - at)
+                        if s.app.state.network(other).is_some() {
+                            s.app.update(.SettingsLeaveConfirm(other))
+                            if at == 0u64 { cached_snap_b = Map.new() } else { cached_snap_a = Map.new() }
+                            assert s.app.state.networks.len() == 0
+                            assert s.app.state.view == .JoinNetwork
+                            seen.left_last += 1
+                        }
+                    },
+                    _ => s.app.joined(.Ok(make_lookalike_net(fuzz_host(at), if at == 0u64 { "Acme" } else { "Acme Port" })?)),
+                }
+                if s.app.nav.at != before { seen.moved_while_gone += 1 }
+                apply_cache_effects(mut s.app)?
+                for i in 0u64..2u64 {
+                    let gone = fuzz_nid(i)
+                    if s.app.state.network(gone).is_some() { continue }
+                    assert_zero_leaks_for_network(s.app, gone)
+                    assert core.client.load_drafts(gone)?.len() == 0
+                }
+                s.redraw()
+                assert_memory_bounds(s.app)
+                assert_nav_shows_view(s.app)
+                continue
+            }
+
+            match rng.pick(24u64) {
                 // 0..2: Navigation across views, networks, tabs
                 0 | 1 | 2 => {
                     let v = pick_view(mut rng, nid)
@@ -421,24 +461,16 @@ priv fn run_ui_fuzz_seed(seed: u64, steps: u64, initial_vp: core.client.Viewport
                     let _ = s.app.pending_updates.insert(uk.clone())
                     s.app.pending_update_at.insert(uk, now_ms)
                 },
-                // 18: Destructive lifecycle: LeaveNetwork -> verify ZERO leaks -> re-join!
+                // 18: Leave the network. The steps above bring it back later.
                 18 => {
-                    if s.app.state.network(nid).is_some() {
-                        s.app.update(.SettingsLeaveConfirm(nid.clone()))
-                        apply_cache_effects(mut s.app)?
-                        assert_zero_leaks_for_network(s.app, nid)
-                        // Re-redraw immediately while left!
-                        s.redraw()
-                        assert_memory_bounds(s.app)
-
-                        // Re-add network so subsequent steps keep pounding 2 networks.
-                        if at == 0u64 { cached_snap_a = Map.new() } else { cached_snap_b = Map.new() }
-                        let fresh = make_lookalike_net(fuzz_host(at), if at == 0u64 { "Acme" } else { "Acme Port" })?
-                        s.app.state.join(move fresh)
-                        if s.app.state.network(nid) is .Some(n) { core.client.save_network(n)? }
-                    }
+                    s.app.update(.SettingsLeaveConfirm(nid.clone()))
+                    apply_cache_effects(mut s.app)?
+                    assert_zero_leaks_for_network(s.app, nid)
+                    if at == 0u64 { cached_snap_a = Map.new() } else { cached_snap_b = Map.new() }
                 },
-                // 19..21: Misc theme / anim tick / coding files
+                // 19..20: Back and Forward
+                19 | 20 => s.app.update(if rng.bool() { .GoBack } else { .GoForward }),
+                // 21..23: Misc theme / anim tick / coding files
                 _ => {
                     match rng.pick(3u64) {
                         0 => s.app.update(.SettingsTheme(if rng.bool() { .Dark } else { .Light })),
@@ -451,6 +483,7 @@ priv fn run_ui_fuzz_seed(seed: u64, steps: u64, initial_vp: core.client.Viewport
             apply_cache_effects(mut s.app)?
             s.redraw()
             assert_memory_bounds(s.app)
+            assert_nav_shows_view(s.app)
         }
 
         // Flush all pending drafts and verify SQLite matches before close.
@@ -478,11 +511,13 @@ priv fn run_ui_fuzz_seed(seed: u64, steps: u64, initial_vp: core.client.Viewport
 
 test "seeded chaos fuzzer: multi-network UI state, redraw, memory bounds, leave cleanup, and SQLite draft round-trip" {
     provide { std.sys.Host, std.Log.Sim } {
+        let seen = UiFuzzSeen { left_last: 0, moved_while_gone: 0 }
         let seeds: [u64; 8] = [11u64, 22u64, 33u64, 44u64, 55u64, 66u64, 77u64, 88u64]
         for i in 0u64..8u64 {
             let vp: core.client.Viewport = if (i & 1u64) == 0u64 { .Desktop } else { .Phone }
-            run_ui_fuzz_seed(seeds[i], 120u64, vp)?
+            run_ui_fuzz_seed(seeds[i], 120u64, vp, mut seen)?
         }
+        assert seen.left_last > 0 && seen.moved_while_gone > 0
     }
 }
 
@@ -507,4 +542,42 @@ test "regression (fuzz seed 11): LeaveNetwork purges nav.visits, keeps nav.tabs 
     assert s.app.drafts.get_cloned("$b_thread") == .Some("keep me on 8443")
     assert s.app.nav.visits.any({ v => v.network() == .Some(b.clone()) })
     s.redraw()
+}
+
+test "leaving the network on screen in the middle of history keeps what was behind and ahead" {
+    let s = make_fuzz_screen(.Desktop, 1u64)?
+    defer s.scene.close()
+    let (a, b) = (fuzz_nid(0u64), fuzz_nid(1u64))
+    let b1 = core.client.ActiveView.Workspace { network: b.clone(), id: ws("product") }
+    let b2 = core.client.ActiveView.Thread { network: b.clone(), id: chat("s1") }
+    let b_root = core.client.ActiveView.Workspace { network: b.clone(), id: core.domain.WorkspaceId.global() }
+
+    // [A, B1, B2], back at A.
+    s.app.update(.Show(b1.clone()))
+    s.app.update(.Show(b2.clone()))
+    s.app.update(.GoBack)
+    s.app.update(.GoBack)
+    assert s.app.nav.at == 0 && s.app.state.view.network() == .Some(a.clone())
+
+    s.app.update(.SettingsLeaveConfirm(a.clone()))
+    assert s.app.state.view == b_root
+    assert s.app.nav.visits == [b_root.clone(), b1.clone(), b2.clone()] && s.app.nav.at == 0
+    s.app.update(.GoForward)
+    assert s.app.state.view == b1
+    s.app.update(.GoForward)
+    assert s.app.state.view == b2
+    s.app.update(.GoBack)
+    s.app.update(.GoBack)
+    assert s.app.state.view == b_root && s.app.next_visit(false).is_none()
+
+    // [B root, A, B1], back at A: the page it lands on is the one behind it already.
+    let t = make_fuzz_screen(.Desktop, 2u64)?
+    defer t.scene.close()
+    t.app.nav = Nav.new()
+    t.app.go(b_root)
+    t.app.go(.Workspace { network: a.clone(), id: ws("product") })
+    t.app.go(b1)
+    t.app.update(.GoBack)
+    t.app.update(.SettingsLeaveConfirm(a))
+    assert t.app.nav.visits == [b_root, b1] && t.app.nav.at == 0
 }

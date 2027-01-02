@@ -43,20 +43,11 @@ priv fn assert_no_sentinel_leak(text: str) {
     }
 }
 
-priv fn assert_valid_tool_part(part: core.domain.MessagePart, check_all_sentinels: bool) {
+priv fn assert_valid_tool_part(part: core.domain.MessagePart) {
     if part is .ToolCall { summary, payload_json, .. } {
         assert (try std.json.Value.parse(payload_json)) is .Ok(_)
-        if check_all_sentinels {
-            assert_no_sentinel_leak(summary)
-            assert_no_sentinel_leak(payload_json)
-        } else {
-            assert !summary.contains(SENTINEL_SK)
-            assert !summary.contains(SENTINEL_GHP)
-            assert !summary.contains(SENTINEL_JWT)
-            assert !payload_json.contains(SENTINEL_SK)
-            assert !payload_json.contains(SENTINEL_GHP)
-            assert !payload_json.contains(SENTINEL_JWT)
-        }
+        assert_no_sentinel_leak(summary)
+        assert_no_sentinel_leak(payload_json)
     }
 }
 
@@ -179,23 +170,32 @@ priv fn fuzz_chaos_line(mut rng: HarnessFuzzRng) -> str {
     }
 }
 
-/// Feeds UTF-8 bytes into LineBuffer split at arbitrary byte offsets (including mid-codepoint!),
-/// ensuring zero panics and lossless reassembly of valid UTF-8 lines.
-priv fn fuzz_line_buffer_utf8(mut rng: HarnessFuzzRng, line: str) {
+/// Feeds text to a LineBuffer in pieces that split characters, and checks that exactly the same lines come out.
+/// The last line has no newline half of the time, and is the tail then.
+priv fn fuzz_line_buffer_utf8(mut rng: HarnessFuzzRng, text: str) {
+    let expected: Vec<str> = [line.clone() for line in text.split("\n")]
+    let whole = rng.bool()
     let raw = std.bytes.Bytes.new()
-    raw.push_str(line.replace("\n", " "))
-    raw.push_byte(10u8)
+    raw.push_str(text)
+    if whole { raw.push_byte(10u8) }
     let buf = LineBuffer.new()
+    let lines: Vec<str> = []
     let pos: u64 = 0
     while pos < raw.len() {
-        // Step by 1..7 bytes so 2/3/4-byte UTF-8 sequences are split across chunks.
-        let step = 1u64 + rng.pick(7)
-        let end = std.num.min(pos + step, raw.len())
+        // Steps of 1..7 bytes split the 2, 3 and 4 byte characters.
+        let end = std.num.min(pos + 1u64 + rng.pick(7), raw.len())
         buf.bytes.push_bytes(raw.view_of()[pos..end])
         pos = end
-        let _ = buf.pop()
+        while buf.pop() is .Some(line) { lines.push(line) }
     }
-    let _ = buf.take_tail()
+    let tail = buf.take_tail()
+    if whole {
+        assert tail.is_none()
+    } else {
+        // An empty last line leaves no tail.
+        lines.push(tail ?? "")
+    }
+    assert lines == expected
 }
 
 test "deterministic harness protocol, UTF-8, redaction and parser chaos fuzzer (800 mixed inputs)" {
@@ -228,9 +228,9 @@ test "deterministic harness protocol, UTF-8, redaction and parser chaos fuzzer (
                 for f in frames {
                     if f is .ToolCallUpdate { delta } {
                         let part = merge_tool_call(mut acp_cache, delta.clone())
-                        assert_valid_tool_part(part, false)
+                        assert_valid_tool_part(part)
                         let clean = sanitize_tool_part(part)
-                        assert_valid_tool_part(clean, false)
+                        assert_valid_tool_part(clean)
                     }
                 }
             }
@@ -240,7 +240,7 @@ test "deterministic harness protocol, UTF-8, redaction and parser chaos fuzzer (
                 match frame {
                     .ToolCallUpdate { delta, .. } => {
                         let part = merge_tool_call(mut acp_cache, delta)
-                        assert_valid_tool_part(part, false)
+                        assert_valid_tool_part(part)
                     },
                     .PermissionRequest { summary, tool_call_id, has_detail, .. } => {
                         let _ = resolve_permission_summary(summary, tool_call_id, has_detail, acp_cache)
@@ -254,7 +254,7 @@ test "deterministic harness protocol, UTF-8, redaction and parser chaos fuzzer (
             if decode_opencode_event(line) is .Some((_, ev)) {
                 if ev is .Step { delta } {
                     let part = merge_tool_call(mut acp_cache, delta.clone())
-                    assert_valid_tool_part(part, false)
+                    assert_valid_tool_part(part)
                 } else if ev is .Asked { action, resources, .. } {
                     let _ = opencode_question(action, resources, .None)
                 }
@@ -264,12 +264,12 @@ test "deterministic harness protocol, UTF-8, redaction and parser chaos fuzzer (
             if (try std.json.Value.parse(line)) is .Ok(val) {
                 if codex_step(val, rng.bool()) is .Some(delta) {
                     let part = merge_tool_call(mut acp_cache, delta)
-                    assert_valid_tool_part(part, false)
+                    assert_valid_tool_part(part)
                 }
                 let _ = codex_question("item/commandExecution/requestApproval", val, val)
                 let pi_delta = pi_step(if rng.bool() { "tool_execution_start" } else { "tool_execution_end" }, val)
                 let pi_part = merge_tool_call(mut acp_cache, pi_delta)
-                assert_valid_tool_part(pi_part, false)
+                assert_valid_tool_part(pi_part)
                 let _ = pi_question(val)
                 let _ = permission_summary(val, "Bash")
                 let _ = parse_user_questions(val)
@@ -320,9 +320,9 @@ test "interleaved secret_read multi-frame chaos fuzzer across all ACP kinds has 
         let dec1 = decode_frame(f1)?
         if dec1 is .ToolCallUpdate { delta, .. } {
             let p1 = merge_tool_call(mut cache, delta)
-            assert_valid_tool_part(p1, true)
+            assert_valid_tool_part(p1)
             let s1 = sanitize_tool_part(p1)
-            assert_valid_tool_part(s1, true)
+            assert_valid_tool_part(s1)
         } else {
             assert false
         }
@@ -335,9 +335,9 @@ test "interleaved secret_read multi-frame chaos fuzzer across all ACP kinds has 
         let dec2 = decode_frame(f2)?
         if dec2 is .ToolCallUpdate { delta, .. } {
             let p2 = merge_tool_call(mut cache, delta)
-            assert_valid_tool_part(p2, true)
+            assert_valid_tool_part(p2)
             let s2 = sanitize_tool_part(p2)
-            assert_valid_tool_part(s2, true)
+            assert_valid_tool_part(s2)
         } else {
             assert false
         }
@@ -349,8 +349,8 @@ test "interleaved secret_read multi-frame chaos fuzzer across all ACP kinds has 
             for cf in decode_claude_line(cl)? {
                 if cf is .ToolCallUpdate { delta } {
                     let cp = merge_tool_call(mut cache, delta.clone())
-                    assert_valid_tool_part(cp, true)
-                    assert_valid_tool_part(sanitize_tool_part(cp), true)
+                    assert_valid_tool_part(cp)
+                    assert_valid_tool_part(sanitize_tool_part(cp))
                 }
             }
         }
@@ -358,16 +358,16 @@ test "interleaved secret_read multi-frame chaos fuzzer across all ACP kinds has 
         if (try std.json.Value.parse(cx_json)) is .Ok(cx_val) {
             if codex_step(cx_val, true) is .Some(delta) {
                 let cxp = merge_tool_call(mut cache, delta)
-                assert_valid_tool_part(cxp, true)
-                assert_valid_tool_part(sanitize_tool_part(cxp), true)
+                assert_valid_tool_part(cxp)
+                assert_valid_tool_part(sanitize_tool_part(cxp))
             }
         }
         let pi_json = "{\"toolCallId\":\"pi-$round\",\"toolName\":${std.json.encode(name)},\"args\":{\"name\":\"k\"},\"result\":{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode("out: $SENTINEL_RAW $SENTINEL_GHP")}}]}}"
         if (try std.json.Value.parse(pi_json)) is .Ok(pi_val) {
             let pid = pi_step("tool_execution_end", pi_val)
             let pip = merge_tool_call(mut cache, pid)
-            assert_valid_tool_part(pip, true)
-            assert_valid_tool_part(sanitize_tool_part(pip), true)
+            assert_valid_tool_part(pip)
+            assert_valid_tool_part(sanitize_tool_part(pip))
         }
     }
 }

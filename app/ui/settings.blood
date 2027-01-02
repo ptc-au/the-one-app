@@ -145,42 +145,7 @@ fn App.leave_network(mut app: App, id: core.client.NetworkId) {
     let _ = app.pinned_threads.remove(id)
     app.close_coding_for_network(id)
     app.state.remove_network(id)
-    app.nav.tabs.retain { one => one.network() != .Some(id.clone()) }
-    if !(app.state.view is .Home | .JoinNetwork) && !app.nav.tabs.contains(app.state.view) {
-        app.nav.tabs.push(app.state.view.clone())
-    }
-    if app.nav.tabs.len() == 0 {
-        app.nav.front = 0
-    } else if app.nav.tabs.find_index({ one => one == app.state.view }) is .Some(idx) {
-        app.nav.front = idx
-    } else if app.nav.front >= app.nav.tabs.len() {
-        app.nav.front = app.nav.tabs.len() - 1
-    }
-    let kept_visits: Vec<core.client.ActiveView> = []
-    let new_at = 0u64
-    for i in 0u64..app.nav.visits.len() {
-        let visit = app.nav.visits[i].clone()
-        if visit.network() == .Some(id.clone()) { continue }
-        if kept_visits.len() > 0 && kept_visits[kept_visits.len() - 1] == visit { continue }
-        if i <= app.nav.at { new_at = kept_visits.len() }
-        kept_visits.push(visit)
-    }
-    if kept_visits.len() == 0 {
-        kept_visits.push(app.state.view.clone())
-        new_at = 0u64
-    } else if kept_visits[new_at] != app.state.view {
-        kept_visits.truncate(new_at + 1)
-        kept_visits.push(app.state.view.clone())
-        if kept_visits.len() > MAX_NAV_HISTORY {
-            let drop = kept_visits.len() - MAX_NAV_HISTORY
-            let trimmed: Vec<core.client.ActiveView> = []
-            for j in drop..kept_visits.len() { trimmed.push(kept_visits[j].clone()) }
-            kept_visits = trimmed
-        }
-        new_at = kept_visits.len() - 1
-    }
-    app.nav.visits = kept_visits
-    app.nav.at = new_at
+    app.nav.leave(id, app.state.view)
     app.effects.push(.ForgetNetwork { network: id.clone() })
 }
 

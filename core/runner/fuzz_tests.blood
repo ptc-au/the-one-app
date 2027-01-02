@@ -32,7 +32,6 @@ priv struct ActiveWorker {
     waiting_question: bool,
     question_seq: u64,
     allow_free_text: bool,
-    session_lost_retries: u64,
     had_text: bool,
 }
 
@@ -171,8 +170,8 @@ priv fn FuzzSim.handle_actions(mut sim: FuzzSim, move actions: Vec<Action>) {
                         let kept: Vec<core.domain.MessageId> = []
                         for pid in pending {
                             if pid == turn.id { continue }
-                            // Coalesced prompts have their marker text included in turn.text.
-                            if turn.text.contains("prompt:${pid.as_str()}") { continue }
+                            // Coalesced prompts have their marker in turn.text. The space keeps u-1 from matching u-12.
+                            if turn.text.contains("prompt:${pid.as_str()} ") { continue }
                             kept.push(pid.clone())
                         }
                         if kept.is_empty() {
@@ -191,7 +190,6 @@ priv fn FuzzSim.handle_actions(mut sim: FuzzSim, move actions: Vec<Action>) {
                     waiting_question: false,
                     question_seq: 0,
                     allow_free_text: false,
-                    session_lost_retries: 0,
                     had_text: false,
                 })
             },
@@ -386,44 +384,19 @@ priv fn FuzzSim.finish_worker(mut sim: FuzzSim, idx: u64, mut rng: RunnerFuzzRng
     let thread = w.turn.thread_id.clone()
     let end_mode = if w.cancelled { 0u64 } else { rng.pick(4) }
     if end_mode == 3 && !w.is_mention && w.turn.resume_driver_id.is_some() {
-        // Simulate SessionLost: matches run_chore_turn's invariant that auto-retry ONLY runs when !did_work and at most once.
-        let can_retry = !w.did_work && !w.cancelled && w.session_lost_retries == 0u64
-        if can_retry {
-            sim.workers[idx].session_lost_retries += 1
-            // Hard invariant: never retry twice, and never retry if did_work was true.
-            assert sim.workers[idx].session_lost_retries == 1u64
-            assert !sim.workers[idx].did_work
-            sim.workers[idx].turn = Turn {
-                resume_driver_id: .None,
-                include_prior_transcript: true,
-                fresh_briefing: "",
-                ..w.turn.clone()
-            }
-            // Retry either succeeds or fails cleanly.
-            let retry_ok = rng.bool()
-            let report = if retry_ok {
-                Report.Ended { outcome: .Completed, checkpoint: .None, driver_session_id: .Some("fresh-sess-${sim.msg_counter}"), handoff_delivered: true, session_lost: false }
-            } else {
-                Report.Ended { outcome: .Failed { reason: "retry failed" }, checkpoint: .None, driver_session_id: .None, handoff_delivered: true, session_lost: true }
-            }
-            let _ = try sim.workers.remove(idx)
-            let acts = sim.c.report(sim.snapshot, thread, report)
-            sim.handle_actions(move acts)
-            return
+        // The session is gone. A turn that did nothing yet was tried again in a new session before it reports its end,
+        // and one that did some work just fails.
+        let report = if w.did_work {
+            Report.Ended { outcome: .Failed { reason: "session not found after work" }, checkpoint: .None }
+        } else if rng.bool() {
+            Report.Ended { outcome: .Completed, checkpoint: .None, driver_session_id: .Some("fresh-sess-${sim.msg_counter}") }
         } else {
-            // did_work is true: NO automatic SessionLost retry may run!
-            assert w.did_work || w.cancelled || w.session_lost_retries > 0u64
-            let _ = try sim.workers.remove(idx)
-            let acts = sim.c.report(sim.snapshot, thread, .Ended {
-                outcome: .Failed { reason: "session not found after work" },
-                checkpoint: .None,
-                driver_session_id: .None,
-                handoff_delivered: true,
-                session_lost: false,
-            })
-            sim.handle_actions(move acts)
-            return
+            Report.Ended { outcome: .Failed { reason: "retry failed" }, checkpoint: .None, session_lost: true }
         }
+        let _ = try sim.workers.remove(idx)
+        let acts = sim.c.report(sim.snapshot, thread, report)
+        sim.handle_actions(move acts)
+        return
     }
     let _ = try sim.workers.remove(idx)
     let report = match end_mode {

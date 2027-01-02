@@ -42,6 +42,24 @@ fn Nav.arrive(mut nav: Nav, page: core.client.ActiveView, beside: bool) -> Optio
     }
 }
 
+/// Forgets a network's tabs and visits. `page` is on screen now and takes the place of the current visit, so what was
+/// behind it stays behind and what was ahead stays ahead.
+fn Nav.leave(mut nav: Nav, network: core.client.NetworkId, page: core.client.ActiveView) {
+    let kept: Vec<core.client.ActiveView> = []
+    let at = 0u64
+    for i in 0..nav.visits.len() {
+        let visit = if i == nav.at { page.clone() } else { nav.visits[i].clone() }
+        if visit.network() == .Some(network.clone()) { continue }
+        if kept.len() == 0 || kept[kept.len() - 1] != visit { kept.push(visit) }
+        if i == nav.at { at = kept.len() - 1 }
+    }
+    nav.visits = kept
+    nav.at = at
+    nav.tabs.retain { one => one.network() != .Some(network.clone()) }
+    if nav.front >= nav.tabs.len() { nav.front = std.num.max(nav.tabs.len(), 1u64) - 1 }
+    let _ = nav.arrive(page, true)
+}
+
 fn App.go(mut app: App, page: core.client.ActiveView, beside: bool = false) {
     if page == .Settings {
         let already_open = app.nav.tabs.contains(.Settings)
