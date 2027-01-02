@@ -172,6 +172,8 @@ test "auth failure classification distinguishes 401 and ACP auth_required from 4
         "Error:401 Unauthorized",
         "HTTP:401 Unauthorized",
         "HTTP 401: Invalid API key",
+        "GET https://api.openai.com/v1/responses: 401 Unauthorized",
+        "api.anthropic.com: 401 Unauthorized",
         "status: 401",
         "API Error: 401 Credentials expired.",
     ] {

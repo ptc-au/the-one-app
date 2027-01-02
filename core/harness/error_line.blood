@@ -87,6 +87,10 @@ priv const HTTP_STATUS_PREFIXES: [str; 13] = [
     "httpstatuscode", "http_status_code", "api error", "code",
 ]
 
+priv const HTTP_401_STRONG_SUFFIXES: [str; 3] = [
+    "unauthorized", "unauthenticated", "authentication",
+]
+
 priv const HTTP_401_SUFFIXES: [str; 7] = [
     "unauthorized", "unauthenticated", "authentication", "invalid", "credentials", "incorrect", "no auth",
 ]
@@ -110,6 +114,7 @@ priv fn has_http_status_context(low: str, code: str) -> bool {
             let after_digit = i + n < low.len() && is_digit(low.byte(i + n))
             if !before_digit && !after_digit {
                 if has_status_prefix(low, i) { return true }
+                if code == "401" && !is_line_word_prefix(low, i) && has_strong_401_suffix(low, i + n) { return true }
                 if !is_location_prefix(low, i) && has_status_suffix(low, i + n, code) { return true }
             }
         }
@@ -120,15 +125,11 @@ priv fn has_http_status_context(low: str, code: str) -> bool {
 
 priv const LOCATION_WORDS: [str; 4] = ["line", "row", "col", "column"]
 
-/// Rejects source-code locations / line-number / host:port prefixes such as `line 401`, `line: 401`, `row 401`,
-/// `L401`, `file.py:401`, `file.py: 401`, `src/main.rs:401`, or `127.0.0.1:401`.
-priv fn is_location_prefix(low: str, at: u64) -> bool {
-    // Shorthand line marker like `L401:` (lowercased to `l401:`).
+/// Rejects explicit line/row/column markers such as `line 401`, `line: 401`, `row 401`, or `L401`.
+priv fn is_line_word_prefix(low: str, at: u64) -> bool {
     if at > 0 && low.byte(at - 1) == 108u8 && (at == 1 || !is_word_byte(low.byte(at - 2))) { return true }
     let end = at
-    let saw_colon = false
     while end > 0 && (low.byte(end - 1) == 32u8 || low.byte(end - 1) == 9u8 || low.byte(end - 1) == 58u8 || low.byte(end - 1) == 61u8) {
-        if low.byte(end - 1) == 58u8 { saw_colon = true }
         end -= 1
     }
     let before = low[0..end]
@@ -136,6 +137,19 @@ priv fn is_location_prefix(low: str, at: u64) -> bool {
         if !before.ends_with(word) { continue }
         let start = end - word.len()
         if start == 0 || !is_word_byte(low.byte(start - 1)) { return true }
+    }
+    false
+}
+
+/// Rejects source-code locations / line-number / host:port prefixes such as `line 401`, `line: 401`, `row 401`,
+/// `L401`, `file.py:401`, `file.py: 401`, `src/main.rs:401`, or `127.0.0.1:401`.
+priv fn is_location_prefix(low: str, at: u64) -> bool {
+    if is_line_word_prefix(low, at) { return true }
+    let end = at
+    let saw_colon = false
+    while end > 0 && (low.byte(end - 1) == 32u8 || low.byte(end - 1) == 9u8 || low.byte(end - 1) == 58u8 || low.byte(end - 1) == 61u8) {
+        if low.byte(end - 1) == 58u8 { saw_colon = true }
+        end -= 1
     }
     if saw_colon && end > 0 {
         let tok_start = end
@@ -148,6 +162,16 @@ priv fn is_location_prefix(low: str, at: u64) -> bool {
         if tok.contains(".") || tok.contains("/") || tok.contains("\\") { return true }
     }
     false
+}
+
+priv fn has_strong_401_suffix(low: str, after: u64) -> bool {
+    let start = after
+    while start < low.len() && (low.byte(start) == 32u8 || low.byte(start) == 9u8 || low.byte(start) == 58u8 || low.byte(start) == 45u8) {
+        start += 1
+    }
+    if start == after { return false }
+    let rest = low[start..low.len()]
+    HTTP_401_STRONG_SUFFIXES.any({ s => rest.starts_with(s) })
 }
 
 priv fn has_status_prefix(low: str, at: u64) -> bool {

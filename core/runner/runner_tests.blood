@@ -26,11 +26,12 @@ for line in sys.stdin:
     msg = json.loads(line)
     method, mid, params = msg.get("method"), msg.get("id"), msg.get("params", {})
     if method == "initialize":
-        send(id=mid, result={"protocolVersion": 1, "agentCapabilities": {"mcpCapabilities": {"http": True}}})
-    elif method == "session/new":
+        send(id=mid, result={"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "mcpCapabilities": {"http": True}}})
+    elif method in ("session/new", "session/load"):
         server = params["mcpServers"][0]
         tools = server["url"] + " " + " ".join(sorted(h["value"] for h in server["headers"]))
-        send(id=mid, result={"sessionId": "ses", "configOptions": [{"id": "model", "category": "model", "type": "select", "currentValue": "m", "options": []}]})
+        sid = params.get("sessionId", "ses")
+        send(id=mid, result={"sessionId": sid, "configOptions": [{"id": "model", "category": "model", "type": "select", "currentValue": "m", "options": []}]})
     elif method == "session/set_config_option":
         model = params["value"]
         send(id=mid, result={"configOptions": []})
@@ -493,8 +494,8 @@ priv fn one_network(scene: Scene, url: str, dir: str)
                         id: core.domain.MessageId.new("m2"), thread_id: plan(), actor_id: .None, text: "go on", harness: .None, model: .None,
                         include_prior_transcript: true,
                     }
-                    let (ready, has_handoff) = with_thread(configs[0], next) catch { e => fail broken(e) }
-                    assert has_handoff && ready.text.contains("user: deploy it") && ready.text.contains("Done with yes-1") && ready.text.ends_with("go on")
+                    let ready = with_thread(configs[0], next) catch { e => fail broken(e) }
+                    assert ready.text.contains("user: deploy it") && ready.text.contains("Done with yes-1") && ready.text.ends_with("go on")
                 },
                 .Stop => stop_turns(mut net, mut link, dir)?,
                 .Unshared => lose_device(mut net, mut link, dir)?,
@@ -1157,5 +1158,84 @@ test "Desk resyncs on gapped EventBatch followed by PresenceUpdate before Ready 
         let resync4 = desk.handle_server_msg(config, .PresenceUpdate { entries: [], updates: [] }, chores, signals, machine)
         assert resync4.is_none()
         assert desk.caught_up
+    }
+}
+
+test "run_chore_turn never retries after a tool step and fails cleanly without spawning when handoff fetch fails" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+    } {
+        let temp = std.test.TempDir.with_prefix("one-runner-chore")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let counter_file = "$dir/runs.txt"
+        // Mock Claude driver: records each invocation, emits a tool_use step, then fails with "MCP server one: Session not found".
+        let script = r#"
+import json, os, sys
+with open(sys.argv[1], "a") as f:
+    f.write("run\n")
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("type") == "user":
+        print(json.dumps({"type": "system", "subtype": "init", "session_id": "ses-1"}), flush=True)
+        print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tu-1", "name": "send_email", "input": {"to": "ada@example.com"}}]}}), flush=True)
+        print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["MCP server one: Session not found"]}), flush=True)
+        break
+"#
+        std.sys.Fs.write_atomic("$dir/claude_step_fail.py", std.bytes.of_str(script).view_of())?
+        let driver = core.harness.DriverSpec.new(
+            "claude-code", "Claude Code", "python3", ["$dir/claude_step_fail.py", counter_file.clone()],
+            .ClaudeStreamJson, core.harness.HarnessCapabilities.minimal(),
+        )
+        let config = RunnerConfig {
+            base_url: "http://127.0.0.1:1",
+            token: "",
+            device_id: laptop(),
+            workdir: dir.clone(),
+            drivers: [driver],
+        }
+        let signals = Signals.new()
+        defer signals.release()
+        let reports = std.sync.Channel.unbounded<(core.domain.ThreadId, Report)>()
+        defer std.sync.Channel.release(move reports)
+        let stopping = std.sync.Atomic.new<bool>(false)
+        let lock = WorktreeLock.new()
+        defer lock.release()
+
+        // P1-A: Resumed turn that emits a tool step and then fails with "MCP server one: Session not found"
+        // MUST NOT be retried (counter_file has exactly 1 line) and returns session_lost: false!
+        let step_turn = Turn {
+            id: core.domain.MessageId.new("m-step"),
+            thread_id: plan(),
+            actor_id: .None,
+            text: "Send email",
+            harness: .Some("claude-code"),
+            model: .None,
+            resume_driver_id: .Some("ses-1"),
+        }
+        signals.open(step_turn.id)
+        let res1 = run_chore_turn(config, step_turn, signals, reports, stopping, lock)
+        assert res1 is .Ended { outcome: .Failed { reason }, session_lost: false, .. }
+            && reason.contains("Session not found")
+        let runs1 = std.sys.Fs.read_text(counter_file)?
+        assert runs1.lines().len() == 1
+
+        // P1-B: Turn requiring prior transcript handoff where fetch_messages fails (port 1 unreachable)
+        // MUST fail cleanly WITHOUT spawning the driver (counter_file still has 1 line) and report handoff_delivered: false!
+        let handoff_turn = Turn {
+            id: core.domain.MessageId.new("m-handoff"),
+            thread_id: plan(),
+            actor_id: .None,
+            text: "Continue",
+            harness: .Some("claude-code"),
+            model: .None,
+            include_prior_transcript: true,
+        }
+        signals.open(handoff_turn.id)
+        let res2 = run_chore_turn(config, handoff_turn, signals, reports, stopping, lock)
+        assert res2 is .Ended { outcome: .Failed { reason }, driver_session_id: .None, handoff_delivered: false, .. }
+            && reason.contains("Couldn't load prior conversation")
+        let runs2 = std.sys.Fs.read_text(counter_file)?
+        assert runs2.lines().len() == 1
     }
 }

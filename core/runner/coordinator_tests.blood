@@ -549,11 +549,13 @@ priv fn failed(reason: str) -> Report {
 test "a session that can't go on is dropped, and transient pre-text errors preserve the session" {
     let cases: Vec<(Vec<Report>, Option<str>, bool)> = [
         ([failed("Claude exited with code 1: No conversation found with session ID: old")], .None, true),
-        ([.Said { text: "Hm." }, failed("thread/resume failed: no rollout found for thread id old")], .None, true),
-        ([.Said { text: "Hm." }, failed("RESUME_TARGET_NOT_FOUND")], .None, true),
+        ([failed("thread/resume failed: no rollout found for thread id old")], .None, true),
+        ([failed("RESUME_TARGET_NOT_FOUND")], .None, true),
         ([failed("Session not found")], .None, true),
         ([failed("Unknown session")], .None, true),
         ([failed("Conversation not found")], .None, true),
+        // Mid-turn "Session not found" after the agent already spoke MUST NOT drop the session!
+        ([.Said { text: "Hm." }, failed("MCP server one: Session not found")], .Some("old"), false),
         // Auth errors mentioning "session" MUST NEVER drop a good driver_session!
         ([failed("Invalid session token. Please sign in again.")], .Some("old"), false),
         ([failed("401 Unauthorized: session not found")], .Some("old"), false),
@@ -1101,6 +1103,88 @@ test "needs_transcript_handoff survives failed fresh turns, failed handoff fetch
     let _ = w.c.synced(w.snapshot, w.seq)
     let t7_acts = w.serve(w.say("m-7", "user", "After restart")?)?
     assert t7_acts.len() == 1 && t7_acts[0] is .Start(t7) && t7.resume_driver_id.is_none() && t7.include_prior_transcript
+}
+
+test "mid-turn Session not found after a tool step does not drop driver_session, AI Agent briefing is preserved on fallback, and live device move enables handoff" {
+    let w = World.new()?
+    // P1-A: Resumed turn emits a tool step ("send_email") then fails with "MCP server one: Session not found".
+    // Coordinator must NOT drop driver_session or mark needs_transcript_handoff!
+    let _ = w.serve(w.say("m-1", "user", "First")?)?
+    let _ = w.serve(w.report(.Ended { outcome: .Completed, checkpoint: .None, driver_session_id: .Some("ses-1") }))?
+    let _ = w.serve(w.say("m-2", "user", "Send it")?)?
+    let _ = w.serve(w.report(step("completed", "send_email", "{}")))?
+    let _ = w.serve(w.report(.Ended { outcome: .Failed { reason: "MCP server one: Session not found" }, checkpoint: .None, driver_session_id: .Some("ses-1") }))?
+    let t3_acts = w.serve(w.say("m-3", "user", "Next")?)?
+    assert t3_acts.len() == 1 && t3_acts[0] is .Start(t3) && t3.resume_driver_id == .Some("ses-1") && !t3.include_prior_transcript
+    let _ = w.serve(w.report(.Ended { outcome: .Completed, checkpoint: .None, driver_session_id: .Some("ses-1") }))?
+
+    // P1-C: An AI Agent thread carries `fresh_briefing` with its instructions on resumed turns so a lost-session
+    // fallback in turn.blood preserves both agent instructions and prior conversation!
+    let agent_id = core.domain.ThingId.new("agent-ops")
+    let cfg = core.domain.AgentConfig {
+        handle: "Ops",
+        instructions: "Always verify backups before deploying.",
+        harness: "claude-code",
+        model: .None,
+        device_id: .Some(core.domain.DeviceId.new(LAPTOP)),
+    }
+    let _ = w.run(.CreateThing {
+        id: agent_id.clone(),
+        workspace_id: den(),
+        kind: core.domain.AGENT_KIND,
+        name: "Ops Agent",
+        payload_json: std.json.encode(cfg),
+        override_of: .None,
+        disabled: false,
+    })?
+    let agent_thread = core.domain.ThreadId.new("s-agent")
+    let _ = w.run(.CreateThread {
+        id: agent_thread.clone(),
+        workspace_id: den(),
+        actor_id: ada(),
+        device_id: .Some(core.domain.DeviceId.new(LAPTOP)),
+        title: "Ops Thread",
+    })?
+    if w.snapshot.threads.get_cloned(agent_thread) is .Some(t) {
+        w.snapshot.threads.insert(agent_thread.clone(), core.domain.Thread { agent_thing_id: .Some(agent_id), ..t })
+    }
+    let a1 = w.serve(w.run(.AppendMessage {
+        id: core.domain.MessageId.new("am-1"), thread_id: agent_thread.clone(), author_id: .Some(ada()),
+        role: "user", content: "Check status", parts: [],
+    })?)?
+    assert a1.len() == 1 && a1[0] is .Start(at1) && at1.text.contains("Always verify backups before deploying.")
+    let _ = w.serve(w.c.report(w.snapshot, agent_thread, .Ended { outcome: .Completed, checkpoint: .None, driver_session_id: .Some("ag-ses-1") }))?
+    let a2 = w.serve(w.run(.AppendMessage {
+        id: core.domain.MessageId.new("am-2"), thread_id: agent_thread.clone(), author_id: .Some(ada()),
+        role: "user", content: "Deploy now", parts: [],
+    })?)?
+    assert a2.len() == 1 && a2[0] is .Start(at2)
+        && at2.resume_driver_id == .Some("ag-ses-1")
+        && at2.fresh_briefing.contains("Always verify backups before deploying.")
+
+    // P2-1: Thread created AFTER startup on another device ("desktop") with prior prompts and driver_session: None,
+    // then moved to this device ("laptop") via ConfigureThread -> gets include_prior_transcript: true!
+    let moved_thread = core.domain.ThreadId.new("s-moved-live")
+    let _ = w.run(.CreateThread {
+        id: moved_thread.clone(),
+        workspace_id: den(),
+        actor_id: ada(),
+        device_id: .Some(core.domain.DeviceId.new("desktop")),
+        title: "Moved Live",
+    })?
+    let _ = w.run(.AppendMessage {
+        id: core.domain.MessageId.new("mm-1"), thread_id: moved_thread.clone(), author_id: .Some(ada()),
+        role: "user", content: "Started on desktop", parts: [],
+    })?
+    let _ = w.run(.ConfigureThread {
+        thread_id: moved_thread.clone(), actor_id: .Some(ada()), device_id: .Some(core.domain.DeviceId.new(LAPTOP)),
+        harness: .None, model: .None,
+    })?
+    let m2 = w.serve(w.run(.AppendMessage {
+        id: core.domain.MessageId.new("mm-2"), thread_id: moved_thread, author_id: .Some(ada()),
+        role: "user", content: "Continue on laptop", parts: [],
+    })?)?
+    assert m2.len() == 1 && m2[0] is .Start(mt2) && mt2.resume_driver_id.is_none() && mt2.include_prior_transcript
 }
 
 test "shared child keeps using its saved parent worktree_path after parent moves to another device" {

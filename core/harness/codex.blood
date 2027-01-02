@@ -281,8 +281,16 @@ pub fn run_codex_app_server(
     }
     server.start_by_ns = turn.log.cancel.start_by_ns
     let talked = try turn.talk(mut server, config, prompt, on_event, on_permission, should_cancel)
-    if talked is .Err(e) { turn.log.stopped_by(e, should_cancel()) }
+    let session_lost_err: Option<str> = match talked {
+        .Err(HarnessError.SessionLost(why)) => .Some(why.clone()),
+        .Err(e) => {
+            turn.log.stopped_by(e, should_cancel())
+            .None
+        },
+        .Ok(_) => .None,
+    }
     let (exit_code, stderr) = server.stop(turn.log.cancel.grace_expired, turn.log.patience(config))
+    if session_lost_err is .Some(why) { fail HarnessError.SessionLost(why) }
     let CodexTurn { log, thread_id, .. } = move turn
     log.finish("Codex", exit_code, stderr, thread_id, on_event)
 }
@@ -348,7 +356,9 @@ priv fn open_codex_thread(mut server: CodexServer, config: AcpThreadConfig, give
         match server.call("thread/resume", codex_thread_params(config, .Some(earlier.clone())), give_up)? {
             .Ok(_) => return earlier,
             .Err(why) => {
-                if config.fail_on_missing_session || !why.contains("no rollout found") {
+                if why.contains("no rollout found") {
+                    if config.fail_on_missing_session { fail HarnessError.SessionLost(why) }
+                } else {
                     fail HarnessError.Protocol(classify_auth_error("Codex", why))
                 }
             },

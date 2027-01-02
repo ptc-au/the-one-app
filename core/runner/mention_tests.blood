@@ -224,6 +224,29 @@ test "channel mentions deliver free-text answers and keep 0-option free-text que
     // 0-option free-text question stays open and accepts a plain channel reply.
     let asked2 = w.hear(turn.thread_id, .Asked { summary: "Any notes?", options: [], question_seq: 2, allow_free_text: true })
     assert asked2.len() == 1 && asked2[0] is .Post(.PostChannelMessage { .. })
+
+    // P2-2: Explicitly @mentioning a different agent while Campus waits on a free-text question
+    // must NOT be swallowed as Campus's answer; Helper should start instead!
+    let helper_cfg = core.domain.AgentConfig {
+        handle: "Helper",
+        instructions: "Help out.",
+        harness: "codex",
+        model: .Some("big"),
+        device_id: .Some(core.domain.DeviceId.new(LAPTOP)),
+    }
+    let _ = w.run(.CreateThing {
+        id: core.domain.ThingId.new("helper"),
+        workspace_id: den(),
+        kind: core.domain.AGENT_KIND,
+        name: "Helper",
+        payload_json: std.json.encode(helper_cfg),
+        override_of: .None,
+        disabled: false,
+    })?
+    let other_acts = w.post("m-other", "m-1", "@Helper check logs")?
+    assert other_acts.len() == 1 && other_acts[0] is .Start(other_turn) && other_turn.agent_id == .Some(core.domain.ThingId.new("helper"))
+
+    // Plain reply still answers Campus's open 0-option free-text question.
     let ans2 = w.post("m-3", "m-1", "Keep it fast")?
     assert ans2 == [Action.Answer { turn_id: turn.id.clone(), option_id: .Some("Keep it fast"), question_seq: 2 }]
 }

@@ -1295,33 +1295,41 @@ priv fn open_session(
 ) -> Result<SessionNewInfo, str> needs { std.sys.Process } fails { HarnessError } {
     // A loaded session first repeats everything that was said in it, which people have already seen.
     let (old_calls, old_events): (Map<str, ToolCallState>, Vec<HarnessEvent>) = (Map.new(), [])
-    if can_load && config.resume_driver_id is .Some(sid) && sid.len() > 0 {
-        let load_id = jsonrpc.Id.int(next_id)
-        next_id = next_id + 1i64
-        write_reply(
-            mut child,
-            encode_session_load(
-                load_id, sid, config.cwd, config.mcp_url, config.thread_id, config.actor_id, config.mcp_token, config.agent_thing_id,
-            )?,
-            mut pending, mut stderr_buf, cancel, should_cancel,
-        )?
-        let reply = wait_for_response(
-            mut child, mut pending, mut stderr_buf, "session/load", load_id, .None, mut cancel,
-            mut old_calls, mut old_events, { _ev => true }, { _summary, _opts, _has_exited => .None }, should_cancel,
-        )?
-        match reply {
-            .None => return .Err("ACP process closed stdout during session/load"),
-            .Some((loaded, .None)) => {
-                let options: Vec<std.json.Value> = match try std.json.decode<AcpSessionNewResultWire>(loaded ?? "{}") {
-                    .Ok(wire) => wire.config_options ?? [],
-                    .Err(_) => [],
-                }
-                return .Ok(session_info(sid, options))
-            },
-            .Some((_, .Some(err))) => {
-                if !is_missing_session(err) { return .Err(acp_rpc_error_message("session/load failed", err)) }
-                if config.fail_on_missing_session { return .Err("resume_target_not_found: ${acp_rpc_error_message("session/load failed", err)}") }
-            },
+    if config.resume_driver_id is .Some(sid) && sid.len() > 0 {
+        if !can_load {
+            if config.fail_on_missing_session {
+                fail HarnessError.SessionLost("ACP agent does not support loadSession")
+            }
+        } else {
+            let load_id = jsonrpc.Id.int(next_id)
+            next_id = next_id + 1i64
+            write_reply(
+                mut child,
+                encode_session_load(
+                    load_id, sid, config.cwd, config.mcp_url, config.thread_id, config.actor_id, config.mcp_token, config.agent_thing_id,
+                )?,
+                mut pending, mut stderr_buf, cancel, should_cancel,
+            )?
+            let reply = wait_for_response(
+                mut child, mut pending, mut stderr_buf, "session/load", load_id, .None, mut cancel,
+                mut old_calls, mut old_events, { _ev => true }, { _summary, _opts, _has_exited => .None }, should_cancel,
+            )?
+            match reply {
+                .None => return .Err("ACP process closed stdout during session/load"),
+                .Some((loaded, .None)) => {
+                    let options: Vec<std.json.Value> = match try std.json.decode<AcpSessionNewResultWire>(loaded ?? "{}") {
+                        .Ok(wire) => wire.config_options ?? [],
+                        .Err(_) => [],
+                    }
+                    return .Ok(session_info(sid, options))
+                },
+                .Some((_, .Some(err))) => {
+                    if !is_missing_session(err) { return .Err(acp_rpc_error_message("session/load failed", err)) }
+                    if config.fail_on_missing_session {
+                        fail HarnessError.SessionLost("resume_target_not_found: ${acp_rpc_error_message("session/load failed", err)}")
+                    }
+                },
+            }
         }
     }
     let new_id = jsonrpc.Id.int(next_id)
@@ -1495,7 +1503,10 @@ priv fn run_acp_stdio_stream(
         }
     }
 
-    if protocol_res is .Err(e) {
+    let session_lost_err: Option<str> = .None
+    if protocol_res is .Err(HarnessError.SessionLost(why)) {
+        session_lost_err = .Some(why.clone())
+    } else if protocol_res is .Err(e) {
         let err_msg = e.why()
         if !cancel.sent {
             if acp_sid_opt is .Some(sid) {
@@ -1509,6 +1520,7 @@ priv fn run_acp_stdio_stream(
 
     child.close_stdin()
     let exit_code = wait_cli_exit(move child, mut stderr_buf, cancel.grace_expired, config.shutdown_timeout_ns)
+    if session_lost_err is .Some(why) { fail HarnessError.SessionLost(why) }
     let stderr_str = stderr_buf.into_text()
 
     if turn_error is .Some(reason) {

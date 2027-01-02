@@ -512,12 +512,11 @@ test "Codex item/tool/requestUserInput asks each question with free-text enabled
         let empty_answers = json_at(json_at(noted(dir2, "user_input_answer"), "result"), "answers")
         assert std.json.encode(empty_answers) == "{}"
 
-        // With fail_on_missing_session: true, Codex fails with no rollout found instead of silently starting fresh.
+        // With fail_on_missing_session: true, Codex returns typed HarnessError.SessionLost instead of silently starting fresh.
         let temp3 = std.test.TempDir.with_prefix("one-codex-lost")?
         defer temp3.close_quiet()
         let dir3 = temp3.path().clone()
         let lost_cfg = AcpThreadConfig { resume_driver_id: .Some("t-gone"), fail_on_missing_session: true, ..codex_config(dir3) }
-        let lost_done = run_acp_prompt(mock_codex(dir3)?, lost_cfg, "work")?
-        assert ending(lost_done) is .TurnFailed { reason } && reason.lower().contains("no rollout found")
+        assert (try run_acp_prompt(mock_codex(dir3)?, lost_cfg, "work")) is .Err(HarnessError.SessionLost(_))
     }
 }

@@ -90,12 +90,14 @@ pub enum HarnessError {
     Process(str),
     Git(str),
     MalformedFrame(str),
+    /// The saved resume session could not be reopened before any prompt was sent.
+    SessionLost(str),
 }
 
 /// What went wrong, in words for people.
 fn HarnessError.why(e: HarnessError) -> str {
     match e {
-        .Protocol(why) | .Process(why) | .Git(why) | .MalformedFrame(why) => why.clone(),
+        .Protocol(why) | .Process(why) | .Git(why) | .MalformedFrame(why) | .SessionLost(why) => why.clone(),
         .UnknownDriver { id } => "there is no driver $id",
     }
 }

@@ -42,6 +42,8 @@ pub struct Turn {
     pub workdir_override: Option<str> = .None,
     /// Set when starting a fresh driver session on a thread with prior history (lost session, harness/device switch).
     pub include_prior_transcript: bool = false,
+    /// Thread/agent briefing carried on resumed turns so a lost-session fallback to a fresh session preserves it.
+    pub fresh_briefing: str = "",
 }
 
 @derive(Eq, Show)
@@ -65,6 +67,7 @@ pub enum Report {
         checkpoint: Option<core.domain.MessagePart>,
         driver_session_id: Option<str> = .None,
         handoff_delivered: bool = true,
+        session_lost: bool = false,
     },
     /// What `Action.Tidy` asked for is over.
     Tidied { ok: bool = true },
@@ -278,8 +281,13 @@ pub fn Coordinator.observe(
                 // A busy thread that comes from another device left its turn there. One that was here already may only look
                 // busy, because the end of its turn is still on the way to the server.
                 if device_id.is_none() || !c.note_owner(thread_id, device_id) { continue }
-                let busy = snapshot.threads.get_view(thread_id) is .Some(s) && s.status is .Working | .NeedsYou { .. }
-                if busy && c.runs(snapshot, thread_id) && c.index_of(thread_id).is_none() { out.push(set_status(thread_id, .Idle)) }
+                if snapshot.threads.get_view(thread_id) is .Some(s) {
+                    if s.has_prompt && s.driver_session.is_none() {
+                        c.needs_transcript_handoff.insert(thread_id.clone())
+                    }
+                    let busy = s.status is .Working | .NeedsYou { .. }
+                    if busy && c.runs(snapshot, thread_id) && c.index_of(thread_id).is_none() { out.push(set_status(thread_id, .Idle)) }
+                }
             },
             // Only this runner knows whether the device is online, so what the server made of a lost connection doesn't count.
             .DeviceEnrolled { id, .. } | .DeviceOnlineChanged { id, .. } => {
@@ -357,12 +365,14 @@ pub fn Coordinator.report(
                 out.push(set_status(thread, .Working))
             }
         },
-        .Ended { outcome, checkpoint, driver_session_id, handoff_delivered } => {
+        .Ended { outcome, checkpoint, driver_session_id, handoff_delivered, session_lost } => {
             if outcome is .Failed { reason } && c.work[i].posted == 0 && c.work[i].text.trim() == reason.trim() {
                 c.work[i].text = ""
                 c.work[i].spoke = false
             }
-            if c.work[i].resumed && outcome is .Failed { reason } && is_lost_session(reason) {
+            let lost = session_lost
+                || (c.work[i].resumed && !c.work[i].spoke && c.work[i].steps.is_empty() && outcome is .Failed { reason } && is_lost_session(reason))
+            if lost {
                 // Going on with this session would fail every time, so the next turn starts a new one with a transcript handoff.
                 c.keep_session(i, .None, mut out)
                 c.needs_transcript_handoff.insert(thread.clone())
@@ -635,8 +645,10 @@ priv fn Coordinator.start(
         last_words: "",
         cut_off: false,
     })
-    // An agent that goes on with its own session was told before who it is.
-    let briefing = if resume_driver_id.is_some() { "" } else { thread_briefing(snapshot, s) }
+    // An agent that goes on with its own session was told before who it is; carry `fresh_briefing` in case
+    // the runner falls back to a fresh session on a lost resume target.
+    let full_briefing = thread_briefing(snapshot, s)
+    let (briefing, fresh_briefing) = if resume_driver_id.is_some() { ("", full_briefing) } else { (full_briefing, "") }
     out.push(set_status(thread, .Working))
     out.push(.Start(Turn {
         id: prompt.id.clone(),
@@ -655,6 +667,7 @@ priv fn Coordinator.start(
         worktree,
         workdir_override,
         include_prior_transcript,
+        fresh_briefing,
     }))
 }
 
@@ -726,11 +739,12 @@ priv fn Report.without_nul(r: Report) -> Report {
             question_seq,
             allow_free_text,
         },
-        .Ended { outcome: .Failed { reason }, checkpoint, driver_session_id, handoff_delivered } => .Ended {
+        .Ended { outcome: .Failed { reason }, checkpoint, driver_session_id, handoff_delivered, session_lost } => .Ended {
             outcome: .Failed { reason: strip_nul(reason) },
             checkpoint: checkpoint.clone(),
             driver_session_id: driver_session_id.clone(),
             handoff_delivered,
+            session_lost,
         },
         .Placed { .. } | .Step { .. } | .Ended { .. } | .QuestionWithdrawn { .. } | .Tidied { .. } | .RecoveredWakeups { .. } => r.clone(),
     }

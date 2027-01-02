@@ -248,6 +248,10 @@ priv fn start_mentions(mut c: Coordinator, mut out: Vec<Action>) {
 
 /// Passes on a person's choice when an agent in this thread waits for one. Anything else is only talk between people.
 priv fn answer_agent(mut c: Coordinator, snapshot: core.domain.Snapshot, said: ChannelWords, mut out: Vec<Action>) -> bool {
+    let channel_ws: Option<core.domain.WorkspaceId> = match snapshot.channels.get_view(said.channel_id) {
+        .Some(ch) => .Some(ch.workspace_id.clone()),
+        .None => .None,
+    }
     for w in mut c.mentions {
         if !w.waiting_question || w.place.channel_id != said.channel_id || w.place.root_id != said.root_id { continue }
         if core.domain.require_device_access(snapshot, c.device_id, said.author_id, w.workspace_id) is .Err(_) { continue }
@@ -257,6 +261,14 @@ priv fn answer_agent(mut c: Coordinator, snapshot: core.domain.Snapshot, said: C
         let answer_id: Option<str> = if chosen.is_some() {
             chosen
         } else if w.allow_free_text {
+            // If the message explicitly @mentions a different agent, let that agent handle it instead of swallowing it.
+            let mentions_other = if channel_ws is .Some(ws) {
+                core.domain.find_mentioned_agents(snapshot, ws, said.text)
+                    .any({ pair => pair.0.id != w.place.agent_id })
+            } else {
+                false
+            }
+            if mentions_other { continue }
             .Some(if !stripped.is_empty() { stripped } else { said.text.clone() })
         } else {
             continue

@@ -278,16 +278,15 @@ test "Pi respawns cleanly without --session when a saved session is rejected at 
         for ev in done.events { if ev is .TurnStarted { started_count += 1 } }
         assert started_count == 1
 
-        // With fail_on_missing_session: true, Pi reports session not found instead of silently starting fresh.
+        // With fail_on_missing_session: true, Pi returns typed HarnessError.SessionLost instead of silently starting fresh.
         let missing_cfg = AcpThreadConfig {
             resume_driver_id: .Some("$dir/does-not-exist.jsonl"),
             fail_on_missing_session: true,
             ..pi_config(dir)
         }
-        assert (try run_acp_prompt(mock_pi(dir)?, missing_cfg, "retry")) is .Err(HarnessError.Protocol("session not found"))
+        assert (try run_acp_prompt(mock_pi(dir)?, missing_cfg, "retry")) is .Err(HarnessError.SessionLost(_))
 
         let strict_bad = AcpThreadConfig { fail_on_missing_session: true, ..config.clone() }
-        let strict_done = run_acp_prompt(mock_pi(dir)?, strict_bad, "retry")?
-        assert ending(strict_done) == .TurnFailed { reason: "session not found" }
+        assert (try run_acp_prompt(mock_pi(dir)?, strict_bad, "retry")) is .Err(HarnessError.SessionLost(_))
     }
 }
