@@ -102,7 +102,7 @@ fn HarnessError.why(e: HarnessError) -> str {
 
 /// What a Claude Code session sets for the programs that it starts. An agent that gets these acts as part of that
 /// session. The last one would make an Electron app that an agent starts run as Node.js.
-priv const PARENT_SESSION_VARS: [str; 14] = [
+priv const PARENT_SESSION_VARS: [str; 15] = [
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CODE_SESSION_ID",
@@ -117,6 +117,7 @@ priv const PARENT_SESSION_VARS: [str; 14] = [
     "CLAUDE_PID",
     "CLAUDE_AGENT_SDK_VERSION",
     "ELECTRON_RUN_AS_NODE",
+    "ONE_RUNNER_SERVER",
 ]
 
 /// The environment of a program that is started from here: this process's own, without what is about the session that it

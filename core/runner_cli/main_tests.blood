@@ -25,29 +25,42 @@ test "the command line names each network once, with its device and the agents t
 
 test "bad --server errors never echo invite tokens or credentials" {
     provide { std.sys.Env.Test, std.sys.SystemFs } {
-        let bad_args = RunnerArgs {
-            server: ["ftp://alice:hunter2@one.example.com/join?token=supersecret999#fragsecret"],
-            device: ["laptop"],
-            workdir: ".",
-            driver_override: [],
-            from_app_data: .None,
-            data: .None,
+        let cases: [str; 6] = [
+            "ftp://alice:hunter2@one.example.com/join?token=supersecret999#fragsecret",
+            "alice:hunter2@one.dev",
+            "https:/alice:hunter2@one.dev",
+            "ftp://alice:hun/ter2@one.dev",
+            "hun?ter2",
+            "bare-pasted-secret-token-xyz",
+        ]
+        for raw in cases {
+            let bad_args = RunnerArgs {
+                server: [raw.clone()],
+                device: ["laptop"],
+                workdir: ".",
+                driver_override: [],
+                from_app_data: .None,
+                data: .None,
+            }
+            let .Err(BadArgs { why }) = try configs_from(bad_args, "/work", "/data") else {
+                assert false
+                return
+            }
+            assert !why.contains("supersecret999")
+            assert !why.contains("fragsecret")
+            assert !why.contains("hunter2")
+            assert !why.contains("hun/ter2")
+            assert !why.contains("hun")
+            assert !why.contains("bare-pasted-secret-token-xyz")
         }
-        let .Err(BadArgs { why }) = try configs_from(bad_args, "/work", "/data") else {
-            assert false
-            return
-        }
-        assert !why.contains("supersecret999")
-        assert !why.contains("fragsecret")
-        assert !why.contains("hunter2")
     }
 }
 
-test "ONE_RUNNER_SERVER supplies servers when --server is omitted" {
+test "ONE_RUNNER_SERVER splits on newlines only and preserves commas in tokens" {
     provide { std.sys.Env.Test, std.sys.SystemFs } {
         std.sys.Env.Test.set(
             "ONE_RUNNER_SERVER",
-            "https://a.example.com/join?token=tokA, http://127.0.0.1:9000/join?token=tokB\n",
+            "https://a.example.com/join?token=tok,with,comma\nhttp://127.0.0.1:9000/join?token=tokB\n",
         )
         let args = RunnerArgs {
             server: [],
@@ -59,7 +72,7 @@ test "ONE_RUNNER_SERVER supplies servers when --server is omitted" {
         }
         let configs = configs_from(args, "/work", "/data")?
         assert configs.len() == 2
-        assert configs[0].base_url == "https://a.example.com" && configs[0].token == "tokA"
+        assert configs[0].base_url == "https://a.example.com" && configs[0].token == "tok,with,comma"
         assert configs[1].base_url == "http://127.0.0.1:9000" && configs[1].token == "tokB"
     }
 }
@@ -140,6 +153,28 @@ test "--server-file loads private invite files and rejects symlinks, dirs, and l
             data: .None,
         }
         assert (try configs_from(loose_args, "/work", "/data")) is .Err(BadArgs { why }) && why.contains("0600")
+
+        // Oversized (> 64 KiB) server file is rejected.
+        let big_path = "${dir.path()}/big.txt"
+        {
+            let bfd = std.sys.Fs.open_mode_os(
+                std.path.OsPath.from_str(big_path),
+                std.sys.OpenHow.ReadWriteCreateNoFollow,
+                384u32,
+            )?
+            defer std.sys.Fs.close_quiet(move bfd)
+            std.sys.Fs.truncate(bfd, MAX_SERVER_FILE_BYTES + 1)?
+        }
+        let big_args = RunnerArgs {
+            server: [],
+            server_file: .Some(big_path),
+            device: ["mac"],
+            workdir: ".",
+            driver_override: [],
+            from_app_data: .None,
+            data: .None,
+        }
+        assert (try configs_from(big_args, "/work", "/data")) is .Err(BadArgs { why }) && why.contains("limit")
 
         // Both --server and --server-file is rejected.
         let both_args = RunnerArgs {

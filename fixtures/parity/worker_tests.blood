@@ -19,7 +19,7 @@ priv fn exists(pid: u32) -> bool needs { std.sys.Process } {
 }
 
 priv fn add(mut worker: core.plugin_worker.PluginWorker, count: u64) -> str
-    needs { std.sys.Process, std.sys.Clock } fails { core.plugin_worker.WorkerError }
+    needs { std.sys.Process, std.sys.Clock, std.sys.Env } fails { core.plugin_worker.WorkerError }
 {
     worker.tool_call("add", "{\"count\":$count}")?
 }
@@ -192,7 +192,7 @@ test "a server worker with no time to answer times out" {
 }
 
 priv fn start_error(move config: core.plugin_worker.WorkerConfig) -> Option<core.plugin_worker.WorkerError>
-    needs { std.sys.Process, std.sys.Clock }
+    needs { std.sys.Process, std.sys.Clock, std.sys.Env }
 {
     match try core.plugin_worker.PluginWorker.start(config) {
         .Ok(worker) => { let _ = worker.stop(); .None },

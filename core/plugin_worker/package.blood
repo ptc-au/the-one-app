@@ -1,7 +1,7 @@
 /// Runs the server side of a plugin in a process of its own.
 Package {
     name: "core.plugin_worker"
-    caps: [.Clock, .Process]
+    caps: [.Clock, .Env, .Process]
     deps: [
         Dep { name: "core.plugins" }
         Dep { name: "jsonrpc", source: .Blood }

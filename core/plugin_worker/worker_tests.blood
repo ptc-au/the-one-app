@@ -47,8 +47,29 @@ test "filter_env_entries strips parent secrets and keeps only allowlisted and ex
     }
 }
 
+test "sanitized_command uses std.sys.Env.vars without spawning printenv even with empty PATH or --version" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("ONE_SECRET_TEST", "super-secret-value")
+        std.sys.Env.Test.set("LANG", "C.UTF-8")
+        let cfg = WorkerConfig {
+            id: core.plugins.PluginId.new("env.probe"),
+            revision: core.plugins.PluginRevision.new("v1"),
+            command: std.sys.command("/bin/true"),
+            env_allowlist: ["--version", "LANG"],
+        }
+        let cmd = sanitized_command(cfg)
+        let .Some(env) = cmd.env else { assert false; return }
+        assert env.contains("LANG=C.UTF-8")
+        for entry in env {
+            assert !entry.contains("ONE_SECRET_TEST")
+            assert !entry.contains("super-secret-value")
+            assert !entry.contains("--version")
+        }
+    }
+}
+
 test "spawned plugin worker does not inherit parent secret env vars" {
-    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, std.sys.SystemEnv } {
         // Spawn a real worker process with default allowlist + one explicit var.
         let cmd = std.sys.command("python3")
         cmd.args = ["-c", ENV_WORKER_PY.clone()]

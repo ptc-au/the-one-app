@@ -57,7 +57,7 @@ pub linear struct PluginWorker {
 
 /// Starts the worker and asks for its manifest.
 pub fn PluginWorker.start(move config: WorkerConfig) -> PluginWorker
-    needs { std.sys.Process, std.sys.Clock } fails { WorkerError }
+    needs { std.sys.Process, std.sys.Clock, std.sys.Env } fails { WorkerError }
 {
     let (process, manifest) = launch(config)?
     PluginWorker { config, manifest, process: .Some(move process), next_id: 1 }
@@ -75,7 +75,7 @@ pub fn PluginWorker.pid(worker: PluginWorker) -> Option<u32> {
 
 /// Runs a server tool and returns its output as JSON.
 pub fn PluginWorker.tool_call(mut worker: PluginWorker, name: str, input_json: str) -> str
-    needs { std.sys.Process, std.sys.Clock } fails { WorkerError }
+    needs { std.sys.Process, std.sys.Clock, std.sys.Env } fails { WorkerError }
 {
     if !worker.manifest.server_tools.contains(name) { fail .NoTool { name: name.clone() } }
     let call = core.plugins.ToolCall { name: name.clone(), input_json: input_json.clone() }
@@ -88,7 +88,7 @@ pub fn PluginWorker.tool_call(mut worker: PluginWorker, name: str, input_json: s
 
 /// Tells the plugin about something, and returns once it has dealt with it.
 pub fn PluginWorker.event(mut worker: PluginWorker, name: str, payload_json: str)
-    needs { std.sys.Process, std.sys.Clock } fails { WorkerError }
+    needs { std.sys.Process, std.sys.Clock, std.sys.Env } fails { WorkerError }
 {
     let event = core.plugins.PluginEvent { name: name.clone(), payload_json: payload_json.clone() }
     let _ = worker.call(core.plugins.WORKER_EVENT, std.json.encode(event))?
@@ -121,7 +121,7 @@ priv fn PluginWorker.discard(mut worker: PluginWorker, message: str) -> WorkerEr
 }
 
 priv fn PluginWorker.call(mut worker: PluginWorker, method: str, move params_json: str) -> jsonrpc.Response
-    needs { std.sys.Process, std.sys.Clock } fails { WorkerError }
+    needs { std.sys.Process, std.sys.Clock, std.sys.Env } fails { WorkerError }
 {
     let process: WorkerProcess = match std.mem.replace<Option<WorkerProcess>>(mut worker.process, .None) {
         .Some(process) => move process,

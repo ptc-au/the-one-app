@@ -57,6 +57,7 @@ pub struct ToolCallState {
     pub payload_json: str,
     pub raw_input: Option<str> = .None,
     pub content: Option<str> = .None,
+    pub is_secret: bool = false,
 }
 
 /// An answer the agent accepts to a permission request. `kind` is ACP's hint, such as `allow_once` or `reject_once`.
@@ -544,25 +545,88 @@ priv fn can_load_session(init_result: str) -> bool {
 priv const REDACTED_PAYLOAD_JSON: str = "{\"redacted\":true}"
 priv const SECRET_READ_SUMMARY: str = "Read secret"
 priv const SAFE_SECRET_META_KEYS: [str; 4] = ["thing_id", "id", "name", "secret_id"]
+priv const SECRET_READ_TOKEN: str = "secret_read"
+priv const JSON_SECRET_KEYS: [str; 20] = [
+    "password", "passwd", "secret", "token", "apikey", "authorization",
+    "cookie", "setcookie", "privatekey", "credential", "credentials",
+    "accesstoken", "refreshtoken", "idtoken", "clientsecret", "apitoken",
+    "authtoken", "bearertoken", "sessiontoken", "xapikey",
+]
 
-/// Returns true if `name` refers to a `secret_read` tool (bare or MCP-prefixed).
-pub fn is_secret_read_tool(name: str) -> bool {
-    let low = std.text.lower(name.trim())
-    low == "secret_read"
-        || low.ends_with("__secret_read")
-        || low.ends_with(":secret_read")
-        || low.ends_with("/secret_read")
-        || low.ends_with(".secret_read")
+priv fn is_ascii_alnum(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
 }
 
-priv fn first_word(text: str) -> str {
-    let trimmed = text.trim()
-    let end = trimmed.skip_bytes(0, { b => b != 32 && b != 9 && b != 10 && b != 13 && b != 40 })
-    trimmed[0..end].clone()
+/// Returns true if `name` contains `secret_read` as a whole token (bare, single/double
+/// underscore, colon/slash/dot-prefixed, or embedded in a title like `Read secret_read`).
+pub fn is_secret_read_tool(name: str) -> bool {
+    let low = std.text.lower(name)
+    let needle_len = SECRET_READ_TOKEN.len()
+    if low.len() < needle_len { return false }
+    let i = 0u64
+    while i + needle_len <= low.len() {
+        if low.matches_at(i, SECRET_READ_TOKEN) {
+            let before_ok = i == 0 || !is_ascii_alnum(low.byte(i - 1))
+            let end = i + needle_len
+            let after_ok = end == low.len() || (!is_ascii_alnum(low.byte(end)) && low.byte(end) != 95u8)
+            if before_ok && after_ok { return true }
+        }
+        i += 1
+    }
+    false
 }
 
 priv fn is_secret_read_call(name: str, summary: str) -> bool {
-    is_secret_read_tool(name) || is_secret_read_tool(first_word(summary))
+    is_secret_read_tool(name) || is_secret_read_tool(summary)
+}
+
+priv fn is_json_secret_key(key: str) -> bool {
+    let norm = std.text.lower(key).replace("_", "").replace("-", "")
+    JSON_SECRET_KEYS.any({ secret => norm == secret })
+}
+
+priv fn write_redacted_json(val: std.json.Value, redact_whole_str: bool, mut out: std.text.Builder) {
+    match val {
+        .Null => out.push_str("null"),
+        .Bool { value } => out.push_str(if value { "true" } else { "false" }),
+        .Number { .. } => out.push_str(std.json.encode(val)),
+        .Str { value } => {
+            let clean = if redact_whole_str && !value.is_empty() { "[REDACTED]" } else { redact_secrets(value) }
+            out.push_str(std.json.encode(clean))
+        },
+        .List { items } => {
+            out.push_str("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push_str(",") }
+                write_redacted_json(items[i], false, mut out)
+            }
+            out.push_str("]")
+        },
+        .Object { keys, values } => {
+            out.push_str("{")
+            for i in 0..keys.len() {
+                if i > 0 { out.push_str(",") }
+                let k = keys[i]
+                out.push_str(std.json.encode(k))
+                out.push_str(":")
+                write_redacted_json(values[i], is_json_secret_key(k), mut out)
+            }
+            out.push_str("}")
+        },
+    }
+}
+
+/// Redacts secrets inside `payload_json` via the JSON AST so `payload_json` always remains
+/// valid JSON (preserving `null`, numbers, booleans, and string escaping).
+priv fn redact_json_payload(raw: str) -> str {
+    match try std.json.Value.parse(raw) {
+        .Ok(val) => {
+            let out = std.text.Builder.new()
+            write_redacted_json(val, false, mut out)
+            out.finish()
+        },
+        .Err(_) => std.json.encode(redact_secrets(raw)),
+    }
 }
 
 priv fn sanitize_secret_read_payload(status: str, payload_json: str, has_output: bool) -> str {
@@ -594,7 +658,7 @@ priv fn sanitize_secret_read_payload(status: str, payload_json: str, has_output:
 }
 
 /// Sanitizes a `MessagePart` before persistence or streaming: `secret_read` tool calls never
-/// retain raw secret bytes, and all other tool calls are passed through `redact_secrets`.
+/// retain raw secret bytes, and all other tool calls are redacted via JSON-AST + `redact_secrets`.
 pub fn sanitize_tool_part(part: core.domain.MessagePart) -> core.domain.MessagePart {
     match part {
         .ToolCall { call_id, name, status, summary, payload_json } => {
@@ -612,7 +676,7 @@ pub fn sanitize_tool_part(part: core.domain.MessagePart) -> core.domain.MessageP
                     name: name.clone(),
                     status: status.clone(),
                     summary: redact_secrets(summary),
-                    payload_json: redact_secrets(payload_json),
+                    payload_json: redact_json_payload(payload_json),
                 }
             }
         },
@@ -620,15 +684,11 @@ pub fn sanitize_tool_part(part: core.domain.MessagePart) -> core.domain.MessageP
     }
 }
 
-priv fn redact_opt(val: Option<str>) -> Option<str> {
-    match val {
-        .Some(s) => .Some(redact_secrets(s)),
-        .None => .None,
-    }
-}
-
 /// Merges a partial `tool_call` or `tool_call_update` delta into the per-turn tool-call
 /// state map, preserving previously received fields when omitted by later updates.
+/// Raw `raw_input`/`content` remain intact in `state` for non-secret calls so
+/// `resolve_permission_summary` always shows the exact command to the approver;
+/// only the emitted `MessagePart.ToolCall` is redacted.
 pub fn merge_tool_call(
     mut state: Map<str, ToolCallState>,
     move delta: ToolCallDelta,
@@ -636,7 +696,12 @@ pub fn merge_tool_call(
     let call_id = delta.call_id.clone()
     let has_output = delta.content.is_some()
         || (delta.payload_json.is_some() && delta.payload_json != delta.raw_input)
-    let raw_merged = match state.get_cloned(call_id) {
+    let prev_opt = state.get_cloned(call_id)
+    let prev_is_secret = match prev_opt {
+        .Some(prev) => prev.is_secret,
+        .None => false,
+    }
+    let raw_merged = match prev_opt {
         .Some(prev) => ToolCallState {
             call_id: prev.call_id,
             name: delta.name ?? prev.name,
@@ -645,6 +710,7 @@ pub fn merge_tool_call(
             payload_json: delta.payload_json ?? prev.payload_json,
             raw_input: if delta.raw_input.is_some() { delta.raw_input } else { prev.raw_input },
             content: if delta.content.is_some() { delta.content } else { prev.content },
+            is_secret: prev.is_secret,
         },
         .None => {
             let summary = delta.summary ?? ""
@@ -660,40 +726,43 @@ pub fn merge_tool_call(
                 payload_json: delta.payload_json ?? "{}",
                 raw_input: delta.raw_input,
                 content: delta.content,
+                is_secret: false,
             }
         },
     }
-    let merged = if is_secret_read_call(raw_merged.name, raw_merged.summary) {
+    let is_secret = prev_is_secret || is_secret_read_call(raw_merged.name, raw_merged.summary)
+    if is_secret {
         let safe_payload = sanitize_secret_read_payload(raw_merged.status, raw_merged.payload_json, has_output)
-        ToolCallState {
+        let saved = ToolCallState {
+            call_id: raw_merged.call_id.clone(),
+            name: raw_merged.name.clone(),
+            status: raw_merged.status.clone(),
+            summary: SECRET_READ_SUMMARY.clone(),
+            payload_json: safe_payload.clone(),
+            raw_input: .None,
+            content: .None,
+            is_secret: true,
+        }
+        let part = core.domain.MessagePart.ToolCall {
             call_id: raw_merged.call_id,
             name: raw_merged.name,
             status: raw_merged.status,
             summary: SECRET_READ_SUMMARY.clone(),
             payload_json: move safe_payload,
-            raw_input: .None,
-            content: .None,
         }
+        state.insert(move call_id, move saved)
+        part
     } else {
-        ToolCallState {
-            call_id: raw_merged.call_id,
-            name: raw_merged.name,
-            status: raw_merged.status,
+        let part = core.domain.MessagePart.ToolCall {
+            call_id: raw_merged.call_id.clone(),
+            name: raw_merged.name.clone(),
+            status: raw_merged.status.clone(),
             summary: redact_secrets(raw_merged.summary),
-            payload_json: redact_secrets(raw_merged.payload_json),
-            raw_input: redact_opt(raw_merged.raw_input),
-            content: redact_opt(raw_merged.content),
+            payload_json: redact_json_payload(raw_merged.payload_json),
         }
+        state.insert(move call_id, move raw_merged)
+        part
     }
-    let part = core.domain.MessagePart.ToolCall {
-        call_id: merged.call_id.clone(),
-        name: merged.name.clone(),
-        status: merged.status.clone(),
-        summary: merged.summary.clone(),
-        payload_json: merged.payload_json.clone(),
-    }
-    state.insert(move call_id, move merged)
-    part
 }
 
 priv fn extract_stop_reason(result_json: Option<str>) -> Option<str> {

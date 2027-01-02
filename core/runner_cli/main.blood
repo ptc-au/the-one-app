@@ -19,6 +19,12 @@ pub struct RunnerArgs {
 priv const QUIT_CHECK_NS: u64 = 250_000_000
 priv const SERVER_ENV: str = "ONE_RUNNER_SERVER"
 priv const GROUP_OTHER_MASK: u16 = 63u16
+priv const MAX_SERVER_FILE_BYTES: u64 = 65_536
+
+priv struct ServerEntry {
+    source: str,
+    raw: str,
+}
 
 pub struct BadArgs { pub why: str }
 
@@ -81,20 +87,37 @@ priv fn start(args: RunnerArgs)
     }
 }
 
-/// Strips query and fragment (which carry invite tokens) and redacts any embedded credentials.
-priv fn safe_server_label(raw: str) -> str {
-    let cut = raw.len()
-    if (try raw.find("?")) is .Ok(at) && at < cut { cut = at }
-    if (try raw.find("#")) is .Ok(at) && at < cut { cut = at }
-    core.harness.redact_secrets(raw[0..cut])
+/// Extracts only `host[:port]` from an already-parsed base URL (no userinfo, path, query, or fragment).
+priv fn safe_host_label(base_url: str) -> str {
+    let rest = match try base_url.find("://") {
+        .Ok(at) => base_url[at + 3..base_url.len()].clone(),
+        .Err(_) => return "server",
+    }
+    let cut = rest.len()
+    for sep in ["/", "?", "#"] {
+        if (try rest.find(sep)) is .Ok(at) && at < cut { cut = at }
+    }
+    let auth = rest[0..cut].clone()
+    let host = match try auth.rfind("@") {
+        .Ok(at) => auth[at + 1..auth.len()].clone(),
+        .Err(_) => auth,
+    }
+    if host.is_empty() { "server" } else { host }
 }
 
-priv fn read_server_file(path: str) -> Vec<str> needs { std.sys.Fs } fails { BadArgs } {
-    let st = std.sys.Fs.stat_os(std.path.OsPath.from_str(path)) catch {
-        std.sys.IoError { kind, .. } => fail BadArgs { why: "--server-file: ${kind.message()}" },
+priv fn read_server_file(path: str) -> Vec<ServerEntry> needs { std.sys.Fs } fails { BadArgs } {
+    let os_path = std.path.OsPath.from_str(path)
+    let fd = std.sys.Fs.open_os(os_path, std.sys.OpenHow.ReadNonBlockNoFollow) catch {
+        std.sys.IoError { kind, .. } => {
+            if (try std.sys.Fs.stat_os(os_path)) is .Ok(st) && st.kind == .Symlink {
+                fail BadArgs { why: "--server-file must not be a symlink" }
+            }
+            fail BadArgs { why: "--server-file: ${kind.message()}" }
+        },
     }
-    if st.kind == .Symlink {
-        fail BadArgs { why: "--server-file must not be a symlink" }
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd) catch {
+        std.sys.IoError { kind, .. } => fail BadArgs { why: "--server-file: ${kind.message()}" },
     }
     if st.kind != .File {
         fail BadArgs { why: "--server-file must be a regular file" }
@@ -102,15 +125,22 @@ priv fn read_server_file(path: str) -> Vec<str> needs { std.sys.Fs } fails { Bad
     if (st.mode & GROUP_OTHER_MASK) != 0u16 {
         fail BadArgs { why: "--server-file must not be accessible by group or others (chmod 0600)" }
     }
-    let text = std.sys.Fs.read_text(path) catch {
+    if st.len > MAX_SERVER_FILE_BYTES {
+        fail BadArgs { why: "--server-file exceeds $MAX_SERVER_FILE_BYTES byte limit" }
+    }
+    let bytes = std.sys.Fs.read_regular_bounded_fd(fd, MAX_SERVER_FILE_BYTES) catch {
         std.sys.IoError { kind, .. } => fail BadArgs { why: "--server-file: ${kind.message()}" },
+    }
+    let text = bytes.to_str() catch {
         std.Malformed { .. } => fail BadArgs { why: "--server-file isn't valid UTF-8" },
     }
-    let out: Vec<str> = []
+    let out: Vec<ServerEntry> = []
+    let line_no: u64 = 0
     for line in text.split("\n") {
+        line_no += 1
         let trimmed = line.trim()
         if trimmed.is_empty() || trimmed.starts_with("#") { continue }
-        out.push(trimmed.clone())
+        out.push(ServerEntry { source: "--server-file line $line_no", raw: trimmed.clone() })
     }
     if out.len() == 0 {
         fail BadArgs { why: "--server-file has no server URLs" }
@@ -118,23 +148,28 @@ priv fn read_server_file(path: str) -> Vec<str> needs { std.sys.Fs } fails { Bad
     out
 }
 
-priv fn parse_server_env(raw: str) -> Vec<str> {
-    let out: Vec<str> = []
+priv fn parse_server_env(raw: str) -> Vec<ServerEntry> {
+    let out: Vec<ServerEntry> = []
+    let line_no: u64 = 0
     for line in raw.split("\n") {
-        for part in line.split(",") {
-            let trimmed = part.trim()
-            if !trimmed.is_empty() { out.push(trimmed.clone()) }
-        }
+        line_no += 1
+        let trimmed = line.trim()
+        if trimmed.is_empty() || trimmed.starts_with("#") { continue }
+        out.push(ServerEntry { source: "$SERVER_ENV line $line_no", raw: trimmed.clone() })
     }
     out
 }
 
-priv fn servers_from(args: RunnerArgs) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { BadArgs } {
+priv fn servers_from(args: RunnerArgs) -> Vec<ServerEntry> needs { std.sys.Env, std.sys.Fs } fails { BadArgs } {
     if args.server.len() > 0 && args.server_file.is_some() {
         fail BadArgs { why: "use either --server or --server-file, not both" }
     }
     if args.server.len() > 0 {
-        return args.server.clone()
+        let out: Vec<ServerEntry> = []
+        for i in 0..args.server.len() {
+            out.push(ServerEntry { source: "--server #${i + 1}", raw: args.server[i].clone() })
+        }
+        return out
     }
     if args.server_file is .Some(path) {
         return read_server_file(path)?
@@ -155,12 +190,13 @@ pub fn configs_from(args: RunnerArgs, workdir: str, data_dir: str) -> Vec<core.r
     let drivers = drivers_from(args)?
     let out: Vec<core.runner.RunnerConfig> = []
     for i in 0..servers.len() {
-        let invite = core.client.parse_invite(servers[i], .None) catch {
-            bad => fail BadArgs { why: "--server ${safe_server_label(servers[i])}: ${core.harness.redact_secrets(bad.describe())}" },
+        let entry = servers[i]
+        let invite = core.client.parse_invite(entry.raw, .None) catch {
+            bad => fail BadArgs { why: "${entry.source}: ${core.harness.redact_secrets(bad.describe())}" },
         }
         if args.device[i].trim().is_empty() { fail BadArgs { why: "--device must not be blank" } }
         for other in out {
-            if other.base_url == invite.base_url { fail BadArgs { why: "--server ${safe_server_label(invite.base_url)} is there twice" } }
+            if other.base_url == invite.base_url { fail BadArgs { why: "${entry.source}: server ${safe_host_label(invite.base_url)} is there twice" } }
         }
         out.push(core.runner.RunnerConfig {
             base_url: invite.base_url.clone(),

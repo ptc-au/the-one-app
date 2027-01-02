@@ -16,7 +16,7 @@ linear struct WorkerProcess {
 
 /// Starts a process that turned out to be the right plugin.
 fn launch(config: WorkerConfig) -> (WorkerProcess, core.plugins.PluginManifest)
-    needs { std.sys.Process, std.sys.Clock } fails { WorkerError }
+    needs { std.sys.Process, std.sys.Clock, std.sys.Env } fails { WorkerError }
 {
     let cmd = sanitized_command(config)
     let io = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
@@ -49,20 +49,6 @@ priv fn is_valid_env_name(name: str) -> bool {
     true
 }
 
-/// Reads a single environment variable from the parent process without inheriting any other vars.
-priv fn parent_env_var(key: str) -> Option<str> needs { std.sys.Process } {
-    let cmd = std.sys.command("printenv")
-    std.sys.arg(mut cmd, key)
-    let .Ok(out) = try std.sys.Process.run_status(cmd) else { return .None }
-    if out.status != (.Code { code: 0u8 }) { return .None }
-    let val = out.stdout
-    if val.ends_with("\n") {
-        .Some(val[0..val.len() - 1].clone())
-    } else {
-        .Some(val)
-    }
-}
-
 /// Builds an explicit environment containing only allowlisted parent variables plus any explicit
 /// `command.env` entries, so a plugin worker never inherits parent secrets.
 priv fn filter_env_entries(
@@ -93,20 +79,12 @@ priv fn filter_env_entries(
     out
 }
 
-priv fn sanitized_command(config: WorkerConfig) -> std.sys.Command needs { std.sys.Process } {
+priv fn sanitized_command(config: WorkerConfig) -> std.sys.Command needs { std.sys.Env } {
     let explicit = match config.command.env {
         .Some(entries) => entries.clone(),
         .None => [],
     }
-    let parent_vars: Vec<(str, str)> = []
-    let seen: Set<str> = Set.new()
-    for key in config.env_allowlist {
-        if !is_valid_env_name(key) || !seen.insert(key.clone()) { continue }
-        if parent_env_var(key) is .Some(val) {
-            parent_vars.push((key.clone(), val))
-        }
-    }
-    let entries = filter_env_entries(parent_vars, config.env_allowlist, explicit)
+    let entries = filter_env_entries(std.sys.Env.vars(), config.env_allowlist, explicit)
     let cmd = std.sys.command(config.command.program)
     cmd.args = config.command.args.clone()
     cmd.cwd = config.command.cwd.clone()

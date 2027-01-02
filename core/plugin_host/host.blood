@@ -199,10 +199,10 @@ priv fn PluginHost.open_code(host: PluginHost, release: PluginRelease, backend: 
         .Wasm => {
             let .Some(path) = release.wasm_path else { fail .NoBuild { backend } }
             check_plugin_binary_file(path)?
-            let wasm = std.sys.Fs.read(path) catch {
-                std.sys.IoError { path, kind } => fail PluginError.Io { message: "$path: $kind" },
+            let wasm = std.sys.Fs.read_regular_bounded_nofollow(path, MAX_PLUGIN_BINARY_BYTES) catch {
+                std.sys.IoError { path: io_path, kind } => fail PluginError.Io { message: "$io_path: $kind" },
             }
-            let engine = WasmEngine.compile(wasm)?
+            let engine = WasmEngine.compile(wasm.view_of())?
             errdefer engine.close()
             let instance = WasmInstance.start(engine, host.config.wasm_limits)?
             .Wasm { engine: move engine, instance: move instance }
