@@ -24,17 +24,17 @@ pub fn expanded_search_path() -> str needs { std.sys.Env } {
 pub fn find_cli_binary(binary: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     if binary.is_empty() { return .None }
     if binary.contains("/") {
-        return if is_executable_file(binary) { .Some(binary.clone()) } else { .None }
+        return if is_regular_file(binary) { .Some(binary.clone()) } else { .None }
     }
     for dir in expanded_search_path().split(":") {
         if dir.is_empty() { continue }
         let candidate = "$dir/$binary"
-        if is_executable_file(candidate) { return .Some(move candidate) }
+        if is_regular_file(candidate) { return .Some(move candidate) }
     }
     .None
 }
 
-priv fn is_executable_file(path: str) -> bool needs { std.sys.Fs } {
+priv fn is_regular_file(path: str) -> bool needs { std.sys.Fs } {
     let .Ok(real) = try std.sys.Fs.resolve(path) else { return false }
     let .Ok(meta) = try std.sys.Fs.stat(real) else { return false }
     meta.kind == .File
@@ -202,7 +202,7 @@ priv fn probe_claude(command: str, cwd: str, give_up: || -> bool) -> std.json.Va
     std.sys.arg(mut cmd, "--settings")
     std.sys.arg(mut cmd, "{\"disableAllHooks\":true}")
     // Claude refuses this flag on a computer whose MCP servers are managed.
-    if !CLAUDE_MANAGED_MCP.any({ path => is_executable_file(path) }) { std.sys.arg(mut cmd, "--strict-mcp-config") }
+    if !CLAUDE_MANAGED_MCP.any({ path => is_regular_file(path) }) { std.sys.arg(mut cmd, "--strict-mcp-config") }
     if !cwd.is_empty() { std.sys.in_dir(mut cmd, cwd) }
     cmd.env = .Some(merged_env([
         ("PATH", expanded_search_path()),
@@ -265,6 +265,9 @@ priv fn claude_provider(move base: core.domain.ServerProvider, answer: Result<st
             models,
             ..base
         }
+    }
+    if live.is_empty() {
+        return core.domain.ServerProvider { state: .Warning, auth_status: .Authenticated, message: .Some("claude didn't list its models"), ..base }
     }
     core.domain.ServerProvider { state: .Ready, auth_status: .Authenticated, models, ..base }
 }

@@ -165,6 +165,21 @@ test "Claude Code shows the models that it really has by version, and never stay
     }
 }
 
+test "a Claude that answers without a usable model gets a warning and the curated ones, unless it is signed out" {
+    let base = builtin_provider_snapshot("claude-code") ?? { assert false; return }
+    for models in [
+        "", "\"models\":[],", "\"models\":null,", "\"models\":{\"value\":\"opus\"},", "\"models\":\"opus\",",
+        "\"models\":[{\"value\":\"default\",\"resolvedModel\":\"claude-opus-5-6\"},{\"value\":\" \"},{\"displayName\":\"Opus\"},7,null],",
+    ] {
+        for (token, state, auth) in [("claude.ai", core.domain.ProviderState.Warning, core.domain.ProviderAuthStatus.Authenticated), ("none", .Error, .Unauthenticated)] {
+            let answer = std.json.Value.parse("{$models\"account\":{\"tokenSource\":\"$token\"}}")?
+            let claude = claude_provider(base.clone(), .Ok(answer))
+            assert claude.state == state && claude.auth_status == auth && claude.models == base.models
+            assert (claude.message == .Some("claude didn't list its models")) == (state == .Warning)
+        }
+    }
+}
+
 test "only a Claude that has no token, key or other login is signed out" {
     for (account, signed_in) in [
         ("{}", true), ("{\"tokenSource\":\"none\"}", false), ("{\"tokenSource\":\"claude.ai\"}", true),
