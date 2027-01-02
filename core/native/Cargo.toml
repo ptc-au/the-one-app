@@ -13,6 +13,9 @@ object = { version = "0.40", default-features = false, features = ["read_core", 
 # An interpreter, since iOS allows no JIT. Blood's own WebAssembly uses SIMD.
 wasmi = { version = "2.0", default-features = false, features = ["std", "stable", "validate", "simd", "auto-dispatch"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 wat = "1"
 

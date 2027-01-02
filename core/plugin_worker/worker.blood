@@ -13,9 +13,15 @@ priv const FULL_PIPE_WAIT: std.time.Duration = std.time.millis(1)
 /// How long a worker that closed its stdout has to exit, for its exit code.
 priv const EXIT_WAIT: std.time.Duration = std.time.millis(500)
 
+/// The wait before a second new process in a row. It doubles up to the longest, until a call works.
+priv const FIRST_RESTART_WAIT_NS: u64 = 100_000_000
+priv const LONGEST_RESTART_WAIT_NS: u64 = 30_000_000_000
+
 @derive(Eq, Show)
 pub enum WorkerError {
     CannotStart { message: str },
+    /// The worker keeps failing, so it isn't started again yet. The call didn't run.
+    BackingOff { wait_ms: u64 },
     /// The process ended during the call, or since the one before. The call may have run.
     Crashed { exit: std.sys.Exit, stderr: str },
     /// The worker took too long and was killed. The call may have run.
@@ -46,13 +52,15 @@ pub struct WorkerConfig {
 }
 
 /// The server side of one plugin in one network. A call that kills the process says so, and the next
-/// one starts a new process.
+/// one starts a new process. When that one fails too, there is a growing wait before each other one.
 @sealed
 pub linear struct PluginWorker {
     priv config: WorkerConfig,
     priv manifest: core.plugins.PluginManifest,
     priv process: Option<WorkerProcess>,
     priv next_id: i64,
+    priv consecutive_failures: u64,
+    priv next_restart_after_ns: u64,
 }
 
 /// Starts the worker and asks for its manifest.
@@ -60,7 +68,7 @@ pub fn PluginWorker.start(move config: WorkerConfig) -> PluginWorker
     needs { std.sys.Process, std.sys.Clock, std.sys.Env } fails { WorkerError }
 {
     let (process, manifest) = launch(config)?
-    PluginWorker { config, manifest, process: .Some(move process), next_id: 1 }
+    PluginWorker { config, manifest, process: .Some(move process), next_id: 1, consecutive_failures: 0, next_restart_after_ns: 0 }
 }
 
 pub fn PluginWorker.manifest(worker: PluginWorker) -> view core.plugins.PluginManifest { worker.manifest }
@@ -77,12 +85,15 @@ pub fn PluginWorker.pid(worker: PluginWorker) -> Option<u32> {
 pub fn PluginWorker.tool_call(mut worker: PluginWorker, name: str, input_json: str) -> str
     needs { std.sys.Process, std.sys.Clock, std.sys.Env } fails { WorkerError }
 {
+    // Before looking at the tools, because a new process brings its own manifest.
+    worker.ensure_running()?
     if !worker.manifest.server_tools.contains(name) { fail .NoTool { name: name.clone() } }
     let call = core.plugins.ToolCall { name: name.clone(), input_json: input_json.clone() }
     let response = worker.call(core.plugins.WORKER_TOOL_CALL, std.json.encode(call))?
     let output = response.decode_result<core.plugins.ToolOutput>() catch {
         jsonrpc.Error { message, .. } => fail worker.discard(message),
     }
+    worker.consecutive_failures = 0
     output.output_json
 }
 
@@ -92,6 +103,7 @@ pub fn PluginWorker.event(mut worker: PluginWorker, name: str, payload_json: str
 {
     let event = core.plugins.PluginEvent { name: name.clone(), payload_json: payload_json.clone() }
     let _ = worker.call(core.plugins.WORKER_EVENT, std.json.encode(event))?
+    worker.consecutive_failures = 0
 }
 
 /// Asks the worker to end, and kills it if it doesn't. Returns how it ended, or `.None` if it was killed
@@ -113,7 +125,8 @@ pub fn PluginWorker.stop(move worker: PluginWorker) -> Option<std.sys.Exit> need
 }
 
 /// Kills a worker whose answer makes no sense.
-priv fn PluginWorker.discard(mut worker: PluginWorker, message: str) -> WorkerError needs { std.sys.Process } {
+priv fn PluginWorker.discard(mut worker: PluginWorker, message: str) -> WorkerError needs { std.sys.Process, std.sys.Clock } {
+    worker.failed()
     match std.mem.replace<Option<WorkerProcess>>(mut worker.process, .None) {
         .Some(process) => process.end(.BadReply { message: message.clone() }),
         .None => .BadReply { message: message.clone(), stderr: "" },
@@ -123,24 +136,57 @@ priv fn PluginWorker.discard(mut worker: PluginWorker, message: str) -> WorkerEr
 priv fn PluginWorker.call(mut worker: PluginWorker, method: str, move params_json: str) -> jsonrpc.Response
     needs { std.sys.Process, std.sys.Clock, std.sys.Env } fails { WorkerError }
 {
-    let process: WorkerProcess = match std.mem.replace<Option<WorkerProcess>>(mut worker.process, .None) {
-        .Some(process) => move process,
-        .None => {
-            let (process, manifest) = launch(worker.config)?
-            worker.manifest = manifest
-            move process
-        },
-    }
+    worker.ensure_running()?
+    let .Some(process) = std.mem.replace<Option<WorkerProcess>>(mut worker.process, .None) else { fail .CannotStart { message: "the worker isn't running" } }
     let id = worker.next_id
     worker.next_id += 1
     let request = jsonrpc.Request { id: .Int(id), method: method.clone(), params: .Some(params_json) }
-    let (process, response) = process.exchange(request, worker.config.call_timeout)?
+    let (process, response) = process.exchange(request, worker.config.call_timeout) catch {
+        error => {
+            worker.failed()
+            fail error
+        },
+    }
+    worker.keep(move process)
+    match response.outcome {
+        .Error { error } => {
+            worker.consecutive_failures = 0
+            fail .Fault { message: error.message.clone() }
+        },
+        .Result { .. } => response,
+    }
+}
+
+/// Starts a new process if the last one ended.
+priv fn PluginWorker.ensure_running(mut worker: PluginWorker) needs { std.sys.Process, std.sys.Clock, std.sys.Env } fails { WorkerError } {
+    if worker.process.is_some() { return }
+    let now = std.sys.Clock.now()
+    if now < worker.next_restart_after_ns { fail .BackingOff { wait_ms: (worker.next_restart_after_ns - now + 999_999) / 1_000_000 } }
+    let (process, manifest) = launch(worker.config) catch {
+        error => {
+            worker.failed()
+            fail error
+        },
+    }
+    worker.manifest = manifest
+    worker.keep(move process)
+}
+
+/// The first failure costs no wait, so that one bad call doesn't hold up the next.
+priv fn PluginWorker.failed(mut worker: PluginWorker) needs { std.sys.Clock } {
+    worker.consecutive_failures += 1
+    worker.next_restart_after_ns = std.sys.Clock.now() + restart_wait_ns(worker.consecutive_failures)
+}
+
+priv fn restart_wait_ns(failures: u64) -> u64 {
+    if failures < 2 { return 0 }
+    // More doublings than these are past the longest wait, and would overflow in the end.
+    std.num.min(FIRST_RESTART_WAIT_NS << std.num.min(failures - 2, 10), LONGEST_RESTART_WAIT_NS)
+}
+
+priv fn PluginWorker.keep(mut worker: PluginWorker, move process: WorkerProcess) needs { std.sys.Process } {
     match std.mem.replace<Option<WorkerProcess>>(mut worker.process, .Some(move process)) {
         .Some(old) => old.kill(),
         .None => (),
-    }
-    match response.outcome {
-        .Error { error } => fail .Fault { message: error.message.clone() },
-        .Result { .. } => response,
     }
 }

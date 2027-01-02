@@ -200,15 +200,15 @@ fn open_library(path: &str) -> u64 {
 }
 
 #[cfg(unix)]
-#[test]
-fn a_library_that_was_cut_off_is_refused() {
-    let dir = std::env::temp_dir().join(format!("one-native-cut-{}", std::process::id()));
+fn temp_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("one-native-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[cfg(unix)]
+fn build_library(dir: &std::path::Path, code: &str) -> std::path::PathBuf {
     let (source, library) = (dir.join("plugin.c"), dir.join("plugin.so"));
-    // The data makes the library larger than the pages that loading it touches.
-    let code = "#include <stdint.h>\n#include <stddef.h>\n\
-        const char padding[1 << 20] = {1};\n\
-        uint64_t one_plugin_call(const uint8_t *in, size_t len, uint8_t *out, size_t cap) { return len + padding[0]; }\n";
     std::fs::write(&source, code).unwrap();
     let built = std::process::Command::new("cc")
         .args(["-shared", "-fPIC", "-o"])
@@ -216,6 +216,148 @@ fn a_library_that_was_cut_off_is_refused() {
         .status()
         .unwrap();
     assert!(built.success());
+    library
+}
+
+#[cfg(unix)]
+fn assert_refused(path: &str, why: &str) {
+    assert_eq!(open_library(path), 0, "{path}");
+    assert_eq!(one_native_last_error_code(), Code::Invalid as i32);
+    assert!(last_error().contains(why), "{}", last_error());
+}
+
+#[cfg(unix)]
+#[test]
+fn only_an_absolute_path_to_a_regular_file_of_bounded_size_is_loaded() {
+    let dir = temp_dir("paths");
+    let code = "#include <stdint.h>\n#include <stddef.h>\n\
+        uint64_t one_plugin_call(const uint8_t *in, size_t len, uint8_t *out, size_t cap) { return 1; }\n";
+    let library = build_library(&dir, code);
+    let image = open_library(library.to_str().unwrap());
+    assert_ne!(image, 0, "{}", last_error());
+    one_dylib_close(image);
+
+    let link = dir.join("link.so");
+    std::os::unix::fs::symlink(&library, &link).unwrap();
+    assert_eq!(open_library(link.to_str().unwrap()), 0);
+
+    assert_refused("plugin.so", "not an absolute path");
+    assert_refused("./plugin.so", "not an absolute path");
+    assert_refused("", "not an absolute path");
+    assert_refused(dir.to_str().unwrap(), "not a regular file");
+
+    // Opening a pipe that nobody writes to would wait for ever.
+    let pipe = dir.join("pipe.so");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    assert_refused(pipe.to_str().unwrap(), "not a regular file");
+
+    // The library itself is fine, and only its length is not.
+    let limit = super::dylib::MAX_PLUGIN_BINARY_BYTES;
+    let file = std::fs::OpenOptions::new().write(true).open(&library);
+    let file = file.unwrap();
+    file.set_len(limit + 1).unwrap();
+    assert_refused(library.to_str().unwrap(), "byte limit");
+    file.set_len(limit).unwrap();
+    let image = open_library(library.to_str().unwrap());
+    assert_ne!(image, 0, "{}", last_error());
+    one_dylib_close(image);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A library that looks like it has a Blood runtime of its own, and keeps count of `thread_leave`.
+/// The length of the input says what a call does.
+#[cfg(unix)]
+const OWN_RUNTIME: &str = r#"
+#include <stdint.h>
+#include <stddef.h>
+#include <stdatomic.h>
+static _Thread_local int entered, in_call;
+static atomic_int leaves, wrong, waiting, go;
+void blood_thread_leave(void) {
+    if (!entered || in_call) wrong++;
+    entered = 0;
+    leaves++;
+}
+int32_t blood_cdylib_last_trap(void) { return 0; }
+const char *blood_last_trap_msg(void) { return 0; }
+uint64_t one_plugin_call(const uint8_t *in, size_t len, uint8_t *out, size_t cap) {
+    uint64_t result = 0;
+    entered = in_call = 1;
+    switch (len) {
+        case 1: result = leaves; break;
+        case 2: result = wrong; break;
+        case 3: waiting = 1; while (!go) {} break;
+        case 4: result = waiting; break;
+        case 5: go = 1; break;
+    }
+    in_call = 0;
+    return result;
+}
+"#;
+
+#[cfg(unix)]
+#[test]
+fn each_thread_leaves_a_closed_library_itself_and_never_during_a_call() {
+    const LEAVES: usize = 1;
+    const WRONG: usize = 2;
+    const WAIT: usize = 3;
+    const IS_WAITING: usize = 4;
+    const GO: usize = 5;
+    let ask = |image: u64, what: usize| unsafe {
+        one_dylib_call(image, [0u8; 8].as_ptr(), what, null_mut(), 0)
+    };
+    let dir = temp_dir("threads");
+    let library = build_library(&dir, OWN_RUNTIME);
+    let path = library.to_str().unwrap();
+    // Both handles are the same library, so this one can count what closing the other does.
+    let (watch, image) = (open_library(path), open_library(path));
+    assert!(watch != 0 && image != 0, "{}", last_error());
+
+    std::thread::scope(|scope| {
+        let caller = scope.spawn(|| {
+            assert_eq!(ask(image, WAIT), 0);
+            // The library was closed during that call, and this thread left it right after.
+            ask(watch, LEAVES)
+        });
+        while ask(watch, IS_WAITING) == 0 {
+            std::thread::yield_now();
+        }
+        // This thread never called through `image`, so it has nothing to leave.
+        one_dylib_close(image);
+        assert_eq!(ask(watch, LEAVES), 0);
+        assert_eq!(ask(image, LEAVES), Code::NotFound as i64);
+        ask(watch, GO);
+        assert_eq!(caller.join().unwrap(), 1);
+    });
+
+    // Another thread's close is noticed at this one's next use of a library, and only once.
+    let image = open_library(path);
+    assert_eq!(ask(image, LEAVES), 1);
+    std::thread::scope(|scope| scope.spawn(|| one_dylib_close(image)).join().unwrap());
+    one_dylib_close(image);
+    assert_eq!(ask(watch, LEAVES), 2);
+    assert_eq!(ask(watch, LEAVES), 2);
+
+    // The closing thread leaves at once.
+    let image = open_library(path);
+    assert_eq!(ask(image, LEAVES), 2);
+    one_dylib_close(image);
+    assert_eq!(ask(watch, LEAVES), 3);
+    assert_eq!(ask(watch, WRONG), 0);
+    one_dylib_close(watch);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_library_that_was_cut_off_is_refused() {
+    let dir = temp_dir("cut");
+    // The data makes the library larger than the pages that loading it touches.
+    let code = "#include <stdint.h>\n#include <stddef.h>\n\
+        const char padding[1 << 20] = {1};\n\
+        uint64_t one_plugin_call(const uint8_t *in, size_t len, uint8_t *out, size_t cap) { return len + padding[0]; }\n";
+    let library = build_library(&dir, code);
 
     let image = open_library(library.to_str().unwrap());
     assert_ne!(image, 0, "{}", last_error());

@@ -4,6 +4,10 @@ priv const CONNECT_MS: u64 = 10_000
 priv const SEND_MS: u64 = 10_000
 /// "true" when a thread or channel goes on after the messages in the answer.
 priv const HAS_MORE: str = "X-Has-More"
+/// Together far more than any log holds, as the server fills a page with megabytes. Without them, a broken or hostile server
+/// could fill this device's memory.
+pub const MAX_FETCH_PAGES: u64 = 256
+pub const MAX_FETCH_MESSAGES: u64 = 100_000
 
 /// Why the server couldn't be used. The network stays readable from the cache.
 @derive(Eq, Show)
@@ -218,17 +222,19 @@ priv fn fetch_pages<M: std.Json>(url: str, filter: str, token: str, reader: core
 {
     let out: Vec<M> = []
     let after: u64 = 0
-    loop {
+    for _ in 0..MAX_FETCH_PAGES {
         let response = get("$url?after_seq=$after$filter", token, reader)?
         let page = response.json<Vec<M>>() catch { e => fail LinkError.BadReply { why: e.describe() } }
         let has_more = response.header(HAS_MORE) == .Some("true")
         if has_more && (page.len() == 0 || seq_of(page[page.len() - 1]) <= after) {
             fail LinkError.BadReply { why: "the server sent the same messages again" }
         }
+        if page.len() > MAX_FETCH_MESSAGES - out.len() { fail LinkError.BadReply { why: "too many messages" } }
         if page.len() > 0 { after = seq_of(page[page.len() - 1]) }
         out.append_move(page)
         if !has_more { return out }
     }
+    fail LinkError.BadReply { why: "too many pages" }
 }
 
 priv fn get_json<T: std.Json>(url: str, token: str, reader: core.domain.Actor) -> T needs { http.Client } fails { LinkError } {
@@ -265,6 +271,8 @@ pub fn connect_ws(base_url: str, token: str) -> Link
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls }
     fails { LinkError }
 {
+    // Nothing in the token may start another header.
+    if has_control(token) { fail refused(401) }
     let url = ws_url(base_url)?
     let max = core.wire.MAX_MESSAGE_BYTES
     let config = http.WsDialConfig {
@@ -341,9 +349,9 @@ pub fn poll_ws(mut net: JoinedNetwork, mut link: Link, wait_ms: u64) -> bool
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { LinkError }
 {
-    let was_ready = net.sync.action() == .Ready
     let .Some(msg) = link.poll(wait_ms)? else { return false }
-    if net.receive(msg) is .NeedResync { .. } && was_ready { link.send(net.subscribe_msg())? }
+    let _ = net.receive(msg)
+    if net.take_resync() is .Some(resync) { link.send(resync)? }
     true
 }
 

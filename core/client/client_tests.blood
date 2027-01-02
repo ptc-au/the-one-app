@@ -1111,3 +1111,72 @@ test "oversized save_draft deletes stale row and LRU prune never drops the draft
         assert loaded.get_cloned("a-just-saved") == .Some("fresh text")
     }
 }
+
+test "an invite with control characters is damaged" {
+    for name in ["token", "as", "workspace"] {
+        for bad in ["%0d%0a", "%00", "%1f", "%7f"] {
+            for value in ["ab${bad}cd", "ab$bad"] {
+                assert (try parse_invite("https://one.example.com/join?$name=$value", .None)) is .Err(.Damaged)
+                assert (try parse_invite("one://join?$name=$value", .Some("https://one.example.com"))) is .Err(.Damaged)
+            }
+        }
+    }
+    assert parse_invite("https://one.example.com/join?token=%C3%A9%20x", .None)?.token == "é x"
+}
+
+test "an invite to an IPv6 address keeps its brackets" {
+    let invite = parse_invite("http://[::1]:8080/join?token=abc", .None)?
+    assert invite == Invite { base_url: "http://[::1]:8080", token: "abc" }
+    assert parse_invite(invite.base_url, .None)?.base_url == invite.base_url
+    assert parse_invite("https://[2001:DB8::1]/join?token=abc", .None)?.base_url == "https://[2001:db8::1]"
+}
+
+test "a token that could start another header is never sent" {
+    provide { std.sys.Host, tls.Disabled, http.LiteralLookup } {
+        for token in ["good\r\nX-Actor-Id: admin", "good\n", "good\u{0}", "good\u{7f}"] {
+            match try connect_ws("http://127.0.0.1:1", token) {
+                .Ok(link) => {
+                    link.close()
+                    assert false
+                },
+                .Err(e) => assert e is .Refused { status: 401, .. },
+            }
+        }
+    }
+}
+
+/// Answers every page of thread "t" up to `pages`, each with one message, and always says that there are more.
+priv fn stub_pages(pages: u64) needs { http.ClientStubCtrl } fails { http.InvalidHeader } {
+    for after in 0..pages {
+        let page: Vec<core.domain.Message> = [core.domain.Message {
+            id: core.domain.MessageId.new("m-$after"), thread_id: core.domain.ThreadId.new("t"), author_id: .None,
+            role: "user", content: "hi", parts: [], seq: after + 1,
+        }]
+        stub_page("/api/threads/t/messages?after_seq=$after", std.json.encode(page))?
+    }
+}
+
+priv fn stub_page(target: str, body: str) needs { http.ClientStubCtrl } fails { http.InvalidHeader } {
+    let headers = http.ClientHeaders.new()
+    headers.append(HAS_MORE, "true")?
+    http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Target { target: target.clone() }, 200, move headers, std.bytes.of_str(body)))
+}
+
+test "a server that always has one more page is given up on" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        stub_pages(MAX_FETCH_PAGES + 10)?
+        let all = try fetch_messages("https://a.example", "", .Person(person("ada")), core.domain.ThreadId.new("t"))
+        assert all is .Err(.BadReply { why: "too many pages" })
+        assert http.ClientStubCtrl.request_count() == MAX_FETCH_PAGES
+    }
+}
+
+test "a server with more messages than a log can hold is given up on" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let half = MAX_FETCH_MESSAGES / 2
+        stub_page("/log?after_seq=0", std.json.encode([i + 1 for i in 0..half]))?
+        stub_page("/log?after_seq=$half", std.json.encode([half + i + 1 for i in 0..half + 1]))?
+        let all = try fetch_pages("https://a.example/log", "", "", .Server) { seq: u64 => seq }
+        assert all is .Err(.BadReply { why: "too many messages" })
+    }
+}

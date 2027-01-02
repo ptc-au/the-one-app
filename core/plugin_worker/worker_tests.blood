@@ -105,3 +105,77 @@ test "spawned plugin worker does not inherit parent secret env vars" {
         assert !env_json2.contains("\"HOME\"")
     }
 }
+
+// Notes each start in the file it is given, and ends on every event but "fine".
+priv const CRASHING_WORKER_PY: str = """
+import json, sys
+
+with open(sys.argv[1], "a") as starts:
+    starts.write("x")
+# From its second process on, the plugin has another tool.
+tools = ["old"] if len(open(sys.argv[1]).read()) == 1 else ["new"]
+MANIFEST = {"id": {"raw": "crash"}, "name": "Crash", "revision": {"raw": "v1"}, "server_tools": tools, "slots": []}
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "plugin/manifest":
+        result = MANIFEST
+    elif method == "plugin/event" and msg["params"]["name"] == "fine":
+        result = {}
+    elif method == "plugin/tool_call" and msg["params"]["name"] == "new":
+        result = {"output_json": "{}"}
+    else:
+        sys.exit(3)
+    print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
+"""
+
+priv fn crashing(starts: str) -> WorkerConfig {
+    let cmd = std.sys.command("python3")
+    cmd.args = ["-c", CRASHING_WORKER_PY.clone(), starts.clone()]
+    WorkerConfig { id: core.plugins.PluginId.new("crash"), revision: core.plugins.PluginRevision.new("v1"), command: move cmd }
+}
+
+test "a worker that ends on every call is started again after a growing wait only" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
+        let dir = std.r#test.TempDir.with_prefix("crash")?
+        defer dir.close_quiet()
+        let starts = dir.join("starts")?
+        let worker = PluginWorker.start(crashing(starts))?
+        defer { let _ = worker.stop() }
+
+        // One bad call costs the next one nothing.
+        for _ in 0..2 { assert (try worker.event("boom", "{}")) is .Err(.Crashed { exit: .Code { code: 3 }, .. }) }
+        for wait_ms in [100u64, 200, 400] {
+            for _ in 0..50 { assert (try worker.event("boom", "{}")) == .Err(.BackingOff { wait_ms }) }
+            std.sys.Clock.Test.advance(std.time.millis(wait_ms.to_i64()))
+            assert (try worker.event("boom", "{}")) is .Err(.Crashed { .. })
+        }
+        assert std.sys.Fs.read_text(starts)?.len() == 5
+
+        // A call that works starts the count over.
+        std.sys.Clock.Test.advance(std.time.millis(800))
+        worker.event("fine", "{}")?
+        for _ in 0..2 { assert (try worker.event("boom", "{}")) is .Err(.Crashed { .. }) }
+        assert (try worker.event("boom", "{}")) == .Err(.BackingOff { wait_ms: 100 })
+    }
+}
+
+test "the wait before a new process doubles up to half a minute" {
+    let waits_ms = [restart_wait_ns(n) / 1_000_000 for n in 0..13]
+    assert waits_ms == [0, 0, 100, 200, 400, 800, 1_600, 3_200, 6_400, 12_800, 25_600, 30_000, 30_000]
+    assert restart_wait_ns(std.u64.MAX) == LONGEST_RESTART_WAIT_NS
+}
+
+test "a tool is looked up in the manifest of the process that runs it" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
+        let dir = std.r#test.TempDir.with_prefix("crash")?
+        defer dir.close_quiet()
+        let worker = PluginWorker.start(crashing(dir.join("starts")?))?
+        defer { let _ = worker.stop() }
+        assert (try worker.tool_call("new", "{}")) == .Err(.NoTool { name: "new" })
+        assert (try worker.event("boom", "{}")) is .Err(.Crashed { .. })
+        assert (try worker.tool_call("old", "{}")) == .Err(.NoTool { name: "old" })
+        assert worker.tool_call("new", "{}")? == "{}"
+    }
+}

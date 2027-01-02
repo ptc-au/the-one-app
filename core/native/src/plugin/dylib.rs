@@ -1,5 +1,11 @@
+use std::cell::RefCell;
 use std::ffi::{CStr, c_char};
+use std::fs::{File, OpenOptions};
+use std::io::Read;
 use std::mem::ManuallyDrop;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use libloading::Library;
 use object::read::elf::{FileHeader, ProgramHeader};
@@ -11,12 +17,21 @@ use crate::handles::Table;
 
 static IMAGES: Table<Image> = Table::new("dynamic library");
 
+/// Blood's `core.plugin_host` has the same limit.
+pub const MAX_PLUGIN_BINARY_BYTES: u64 = 32 * 1024 * 1024;
+
+thread_local! {
+    /// Libraries with their own runtime that this thread called, and that still hold memory for it.
+    static ENTERED: RefCell<Vec<Arc<Image>>> = const { RefCell::new(Vec::new()) };
+}
+
 type Entry = unsafe extern "C" fn(*const u8, usize, *mut u8, usize) -> u64;
 
 struct Image {
     library: ManuallyDrop<Library>,
     entry: Entry,
     runtime: Option<OwnRuntime>,
+    closed: AtomicBool,
 }
 
 /// What a library built with `blood build --emit cdylib` exports about its own Blood runtime. One
@@ -39,6 +54,7 @@ impl Drop for Image {
 }
 
 pub fn open(path: &str, entry: &str) -> Result<u64> {
+    leave_closed();
     check_complete(path)?;
     let library = load(path).map_err(|e| Error::invalid(with_source(&e)))?;
     let entry = unsafe { library.get::<Entry>(entry.as_bytes()) }
@@ -49,17 +65,66 @@ pub fn open(path: &str, entry: &str) -> Result<u64> {
         library: ManuallyDrop::new(library),
         entry,
         runtime,
+        closed: AtomicBool::new(false),
     }))
 }
 
 /// Refuses a library that was only partly downloaded. The system maps one without complaint, and the
 /// app dies of `SIGBUS` once it touches a part that isn't there.
 fn check_complete(path: &str) -> Result<()> {
-    // The loader has the better message about a file that can't be read or isn't a library.
-    let Ok(file) = std::fs::read(path) else {
-        return Ok(());
-    };
+    // The loader would look for any other path in `LD_LIBRARY_PATH` and the system's directories.
+    if !Path::new(path).is_absolute() {
+        return Err(Error::invalid(format!("{path} is not an absolute path")));
+    }
+    let file = read_library(path)?;
     is_complete(&file).ok_or_else(|| Error::invalid(format!("{path} is incomplete or damaged")))
+}
+
+fn read_library(path: &str) -> Result<Vec<u8>> {
+    let unreadable = |e| Error::invalid(format!("{path}: {e}"));
+    let file = open_nofollow(path).map_err(unreadable)?;
+    let metadata = file.metadata().map_err(unreadable)?;
+    if !metadata.is_file() {
+        return Err(Error::invalid(format!("{path} is not a regular file")));
+    }
+    let too_large = || {
+        Error::invalid(format!(
+            "{path} is over the {MAX_PLUGIN_BINARY_BYTES} byte limit"
+        ))
+    };
+    if metadata.len() > MAX_PLUGIN_BINARY_BYTES {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    // The file may have grown since.
+    file.take(MAX_PLUGIN_BINARY_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > MAX_PLUGIN_BINARY_BYTES {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
+
+/// Fails on a symlink, and doesn't wait for a writer when the path is a pipe.
+#[cfg(unix)]
+fn open_nofollow(path: &str) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
+/// Opens a symlink itself, which then isn't a regular file.
+#[cfg(windows)]
+fn open_nofollow(path: &str) -> std::io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
 }
 
 fn is_complete(file: &[u8]) -> Option<()> {
@@ -135,6 +200,16 @@ fn with_source(error: &libloading::Error) -> String {
 /// Returns the output's length, which can be more than `out` holds.
 pub fn call(image: u64, input: &[u8], out: &mut [u8]) -> Result<u64> {
     let image = IMAGES.get(image)?;
+    if image.runtime.is_some() {
+        enter(&image);
+    }
+    let result = call_image(&image, input, out);
+    // The library may have been closed during the call.
+    leave_closed();
+    result
+}
+
+fn call_image(image: &Image, input: &[u8], out: &mut [u8]) -> Result<u64> {
     let len = unsafe { (image.entry)(input.as_ptr(), input.len(), out.as_mut_ptr(), out.len()) };
     if let Some(runtime) = image.runtime
         && unsafe { (runtime.trapped)() } != 0
@@ -157,10 +232,31 @@ unsafe fn trap_text(message: *const c_char) -> String {
 }
 
 pub fn close(image: u64) {
-    if let Some(image) = IMAGES.remove(image)
-        && let Some(runtime) = image.runtime
-    {
-        // Gives back the memory the library's runtime holds for this thread.
+    if let Some(image) = IMAGES.remove(image) {
+        image.closed.store(true, Ordering::Release);
+    }
+    leave_closed();
+}
+
+fn enter(image: &Arc<Image>) {
+    ENTERED.with_borrow_mut(|entered| {
+        if !entered.iter().any(|one| Arc::ptr_eq(one, image)) {
+            entered.push(image.clone());
+        }
+    });
+}
+
+/// Gives back the memory that closed libraries' runtimes hold for this thread. Each thread has to do
+/// that for itself, outside of any call, so a library closed on another thread waits for this one's
+/// next use of any library. If there is none, the runtime's own hook does it when the thread ends.
+fn leave_closed() {
+    let closed: Vec<_> = ENTERED.with_borrow_mut(|entered| {
+        entered
+            .extract_if(.., |image| image.closed.load(Ordering::Acquire))
+            .collect()
+    });
+    for runtime in closed.iter().filter_map(|image| image.runtime) {
+        // SAFETY: this thread called the library, is in no call of it now, and it is never unmapped.
         unsafe { (runtime.thread_leave)() }
     }
 }

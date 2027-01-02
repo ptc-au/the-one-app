@@ -94,3 +94,46 @@ test "draw caps huge flat plugin UI trees at MAX_UI_NODES" {
     assert scene.a11y.speak(flat.child("item_9999")) == ""
     scene.close()
 }
+
+priv fn said(scene: ui.Scene<AppMsg>, id: ui.Id) -> str { scene.a11y.speak(id).strip_suffix(", text") ?? "" }
+
+test "a long text is cut between two characters, and a long key still says what was pressed" {
+    let key = "k".repeat(300)
+    let app = App {
+        node: .Column { key: "pane", children: [
+            // Three bytes each, and 16 KiB isn't a multiple of that.
+            .Text { key: "long", text: "€".repeat(70_000), style: .Body },
+            .Button { key: key.clone(), label: "Go" },
+        ] },
+        seen: [],
+    }
+    let scene = ui.Scene.open<AppMsg>(64, 640.0, 480.0)
+    let _ = scene.step_with(app, mut ui.FakeShell {}, ui.OutlineText {}, view)
+    let pane = ui.key("pane")
+    assert said(scene, pane.child("long")) == "€".repeat(MAX_UI_TEXT_BYTES / 3)
+    scene.input_with(mut app, .Activate { id: pane.child(key[0..MAX_UI_KEY_BYTES]) }, view, update)
+    assert app.seen.len() == 1 && app.seen[0] is .Plugin(.Press { key: pressed }) && pressed == key
+    scene.close()
+}
+
+test "a tree stops at the most text that is drawn in one" {
+    let items: Vec<core.plugins.PluginUiNode> = []
+    for i in 0..30 { items.push(.Text { key: "t_$i", text: "x".repeat(MAX_UI_TEXT_BYTES), style: .Body }) }
+    let app = App { node: .Column { key: "pane", children: move items }, seen: [] }
+    let scene = ui.Scene.open<AppMsg>(256, 640.0, 480.0)
+    let _ = scene.step_with(app, mut ui.FakeShell {}, ui.OutlineText {}, view)
+    let drawn: u64 = 0
+    for i in 0..30 { drawn += said(scene, ui.key("pane").child("t_$i")).len() }
+    assert drawn == MAX_UI_TOTAL_TEXT_BYTES
+    assert said(scene, ui.key("pane").child("t_15")).len() == MAX_UI_TEXT_BYTES
+    assert scene.a11y.speak(ui.key("pane").child("t_16")) == ""
+    scene.close()
+}
+
+test "a budget is cut between two characters too, and takes props whole or not at all" {
+    let budget = Budget { text: 10 }
+    assert !budget.take_props("avatar", "{\"a\":1}")
+    assert budget.take_props("a", "{}")
+    assert budget.take_text("€€€") == "€€"
+    assert budget.is_spent()
+}

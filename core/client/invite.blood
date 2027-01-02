@@ -32,7 +32,7 @@ pub fn parse_invite(text: str, default_server: Option<str>) -> Invite fails { Ba
         .Ok(at) => (trim_slashes(link[0..at]), link[at + 1..link.len()].clone()),
         .Err(_) => (trim_slashes(link), ""),
     }
-    let token = query_value(query, "token")? ?? ""
+    let token = clean_value(query, "token")? ?? ""
     let as_person: Option<core.domain.PersonId> = match id_value(query, "as")? { .Some(id) => .Some(core.domain.PersonId.new(id)), .None => .None }
     let workspace: Option<core.domain.WorkspaceId> = match id_value(query, "workspace")? { .Some(id) => .Some(core.domain.WorkspaceId.new(id)), .None => .None }
     if address == "one://join" {
@@ -48,16 +48,26 @@ pub fn device_link(net: JoinedNetwork, workspace: core.domain.WorkspaceId) -> st
 }
 
 priv fn id_value(query: str, name: str) -> Option<str> fails { BadInvite } {
-    let .Some(raw) = query_value(query, name)? else { return .None }
+    let .Some(raw) = clean_value(query, name)? else { return .None }
     let id = raw.trim()
     if id.is_empty() { .None } else { .Some(id) }
 }
+
+/// Control characters have no place in a token or an ID, and could split a header or cut a string short further on.
+priv fn clean_value(query: str, name: str) -> Option<str> fails { BadInvite } {
+    let value = query_value(query, name)?
+    if value is .Some(text) && has_control(text) { fail .Damaged }
+    value
+}
+
+fn has_control(text: str) -> bool { std.bytes.of_str(text).any({ b => b < 0x20 || b == 0x7f }) }
 
 /// One spelling per server, so the same one is never joined twice.
 priv fn normal_base(address: str) -> str fails { BadInvite } {
     let url = http.parse_url(address) catch { http.BadUrl { .. } => fail BadInvite.NotALink }
     let scheme = if url.scheme == .Https { "https" } else { "http" }
-    let host = std.text.lower(url.host)
+    let name = std.text.lower(url.host)
+    let host = if name.contains(":") && !name.starts_with("[") { "[$name]" } else { name }
     let port = if url.port == http.default_port(url.scheme) { "" } else { ":${url.port}" }
     let path = trim_slashes(url.target)
     let path = trim_slashes(path.strip_suffix("/join") ?? path)

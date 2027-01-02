@@ -2,6 +2,7 @@
 Package {
     name: "core.plugin_worker"
     caps: [.Clock, .Env, .Process]
+    test_caps: [.Fs]
     deps: [
         Dep { name: "core.plugins" }
         Dep { name: "jsonrpc", source: .Blood }

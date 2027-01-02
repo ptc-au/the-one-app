@@ -120,6 +120,12 @@ pub fn JoinedNetwork.subscribe_msg(net: JoinedNetwork) -> core.wire.ClientMsg {
     }
 }
 
+/// What to send when events are missing and nothing was sent for them yet. Ask after each message that came over the live
+/// connection.
+pub fn JoinedNetwork.take_resync(mut net: JoinedNetwork) -> Option<core.wire.ClientMsg> {
+    if net.sync.take_resync() { .Some(net.subscribe_msg()) } else { .None }
+}
+
 /// Applies one message from this network's server.
 pub fn JoinedNetwork.receive(mut net: JoinedNetwork, msg: core.wire.ServerMsg) -> core.wire.SyncAction {
     let before = net.sync.last_seq

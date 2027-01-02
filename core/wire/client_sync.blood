@@ -24,6 +24,10 @@ pub struct ClientSync {
     // Highest sequence the server has mentioned. Ahead of last_seq while events are missing.
     priv head_seq: u64,
     priv subscribed: bool,
+    // The latest sequenced message left a gap that no `Subscribe` was sent for yet.
+    priv gap: bool,
+    // A `Subscribe` for a gap is on its way. One more per message would only repeat its answer.
+    priv resync_in_flight: bool,
 }
 
 pub fn ClientSync.new() -> ClientSync {
@@ -41,6 +45,8 @@ pub fn ClientSync.restore(last_seq: u64, move snapshot: core.domain.Snapshot, ep
         epoch: epoch.clone(),
         head_seq: last_seq,
         subscribed: false,
+        gap: false,
+        resync_in_flight: false,
     }
 }
 
@@ -52,8 +58,8 @@ pub fn ClientSync.action(s: ClientSync) -> SyncAction {
     }
 }
 
-/// Returns what to do next. `NeedResync` repeats until the missing events arrive, so send one
-/// `Subscribe` when it first appears rather than one per message.
+/// Returns what to do next. `NeedResync` repeats until the missing events arrive, so ask `take_resync` whether to send a
+/// `Subscribe` now.
 pub fn ClientSync.receive(mut s: ClientSync, msg: ServerMsg) -> SyncAction {
     match msg {
         // The server decides what is current, even when its log is behind ours after a restore.
@@ -63,14 +69,18 @@ pub fn ClientSync.receive(mut s: ClientSync, msg: ServerMsg) -> SyncAction {
             s.snapshot = snapshot.clone()
             s.epoch = epoch.clone()
             s.subscribed = true
+            s.caught_up()
         },
         ServerMsg.EventBatch { events } => {
             s.subscribed = true
             apply_sequenced(mut s, events.view_of())
+            // Part of a longer catch-up counts too: it joins on to what is here, though the head may be further.
+            if events.all({ e => e.seq <= s.last_seq }) { s.caught_up() } else { s.gap = true }
         },
         ServerMsg.CommandOk { seq, events, .. } => {
             apply_sequenced(mut s, events.view_of())
             s.head_seq = std.num.max(s.head_seq, seq)
+            if s.last_seq < seq { s.gap = true }
         },
         ServerMsg.PresenceUpdate { entries, updates } => {
             s.presence = entries.clone()
@@ -88,9 +98,24 @@ pub fn ClientSync.receive(mut s: ClientSync, msg: ServerMsg) -> SyncAction {
     s.action()
 }
 
+/// Whether to send a `Subscribe` now, which counts as sent once this says so. A connection's first one isn't asked for
+/// here. Only a gap is, also one in the answer to that first one.
+pub fn ClientSync.take_resync(mut s: ClientSync) -> bool {
+    if !s.gap || s.resync_in_flight || s.action() == .Ready { return false }
+    s.gap = false
+    s.resync_in_flight = true
+    true
+}
+
+priv fn ClientSync.caught_up(mut s: ClientSync) {
+    s.gap = false
+    s.resync_in_flight = false
+}
+
 /// Call when the connection drops. The snapshot stays readable offline.
 pub fn ClientSync.disconnected(mut s: ClientSync) {
     s.subscribed = false
+    s.caught_up()
     s.head_seq = s.last_seq
     s.presence = []
     s.device_providers = Map.new()

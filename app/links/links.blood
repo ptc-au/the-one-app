@@ -375,10 +375,9 @@ pub fn hear(mut model: app.ui.App, news: Said) -> Option<(core.client.NetworkId,
         },
         .Heard { network, conn_id, msg } => {
             if !model.is_active_conn(network, conn_id) { return .None }
-            let was_ready = match model.state.network(network) { .Some(net) => net.sync.action() == .Ready, .None => false }
-            if model.receive(network, msg) is .NeedResync { .. } && was_ready && model.state.network(network) is .Some(net) {
-                .Some((network.clone(), .Send(net.subscribe_msg())))
-            } else { .None }
+            let _ = model.receive(network, msg)
+            let .Some(i) = model.state.index_of(network) else { return .None }
+            if model.state.networks[i].take_resync() is .Some(resync) { .Some((network.clone(), .Send(resync))) } else { .None }
         },
         .Fetched { network, thread, messages } => {
             model.fetched(network, thread, messages.clone())

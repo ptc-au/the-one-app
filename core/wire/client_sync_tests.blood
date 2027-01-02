@@ -75,6 +75,57 @@ test "client resumes after a disconnect with an empty catch-up or an older autho
     assert s.last_seq == 1 && s.snapshot == older
 }
 
+/// A client that had everything up to 10 when its connection opened, and hasn't heard back yet.
+priv fn just_opened() -> ClientSync { ClientSync.restore(10, core.domain.Snapshot.empty(), "") }
+
+test "a gap in what comes first on a connection asks for a resync, once" {
+    let gaps: Vec<ServerMsg> = [batch([12u64]), ServerMsg.CommandOk { req_id: "r", seq: 12, events: [created(12)] }]
+    for gap in gaps {
+        let s = just_opened()
+        // The connection's first `Subscribe` is still on its way, which only a gap says more about.
+        assert !s.take_resync()
+        let _ = s.receive(ServerMsg.Pong { ts: 1 })
+        assert !s.take_resync()
+
+        assert s.receive(gap) == SyncAction.NeedResync { after_seq: 10 }
+        assert s.take_resync()
+        assert !s.take_resync()
+        let _ = s.receive(batch([13u64]))
+        assert !s.take_resync()
+
+        assert s.receive(batch([11u64, 12, 13])) == SyncAction.Ready
+        assert !s.take_resync()
+        let _ = s.receive(batch([15u64]))
+        assert s.take_resync()
+    }
+}
+
+test "a catch-up in several batches asks for nothing more, and a gap after part of it does" {
+    let s = just_opened()
+    let _ = s.receive(batch([14u64]))
+    assert s.take_resync()
+    for part in [batch([11u64]), batch([12u64])] {
+        assert s.receive(part) is SyncAction.NeedResync { .. }
+        assert !s.take_resync()
+    }
+    let _ = s.receive(batch([14u64]))
+    assert s.take_resync()
+    assert s.receive(ServerMsg.Snapshot { seq: 20, snapshot: core.domain.Snapshot.empty() }) == SyncAction.Ready
+    assert !s.take_resync()
+}
+
+test "a new connection starts without the gap of the one before" {
+    let s = just_opened()
+    let _ = s.receive(batch([12u64]))
+    s.disconnected()
+    assert !s.take_resync()
+    let _ = s.receive(batch([12u64]))
+    assert s.take_resync()
+    s.disconnected()
+    let _ = s.receive(batch([12u64]))
+    assert s.take_resync()
+}
+
 test "every message shape survives JSON" {
     let person = core.domain.PersonId.new("p-1")
     let ws = core.domain.WorkspaceId.new("ws-1")
