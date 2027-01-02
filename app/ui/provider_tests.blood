@@ -125,6 +125,50 @@ test "a provider's default model and effort are saved, and new AI Threads start 
     assert fresh.model == .Some("claude-sonnet-5-6") && fresh.effort == .Some("high")
 }
 
+test "clearing a provider's default clears it for the next AI Thread, and a choice without a default stays" {
+    let s = with_providers(.Desktop)?
+    defer s.scene.close()
+    s.app.update(.Show(page(acme_id(), "product")))
+    s.app.update(.OpenSettings(.Providers))
+    s.redraw()
+    assert s.click("Claude Code default: Opus 5.6")
+    assert s.click("Effort High") && s.app.effort == .Some("high")
+    assert s.click("Effort Default") && s.app.effort.is_none() && s.app.model_options.is_empty()
+    s.app.update(.PickDefaultModel { provider: "claude-code", model: "claude-sonnet-5-6" })
+    assert s.app.model == .Some("claude-sonnet-5-6")
+    s.app.update(.PickDefaultModel { provider: "claude-code", model: "" })
+    assert s.app.model == .Some("claude-opus-5-6")
+
+    s.app.update(.Show(page(acme_id(), "product")))
+    s.app.update(.PickNewHarnessModel { harness: "claude-code", model: "claude-opus-5-5" })
+    s.app.update(.PickNewModelOption { option_id: "effort", value: .Some("max") })
+    s.app.update(.Draft("Write the notes"))
+    s.app.update(.Send)
+    s.app.update(.Show(page(acme_id(), "product")))
+    assert s.app.model == .Some("claude-opus-5-5") && s.app.effort == .Some("max")
+}
+
+priv fn Screen.agent_config(s: Screen, id: core.domain.ThingId) -> Option<core.domain.AgentConfig> {
+    let .Some(thing) = s.app.state.networks[0].snapshot().things.get_cloned(id) else { return .None }
+    core.domain.parse_agent_config(thing)
+}
+
+test "an AI Agent's options are cut to what its new model has" {
+    let s = with_providers(.Desktop)?
+    defer s.scene.close()
+    let id = core.domain.ThingId.new("campus-agent")
+    s.app.update(.AgentPickHarnessModel { network: acme_id(), id: id.clone(), harness: "claude-code", model: "claude-opus-5-5" })
+    let _ = s.serve()?
+    for (option_id, value) in [("effort", "max"), ("fastMode", "true")] {
+        s.app.update(.AgentPickModelOption { network: acme_id(), id: id.clone(), option_id: option_id.clone(), value: .Some(value.clone()) })
+        let _ = s.serve()?
+    }
+    assert s.agent_config(id) is .Some(before) && before.effort == .Some("max") && before.model_options.get_cloned("fastMode") == .Some("true")
+    s.app.update(.AgentPickHarnessModel { network: acme_id(), id: id.clone(), harness: "claude-code", model: "claude-haiku-4-5" })
+    let _ = s.serve()?
+    assert s.agent_config(id) is .Some(after) && after.model == .Some("claude-haiku-4-5") && after.effort.is_none() && after.model_options.is_empty()
+}
+
 test "each device says how a provider is on it, and Install only copies the command" {
     let s = with_providers(.Desktop)?
     defer s.scene.close()
@@ -264,7 +308,7 @@ test "Manage providers opens the Providers settings on a desktop and on a phone"
         let s = with_providers(viewport)?
         defer s.scene.close()
         s.open_models()
-        if viewport == .Desktop { assert s.click("Manage providers…") } else { s.app.update(.OpenSettings(.Providers)) }
+        assert s.click("Manage providers…")
         assert s.app.picker.is_none() && s.app.state.view == .Settings && s.app.settings.section == .Providers
         s.redraw()
         assert s.says("Use Antigravity")

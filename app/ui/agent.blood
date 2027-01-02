@@ -134,12 +134,10 @@ fn App.agent_pick_harness_model(mut app: App, network: core.client.NetworkId, id
     let Ok(now) = app.effective_agent_config(net.id, thing) else { return }
     let model_opt: Option<str> = if model.is_empty() { .None } else { .Some(model.clone()) }
     let providers = core.client.providers_for_device(net, now.device_id)
-    let next = app.options_on_pick(providers, now.harness, harness, model_opt, Map.new())
+    let next = app.options_on_pick(providers, now.harness, harness, model_opt, with_effort(now.model_options, now.effort))
     let _ = app.update_agent_config(network, id) { mut cfg =>
-        if cfg.harness != harness {
-            cfg.model_options = next.clone()
-            cfg.effort = core.domain.synced_effort_from_options(next)
-        }
+        cfg.model_options = next.clone()
+        cfg.effort = core.domain.synced_effort_from_options(next)
         cfg.harness = harness.clone()
         cfg.model = model_opt.clone()
     }

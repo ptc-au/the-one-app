@@ -9,9 +9,10 @@ pub fn App.restore_provider_prefs(mut app: App, move prefs: core.client.Provider
     app.use_provider_defaults()
 }
 
-fn App.save_provider_prefs(mut app: App) {
+/// `changed` is the provider whose default was just set or cleared.
+fn App.save_provider_prefs(mut app: App, changed: str = "") {
     app.effects.push(.SaveProviderPrefs { prefs: app.provider_prefs.clone() })
-    app.use_provider_defaults()
+    app.use_provider_defaults(changed)
 }
 
 /// The providers of a device that a picker offers: installed there, and not turned off by the device or the person.
@@ -53,7 +54,8 @@ fn App.options_on_pick(app: App, providers: [core.domain.ServerProvider], from: 
 }
 
 /// Gives the next thread its defaults, unless the person picked something for it. A provider that was turned off is left.
-fn App.use_provider_defaults(mut app: App) {
+/// With no default saved the last choice stays, except when `changed` says that one was just cleared.
+fn App.use_provider_defaults(mut app: App, changed: str = "") {
     let providers = match app.open_workspace_or_thread() {
         .Some((net, workspace)) => core.client.providers_for_device(net, app.run_device(net, workspace).map({ move d => d.id })),
         .None => [p for id in PROVIDERS if app.catalog_provider(id) is .Some(p)],
@@ -62,7 +64,7 @@ fn App.use_provider_defaults(mut app: App) {
     if !prefs.is_enabled(app.harness) {
         let .Some(next) = app.offered_providers(providers).get_cloned(0) else { return }
         app.harness = next.id
-    } else if app.run_picked || !prefs.default_models.contains(app.harness) && !prefs.default_efforts.contains(app.harness) {
+    } else if app.run_picked || app.harness != changed && !prefs.default_models.contains(app.harness) && !prefs.default_efforts.contains(app.harness) {
         return
     }
     let (model, options) = app.provider_default(providers, app.harness)
@@ -78,7 +80,7 @@ fn App.pick_default_model(mut app: App, provider: str, model: str) {
     } else {
         app.provider_prefs.default_models.insert(provider.clone(), model.clone())
     }
-    app.save_provider_prefs()
+    app.save_provider_prefs(provider)
 }
 
 fn App.pick_default_effort(mut app: App, provider: str, effort: Option<str>) {
@@ -86,7 +88,7 @@ fn App.pick_default_effort(mut app: App, provider: str, effort: Option<str>) {
         .Some(value) => { app.provider_prefs.default_efforts.insert(provider.clone(), value.clone()) },
         .None => { let _ = app.provider_prefs.default_efforts.remove(provider) },
     }
-    app.save_provider_prefs()
+    app.save_provider_prefs(provider)
 }
 
 /// A provider as this device has it, or else as another device of the network does, or else as the app knows it.
