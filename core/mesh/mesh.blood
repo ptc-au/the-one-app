@@ -40,6 +40,20 @@ priv fn check_config(config: EndpointConfig) fails { MeshError } {
     }
 }
 
+/// Refuses a peer whose handshake proved another ID than the one that was expected.
+pub fn verify_peer_endpoint(expected_id: str, actual_id: str) -> Result<(), MeshError> {
+    if !expected_id.is_empty() && expected_id == actual_id { return .Ok(()) }
+    .Err(.Protocol { message: "peer is endpoint \"$actual_id\" instead of \"$expected_id\"" })
+}
+
+/// Accepts a connection from one peer. Another peer's connection is closed before it can carry a frame.
+pub fn accept_peer(ep: Endpoint, expected_id: str, timeout_ms: u64) -> Connection needs { Mesh } fails { MeshError } {
+    let conn = Mesh.accept(ep, timeout_ms)?
+    errdefer Mesh.close_connection(move conn)
+    verify_peer_endpoint(expected_id, Mesh.peer_endpoint_id(conn)?)?
+    conn
+}
+
 /// This device on the mesh.
 @sealed
 pub linear struct Endpoint { priv raw: u64 }
@@ -79,8 +93,11 @@ pub shareable service Mesh {
     /// A peer that lost its connection without closing it, as in a crash, has to wait the same 30
     /// seconds before it connects again. Sooner, blood-p2p joins it to the old connection, whose
     /// streams no longer match, and the other side's `accept` doesn't return.
+    ///
+    /// Fails with `Protocol` when the peer isn't the endpoint in `addr`.
     fn connect(ep: Endpoint, addr: str, alpn: str, timeout_ms: u64) -> Connection fails { MeshError }
 
+    /// Takes any peer. Use `accept_peer` for a certain one, or check `peer_endpoint_id` before anything else.
     fn accept(ep: Endpoint, timeout_ms: u64) -> Connection fails { MeshError }
 
     /// The peer's `endpoint_id`, which the handshake verified. Says who connected.

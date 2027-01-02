@@ -225,21 +225,24 @@ fn Net.find_link(net: Net, home: u64, relays: Vec<str>) -> Option<u64> fails { M
     .None
 }
 
-priv fn Net.has_connection(net: Net, link: u64, id: p2p_core.ConnId) -> bool {
+fn Net.has_connection(net: Net, link: u64, id: p2p_core.ConnId) -> bool {
     for conn in net.connections.keys_view() {
         if net.connections.get_view(conn) is .Some(c) && c.link == link && c.id == id { return true }
     }
     false
 }
 
-priv fn Net.add_connection(mut net: Net, link: u64, id: p2p_core.ConnId) -> u64 fails { MeshError } {
+/// `expected_id` is the endpoint that was dialled, and none for a peer that came by itself.
+fn Net.add_connection(mut net: Net, link: u64, id: p2p_core.ConnId, expected_id: Option<str>) -> u64 fails { MeshError } {
     if net.has_connection(link, id) { fail .Native { message: "already connected to this peer" } }
     let i = net.link_index(link)?
     let .Some(info) = net.links[i].run { mut ep => p2p_endpoint.me_conn_info(ep, id) } else {
         fail .Closed { message: "connection closed" }
     }
+    let peer_id = std.enc.hex_32(info.remote_key)
+    if expected_id is .Some(expected) { verify_peer_endpoint(expected, peer_id)? }
     let key = net.next_key()
-    net.connections.insert(key, LiveConnection { link, id, peer_id: std.enc.hex_32(info.remote_key) })
+    net.connections.insert(key, LiveConnection { link, id, peer_id })
     key
 }
 
@@ -247,7 +250,7 @@ fn Net.accept(mut net: Net, home: u64) -> Option<u64> fails { MeshError } {
     let i = net.link_index(home)?
     while net.links[i].take_arrived() is .Some(id) {
         // `connect` already returned it when both sides connected at once.
-        if (try net.add_connection(home, id)) is .Ok(key) { return .Some(key) }
+        if (try net.add_connection(home, id, .None)) is .Ok(key) { return .Some(key) }
     }
     .None
 }
@@ -259,7 +262,7 @@ fn Net.dial(mut net: Net, link: u64, mut dial: Dial) -> Option<u64>
 {
     let i = net.link_index(link)?
     let .Some(id) = (net.links[i].run { mut ep => try { step_dial(mut ep, mut dial)? } })? else { return .None }
-    .Some(net.add_connection(link, id)?)
+    .Some(net.add_connection(link, id, .Some(std.enc.hex_32(dial.peer)))?)
 }
 
 /// Gives up on what `dial` started, unless someone has a handle to it.

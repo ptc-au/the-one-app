@@ -109,7 +109,15 @@ for line in sys.stdin:
             item("completed", id="m-f", type="agentMessage", text="Survived flood.")
             done()
         elif mode == "codex_err_401":
-            done("failed", {"message": "Request failed", "codexErrorInfo": {"httpStatusCode": 401}})
+            done("failed", {"message": "Request failed", "codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 401}}})
+        elif mode == "codex_err_named":
+            done("failed", {"message": "Request failed", "codexErrorInfo": "unauthorized"})
+        elif mode == "recovered401":
+            notice("error", error={"message": "Reconnecting", "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 401}}}, willRetry=True)
+            done("failed", {"message": "the disk is full", "codexErrorInfo": "other"})
+        elif mode == "ended401":
+            notice("error", error={"message": "Request failed", "codexErrorInfo": {"responseTooManyFailedAttempts": {"httpStatusCode": 401}}}, willRetry=False)
+            done("failed")
         elif mode == "auth401":
             done("failed", {"message": "API Error: 401 Unauthorized"})
         elif mode == "auth403":
@@ -412,12 +420,28 @@ test "Codex supports fast service tier in turn params, sends default when off ac
         let off_done = run_acp_prompt(driver, off_cfg, "refuse")?
         assert ending(off_done) is .TurnFailed { .. } && json_str(noted(dir, "turn"), "serviceTier") == .Some("default")
 
-        // Auth classification: codexErrorInfo.httpStatusCode=401 and text 401 -> sign-in prompt; 403 stays verbatim.
-        let r_info = run_acp_prompt(driver, codex_config(dir), "codex_err_401")?
-        assert ending(r_info) == .TurnFailed { reason: "Authentication required. Run `codex login` and try again." }
+        // Auth classification: a 401 in codexErrorInfo or in the text -> sign-in prompt; 403 stays verbatim.
+        for prompt in ["codex_err_401", "codex_err_named", "ended401"] {
+            let r_info = run_acp_prompt(driver, codex_config(dir), prompt)?
+            assert ending(r_info) == .TurnFailed { reason: "Authentication required. Run `codex login` and try again." }
+        }
+        // A 401 that Codex got over has nothing to do with why the turn failed later.
+        let r_later = run_acp_prompt(driver, codex_config(dir), "recovered401")?
+        assert ending(r_later) == .TurnFailed { reason: "the disk is full" }
         let r401 = run_acp_prompt(driver, codex_config(dir), "auth401")?
         assert ending(r401) == .TurnFailed { reason: "Authentication required. Run `codex login` and try again." }
         let r403 = run_acp_prompt(driver, codex_config(dir), "auth403")?
         assert ending(r403) == .TurnFailed { reason: "API Error: 403 Forbidden: organization access denied" }
     }
+}
+
+test "the HTTP status of a Codex error is found in every shape that it comes in" {
+    for (info, status) in [
+        ("{\"httpConnectionFailed\":{\"httpStatusCode\":401}}", Option<i64>.Some(401)),
+        ("{\"responseStreamConnectionFailed\":{\"httpStatusCode\":403}}", .Some(403)),
+        ("{\"httpConnectionFailed\":{\"httpStatusCode\":null}}", .None),
+        ("{\"activeTurnNotSteerable\":{\"turnKind\":\"review\"}}", .None),
+        ("{\"httpStatusCode\":401}", .Some(401)), ("\"unauthorized\"", .Some(401)), ("\"usageLimitExceeded\"", .None), ("null", .None),
+    ] { assert codex_error_status(std.json.Value.parse("{\"codexErrorInfo\":$info}")?) == status }
+    assert codex_error_status(std.json.Value.Null).is_none()
 }

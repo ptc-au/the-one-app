@@ -5,6 +5,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
+. scripts/install-runner-swap.sh
 
 BLOOD="${BLOOD:-blood}"
 DATA_DIR="${DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/the-one-app}"
@@ -18,8 +19,7 @@ quoted() { printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/
 [ -d "$WORKDIR" ] || { echo "WORKDIR $WORKDIR isn't a folder" >&2; exit 2; }
 mkdir -p "$(dirname "$BIN")" "$(dirname "$UNIT")" "$DATA_DIR"
 "$BLOOD" build core/runner_cli --release -o "$BIN.new"
-# A running program keeps its old file this way.
-mv -f "$BIN.new" "$BIN"
+swap_in "$BIN.new" "$BIN"
 
 cat > "$UNIT" <<UNIT
 [Unit]

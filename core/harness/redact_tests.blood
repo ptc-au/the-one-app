@@ -128,6 +128,8 @@ test "auth failure classification distinguishes 401 and ACP auth_required from 4
         "auth_required",
         "authentication_error: token expired",
         "invalid_api_key",
+        "401 Incorrect API key provided",
+        "401 No auth credentials found",
     ] {
         assert is_auth_required_error(msg)
         let classified = classify_auth_error("Claude", msg)
@@ -149,6 +151,7 @@ test "auth failure classification distinguishes 401 and ACP auth_required from 4
     // Unrelated numbers (line numbers, port numbers, request IDs) are NEVER classified as HTTP 401.
     for non_auth in [
         "Error at line 401: syntax error",
+        "Error at line 401: incorrect indentation",
         "connect ECONNREFUSED 127.0.0.1:401",
         "connect ECONNREFUSED 127.0.0.1:4010",
         "request id 40123 failed",

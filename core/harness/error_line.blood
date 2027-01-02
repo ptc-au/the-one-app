@@ -87,8 +87,8 @@ priv const HTTP_STATUS_PREFIXES: [str; 13] = [
     "httpstatuscode", "http_status_code", "api error", "code",
 ]
 
-priv const HTTP_401_SUFFIXES: [str; 5] = [
-    "unauthorized", "unauthenticated", "authentication", "invalid", "credentials",
+priv const HTTP_401_SUFFIXES: [str; 7] = [
+    "unauthorized", "unauthenticated", "authentication", "invalid", "credentials", "incorrect", "no auth",
 ]
 
 priv const HTTP_403_SUFFIXES: [str; 4] = [
@@ -108,7 +108,7 @@ priv fn has_http_status_context(low: str, code: str) -> bool {
         if low.matches_at(i, code) {
             let before_digit = i > 0 && is_digit(low.byte(i - 1))
             let after_digit = i + n < low.len() && is_digit(low.byte(i + n))
-            if !before_digit && !after_digit {
+            if !before_digit && !after_digit && !low[0..i].ends_with("line ") {
                 if has_status_prefix(low, i) || has_status_suffix(low, i + n, code) { return true }
             }
         }

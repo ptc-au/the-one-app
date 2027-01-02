@@ -1,11 +1,19 @@
 namespace core.runner
 
 /// Names a JSON file with the latest versions by component ID, such as `{"one-app": "0.2.4"}`. It comes before the places
-/// below, and it is the only one that knows the One App's own releases.
+/// below, and it is the only one that knows the One App's own releases. Those can also be under `version`, and `sha256` is
+/// the checksum of the One App's download. It has to be HTTPS, except on this computer itself.
 priv const RELEASES_URL: str = "ONE_RELEASES_URL"
-/// The full path of a program on this computer that installs the newest One App and restarts it. It gets no arguments.
-/// It has to leave the restart itself to a process of its own, because it is stopped when this one ends.
+priv const LOOPBACK_HOSTS: [str; 4] = ["127.0.0.1", "localhost", "::1", "[::1]"]
+/// The full path of a program on this computer that installs the newest One App and restarts it. It gets no arguments,
+/// but the two variables below. It has to check the download against the checksum itself, and to leave the restart to a
+/// process of its own, because it is stopped when this one ends.
 priv const UPDATE_HOOK: str = "ONE_UPDATE_HOOK"
+priv const TARGET_VERSION: str = "ONE_UPDATE_TARGET_VERSION"
+/// In lowercase hex. It isn't set when the releases name no checksum.
+priv const TARGET_SHA256: str = "ONE_UPDATE_SHA256"
+/// A line that the updater may print to say what it installed, such as `ONE_UPDATE_INSTALLED_VERSION=0.2.4`.
+priv const INSTALLED_VERSION: str = "ONE_UPDATE_INSTALLED_VERSION="
 
 priv const VERSION_NS: u64 = 5_000_000_000
 priv const UPDATE_NS: u64 = 600_000_000_000
@@ -62,11 +70,18 @@ pub service UpdateDriver {
 priv struct LatestVersion { version: str }
 
 pub layer UpdateDriver.Live: UpdateDriver
-    needs { http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Process }
+    needs { http.Client, std.Log, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Process }
 {
     fn check(give_up: || -> bool) -> Vec<core.domain.ComponentVersion> {
-        let released: Map<str, str> = if give_up() { Map.new() } else { released_versions() }
-        let out = [component(core.domain.APP_COMPONENT_ID, "the One App", core.domain.APP_VERSION, released.get_cloned(core.domain.APP_COMPONENT_ID))]
+        let released = if give_up() { Releases.none() } else {
+            read_releases() catch {
+                UpdateFailed { why } => {
+                    std.Log.warn("core.runner.no_releases", [.Str("error", why)])
+                    Releases.none()
+                },
+            }
+        }
+        let out = [component(core.domain.APP_COMPONENT_ID, "the One App", core.domain.APP_VERSION, released.app_version)]
         for cli in known_clis() {
             if give_up() { break }
             let .Some(command) = core.harness.find_cli_binary(cli.binary) else { continue }
@@ -75,7 +90,7 @@ pub layer UpdateDriver.Live: UpdateDriver
             let .Ok(text) = printed else { continue }
             let .Some(current) = find_version(text) else { continue }
             if give_up() { break }
-            let latest = released.get_cloned(cli.id)
+            let latest = released.versions.get_cloned(cli.id)
             if latest.is_none() && fetch_json<LatestVersion>(cli.latest_url) is .Some(found) { latest = .Some(found.version.clone()) }
             out.push(component(cli.id, cli.name, current, latest))
         }
@@ -94,7 +109,13 @@ pub layer UpdateDriver.Live: UpdateDriver
 
     fn update_app(give_up: || -> bool) fails { UpdateFailed } {
         let .Some(hook) = update_hook() else { fail UpdateFailed { why: "no updater is set up on this device" } }
-        if core.harness.run_cli(hook, [], UPDATE_NS, give_up) is .Err(why) { fail UpdateFailed { why } }
+        let released = read_releases()?
+        let .Some(target) = released.app_version else { fail UpdateFailed { why: "no release of it is known" } }
+        if !is_newer(target, core.domain.APP_VERSION) { fail UpdateFailed { why: "$target isn't newer than ${core.domain.APP_VERSION}" } }
+        let printed = run_hook(hook, target, released.app_sha256, give_up)?
+        if installed_version(printed) is .Some(installed) && installed != target {
+            fail UpdateFailed { why: "its updater installed $installed instead of $target" }
+        }
         let waited: i64 = 0
         while waited < RESTART_MS && !give_up() {
             std.tasks.sleep(std.time.millis(100i64)) catch { std.tasks.Cancelled { .. } => break }
@@ -109,9 +130,40 @@ priv fn update_hook() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     if std.path.is_abs(path) { core.harness.find_cli_binary(path) } else { .None }
 }
 
-priv fn released_versions() -> Map<str, str> needs { http.Client, std.sys.Env } {
-    let .Some(url) = std.sys.Env.var_non_empty(RELEASES_URL) else { return Map.new() }
-    fetch_json<Map<str, str>>(url) ?? Map.new()
+/// Runs the updater and returns what it printed.
+priv fn run_hook(hook: str, target: str, sha256: Option<str>, give_up: || -> bool) -> str
+    needs { std.sys.Env, std.sys.Process }
+    fails { UpdateFailed }
+{
+    let env = try {
+        // One that this process was started with is about another release.
+        let named = std.sys.Env.snapshot().unset(TARGET_SHA256).set(TARGET_VERSION, target)?
+        if sha256 is .Some(sum) { named.set(TARGET_SHA256, sum)? } else { named }
+    } catch { _ => fail UpdateFailed { why: "the release can't be passed to its updater" } }
+    let done = provide { std.sys.Env.Fixed(env) } { core.harness.run_cli(hook, [], UPDATE_NS, give_up) }
+    match done {
+        .Ok(printed) => printed,
+        .Err(why) => fail UpdateFailed { why },
+    }
+}
+
+priv fn installed_version(printed: str) -> Option<str> {
+    for line in printed.lines() { if (try line.trim().strip_prefix(INSTALLED_VERSION)) is .Ok(version) { return .Some(version.trim().clone()) } }
+    .None
+}
+
+/// None when no place is set or it can't be reached. One that can't be trusted fails.
+priv fn read_releases() -> Releases needs { http.Client, std.sys.Env } fails { UpdateFailed } {
+    let .Some(url) = std.sys.Env.var_non_empty(RELEASES_URL) else { return Releases.none() }
+    if !is_safe_releases_url(url) { fail UpdateFailed { why: "$RELEASES_URL has to start with https://" } }
+    let .Some(found) = fetch_json<Map<str, str>>(url) else { return Releases.none() }
+    Releases.from_manifest(found)?
+}
+
+/// Whether nobody on the way can change what comes from `url`.
+priv fn is_safe_releases_url(url: str) -> bool {
+    let .Ok(at) = try http.parse_url(url) else { return false }
+    at.scheme == .Https || LOOPBACK_HOSTS.any({ host => at.host == host })
 }
 
 /// A JSON file from the web, or nothing when it can't be read for any reason, such as being offline.

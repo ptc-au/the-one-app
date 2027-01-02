@@ -15,6 +15,33 @@ priv fn find_version(printed: str) -> Option<str> {
 
 priv fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
 
+/// The latest versions by component ID, and what the One App's own release should be.
+priv struct Releases { versions: Map<str, str>, app_version: Option<str>, app_sha256: Option<str> }
+
+fn Releases.none() -> Releases { Releases { versions: Map.new(), app_version: .None, app_sha256: .None } }
+
+fn Releases.from_manifest(versions: Map<str, str>) -> Releases fails { UpdateFailed } {
+    let app_version = versions.get_cloned(core.domain.APP_COMPONENT_ID)
+    if app_version.is_none() { app_version = versions.get_cloned("version") }
+    if app_version is .Some(version) && !is_plain_version(version) { fail UpdateFailed { why: "the release has a malformed version" } }
+    let app_sha256: Option<str> = .None
+    if versions.get_cloned("sha256") is .Some(sum) {
+        let low = std.text.lower(sum)
+        if low.len() != 64 || !std.enc.is_lower_hex(low) { fail UpdateFailed { why: "the release has a malformed SHA-256" } }
+        app_sha256 = .Some(low)
+    }
+    Releases { versions: versions.clone(), app_version, app_sha256 }
+}
+
+/// Whether a version has nothing in it that an updater's shell could trip over.
+priv fn is_plain_version(version: str) -> bool {
+    for b in std.bytes.of_str(version) {
+        let is_letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        if !is_letter && !is_digit(b) && b != 46 && b != 43 && b != 45 { return false }
+    }
+    !version.is_empty()
+}
+
 /// The numbers of a version, and whether it is a prerelease such as `1.2.0-beta.1`. Build metadata doesn't count.
 priv fn version_parts(version: str) -> Option<(Vec<u64>, bool)> {
     let core_version = match try version.find("+") { .Ok(at) => version[0..at].clone(), .Err(_) => version.clone() }

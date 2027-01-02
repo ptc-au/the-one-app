@@ -573,3 +573,65 @@ test "every open link has one waker" {
 priv fn count_wakers(d: view Driver) -> u64 {
     d.wakers.with { mut wakers => wakers.len_linear() }
 }
+
+test "a peer's endpoint ID has to be exactly the expected one" {
+    let id = "ab".repeat(32)
+    assert verify_peer_endpoint(id, id) is .Ok(_)
+    for (expected, actual) in [(id.clone(), "cd".repeat(32)), (id.clone(), std.text.upper(id)), (id.clone(), id[0..62].clone()), (id.clone(), ""), ("", id.clone()), ("", "")] {
+        assert verify_peer_endpoint(expected, actual) is .Err(.Protocol { .. })
+    }
+}
+
+priv fn accept_peer_error(ep: Endpoint, expected_id: str) -> Option<MeshError> needs { Mesh } {
+    try {
+        Mesh.close_connection(accept_peer(ep, expected_id, WAIT_MS)?)
+        .None
+    } catch { e => .Some(e) }
+}
+
+/// An endpoint that waits for one peer turns another one away, and then still takes the right one.
+priv fn turn_away_impostor() needs { Mesh, std.test.Asserts } fails { MeshError } {
+    let (host, friend, impostor) = (start()?, start()?, start()?)
+    defer Mesh.stop(move host)
+    defer Mesh.stop(move friend)
+    defer Mesh.stop(move impostor)
+    let (addr, friend_id) = (Mesh.addr(host)?, Mesh.endpoint_id(friend)?)
+    let false_conn = Mesh.connect(impostor, addr, ALPN, WAIT_MS)?
+    defer Mesh.close_connection(move false_conn)
+    assert accept_peer_error(host, friend_id) is .Some(.Protocol { .. })
+    assert (try expect_stream(false_conn)) is .Err(.Closed { .. })
+
+    let friend_conn = Mesh.connect(friend, addr, ALPN, WAIT_MS)?
+    defer Mesh.close_connection(move friend_conn)
+    let host_conn = accept_peer(host, friend_id, WAIT_MS)?
+    defer Mesh.close_connection(move host_conn)
+    exchange_frames(friend, friend_conn, host_conn)?
+}
+
+priv fn expect_stream(conn: Connection) needs { Mesh } fails { MeshError } { Mesh.close_stream(Mesh.accept_bi(conn, WAIT_MS)?) }
+
+test "both meshes turn away a peer with another endpoint ID before any frame" {
+    provide { Mesh.Memory } { turn_away_impostor()? }
+    provide { std.sys.Host, crypto.Unaudited, Mesh.Live } {
+        turn_away_impostor()?
+        assert Mesh.live_handles() == 0
+    }
+}
+
+test "a dialled connection that leads to another endpoint gets no handle" {
+    provide { std.sys.Host, std.os.Libc, crypto.Unaudited } {
+        let d = Driver.new()
+        defer d.close()
+        let config = EndpointConfig { alpn: ALPN, relay: .Direct }
+        let (a, b) = (d.start(config)?, d.start(config)?)
+        let conn = d.connect(a, d.addr(b)?, ALPN, WAIT_MS)?
+        d.lock_links { mut net =>
+            let .Some(c) = net.connections.remove(conn) else { assert false; return }
+            let (link, id, real) = (c.link, c.id, c.peer_id.clone())
+            // As if the address had named the dialler itself.
+            let wrong: Option<str> = try net.endpoint_id(a)
+            assert (try net.add_connection(link, id, wrong)) is .Err(.Protocol { .. }) && !net.has_connection(link, id)
+            assert (try net.add_connection(link, id, .Some(real))) is .Ok(_)
+        }
+    }
+}

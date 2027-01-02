@@ -124,6 +124,20 @@ test "a Claude turn that failed says why, in whichever field that is" {
             "\"subtype\":\"error_max_turns\",\"is_error\":false,\"result\":\"Saw HTTP 401 in the log\"",
             .Some("Saw HTTP 401 in the log"),
         ),
+        (
+            "\"subtype\":\"error_max_budget_usd\",\"is_error\":true,\"result\":\"The log says HTTP 401\"",
+            .Some("The log says HTTP 401"),
+        ),
+        (
+            "\"subtype\":\"error_during_execution\",\"is_error\":true,\"terminal_reason\":\"api_error\",\"result\":\"The log says HTTP 401\"",
+            .Some("The log says HTTP 401"),
+        ),
+        // Without a subtype it can still be one, and so can an error that Claude Code lists itself.
+        ("\"is_error\":true,\"result\":\"API Error: 401\"", .Some("Authentication required. Run `claude auth login` and try again.")),
+        (
+            "\"subtype\":\"error_during_execution\",\"is_error\":true,\"errors\":[\"API Error: 401\"]",
+            .Some("Authentication required. Run `claude auth login` and try again."),
+        ),
     ] {
         let frames = decode_claude_line("{\"type\":\"result\",$fields}")?
         assert frames[frames.len() - 1] is .TurnResult { is_error, error_message, .. } && is_error == why.is_some() && error_message == why

@@ -100,9 +100,20 @@ pub fn codex_service_tier(config: AcpThreadConfig) -> str {
     "default"
 }
 
-/// Extracts `codexErrorInfo.httpStatusCode` from a Codex error payload when present.
+/// The HTTP status in an error's `codexErrorInfo`, which is a plain name such as `"unauthorized"`, or an object with the
+/// status under the kind of error, such as `{"httpConnectionFailed":{"httpStatusCode":401}}`.
 priv fn codex_error_status(err: std.json.Value) -> Option<i64> {
-    match try std.json.decode<i64>(std.json.encode(json_at(json_at(err, "codexErrorInfo"), "httpStatusCode"))) {
+    let info = json_at(err, "codexErrorInfo")
+    if info is .Str { value } { return if value == "unauthorized" { .Some(401) } else { .None } }
+    if http_status_in(info) is .Some(code) { return .Some(code) }
+    if info is .Object { values, .. } {
+        for i in 0..values.len() { if http_status_in(values[i]) is .Some(code) { return .Some(code) } }
+    }
+    .None
+}
+
+priv fn http_status_in(val: std.json.Value) -> Option<i64> {
+    match try std.json.decode<i64>(std.json.encode(json_at(val, "httpStatusCode"))) {
         .Ok(code) if code > 0 => .Some(code),
         _ => .None,
     }
@@ -377,11 +388,11 @@ priv fn CodexTurn.notice(mut t: CodexTurn, method: str, params: std.json.Value, 
                 "interrupted" => t.log.start_cancel(),
                 _ => {
                     let err = json_at(ended, "error")
-                    let why = json_str(err, "message") ?? t.log.last_error.clone() ?? "Codex turn failed"
-                    let status: Option<i64> = match codex_error_status(err) {
-                        .Some(code) => .Some(code),
-                        .None => t.last_error_status,
-                    }
+                    let own = filled_text(json_str(err, "message"))
+                    let why = own ?? t.log.last_error.clone() ?? "Codex turn failed"
+                    let status = codex_error_status(err)
+                    // Codex may have recovered from the earlier error, so that one only explains an ending without a reason.
+                    if own.is_none() && status.is_none() { status = t.last_error_status }
                     t.log.error = .Some(classify_auth_error("Codex", why, status))
                 },
             }

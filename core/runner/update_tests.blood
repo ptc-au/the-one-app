@@ -327,7 +327,7 @@ priv fn install(dir: str) needs { std.sys.Process, std.sys.Fs } fails { LiveFail
 }
 
 test "the live driver reads and updates the programs on this computer, with or without the internet" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let temp = std.test.TempDir.with_prefix("one-updates")?
         defer temp.close_quiet()
         let dir = temp.path().clone()
@@ -349,6 +349,157 @@ test "the live driver reads and updates the programs on this computer, with or w
                 && [(c.current.clone(), c.latest.clone()) for c in components] == [(core.domain.APP_VERSION, .Some("9.1.0")), ("0.180.0", .None)]
             assert shell(r"grep -v version $1/.local/bin/codex-calls", dir, "")? == "update"
             for id in ["one-app", "rm", "codex; rm"] { assert (try UpdateDriver.update_cli(id, { => false })) is .Err(_) }
+        }
+    }
+}
+
+test "releases come over HTTPS, or from this computer itself" {
+    for (url, is_safe) in [
+        ("https://releases.example/latest.json", true), ("http://127.0.0.1:8080/latest.json", true), ("http://localhost/latest.json", true),
+        ("http://[::1]:8080/latest.json", true), ("http://releases.example/latest.json", false), ("http://127.0.0.1.example/latest.json", false),
+        ("http://localhost.example/", false), ("http://127.0.0.1@releases.example/", false), ("http://192.168.1.2/latest.json", false),
+        ("http://127.0.0.2/", false), ("file:///latest.json", false), ("releases.example/latest.json", false), ("", false),
+    ] { assert is_safe_releases_url(url) == is_safe }
+}
+
+test "a release needs a plain version, and a whole SHA-256 if it has one" {
+    let sum = "0a".repeat(32)
+    for (key, version, sha256, wanted) in [
+        ("one-app", "9.1.0", sum.clone(), Option<(str, Option<str>)>.Some(("9.1.0", .Some(sum.clone())))),
+        ("version", "9.1.0+5", std.text.upper(sum), .Some(("9.1.0+5", .Some(sum.clone())))),
+        ("version", "9.1.0", "-", .Some(("9.1.0", .None))),
+        ("one-app", "9.1.0", "", .None), ("one-app", "9.1.0", sum[0..63].clone(), .None), ("one-app", "9.1.0", "${sum}0", .None),
+        ("one-app", "9.1.0", "g".repeat(64), .None), ("one-app", "9.1.0", " ${sum[0..63]}", .None),
+        ("one-app", "9.1.0+$$(reboot)", "-", .None), ("one-app", "", "-", .None),
+    ] {
+        let manifest: Map<str, str> = Map.new()
+        manifest.insert(key.clone(), version.clone())
+        if sha256 != "-" { manifest.insert("sha256", sha256.clone()) }
+        match try Releases.from_manifest(manifest) {
+            .Ok(found) => assert wanted == .Some((found.app_version ?? "", found.app_sha256)),
+            .Err(_) => assert wanted.is_none(),
+        }
+    }
+}
+
+// Notes what it was told, then does what the test wrote.
+priv const TELLING_HOOK: str = r#"#!/bin/sh
+cd "$(dirname "$0")"
+echo "$# ${ONE_UPDATE_TARGET_VERSION-unset} ${ONE_UPDATE_SHA256-unset}" >> told
+. ./then
+"#
+
+/// Updates to what `manifest` says and returns why that failed, what the updater was told, and whether the device had an update.
+priv fn try_release(dir: str, url: str, manifest: str, then: str) -> (str, str, bool)
+    needs { http.Client, http.ClientStubCtrl, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs }
+    fails { LiveFailed }
+{
+    let _ = shell(r#"rm -f "$1/told" && printf '%s\n' "$2" > "$1/then""#, dir, then)?
+    http.ClientStubCtrl.clear_routes()
+    http.ClientStubCtrl.on_get("/latest.json", 200, manifest)
+    let env = try {
+        // This computer may itself have been started by an updater.
+        std.sys.Env.snapshot().set("HOME", dir)?.set(UPDATE_HOOK, "$dir/hook")?.set(RELEASES_URL, url)?.set(TARGET_SHA256, "stale")?
+    } catch { _ => fail LiveFailed { why: "the environment can't be set" } }
+    // Nothing restarts the test, so this ends the wait for that.
+    let until = std.perf.now_ns() + 2_000_000_000
+    let (why, has_update) = provide { std.sys.Env.Fixed(env), std.Log.Null, UpdateDriver.Live } {
+        let has_update = UpdateDriver.check({ => false })[0].update_available
+        let done = try UpdateDriver.update_app({ => std.perf.now_ns() >= until })
+        (match done { .Ok(_) => "", .Err(UpdateFailed { why }) => why }, has_update)
+    }
+    (why, shell(r#"cat "$1/told" 2>/dev/null || true"#, dir, "")?, has_update)
+}
+
+test "the updater hears the version and checksum of a release, and never runs for one that can't be trusted" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let temp = std.test.TempDir.with_prefix("one-release")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        // Otherwise the agents of whoever runs this test would be looked up.
+        install(dir)?
+        let _ = shell(r"cp $1/.local/bin/agy $1/.local/bin/claude && cp $1/.local/bin/agy $1/.local/bin/pi", dir, "")?
+        std.sys.Fs.write_atomic("$dir/hook", std.bytes.of_str(TELLING_HOOK).view_of())?
+        let _ = shell(r#"chmod +x "$1/hook""#, dir, "")?
+        let (safe, sum, current) = ("https://releases.example/latest.json", "0a".repeat(32), core.domain.APP_VERSION)
+        let restart = "restart it to finish the update"
+
+        let signed = "{\"version\":\"9.1.0\",\"sha256\":\"$sum\"}"
+        assert try_release(dir, safe, signed, "")? == (restart.clone(), "0 9.1.0 $sum", true)
+        // The checksum that this process was started with is about another release.
+        assert try_release(dir, "http://127.0.0.1:9/latest.json", "{\"one-app\":\"9.1.0\"}", "echo ${INSTALLED_VERSION}9.1.0")? == (restart.clone(), "0 9.1.0 unset", true)
+
+        for (then, why) in [
+            ("echo no space left >&2; exit 1", "no space left"),
+            ("echo ${INSTALLED_VERSION}0.0.9", "its updater installed 0.0.9 instead of 9.1.0"),
+        ] { assert try_release(dir, safe, signed, then)? == (why.clone(), "0 9.1.0 $sum", true) }
+
+        for (url, manifest, why) in [
+            ("http://releases.example/latest.json", signed, "ONE_RELEASES_URL has to start with https://"),
+            (safe.clone(), "{\"version\":\"9.1.0\",\"sha256\":\"abc\"}", "the release has a malformed SHA-256"),
+            (safe.clone(), "{\"version\":\"0.0.9\"}", "0.0.9 isn't newer than $current"),
+            (safe.clone(), "{\"version\":\"$current\"}", "$current isn't newer than $current"),
+            (safe.clone(), "{\"codex\":\"0.180.0\"}", "no release of it is known"),
+        ] { assert try_release(dir, url, manifest, "")? == (why.clone(), "", false) }
+        assert !(http.ClientStubCtrl.requests().any { r => r.url.starts_with("http://releases.example") })
+    }
+}
+
+test "an update whose updater fails ends as failed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let temp = std.test.TempDir.with_prefix("one-release")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        install(dir)?
+        let _ = shell(r"cp $1/.local/bin/agy $1/.local/bin/claude && cp $1/.local/bin/agy $1/.local/bin/pi", dir, "")?
+        http.ClientStubCtrl.on_get("/latest.json", 200, "{\"version\":\"9.1.0\"}")
+        let env = std.sys.Env.snapshot().set("HOME", dir)?.set(UPDATE_HOOK, "$dir/.local/bin/hook")?.set(RELEASES_URL, "https://releases.example/latest.json")?
+        provide { std.sys.Env.Fixed(env), UpdateDriver.Live } {
+            let (u, updater) = (Updates.new(laptop(), true), Updater.new())
+            defer updater.release()
+            let machine = MachineUpdates.new()
+            defer machine.release()
+            u.told(order(false))
+            let states = play_out(mut u, updater, machine, 0, 1)
+            assert states[states.len() - 1] == .Failed { reason: "the One App: full" }
+        }
+    }
+}
+
+// Runs the install script `$2` in the folder `$1` with a compiler that makes the program in `$1/build`, and with service
+// managers that do nothing. Prints how it ended, and what the installed program and its backup print.
+priv const INSTALL_RUNNER: str = r#"
+mkdir -p "$1/fake" "$1/home/Library/LaunchAgents"
+printf '#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\ncp "%s/build" "$2"\n' "$1" > "$1/fake/blood"
+for name in systemctl launchctl plutil; do printf '#!/bin/sh\n[ "$1" != print ]\n' > "$1/fake/$name"; done
+chmod +x "$1"/fake/* "$1/build"
+bin="$1/home/one runner"
+ended=ok
+env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u DATA_DIR HOME="$1/home" WORKDIR="$1/home" BIN="$bin" BLOOD="$1/fake/blood" \
+    PATH="$1/fake:$PATH" bash "$2" > /dev/null 2>&1 || ended=failed
+[ ! -e "$bin.new" ] || ended="$ended, staged file left"
+echo "$ended, $("$bin" --version 2>/dev/null || echo none), $("$bin.prev" --version 2>/dev/null || echo none)"
+"#
+
+test "an install script only swaps in a runner that runs, and keeps the old one" {
+    provide { std.sys.Host } {
+        for system in ["linux", "macos"] {
+            let temp = std.test.TempDir.with_prefix("one-install")?
+            defer temp.close_quiet()
+            let dir = temp.path().clone()
+            for (program, wanted) in [
+                ("exit 1", "failed, none, none"),
+                // Runs where it is staged, and not in its place.
+                (r#"case "$0" in *.new) echo bad ;; *) exit 1 ;; esac"#, "failed, none, none"),
+                ("echo 1", "ok, 1, none"),
+                ("echo 2", "ok, 2, 1"),
+                ("exit 1", "failed, 2, 1"),
+                (r#"case "$0" in *.new) echo bad ;; *) exit 1 ;; esac"#, "failed, 2, none"),
+                ("echo 3", "ok, 3, 2"),
+            ] {
+                std.sys.Fs.write_atomic("$dir/build", std.bytes.of_str("#!/bin/sh\n$program\n").view_of())?
+                assert shell(INSTALL_RUNNER, dir, "scripts/install-runner-$system.sh")? == wanted
+            }
         }
     }
 }
