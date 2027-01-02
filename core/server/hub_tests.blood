@@ -466,3 +466,33 @@ test "catalogs that are too big, alone or together, are refused and nobody is dr
         assert told(mut hub, late)?.len() == accepted + 2
     }
 }
+
+test "a thread on a device that isn't shared is tried again only for its owner's connection" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        core.store.migrate()?
+        let hub = Hub.open()?
+        let (box, ada, chat) = (core.domain.DeviceId.new("box"), core.domain.PersonId.new("ada"), core.domain.ThreadId.new("s"))
+        for cmd in [
+            add_person("ada"),
+            add_person("ben"),
+            .EnrollDevice {
+                id: box.clone(), owner_id: .Some(ada.clone()), workspace_id: .None, thing_id: .None, name: "Box",
+                platform: .Linux, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "box",
+            },
+            .SetDeviceOnline { id: box.clone(), online: true },
+            .CreateThread { id: chat.clone(), workspace_id: core.domain.WorkspaceId.global(), actor_id: ada.clone(), device_id: .Some(box.clone()), title: "Plan" },
+            .AppendMessage { id: core.domain.MessageId.new("m"), thread_id: chat.clone(), author_id: .Some(ada), role: "user", content: "Go", parts: [] },
+            .SetThreadStatus { thread_id: chat.clone(), status: .Failed { reason: "No" } },
+        ] { let _ = core.store.apply(cmd)? }
+        for (person, allowed) in [(Option<str>.None, false), (.Some("ben"), false), (.Some("ada"), true)] {
+            let app = hub.attach(0)
+            let person_id: Option<core.domain.PersonId> = match person { .Some(id) => .Some(core.domain.PersonId.new(id)), .None => .None }
+            tell(mut hub, app, .Subscribe { after_seq: 0, person_id, device_id: .None })
+            let _ = told(mut hub, app)?
+            tell(mut hub, app, .Command { req_id: "r", cmd: .RetryThread { thread_id: chat.clone() } })
+            let replies = told(mut hub, app)?
+            let last = replies[replies.len() - 1].clone()
+            assert if allowed { last is .CommandOk { .. } } else { last is .CommandErr { error: .DeviceNotAccessible { .. }, .. } }
+        }
+    }
+}

@@ -120,6 +120,34 @@ test "nobody wakes a parent that is archived or stopped, or for a thread that a 
     }
 }
 
+/// Gives a thread another parent or workspace, which no command does.
+priv fn World.rewire(mut w: World, id: core.domain.ThreadId, parent: str, workspace: core.domain.WorkspaceId) fails { std.NotFound } {
+    let thread = w.snapshot.threads.get(id)?.clone()
+    w.snapshot.threads.insert(id.clone(), core.domain.Thread { parent_thread_id: .Some(kid(parent)), workspace_id: workspace.clone(), ..thread })
+}
+
+test "nobody wakes a parent in a circle of threads, or in another workspace" {
+    let w = World.new()?
+    for name in ["kid", "other"] { delegate(mut w, name)? }
+    // s-1 -> kid -> s-1
+    w.rewire(chat(), "kid", den())?
+    assert w.from("kid", ended(.Completed)) == [set_status(kid("kid"), .Idle)]
+    // A thread that only hangs off a circle still wakes its parent.
+    assert wakeups(w.from("other", ended(.Completed))).len() == 1
+
+    // s-1 -> other -> kid -> s-1
+    let w = World.new()?
+    for name in ["kid", "other"] { delegate(mut w, name)? }
+    w.rewire(chat(), "other", den())?
+    w.rewire(kid("other"), "kid", den())?
+    for name in ["kid", "other"] { assert w.from(name, ended(.Completed)) == [set_status(kid(name), .Idle)] }
+
+    let w = World.new()?
+    delegate(mut w, "kid")?
+    w.rewire(kid("kid"), "s-1", core.domain.WorkspaceId.global())?
+    assert w.from("kid", ended(.Completed)) == [set_status(kid("kid"), .Idle)]
+}
+
 test "news from a delegated thread doesn't answer what the parent asks a person" {
     let w = World.new()?
     delegate(mut w, "kid")?

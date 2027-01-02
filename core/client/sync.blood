@@ -108,7 +108,7 @@ pub fn fetch_snapshot(base_url: str, token: str) -> core.wire.ServerMsg needs { 
 /// Runs a command over HTTP and applies what it changed. The server's own "no" comes back as
 /// `Refused`. When events before it are missing, the whole snapshot is taken.
 pub fn send_command(mut net: JoinedNetwork, cmd: core.domain.Command) needs { http.Client } fails { LinkError } {
-    let (status, reply) = request_command(net.base_url, net.invite_token, cmd)?
+    let (status, reply) = request_command(net, cmd)?
     take_reply(mut net, status, reply)?
 }
 
@@ -118,8 +118,9 @@ priv fn take_reply(mut net: JoinedNetwork, status: u16, reply: core.wire.ServerM
     if action is .NeedResync { .. } { take_snapshot(mut net)? }
 }
 
-priv fn request_command(base_url: str, token: str, cmd: core.domain.Command) -> (u16, core.wire.ServerMsg) needs { http.Client } fails { LinkError } {
-    command_reply(execute(http.ClientRequest.post("$base_url/api/commands").with_json(cmd), token)?)?
+priv fn request_command(net: JoinedNetwork, cmd: core.domain.Command) -> (u16, core.wire.ServerMsg) needs { http.Client } fails { LinkError } {
+    let request = as_actor(http.ClientRequest.post("${net.base_url}/api/commands").with_json(cmd), net.person_id)?
+    command_reply(execute(request, net.invite_token)?)?
 }
 
 priv fn command_reply(response: http.ClientResponse) -> (u16, core.wire.ServerMsg) fails { LinkError } {

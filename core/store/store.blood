@@ -676,7 +676,7 @@ priv fn last_prompt_in(tx: sql.Tx, thread: core.domain.ThreadId) -> Option<core.
     if rows.is_empty() { .None } else { .Some(message_of(rows[0])?) }
 }
 
-priv fn apply_in_locked_tx(tx: sql.Tx, cmd: core.domain.Command, now_ms: i64) -> ApplyResult needs { sql.Db } fails { StoreError } {
+priv fn apply_in_locked_tx(tx: sql.Tx, cmd: core.domain.Command, now_ms: i64, actor: Option<core.domain.PersonId> = .None) -> ApplyResult needs { sql.Db } fails { StoreError } {
     let snap = load_snapshot_in(tx)?
     let msg_ctx: Option<core.domain.MessageContext> = match cmd {
         core.domain.Command.AppendMessage { id, thread_id, .. } => {
@@ -709,7 +709,7 @@ priv fn apply_in_locked_tx(tx: sql.Tx, cmd: core.domain.Command, now_ms: i64) ->
         _ => .None,
     }
 
-    let dec = match core.domain.decide_with_message_context(snap, cmd, msg_ctx, now_ms, prompt) {
+    let dec = match core.domain.decide_with_message_context(snap, cmd, msg_ctx, now_ms, prompt, actor) {
         .Ok(d) => d,
         .Err(e) => fail StoreError.Domain(e),
     }
@@ -766,13 +766,14 @@ priv fn apply_in_locked_tx(tx: sql.Tx, cmd: core.domain.Command, now_ms: i64) ->
 /// Validates and applies `cmd` in one serialized write transaction: acquires the
 /// `store_meta` row lock before reading state, allocates monotonic event/outbox
 /// sequences from `store_meta`, projects events, and enqueues outbox effects atomically.
-pub fn apply(cmd: core.domain.Command) -> ApplyResult needs { sql.Db, std.Log, std.sys.Clock } fails { StoreError } {
+/// `actor` is the person who asks for it. Without one, the server itself does.
+pub fn apply(cmd: core.domain.Command, actor: Option<core.domain.PersonId> = .None) -> ApplyResult needs { sql.Db, std.Log, std.sys.Clock } fails { StoreError } {
     let now_ms = std.sys.Clock.wall().ns / 1_000_000i64
-    apply_at(cmd, now_ms)?
+    apply_at(cmd, now_ms, actor)?
 }
 
-pub fn apply_at(cmd: core.domain.Command, now_ms: i64) -> ApplyResult needs { sql.Db, std.Log } fails { StoreError } {
-    apply_all_at([cmd.clone()], now_ms)?
+pub fn apply_at(cmd: core.domain.Command, now_ms: i64, actor: Option<core.domain.PersonId> = .None) -> ApplyResult needs { sql.Db, std.Log } fails { StoreError } {
+    apply_all_at([cmd.clone()], now_ms, actor)?
 }
 
 /// Applies every command in order, or none of them.
@@ -780,13 +781,13 @@ pub fn apply_all(cmds: [core.domain.Command]) -> ApplyResult needs { sql.Db, std
     apply_all_at(cmds, std.sys.Clock.wall().ns / 1_000_000i64)?
 }
 
-priv fn apply_all_at(cmds: [core.domain.Command], now_ms: i64) -> ApplyResult needs { sql.Db, std.Log } fails { StoreError } {
+priv fn apply_all_at(cmds: [core.domain.Command], now_ms: i64, actor: Option<core.domain.PersonId> = .None) -> ApplyResult needs { sql.Db, std.Log } fails { StoreError } {
     let result = try {
         sql.tx_write { mut tx =>
             lock_store_meta(tx)?
             let all = ApplyResult { seq: 0, events: [], effects: [] }
             for cmd in cmds {
-                let done = apply_in_locked_tx(tx, cmd, now_ms)?
+                let done = apply_in_locked_tx(tx, cmd, now_ms, actor)?
                 all.seq = done.seq
                 all.events.append_move(done.events)
                 all.effects.append_move(done.effects)

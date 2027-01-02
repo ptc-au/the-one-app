@@ -213,7 +213,9 @@ priv fn post_command(req: http.Request, inbox: HubInbox) -> http.Response needs 
     let cmd = std.json.decode_bytes<core.domain.Command>(req.body_bytes()) catch {
         bad => return http.Response.error_json(400, "bad_command", bad.format()),
     }
-    match try core.store.apply(cmd) {
+    // Someone who doesn't say who they are is nobody, and may only do what anyone may.
+    let actor = core.domain.PersonId.new((req.header("X-Actor-Id") ?? "").trim())
+    match try core.store.apply(cmd, .Some(actor)) {
         .Ok(done) => {
             inbox.wake()
             http.Response.json(200, core.wire.ServerMsg.CommandOk { req_id: "", seq: done.seq, events: done.events.clone() })

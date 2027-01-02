@@ -143,7 +143,7 @@ priv fn run_probe_cmd(command: str, args: [str], timeout_ns: u64, give_up: || ->
             .Err(error_line(stderr_buf.into_str_lossy()) ?? "exited with code ${code ?? -1}")
         },
         .Ok(.None) => .Err("didn't answer in time"),
-        .Err(e) => .Err("$e"),
+        .Err(e) => .Err(e.why()),
     }
 }
 
@@ -152,16 +152,26 @@ priv fn read_until_exit(mut child: std.sys.IoChild, mut stderr_buf: std.bytes.By
     fails { HarnessError }
 {
     let pending = std.bytes.Bytes.new()
-    let lines: Vec<str> = []
+    let printed = ""
     let ended = false
     while !give_up() {
         if ended {
-            let exit = child.wait_within(READ_POLL_NS) catch { e => fail HarnessError.Process("wait: $e") }
-            if exit.is_some() { return .Some(std.text.join(lines, "\n")) }
+            if has_exited(mut child) { return .Some(printed) }
+            // Waiting for the exit would take in all of the error output, however much there is.
+            match try child.read_stderr_within(mut stderr_buf, READ_POLL_NS) {
+                .Ok(0) => { let _ = child.wait_within(READ_POLL_NS) catch { e => fail HarnessError.Process("wait: $e") } },
+                .Ok(_) => require_held(printed.len() + stderr_buf.len(), MAX_PRINTED_BYTES)?,
+                .Err(std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. }) => {},
+                .Err(e) => fail HarnessError.Process("read stderr: $e"),
+            }
             continue
         }
-        match hear_line(mut child, mut pending, mut stderr_buf)? {
-            .Line { text } => lines.push(text),
+        match hear_line(mut child, mut pending, mut stderr_buf, MAX_PRINTED_BYTES - printed.len())? {
+            .Line { text } => {
+                require_held(printed.len() + text.len() + 1, MAX_PRINTED_BYTES)?
+                printed.push(text)
+                printed.push("\n")
+            },
             .Quiet => {},
             .Gone => { ended = true },
         }
@@ -169,6 +179,8 @@ priv fn read_until_exit(mut child: std.sys.IoChild, mut stderr_buf: std.bytes.By
     .None
 }
 
+/// The most that a probe keeps of what a command line tool prints. A list of models is far smaller.
+priv const MAX_PRINTED_BYTES: u64 = 2_097_152
 /// How long a command line tool may take to say its version.
 priv const VERSION_NS: u64 = 5_000_000_000
 priv const PROBE_NS: u64 = 20_000_000_000
@@ -180,9 +192,9 @@ priv fn probe_codex_models(command: str, cwd: str, give_up: || -> bool) -> Vec<c
     fails { HarnessError }
 {
     let until = std.perf.now_ns() + PROBE_NS
-    let server = CodexServer.start(command, [], cwd, merged_env([("PATH", expanded_search_path())]))?
+    let server = CodexServer.start(command, [], cwd, merged_env([("PATH", expanded_search_path())]), MAX_PRINTED_BYTES)?
     let listed = try list_codex_models(mut server, { => give_up() || std.perf.now_ns() >= until })
-    let _ = server.stop(false, PROBE_STOP_NS)
+    let _ = server.stop(listed is .Err(_), PROBE_STOP_NS)
     codex_models(listed?)
 }
 
@@ -236,7 +248,7 @@ priv fn probe_pi_models(command: str, cwd: str, give_up: || -> bool) -> Vec<core
 {
     let until = std.perf.now_ns() + PROBE_NS
     let env = merged_env([("PATH", expanded_search_path())])
-    let server = PiServer.start(command, ["--mode", "rpc", "--no-session", "--offline"], cwd, env)?
+    let server = PiServer.start(command, ["--mode", "rpc", "--no-session", "--offline"], cwd, env, MAX_PRINTED_BYTES)?
     let listed = try list_pi_models(mut server, { => give_up() || std.perf.now_ns() >= until })
     let (_, stderr) = server.stop(listed is .Err(_), PROBE_STOP_NS)
     match listed {

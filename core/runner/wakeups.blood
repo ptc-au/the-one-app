@@ -42,12 +42,26 @@ fn Coordinator.wake_parent(
     }))
 }
 
-/// The parent, when it is there, open, and nobody stopped it.
+/// The parent, when it is there, open, in the same workspace, and nobody stopped it. Threads that are each other's parents
+/// would wake each other forever, so they wake nobody.
 priv fn Coordinator.parent_to_wake(c: Coordinator, snapshot: core.domain.Snapshot, child: core.domain.Thread) -> Option<core.domain.ThreadId> {
     let .Some(id) = child.parent_thread_id else { return .None }
     let .Some(parent) = snapshot.threads.get_view(id) else { return .None }
-    if id == child.id || parent.archived || core.domain.is_effectively_archived(snapshot, parent.workspace_id) || c.halted.contains(id) { return .None }
+    if parent.workspace_id != child.workspace_id || is_own_ancestor(snapshot, child) { return .None }
+    if parent.archived || core.domain.is_effectively_archived(snapshot, parent.workspace_id) || c.halted.contains(id) { return .None }
     .Some(id.clone())
+}
+
+priv fn is_own_ancestor(snapshot: core.domain.Snapshot, child: core.domain.Thread) -> bool {
+    let seen: Set<core.domain.ThreadId> = Set.new()
+    let next = child.parent_thread_id.clone()
+    while next is .Some(id) {
+        if id == child.id { return true }
+        // A circle further up, which this thread isn't part of.
+        if !seen.insert(id.clone()) { return false }
+        next = match snapshot.threads.get_view(id) { .Some(t) => t.parent_thread_id.clone(), .None => .None }
+    }
+    false
 }
 
 priv fn wakeup_text(child: core.domain.Thread, news: News, last_words: str) -> str {

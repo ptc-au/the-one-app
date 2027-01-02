@@ -326,7 +326,9 @@ priv fn event_batches(events: [core.domain.SequencedEvent]) -> Vec<str> {
 }
 
 priv fn run_command(mut hub: Hub, i: u64, req_id: str, cmd: core.domain.Command) needs { sql.Db, std.Log, std.sys.Clock } {
-    match try core.store.apply(cmd) {
+    // Someone who doesn't say who they are is nobody, and may only do what anyone may.
+    let actor = hub.peers[i].person_id.clone() ?? core.domain.PersonId.new("")
+    match try core.store.apply(cmd, .Some(actor)) {
         .Ok(done) => {
             // Publish first, so events reach the sender in log order before its CommandOk.
             hub.publish() catch { e => log_store_error("publish", e) }

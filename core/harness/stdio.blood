@@ -91,9 +91,18 @@ priv enum Heard {
     Gone,
 }
 
-priv fn hear_line(mut child: std.sys.IoChild, mut pending: std.bytes.Bytes, mut stderr_buf: std.bytes.Bytes) -> Heard
-    fails { HarnessError }
-{
+priv fn require_held(bytes: u64, max: u64) fails { HarnessError } {
+    if bytes > max { fail HarnessError.Process("it printed too much") }
+}
+
+/// Fails once more than `max_held` bytes wait here: a line without an end, and the whole error output.
+priv fn hear_line(
+    mut child: std.sys.IoChild,
+    mut pending: std.bytes.Bytes,
+    mut stderr_buf: std.bytes.Bytes,
+    max_held: u64 = std.u64.MAX,
+) -> Heard fails { HarnessError } {
+    require_held(pending.len() + stderr_buf.len(), max_held)?
     if pop_pending_line(mut pending) is .Some(line) { return .Line { text: line } }
     let n = child.read_stdout_within(mut pending, READ_POLL_NS) catch {
         std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => {

@@ -33,7 +33,7 @@ pub fn World.new() -> World fails { core.domain.DomainError } {
 pub fn World.run(mut w: World, move cmd: core.domain.Command) -> Vec<Action> fails { core.domain.DomainError } {
     let place = core.domain.MessageContext { message_exists: false, next_seq: w.seq + 1, parent: .TopLevel }
     let prompt = if cmd is .RetryThread { .. } { w.last_prompt.clone() } else { w.first_prompt.clone() }
-    let decision = match core.domain.decide_with_message_context(w.snapshot, cmd, .Some(place), 0, prompt) {
+    let decision = match core.domain.decide_with_message_context(w.snapshot, cmd, .Some(place), 0, prompt, .Some(ada())) {
         .Ok(done) => done,
         .Err(e) => fail e,
     }
@@ -778,4 +778,40 @@ test "trying a failed thread again runs its last prompt, without another message
     let _ = w.serve(w.say("m-3", "user", "Again")?)?
     let _ = w.run(.SetThreadStatus { thread_id: chat(), status: .Failed { reason: "Device went offline" } })?
     assert w.run(.RetryThread { thread_id: chat() })?.is_empty() && w.turn().is_some()
+}
+
+test "a turn that fails right after it got its worktree stays failed" {
+    let w = World.new()?
+    let _ = w.run(.ConfigureThread { thread_id: chat(), actor_id: .None, device_id: .None, harness: .None, model: .None, branch: .Some("fix") })?
+    let _ = w.serve(w.say("m-1", "user", "Ship it")?)?
+    let placed = w.report(.Placed { worktree_path: "/data/wt" })
+    let over = w.report(ended(.Failed { reason: "boom" }))
+    // The server hears of the worktree first, and the thread looks busy until it hears of the end too.
+    assert placed.len() == 1 && w.serve(placed)?.is_empty() && w.status() == .Working
+    // So does a person who picks the same device again.
+    assert w.run(move_to(LAPTOP))?.is_empty() && w.status() == .Working
+    assert w.serve(over)?.is_empty() && w.status() == .Failed { reason: "boom" }
+
+    // The same goes for a runner that learned of the thread from a snapshot, and a thread that comes back is still settled.
+    for fresh in [false, true] {
+        if fresh { w.c = Coordinator.new(core.domain.DeviceId.new(LAPTOP)) }
+        let _ = w.c.synced(w.snapshot, w.seq)
+        let _ = w.run(.SetThreadStatus { thread_id: chat(), status: .Working })?
+        assert w.run(move_to(LAPTOP))?.is_empty()
+        let _ = w.run(move_to("desktop"))?
+        assert w.run(move_to(LAPTOP))? == [set_status(chat(), .Idle)]
+    }
+}
+
+test "a retry waits until the thread's old worktree is gone" {
+    let w = World.new()?
+    let _ = w.run(.ConfigureThread { thread_id: chat(), actor_id: .None, device_id: .None, harness: .None, model: .None, branch: .Some("fix") })?
+    let _ = w.serve(w.say("m-1", "user", "Ship it")?)?
+    let _ = w.serve(w.report(ended(.Failed { reason: "boom" })))?
+    assert w.run(.ArchiveThread { id: chat() })? == [Action.Tidy { thread_id: chat() }]
+    assert w.run(.UnarchiveThread { id: chat() })?.is_empty() && w.status() is .Failed { .. }
+    assert w.run(.RetryThread { thread_id: chat() })?.is_empty() && w.c.is_idle()
+    let next = w.serve(w.report(.Tidied))?
+    assert next.len() == 1 && next[0] is .Start(turn) && turn.text == "Ship it" && turn.id.as_str().starts_with("retry-")
+    assert w.status() == .Working
 }

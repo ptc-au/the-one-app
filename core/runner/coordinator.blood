@@ -106,6 +106,8 @@ pub struct Coordinator {
     // The agent's session of each thread. The server's copies only count in the first snapshot, for what an earlier runner left.
     priv driver_sessions: Map<core.domain.ThreadId, core.domain.DriverSession>,
     priv synced: bool,
+    // The threads that were this device's at `seen_seq`, so that one that moves here stands out from one that only changed.
+    priv owned: Set<core.domain.ThreadId>,
     priv stopping: bool,
     // Threads that someone stopped. They stay quiet until someone talks to them again.
     priv halted: Set<core.domain.ThreadId>,
@@ -118,7 +120,7 @@ pub struct Coordinator {
 
 pub fn Coordinator.new(device_id: core.domain.DeviceId) -> Coordinator {
     Coordinator {
-        device_id: device_id.clone(), seen_seq: 0, work: [], mentions: [], driver_sessions: Map.new(), synced: false, stopping: false,
+        device_id: device_id.clone(), seen_seq: 0, work: [], mentions: [], driver_sessions: Map.new(), synced: false, owned: Set.new(), stopping: false,
         halted: Set.new(), placed: Set.new(), tidied: Set.new(), tidying: Map.new(),
     }
 }
@@ -130,8 +132,10 @@ pub fn Coordinator.is_idle(c: Coordinator) -> bool { c.work.len() == 0 && c.ment
 pub fn Coordinator.synced(mut c: Coordinator, snapshot: core.domain.Snapshot, seq: u64) -> Vec<Action> {
     let out: Vec<Action> = []
     c.seen_seq = seq
+    c.owned = Set.new()
     c.come_online(snapshot, mut out)
     for thread in snapshot.threads.values_view() {
+        let _ = c.note_owner(thread.id, thread.device_id)
         if !c.synced && thread.driver_session is .Some(session) { c.driver_sessions.insert(thread.id.clone(), session.clone()) }
         if c.synced || !c.runs(snapshot, thread.id) || c.index_of(thread.id).is_some() { continue }
         if thread.status is .Working | .NeedsYou { .. } { out.push(set_status(thread.id, .Failed { reason: RESTARTED_REASON })) }
@@ -170,7 +174,7 @@ pub fn Coordinator.observe(
                 if c.stopping || !c.runs(snapshot, thread_id) || c.index_of(thread_id).is_some() { continue }
                 let text = prompt_text(prompt.content, prompt.parts)
                 if text.is_empty() { continue }
-                c.start(snapshot, thread_id, Prompt { id: turn_id.clone(), actor_id: prompt.author_id.clone(), text }, mut out)
+                c.hear(snapshot, thread_id, Prompt { id: turn_id.clone(), actor_id: prompt.author_id.clone(), text }, mut out)
             },
             .ScheduleFired { target: .Agent { thing_id, schedule_id }, window_minute, device_id, thread_id: .None, .. } => {
                 if c.stopping || device_id != c.device_id { continue }
@@ -205,9 +209,12 @@ pub fn Coordinator.observe(
             .DeviceUnshared { device_id, .. } => {
                 if device_id == c.device_id { c.cancel_locked_out(snapshot, mut out) }
             },
-            .ThreadConfigured { thread_id, .. } => {
+            .ThreadCreated { id, device_id, .. } => { let _ = c.note_owner(id, device_id) },
+            .ThreadConfigured { thread_id, device_id, .. } => {
                 c.cancel_strays(snapshot, mut out)
-                // A busy thread that comes from another device left its turn there.
+                // A busy thread that comes from another device left its turn there. One that was here already may only look
+                // busy, because the end of its turn is still on the way to the server.
+                if device_id.is_none() || !c.note_owner(thread_id, device_id) { continue }
                 let busy = snapshot.threads.get_view(thread_id) is .Some(s) && s.status is .Working | .NeedsYou { .. }
                 if busy && c.runs(snapshot, thread_id) && c.index_of(thread_id).is_none() { out.push(set_status(thread_id, .Idle)) }
             },
@@ -336,6 +343,13 @@ fn Coordinator.index_of(c: Coordinator, thread: core.domain.ThreadId) -> Option<
 /// The threads that this device runs.
 pub fn Coordinator.threads(c: Coordinator, snapshot: core.domain.Snapshot) -> Vec<core.domain.ThreadId> {
     [s.id.clone() for s in snapshot.threads.values_view() if c.runs(snapshot, s.id)]
+}
+
+/// Keeps whose the thread is, and returns whether it just became this device's.
+priv fn Coordinator.note_owner(mut c: Coordinator, thread: core.domain.ThreadId, device: Option<core.domain.DeviceId>) -> bool {
+    if device == .Some(c.device_id.clone()) { return c.owned.insert(thread.clone()) }
+    let _ = c.owned.remove(thread)
+    false
 }
 
 /// Whether this device runs the thread.

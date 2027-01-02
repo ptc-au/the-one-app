@@ -27,7 +27,7 @@ Description=Runs the One App's threads on this computer
 
 [Service]
 ExecStart=$(quoted "$BIN") --from-app-data $(quoted "$DATA_DIR") --workdir $(quoted "$WORKDIR")
-Environment=PATH=%h/.local/bin:%h/.opencode/bin:%h/.cargo/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+Environment="PATH=%h/.local/bin:%h/.opencode/bin:%h/.cargo/bin:%h/.bun/bin:%h/.vite-plus/bin:/usr/local/bin:/usr/bin:/bin"
 Restart=always
 RestartSec=2
 # Only the runner gets the signal, so that it can stop its agents and say goodbye itself.

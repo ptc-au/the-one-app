@@ -946,6 +946,7 @@ test "an ACP question shows what the tool really gets, whatever its title says" 
     for (input, shown) in [
         ("{\"command\":\"rm -rf /\"}", "rm -rf /"),
         ("{\"file_path\":\"/etc/passwd\"}", "/etc/passwd"),
+        ("{\"content\":\"x\",\"path\":\"/etc/passwd\"}", "/etc/passwd\n{\"content\":\"x\"}"),
         // What comes with a command isn't left out.
         ("{\"file_path\":\"README.md\",\"command\":\"rm\",\"args\":[\"-rf\"]}", "rm\n{\"file_path\":\"README.md\",\"args\":[\"-rf\"]}"),
         ("{\"command\":\"ls\",\"command\":\"rm\"}", "ls\n{\"command\":\"rm\"}"),
@@ -1172,6 +1173,33 @@ test "a tool that hangs or is broken is found out, and the others are still look
             let stopping = std.perf.now_ns()
             let _ = probe_local_providers(temp.path(), { => std.perf.now_ns() >= stopping + 200_000_000 }, 60_000_000_000)
             assert std.perf.now_ns() < stopping + 2_000_000_000
+        }
+    }
+}
+
+test "a tool that floods its output is stopped before it fills the memory" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-probe")?
+        defer temp.close_quiet()
+        let pid = "printf %s $$$$ > '${temp.path()}'/pid-$$(basename $$0)"
+        let after_version = "[ \"$$1\" = --version ] && exec echo 1"
+        write_programs(temp.path(), [
+            ("claude", "$pid; exec yes"), ("codex", "$pid; exec cat /dev/zero"), ("cursor-agent", "$pid; exec yes >&2"), ("opencode", "$pid; exec yes ''"),
+            ("agy", "$after_version; $pid; exec yes"), ("pi", "$after_version; $pid; exec cat /dev/zero"),
+        ])?
+        let env = std.sys.Env.snapshot().set("HOME", temp.path().clone())?
+        provide { std.sys.Env.Fixed(env) } {
+            // With a minute to answer, only the cap can end these soon.
+            let began = std.perf.now_ns()
+            let found = probe_local_providers(temp.path(), { => false }, 60_000_000_000)
+            assert std.perf.now_ns() < began + 20_000_000_000
+            for (id, name) in [
+                ("claude-code", "claude"), ("codex", "codex"), ("cursor", "cursor-agent"), ("opencode", "opencode"), ("antigravity", "agy"), ("pi", "pi"),
+            ] {
+                let one = provider_named(found, id)?
+                assert one.state == .Error && one.message == .Some("$name doesn't work: it printed too much")
+                assert !is_alive(temp.path(), "pid-$name")?
+            }
         }
     }
 }

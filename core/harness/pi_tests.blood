@@ -65,7 +65,7 @@ for line in sys.stdin:
             send("tool_execution_update", toolCallId="c", toolName="bash", args={}, partialResult={"content": [{"type": "text", "text": "ma"}]})
             send("tool_execution_end", toolCallId="c", toolName="bash", result={"content": [{"type": "text", "text": "made"}]}, isError=False)
             send("tool_execution_start", toolCallId="w", toolName="write", args={"path": "/etc/x", "content": "y"})
-            replies.append(ask("confirm", title="Allow write?", message=json.dumps({"path": "/etc/x", "content": "y" * 5000})))
+            replies.append(ask("confirm", title="Allow write?", message=json.dumps({"path": "/etc/x", "content": "y" * 70000})))
             send("tool_execution_end", toolCallId="w", toolName="write", result={"content": []}, isError=True)
             replies.append(ask("select", title="Dangerous:\n\n  rm -rf /", options=["Yes", "No"]))
             replies.append(ask("input", title="Name?"))
@@ -133,7 +133,7 @@ test "a Pi turn streams, shows its steps, and does what people allow" {
         assert texts(done) == ["Look", "ing.", "\nSecond part.", "\nDone."]
         assert asked == [
             "Allow bash?\ntouch a\n{\"timeout\":5}",
-            "Allow write?\n{\"path\":\"/etc/x\",\"content\":\"${"y".repeat(5_000)}\"}",
+            "Allow write?\n/etc/x\n{\"content\":\"${"y".repeat(70_000)}\"}",
             "Dangerous:\n\n  rm -rf /",
         ]
         assert std.json.encode(noted(dir, "replies")) == "[{\"confirmed\":true},{\"confirmed\":false},{\"value\":\"Yes\"},{\"cancelled\":true}]"
@@ -194,7 +194,8 @@ test "Pi goes on with the last session while its file is there" {
         for (name, header) in [
             ("here", "{\"type\":\"session\",\"cwd\":\"$dir\"}\n${"{}\n".repeat(50_000)}"), ("moved", "{\"type\":\"session\",\"cwd\":\"/elsewhere\"}\n"), ("broken", "not a session\n"),
         ] { std.sys.Fs.write_atomic("$dir/$name", std.bytes.of_str(header).view_of())? }
-        for (name, flag, session) in [("here", "--session", "here"), ("moved", "--fork", "new.jsonl"), ("broken", "", "new.jsonl"), ("gone", "", "new.jsonl")] {
+        let _ = run_shell("mkfifo '$dir/pipe'")?
+        for (name, flag, session) in [("pipe", "", "new.jsonl"), ("here", "--session", "here"), ("moved", "--fork", "new.jsonl"), ("broken", "", "new.jsonl"), ("gone", "", "new.jsonl")] {
             let config = AcpThreadConfig { resume_driver_id: .Some("$dir/$name"), ..pi_config(dir) }
             let done = run_acp_prompt(driver, config, "retry")?
             for one in ["--session", "--fork"] { assert pi_flag(dir, one) == (if one == flag { .Some("$dir/$name") } else { .None }) }

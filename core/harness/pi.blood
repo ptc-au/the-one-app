@@ -14,6 +14,9 @@ priv struct PiPrompt {
 /// The folder that a saved session is for, when its file is still there.
 priv fn pi_session_folder(path: str) -> Option<str> needs { std.sys.Fs } {
     if !path.starts_with("/") { return .None }
+    // Opening a named pipe would wait forever for someone to write to it.
+    let .Ok(meta) = try std.sys.Fs.stat(path) else { return .None }
+    if meta.kind != .File { return .None }
     let .Ok(fd) = try std.sys.Fs.open(path, .Read) else { return .None }
     let start = std.bytes.Bytes.new()
     let read = try std.sys.Fs.read_at(fd, 0, PI_HEADER_BYTES, mut start)

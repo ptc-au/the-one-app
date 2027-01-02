@@ -73,6 +73,40 @@ priv fn delegate_work(mut net: core.client.JoinedNetwork, mut link: core.client.
     assert shell(MAIN, dir, "")? == before
 }
 
+/// New threads with an agent that the runner doesn't know, so that each turn is over before the server knows of its worktree.
+priv fn fail_in_worktrees(mut net: core.client.JoinedNetwork, mut link: core.client.Link)
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { LiveFailed }
+{
+    let names = ["doomed-$i" for i in 0..10]
+    for name in names {
+        send(mut net, .CreateThread {
+            id: kid(name), workspace_id: core.domain.WorkspaceId.global(), actor_id: net.person_id.clone(), device_id: .Some(laptop()),
+            title: name.clone(), harness: .Some("nobody"), branch: .Some("fix/$name"),
+        })?
+        tell_kid(mut net, name, "$name-1", "hello")?
+        while !(net.snapshot().threads.get_view(kid(name)) is .Some(t) && t.status is .Failed { .. }) { hear(mut net, mut link, "$name to fail")? }
+    }
+    // The runner answers this after everything that it had to say about those threads.
+    say(mut net, "last", "hello")?
+    assert settle(mut net, mut link, "last")? == .Idle
+    for name in names {
+        assert net.snapshot().threads.get_view(kid(name)) is .Some(t) && t.has_worktree()
+            && t.status == .Failed { reason: "This computer doesn't know the agent \"nobody\"" }
+    }
+    // Its person may try one again.
+    send(mut net, .RetryThread { thread_id: kid(names[0]) })?
+}
+
+test "a live thread whose agent fails at once in a new worktree stays failed" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        play(.Doomed)?
+    }
+}
+
 test "live delegated threads work in worktrees of their own, and wake their parent" {
     provide {
         std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,

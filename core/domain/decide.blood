@@ -313,12 +313,14 @@ pub fn decide(snap: Snapshot, cmd: Command, now_ms: i64 = 0i64) -> Result<Decisi
 }
 
 /// `prompt` is what a run sends again: the first thing that a person said for a schedule, and the last one for a retry.
+/// `actor` is who asks for a command that doesn't say so itself. Without one, this process asks, and not a person.
 pub fn decide_with_message_context(
     snap: Snapshot,
     cmd: Command,
     msg_ctx: Option<MessageContext>,
     now_ms: i64 = 0i64,
     prompt: Option<Message> = .None,
+    actor: Option<PersonId> = .None,
 ) -> Result<Decision, DomainError> {
     match cmd {
         Command.CreateWorkspace { id, parent_id, name, private } => {
@@ -1028,7 +1030,11 @@ pub fn decide_with_message_context(
             require_active_workspace(snap, thread.workspace_id)?
             if !(thread.status is ThreadStatus.Failed { .. }) { return .Err(DomainError.ThreadNotFailed { id: thread_id.clone() }) }
             let .Some(again) = prompt else { return .Err(DomainError.EmptyField { field: "prompt" }) }
-            if thread.device_id is .Some(did) { require_device_access(snap, did, again.author_id, thread.workspace_id)? }
+            if thread.device_id is .Some(did) {
+                // It runs for the prompt's author, and someone else may have asked for it.
+                if actor.is_some() { require_device_access(snap, did, actor, thread.workspace_id)? }
+                require_device_access(snap, did, again.author_id, thread.workspace_id)?
+            }
             let .Some(ctx) = msg_ctx else { return .Err(DomainError.MissingMessageContext) }
             // The messages of the failed try have its turn's ID in theirs.
             let turn_id = MessageId.new("retry-${ctx.next_seq}-${thread_id.as_str()}")

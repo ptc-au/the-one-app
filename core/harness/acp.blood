@@ -597,7 +597,7 @@ priv fn decode_session_update(move update: AcpSessionUpdateWire) -> Option<AcpFr
 priv fn input_text(input: std.json.Value) -> str {
     let std.json.Value.Object { keys, values } = input else { return if input is .Null { "" } else { std.json.encode(input) } }
     if keys.len() == 0 { return "" }
-    for main in ["command", "file_path"] {
+    for main in ["command", "file_path", "path"] {
         let .Some(text) = json_str(input, main) else { continue }
         let shown = false
         let rest: Vec<str> = []
