@@ -532,26 +532,7 @@ fn App.thing_save_lost(mut app: App, network: core.client.NetworkId, why: Option
     }
 }
 
-/// Clears in-flight `saving_req` / `pending_req` busy flags for `network` when an authoritative Snapshot arrives.
-fn App.clear_pending_thing_and_comment_saves_for_network(mut app: App, network: core.client.NetworkId) {
-    let keys: Vec<str> = [k.clone() for k in app.thing_drafts.keys()]
-    for key in keys {
-        if app.thing_drafts.get_cloned(key) is .Some(ed) && ed.network == network && ed.saving_req.is_some() {
-            app.thing_drafts.insert(key.clone(), ThingEditor { saving_req: .None, saving_at_ms: 0i64, ..ed })
-        }
-    }
-    if app.thing_editor.clone() is .Some(ed) && ed.network == network && ed.saving_req.is_some() {
-        app.thing_editor = .Some(ThingEditor { saving_req: .None, saving_at_ms: 0i64, ..ed })
-    }
-    let prefix = "${network.as_str()}\u{0000}"
-    let ckeys: Vec<str> = [k.clone() for k in app.comment_drafts.keys() if k.starts_with(prefix)]
-    for k in ckeys {
-        if app.comment_drafts.get_cloned(k) is .Some(d) && d.pending_req.is_some() {
-            app.comment_drafts.insert(k.clone(), CommentDraft { pending_req: .None, pending_at_ms: 0i64, ..d })
-        }
-    }
-}
-
+/// Clears in-flight `saving_req` / `pending_req` busy flags for `network`.
 fn App.clear_thing_drafts_for_network(mut app: App, network: core.client.NetworkId) {
     let keys: Vec<str> = []
     for k in app.thing_drafts.keys() {

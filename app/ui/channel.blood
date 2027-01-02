@@ -250,14 +250,18 @@ priv struct ChannelMsgRev {
     steps_open: bool,
     picker_open: bool,
     copied: u64,
-    sel_active: bool,
+    sel_key: u64,
     dark: bool,
     room: f32,
     tz: i64,
     show_reply_controls: bool,
 }
 
-priv fn channel_parts_hash(parts: [core.domain.MessagePart]) -> u64 {
+fn channel_step_key(network: core.client.NetworkId, msg_id: core.domain.ChannelMessageId) -> str {
+    "ch:${network.as_str()}\u{0000}${msg_id.as_str()}"
+}
+
+fn message_parts_hash(parts: [core.domain.MessagePart]) -> u64 {
     let h: u64 = parts.len().hash()
     for part in parts {
         let ph: u64 = match part {
@@ -300,21 +304,27 @@ priv fn channel_msg_rev(
             .None => 2u64.hash(),
         },
     }
-    let step_key = "ch:${net.id.as_str()}:${msg.id.as_str()}"
-    let ck = "chmsg:${net.id.as_str()}:${msg.id.as_str()}"
-    let copied_h: u64 = if app.is_copied(ck) { ck.hash() } else { 0u64 }
+    let step_key = channel_step_key(net.id, msg.id)
+    let copied_h: u64 = match app.copied_key {
+        .Some(k) if app.is_copied(k) => k.hash(),
+        _ => 0u64,
+    }
+    let sel_key_h: u64 = match app.active_select_key {
+        .Some(k) if app.has_active_select_in(step_key) => k.hash(),
+        _ => 0u64,
+    }
     ChannelMsgRev {
         id: msg.id.as_str().hash(),
         created_at_ms: msg.created_at_ms,
         content: msg.content.hash(),
-        parts: channel_parts_hash(msg.parts),
+        parts: message_parts_hash(msg.parts),
         reactions: rx_h,
         reply_count: msg.reply_count,
         author: author_h,
         steps_open: app.steps_expanded(step_key),
         picker_open: app.channel_react_picker == .Some(msg.id.clone()),
         copied: copied_h,
-        sel_active: app.has_active_select_in(step_key),
+        sel_key: sel_key_h,
         dark: app.state.theme == .Dark,
         room,
         tz: app.tz_offset_min,
@@ -702,7 +712,7 @@ priv fn draw_channel_message(
                 }
             }
             if steps.len() > 0 {
-                let step_key = "ch:${net.id.as_str()}:${msg.id.as_str()}"
+                let step_key = channel_step_key(net.id, msg.id)
                 let open = app.steps_expanded(step_key)
                 let label = steps_label(steps)
                 let failed = steps.find_index({ s => s.failed }).is_some()
@@ -722,7 +732,7 @@ priv fn draw_channel_message(
 
             // Markdown body
             let text = channel_message_text(msg)
-            let ch_copy_prefix = "ch:${net.id.as_str()}:${msg.id.as_str()}"
+            let ch_copy_prefix = channel_step_key(net.id, msg.id)
             if !text.is_empty() {
                 draw_markdown(mut v, p, TEXT_BASE, body_room, text, .Some(app), ch_copy_prefix)
             }

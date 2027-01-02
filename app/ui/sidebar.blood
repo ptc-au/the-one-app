@@ -462,7 +462,7 @@ priv fn draw_pinned_section(mut v: ui.View<Msg>, app: App, p: Palette, net: core
 }
 
 priv fn workspace_order_key(network: core.client.NetworkId, parent: core.domain.WorkspaceId) -> str {
-    "${network.as_str()}:${parent.as_str()}"
+    "${network.as_str()}\u{0000}${parent.as_str()}"
 }
 
 priv fn row_depth(row: core.client.TreeRow) -> u64 {

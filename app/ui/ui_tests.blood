@@ -1566,7 +1566,7 @@ test "Slice 11B: channels lifecycle — create, unread to read, post, reactions,
     s.redraw()
     assert s.app.split == .Some(.ChannelThread { network: acme_id(), channel_id: general_ch.clone(), root_id: root_msg.clone() })
     assert s.says("Read 1 file, Check · 2 steps")
-    let step_key = "ch:${ACME_URL}:cm-4"
+    let step_key = channel_step_key(acme_id(), core.domain.ChannelMessageId.new("cm-4"))
     s.app.update(.ToggleSteps(step_key.clone()))
     assert s.app.steps_expanded(step_key)
 
@@ -5137,7 +5137,7 @@ test "test_leave_network_clears_all_network_scoped_state_and_allows_rejoin" {
     s.app.workspace_order.insert(workspace_order_key(net_id, core.domain.WorkspaceId.global()), [ws("product")])
     let _ = s.app.folded_threads.insert(thread_scope_key(net_id, t1))
     let _ = s.app.collapsed_subagent_cards.insert(thread_scope_key(net_id, t1))
-    s.app.expanded_steps.push("done:${net_id.as_str()}:${t1.as_str()}:0")
+    s.app.expanded_steps.push("done:${thread_scope_key(net_id, t1)}:0")
     s.app.slots.push(MountedSlot {
         network: net_id.clone(),
         slot: core.plugins.SlotId.new(.RailSection, "s0"),
@@ -5173,6 +5173,9 @@ test "test_leave_network_clears_all_network_scoped_state_and_allows_rejoin" {
 }
 
 test "test_snapshot_clears_all_optimistic_pending_trackers" {
+    // Live .Snapshot reconciles status waiters (retrying/answering/cancelling/configuring) while
+    // preserving live in-flight req_id trackers so the real CommandOk arriving milliseconds later
+    // cleanly completes New Workspace, Comment, and Thing Edit without double-send!
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
     let net_id = acme_id()
@@ -5180,67 +5183,50 @@ test "test_snapshot_clears_all_optimistic_pending_trackers" {
     let thing_id = core.domain.ThingId.new("roadmap")
     let tkey = thing_draft_key(net_id, thing_id)
 
-    s.app.thread_config_pending.insert(thread_scope_key(net_id, t1), PendingThreadConfig {
-        req_id: "rc", harness: .Some("claude"), model: .None, effort: .None, device_id: .None,
-    })
-    s.app.thing_pending.insert(tkey.clone(), PendingThing {
-        req_id: "rt", name: "Roadmap", payload_json: "{}", disabled: false, sent_at_ms: 1000,
-    })
-    s.app.answering_channel.push(WaitingChannelAnswer {
-        network: net_id.clone(),
-        channel: core.domain.ChannelId.new("ch1"),
-        parent_id: .None,
-        req_id: "ra",
-        sent_at_ms: 1000,
-    })
-    let upd_key = update_pending_key(net_id, s.app.state.networks[0].device_id)
-    let _ = s.app.pending_updates.insert(upd_key.clone())
-    s.app.pending_update_at.insert(upd_key, 1000)
-    let ed = ThingEditor {
-        network: net_id.clone(), thing_id: thing_id.clone(), kind: "document", name: "Roadmap",
-        body: "x", mcp_url: "", mcp_command: "", mcp_args: "", mcp_headers: "", raw_json: "{}",
-        saving_req: .Some("rs"), saving_at_ms: 1000,
-    }
-    s.app.thing_drafts.insert(tkey.clone(), ed.clone())
-    s.app.thing_editor = .Some(ed)
-    s.app.comment_drafts.insert(tkey.clone(), CommentDraft { body: "Hi", pending_req: .Some("rcm"), pending_at_ms: 1000 })
-    s.app.thread_schedule_form = .Some(ThreadScheduleForm {
-        network: net_id.clone(), thread_id: t1.clone(), cron_text: "Every 1h",
-        busy: true, pending_req_id: .Some("rsch"), sent_at_ms: 1000,
-    })
-    s.app.secret_reading = .Some((9u64, net_id.clone(), thing_id.clone()))
-    s.app.secret_reading_at_ms = 1000
-    s.app.secret_rotate_form = .Some(SecretRotateForm {
-        network: net_id.clone(), thing_id: thing_id.clone(), value: "val", used_by: "", notes: "",
-        busy: true, pending_req_id: .Some(10u64), sent_at_ms: 1000,
-    })
-    s.app.form = .Some(NewForm {
-        network: net_id.clone(), parent: ws("product"), kind: .None, name: "NewWS", error: .None,
-        waiting: .Some(("rf", .Workspace { network: net_id.clone(), id: core.domain.WorkspaceId.new("w-missing") })),
-        waiting_at_ms: 1000,
-    })
-    s.app.device_form = .Some(DeviceForm {
-        network: net_id.clone(), workspace: ws("product"),
-        waiting: .Some(("rd", core.domain.WorkspaceId.new("w-missing-dev"))),
-        waiting_at_ms: 1000,
+    s.app.retrying.push(Waiting { network: net_id.clone(), thread: t1.clone(), req_ids: ["rr"], sent_at_ms: 1000 })
+    s.app.answering.push(Waiting { network: net_id.clone(), thread: t1.clone(), req_ids: ["ra"], sent_at_ms: 1000 })
+    s.app.cancelling.push(Waiting { network: net_id.clone(), thread: t1.clone(), req_ids: ["rc"], sent_at_ms: 1000 })
+    s.app.configuring.push(Waiting { network: net_id.clone(), thread: t1.clone(), req_ids: ["rcf"], sent_at_ms: 1000 })
+
+    // Open New Workspace form and submit -> form.waiting is in flight.
+    s.app.update(.NewWorkspaceIn { network: net_id.clone(), parent: ws("product") })
+    s.app.update(.NewName("LiveSnapWS"))
+    let _ = s.app.take_effects()
+    s.app.update(.Create)
+    let create_reqs = [e.clone() for e in s.app.take_effects() if e is .Run { .. }]
+    assert create_reqs.len() == 1
+    let .Run { req_id: ws_req_id, cmd: .CreateWorkspace { id: created_ws_id, .. }, .. } = create_reqs[0].clone() else { assert false; return }
+
+    // Submit a comment draft in flight.
+    s.app.comment_drafts.insert(tkey.clone(), CommentDraft {
+        quote: "", body: "Great doc", sent_quote: "", sent_body: "Great doc",
+        error: .None, pending_req: .Some("rcm"), pending_at_ms: 1000,
     })
 
+    // Live .Snapshot arrives mid-flight (e.g. role change): must NOT wipe live req_id trackers!
     let snap = s.app.state.networks[0].snapshot().to_owned()
     let seq = s.app.state.networks[0].sync.last_seq + 1
     let _ = s.app.receive(net_id, .Snapshot { seq, snapshot: snap })
 
-    assert s.app.thread_config_pending.is_empty()
-    assert s.app.thing_pending.is_empty()
-    assert s.app.answering_channel.len() == 0
-    assert s.app.pending_updates.is_empty()
-    assert s.app.thing_drafts.get_view(tkey) is .Some(d) && d.saving_req.is_none()
-    assert s.app.thing_editor is .Some(e) && e.saving_req.is_none()
-    assert s.app.comment_drafts.get_view(tkey) is .Some(cd) && cd.pending_req.is_none()
-    assert s.app.thread_schedule_form is .Some(sf) && !sf.busy
-    assert s.app.secret_reading.is_none()
-    assert s.app.secret_rotate_form is .Some(rf) && !rf.busy
-    assert s.app.form is .Some(f) && f.waiting.is_none()
-    assert s.app.device_form is .Some(df) && df.waiting.is_none()
+    assert s.app.retrying.len() == 0 && s.app.answering.len() == 0 && s.app.cancelling.len() == 0 && s.app.configuring.len() == 0
+    assert s.app.form is .Some(f) && f.waiting.is_some()
+    assert s.app.comment_drafts.get_view(tkey) is .Some(cd) && cd.pending_req == .Some("rcm")
+
+    // Subsequent CommandOk completes both the New Workspace form (navigates & closes form) and clears the comment draft!
+    let seq2 = s.app.state.networks[0].sync.last_seq + 1
+    let _ = s.app.receive(net_id, .CommandOk {
+        req_id: ws_req_id,
+        seq: seq2,
+        events: [core.domain.SequencedEvent {
+            seq: seq2,
+            event: .WorkspaceCreated { id: created_ws_id.clone(), parent_id: ws("product"), name: "LiveSnapWS", private: false },
+        }],
+    })
+    assert s.app.form.is_none()
+    assert s.app.state.view == .Workspace { network: net_id.clone(), id: created_ws_id }
+
+    let _ = s.app.receive(net_id, .CommandOk { req_id: "rcm", seq: seq2, events: [] })
+    assert !s.app.comment_drafts.contains(tkey)
 }
 
 test "test_expire_unanswered_clears_stuck_saves_and_updates" {
@@ -5293,7 +5279,8 @@ test "test_expire_unanswered_clears_stuck_saves_and_updates" {
     assert !s.app.pending_updates.is_empty()
     assert s.app.secret_reading.is_some()
 
-    // Advancing past REPLY_TIMEOUT_MS (30_000ms) expires every stuck tracker.
+    // Advancing past REPLY_TIMEOUT_MS (30_000ms) expires stuck command saves, while pending_updates
+    // stays active across the server's 30-minute "Restarts last" hold (tested at 60_000ms).
     s.app.set_clock(130_000i64)
     assert s.app.thing_pending.is_empty()
     assert s.app.thing_drafts.get_view(tkey) is .Some(d) && d.saving_req.is_none() && d.error.is_some()
@@ -5304,7 +5291,9 @@ test "test_expire_unanswered_clears_stuck_saves_and_updates" {
     assert s.app.secret_rotate_form is .Some(rf) && !rf.busy && rf.error.is_some()
     assert s.app.form is .Some(f) && f.waiting.is_none() && f.error.is_some()
     assert s.app.device_form is .Some(df) && df.waiting.is_none() && df.error.is_some()
-    assert s.app.pending_updates.is_empty() && s.app.pending_update_at.is_empty()
+    assert !s.app.pending_updates.is_empty()
+    s.app.set_clock(160_000i64)
+    assert !s.app.pending_updates.is_empty()
 }
 
 test "test_thread_and_workspace_archived_prune_tabs_split_and_trackers" {
@@ -5328,7 +5317,7 @@ test "test_thread_and_workspace_archived_prune_tabs_split_and_trackers" {
     })
     let _ = s.app.folded_threads.insert(thread_scope_key(net_id, t3))
     let _ = s.app.collapsed_subagent_cards.insert(thread_scope_key(net_id, t3))
-    s.app.expanded_steps.push("done:${net_id.as_str()}:${t3.as_str()}:0")
+    s.app.expanded_steps.push("done:${thread_scope_key(net_id, t3)}:0")
     let wt_key = WorkspaceKey { network: net_id.clone(), workspace: ws("mobile"), worktree: .Some(t3.clone()) }
     s.app.changes_loaded(net_id, ws("mobile"), "wt-s3", false, .Ok([]), .Some(t3.clone()))
     assert s.app.coding.changes.contains(wt_key)
@@ -5502,4 +5491,218 @@ test "test_changes_branch_change_clears_stale_status_banners" {
     // Switching branch clears stale done/problem banners.
     s.app.changes_loaded(net_id, wid, "feat/next", false, .Ok([]))
     assert s.app.coding.changes.get_view(key) is .Some(st2) && st2.done.is_none() && st2.problem.is_none() && st2.branch == "feat/next"
+}
+
+test "test_same_host_different_port_network_keys_never_collide" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let net_a = core.client.NetworkId.new("https://a.example")
+    let net_b = core.client.NetworkId.new("https://a.example:8443")
+    let base_net = s.app.state.networks[0].clone()
+    let joined_a = base_net.clone()
+    joined_a.id = net_a.clone()
+    let joined_b = base_net
+    joined_b.id = net_b.clone()
+    s.app.joined(.Ok(joined_a))
+    s.app.joined(.Ok(joined_b))
+
+    let t1 = chat("s1")
+    let dev = core.domain.DeviceId.new("mac")
+    let _ = s.app.folded_threads.insert(thread_scope_key(net_a, t1))
+    let _ = s.app.folded_threads.insert(thread_scope_key(net_b, t1))
+    let _ = s.app.collapsed_subagent_cards.insert(thread_scope_key(net_a, t1))
+    let _ = s.app.collapsed_subagent_cards.insert(thread_scope_key(net_b, t1))
+    s.app.thread_config_pending.insert(thread_scope_key(net_a, t1), PendingThreadConfig {
+        req_id: "ra", harness: .Some("claude"), model: .None, effort: .None, device_id: .None,
+    })
+    s.app.thread_config_pending.insert(thread_scope_key(net_b, t1), PendingThreadConfig {
+        req_id: "rb", harness: .Some("codex"), model: .None, effort: .None, device_id: .None,
+    })
+    let _ = s.app.pending_updates.insert(update_pending_key(net_a, dev))
+    let _ = s.app.pending_updates.insert(update_pending_key(net_b, dev))
+    s.app.workspace_order.insert(workspace_order_key(net_a, ws("product")), [ws("mobile")])
+    s.app.workspace_order.insert(workspace_order_key(net_b, ws("product")), [ws("mobile")])
+    s.app.expanded_steps.push("done:${thread_scope_key(net_a, t1)}:0")
+    s.app.expanded_steps.push("done:${thread_scope_key(net_b, t1)}:0")
+    s.app.expanded_steps.push(channel_step_key(net_a, core.domain.ChannelMessageId.new("m1")))
+    s.app.expanded_steps.push(channel_step_key(net_b, core.domain.ChannelMessageId.new("m1")))
+    s.app.refresh_stream_cache(net_a, t1)
+    s.app.refresh_stream_cache(net_b, t1)
+
+    // Leaving https://a.example must NOT touch https://a.example:8443!
+    s.app.update(.SettingsLeaveConfirm(net_a.clone()))
+    assert !s.app.folded_threads.contains(thread_scope_key(net_a, t1))
+    assert s.app.folded_threads.contains(thread_scope_key(net_b, t1))
+    assert s.app.collapsed_subagent_cards.contains(thread_scope_key(net_b, t1))
+    assert s.app.thread_config_pending.contains(thread_scope_key(net_b, t1))
+    assert s.app.pending_updates.contains(update_pending_key(net_b, dev))
+    assert s.app.workspace_order.contains(workspace_order_key(net_b, ws("product")))
+    assert s.app.expanded_steps.contains("done:${thread_scope_key(net_b, t1)}:0")
+    assert s.app.expanded_steps.contains(channel_step_key(net_b, core.domain.ChannelMessageId.new("m1")))
+    assert s.app.stream_cache.contains(thread_scope_key(net_b, t1))
+}
+
+test "test_workspace_archived_on_active_tab_moves_view_without_overwriting_unrelated_tab" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let net_id = acme_id()
+    let global_page = core.client.ActiveView.Workspace { network: net_id.clone(), id: core.domain.WorkspaceId.global() }
+    let mob_page = core.client.ActiveView.Workspace { network: net_id.clone(), id: ws("mobile") }
+    s.app.update(.Show(global_page.clone()))
+    s.app.update(.Open(mob_page.clone()))
+    assert s.app.state.view == mob_page && s.app.nav.tabs.len() == 2
+
+    happened(mut s, .WorkspaceArchived { id: ws("product") })
+    assert !s.app.nav.tabs.contains(mob_page)
+    assert s.app.nav.tabs.len() == 1 && s.app.nav.tabs[0] == global_page
+    assert s.app.state.view == global_page
+}
+
+test "test_thread_archived_batch_unarchive_inbox_and_tools" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let net_id = acme_id()
+    let t3 = chat("s3")
+    let t1 = chat("s1")
+    let p_t1 = core.client.ActiveView.Thread { network: net_id.clone(), id: t1 }
+    let p_t3 = core.client.ActiveView.Thread { network: net_id.clone(), id: t3.clone() }
+    let p_tool = core.client.ActiveView.Tool { network: net_id.clone(), workspace: ws("mobile"), thread: .Some(t3.clone()), tool: .Changes }
+
+    // 1. Archive + Unarchive in the same EventBatch must keep the live thread open!
+    s.app.update(.Show(p_t1.clone()))
+    s.app.update(.Open(p_t3.clone()))
+    let seq1 = s.app.state.networks[0].sync.last_seq + 1
+    let _ = s.app.receive(net_id, .EventBatch { events: [
+        core.domain.SequencedEvent { seq: seq1, event: .ThreadArchived { id: t3.clone(), at_ms: 9_000_000 } },
+        core.domain.SequencedEvent { seq: seq1 + 1, event: .ThreadUnarchived { id: t3.clone() } },
+    ] })
+    assert s.app.state.view == p_t3 && s.app.nav.tabs.contains(p_t3)
+
+    // 2. Archiving a thread sitting underneath the Inbox overlay must NOT dismiss Inbox!
+    s.app.update(.Open(p_tool.clone()))
+    s.app.update(.ShowInbox)
+    assert s.app.special_page == .Inbox
+    happened(mut s, .ThreadArchived { id: t3.clone(), at_ms: 9_001_000 })
+    assert s.app.special_page == .Inbox
+    assert !s.app.nav.tabs.contains(p_t3)
+    assert !s.app.nav.tabs.contains(p_tool)
+    assert s.app.state.view == p_t1
+}
+
+test "test_channel_msg_rev_repaints_on_code_copy_and_intra_message_selection" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let net = s.app.state.networks[0].clone()
+    let msg = core.domain.ChannelMessage {
+        id: core.domain.ChannelMessageId.new("cm-rev-1"),
+        channel_id: core.domain.ChannelId.new("general"),
+        parent_id: .None,
+        author_id: .Some(net.person_id.clone()),
+        agent_thing_id: .None,
+        content: "First paragraph\n\nSecond paragraph",
+        parts: [.Text { text: "First paragraph\n\nSecond paragraph" }],
+        reactions: [],
+        reply_count: 0,
+        seq: 1,
+        created_at_ms: 1_000,
+    }
+    let step_key = channel_step_key(net.id, msg.id)
+    let base_rev = channel_msg_rev(s.app, net, msg, 500.0, true)
+
+    // Code-block Copy changes rev!
+    s.app.update(.CopyText { key: "code:$step_key:0", text: "let x = 1" })
+    let copy_rev = channel_msg_rev(s.app, net, msg, 500.0, true)
+    assert copy_rev != base_rev
+
+    // Moving selection from paragraph 0 to paragraph 1 inside the SAME message changes rev!
+    s.app.activate_select_doc("$step_key:p0", "First paragraph", true)
+    let sel0_rev = channel_msg_rev(s.app, net, msg, 500.0, true)
+    s.app.activate_select_doc("$step_key:p1", "Second paragraph", true)
+    let sel1_rev = channel_msg_rev(s.app, net, msg, 500.0, true)
+    assert sel0_rev != sel1_rev
+}
+
+test "test_coding_changes_lru_protects_typed_commit_message_and_active_doing" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let net_id = acme_id()
+    let k_msg = WorkspaceKey { network: net_id.clone(), workspace: core.domain.WorkspaceId.new("ws-typed-msg") }
+    let k_doing = WorkspaceKey { network: net_id.clone(), workspace: core.domain.WorkspaceId.new("ws-active-doing") }
+    s.app.changes_loaded(net_id, k_msg.workspace, "main", false, .Ok([]))
+    if s.app.coding.changes.get_cloned(k_msg) is .Some(st) {
+        st.message = "WIP: do not lose me"
+        s.app.coding.changes.insert(k_msg.clone(), st)
+    }
+    s.app.changes_loaded(net_id, k_doing.workspace, "main", false, .Ok([]))
+    if s.app.coding.changes.get_cloned(k_doing) is .Some(st) {
+        st.doing = .Some(.Push)
+        s.app.coding.changes.insert(k_doing.clone(), st)
+    }
+    for i in 0u64..25u64 {
+        s.app.changes_loaded(net_id, core.domain.WorkspaceId.new("ws-fill-$i"), "main", false, .Ok([]))
+    }
+    assert s.app.coding.changes.get_view(k_msg) is .Some(st1) && st1.message == "WIP: do not lose me"
+    assert s.app.coding.changes.get_view(k_doing) is .Some(st2) && st2.doing == .Some(.Push)
+}
+
+test "test_clock_jump_backward_restamps_and_conn_closed_after_leave_ignored" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let net_id = acme_id()
+    let t1 = chat("s1")
+
+    // Clock at 500_000ms; request sent at 500_000ms.
+    s.app.set_clock(500_000i64)
+    s.app.retrying.push(Waiting { network: net_id.clone(), thread: t1, req_ids: ["r-back"], sent_at_ms: 500_000i64 })
+
+    // Wall clock jumps backward by 100s -> must re-stamp to 400_000ms instead of expiring!
+    s.app.set_clock(400_000i64)
+    assert s.app.retrying.len() == 1 && s.app.retrying[0].sent_at_ms == 400_000i64
+    // Only expires 30s AFTER the re-stamped time.
+    s.app.set_clock(429_999i64)
+    assert s.app.retrying.len() == 1
+    s.app.set_clock(430_000i64)
+    assert s.app.retrying.len() == 0
+
+    // conn_closed after leaving network must NOT poison active_conn!
+    s.app.update(.SettingsLeaveConfirm(net_id.clone()))
+    assert !s.app.conn_closed(net_id, 99u64, .Some("late close"))
+    assert !s.app.active_conn.contains(net_id)
+}
+
+test "test_stream_cache_invalidates_when_last_message_parts_change_with_same_len" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let net_id = acme_id()
+    let t1 = chat("s1")
+    let msg_a = core.domain.Message {
+        id: core.domain.MessageId.new("m-same"),
+        thread_id: t1.clone(),
+        author_id: .None,
+        role: "assistant",
+        content: "",
+        parts: [.ToolCall { call_id: "c1", name: "Bash", status: "running", summary: "ls", payload_json: "{}" }],
+        seq: 1,
+        created_at_ms: 1_000,
+    }
+    s.app.update(.Show(.Thread { network: net_id.clone(), id: t1.clone() }))
+    s.app.fetched(net_id, t1, [msg_a])
+    let scope = thread_scope_key(net_id, t1)
+    assert s.app.stream_cache.get_view(scope) is .Some(c1) && c1.items.len() == 1
+
+    // Refetch with identical msg count, ID, parts.len(), content.len(), but status changed to "failed".
+    let msg_b = core.domain.Message {
+        id: core.domain.MessageId.new("m-same"),
+        thread_id: t1.clone(),
+        author_id: .None,
+        role: "assistant",
+        content: "",
+        parts: [.ToolCall { call_id: "c1", name: "Bash", status: "failed", summary: "ls", payload_json: "{}" }],
+        seq: 1,
+        created_at_ms: 1_000,
+    }
+    s.app.fetched(net_id, t1, [msg_b])
+    assert s.app.stream_cache.get_view(scope) is .Some(c2)
+        && c2.items[0] is .Steps { steps, .. }
+        && steps[0].failed
 }

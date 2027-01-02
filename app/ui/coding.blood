@@ -461,6 +461,14 @@ priv fn App.touch_files_cache(mut app: App, key: WorkspaceKey) {
     app.coding.files_order = kept
 }
 
+priv fn App.is_protected_changes_key(app: App, key: WorkspaceKey) -> bool {
+    if app.is_active_coding_key(key) { return true }
+    match app.coding.changes.get_view(key) {
+        .Some(st) => !st.message.is_empty() || st.doing.is_some(),
+        .None => false,
+    }
+}
+
 priv fn App.touch_changes_cache(mut app: App, key: WorkspaceKey) {
     app.coding.changes_order.retain { one => one != key }
     app.coding.changes_order.push(key.clone())
@@ -468,7 +476,7 @@ priv fn App.touch_changes_cache(mut app: App, key: WorkspaceKey) {
     let excess = if app.coding.changes.len() > MAX_CODING_CACHE { app.coding.changes.len() - MAX_CODING_CACHE } else { 0u64 }
     let evicted: u64 = 0u64
     for k in app.coding.changes_order {
-        if evicted < excess && !app.is_active_coding_key(k) {
+        if evicted < excess && !app.is_protected_changes_key(k) {
             let _ = app.coding.changes.remove(k)
             evicted += 1u64
         } else if app.coding.changes.contains(k) {

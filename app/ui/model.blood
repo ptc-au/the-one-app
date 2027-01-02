@@ -448,6 +448,7 @@ priv struct PendingThreadConfig {
     effort: Option<str>,
     model_options: Map<str, str> = Map.new(),
     device_id: Option<core.domain.DeviceId>,
+    sent_at_ms: i64 = 0i64,
 }
 
 /// Explicit scope of a composer picker so a workspace new-thread composer NEVER mutates an open thread in another pane.
@@ -785,10 +786,15 @@ pub fn App.set_clock(mut app: App, now_ms: i64, tz_offset_min: i64 = 0i64) {
 
 /// How long a request may go without an answer on a connection that still works.
 priv const REPLY_TIMEOUT_MS: i64 = 30_000
+/// The server's "Restarts last" hold lasts up to 30 minutes, so pending update indicators stay active past 30m.
+priv const UPDATE_PENDING_TIMEOUT_MS: i64 = 2_100_000
 
-/// The wall clock can also be set back, and then the wait would never end.
+priv fn needs_stamp(ts: i64, now_ms: i64) -> bool {
+    ts <= 0i64 || ts > now_ms
+}
+
 priv fn is_overdue(sent_at_ms: i64, now_ms: i64) -> bool {
-    now_ms - sent_at_ms >= REPLY_TIMEOUT_MS || sent_at_ms - now_ms >= REPLY_TIMEOUT_MS
+    now_ms - sent_at_ms >= REPLY_TIMEOUT_MS
 }
 
 priv fn take_overdue(mut list: Vec<Waiting>, now_ms: i64) -> Vec<Waiting> {
@@ -801,54 +807,60 @@ priv fn App.complain(mut app: App, network: core.client.NetworkId, why: str) {
     if app.state.index_of(network) is .Some(i) { app.state.networks[i].last_error = .Some(why.clone()) }
 }
 
-/// What was asked before the clock was first set starts its wait now.
+/// What was asked before the clock was first set (or before a backward wall-clock jump) starts its wait now.
 priv fn App.stamp_unclocked(mut app: App, now: i64) {
-    for k in 0..app.sent.len() { if app.sent[k].sent_at_ms <= 0i64 { app.sent[k].sent_at_ms = now } }
-    for k in 0..app.sent_channel.len() { if app.sent_channel[k].sent_at_ms <= 0i64 { app.sent_channel[k].sent_at_ms = now } }
-    for k in 0..app.answering_channel.len() { if app.answering_channel[k].sent_at_ms <= 0i64 { app.answering_channel[k].sent_at_ms = now } }
-    for k in 0..app.answering.len() { if app.answering[k].sent_at_ms <= 0i64 { app.answering[k].sent_at_ms = now } }
-    for k in 0..app.cancelling.len() { if app.cancelling[k].sent_at_ms <= 0i64 { app.cancelling[k].sent_at_ms = now } }
-    for k in 0..app.retrying.len() { if app.retrying[k].sent_at_ms <= 0i64 { app.retrying[k].sent_at_ms = now } }
-    for k in 0..app.configuring.len() { if app.configuring[k].sent_at_ms <= 0i64 { app.configuring[k].sent_at_ms = now } }
+    for k in 0..app.sent.len() { if needs_stamp(app.sent[k].sent_at_ms, now) { app.sent[k].sent_at_ms = now } }
+    for k in 0..app.sent_channel.len() { if needs_stamp(app.sent_channel[k].sent_at_ms, now) { app.sent_channel[k].sent_at_ms = now } }
+    for k in 0..app.answering_channel.len() { if needs_stamp(app.answering_channel[k].sent_at_ms, now) { app.answering_channel[k].sent_at_ms = now } }
+    for k in 0..app.answering.len() { if needs_stamp(app.answering[k].sent_at_ms, now) { app.answering[k].sent_at_ms = now } }
+    for k in 0..app.cancelling.len() { if needs_stamp(app.cancelling[k].sent_at_ms, now) { app.cancelling[k].sent_at_ms = now } }
+    for k in 0..app.retrying.len() { if needs_stamp(app.retrying[k].sent_at_ms, now) { app.retrying[k].sent_at_ms = now } }
+    for k in 0..app.configuring.len() { if needs_stamp(app.configuring[k].sent_at_ms, now) { app.configuring[k].sent_at_ms = now } }
+    let tcp_keys: Vec<str> = [k.clone() for k in app.thread_config_pending.keys()]
+    for k in tcp_keys {
+        if app.thread_config_pending.get_cloned(k) is .Some(p) && needs_stamp(p.sent_at_ms, now) {
+            app.thread_config_pending.insert(k.clone(), PendingThreadConfig { sent_at_ms: now, ..p })
+        }
+    }
     let tp_keys: Vec<str> = [k.clone() for k in app.thing_pending.keys()]
     for k in tp_keys {
-        if app.thing_pending.get_cloned(k) is .Some(p) && p.sent_at_ms <= 0i64 {
+        if app.thing_pending.get_cloned(k) is .Some(p) && needs_stamp(p.sent_at_ms, now) {
             app.thing_pending.insert(k.clone(), PendingThing { sent_at_ms: now, ..p })
         }
     }
     let td_keys: Vec<str> = [k.clone() for k in app.thing_drafts.keys()]
     for k in td_keys {
-        if app.thing_drafts.get_cloned(k) is .Some(ed) && ed.saving_req.is_some() && ed.saving_at_ms <= 0i64 {
+        if app.thing_drafts.get_cloned(k) is .Some(ed) && ed.saving_req.is_some() && needs_stamp(ed.saving_at_ms, now) {
             app.thing_drafts.insert(k.clone(), ThingEditor { saving_at_ms: now, ..ed })
         }
     }
-    if app.thing_editor.clone() is .Some(ed) && ed.saving_req.is_some() && ed.saving_at_ms <= 0i64 {
+    if app.thing_editor.clone() is .Some(ed) && ed.saving_req.is_some() && needs_stamp(ed.saving_at_ms, now) {
         app.thing_editor = .Some(ThingEditor { saving_at_ms: now, ..ed })
     }
     let cd_keys: Vec<str> = [k.clone() for k in app.comment_drafts.keys()]
     for k in cd_keys {
-        if app.comment_drafts.get_cloned(k) is .Some(d) && d.pending_req.is_some() && d.pending_at_ms <= 0i64 {
+        if app.comment_drafts.get_cloned(k) is .Some(d) && d.pending_req.is_some() && needs_stamp(d.pending_at_ms, now) {
             app.comment_drafts.insert(k.clone(), CommentDraft { pending_at_ms: now, ..d })
         }
     }
-    if app.thread_schedule_form.clone() is .Some(sf) && sf.busy && sf.sent_at_ms <= 0i64 {
+    if app.thread_schedule_form.clone() is .Some(sf) && sf.busy && needs_stamp(sf.sent_at_ms, now) {
         app.thread_schedule_form = .Some(ThreadScheduleForm { sent_at_ms: now, ..sf })
     }
-    if app.secret_reading.is_some() && app.secret_reading_at_ms <= 0i64 {
+    if app.secret_reading.is_some() && needs_stamp(app.secret_reading_at_ms, now) {
         app.secret_reading_at_ms = now
     }
-    if app.secret_rotate_form.clone() is .Some(rf) && rf.busy && rf.sent_at_ms <= 0i64 {
+    if app.secret_rotate_form.clone() is .Some(rf) && rf.busy && needs_stamp(rf.sent_at_ms, now) {
         app.secret_rotate_form = .Some(SecretRotateForm { sent_at_ms: now, ..rf })
     }
-    if app.form.clone() is .Some(f) && f.waiting.is_some() && f.waiting_at_ms <= 0i64 {
+    if app.form.clone() is .Some(f) && f.waiting.is_some() && needs_stamp(f.waiting_at_ms, now) {
         app.form = .Some(NewForm { waiting_at_ms: now, ..f })
     }
-    if app.device_form.clone() is .Some(df) && df.waiting.is_some() && df.waiting_at_ms <= 0i64 {
+    if app.device_form.clone() is .Some(df) && df.waiting.is_some() && needs_stamp(df.waiting_at_ms, now) {
         app.device_form = .Some(DeviceForm { waiting_at_ms: now, ..df })
     }
     let pu_keys: Vec<str> = [k.clone() for k in app.pending_updates.items_view()]
     for k in pu_keys {
-        if (app.pending_update_at.get_cloned(k) ?? 0i64) <= 0i64 {
+        if needs_stamp(app.pending_update_at.get_cloned(k) ?? 0i64, now) {
             app.pending_update_at.insert(k.clone(), now)
         }
     }
@@ -866,6 +878,11 @@ priv fn App.expire_unanswered(mut app: App) {
         for req_id in one.req_ids { app.settle_thread_config_pending(one.network, req_id) }
         app.complain(one.network, "The change wasn't confirmed. Try again")
     }
+    let overdue_tcp: Vec<str> = []
+    for k in app.thread_config_pending.keys() {
+        if app.thread_config_pending.get_view(k) is .Some(p) && is_overdue(p.sent_at_ms, now) { overdue_tcp.push(k.clone()) }
+    }
+    for k in overdue_tcp { let _ = app.thread_config_pending.remove(k) }
     for one in app.answering_channel.clone() {
         if is_overdue(one.sent_at_ms, now) { app.complain(one.network, "Your answer wasn't confirmed. Try again") }
     }
@@ -910,7 +927,7 @@ priv fn App.expire_unanswered(mut app: App) {
     let overdue_pu: Vec<str> = []
     for k in app.pending_updates.items_view() {
         let ts = app.pending_update_at.get_cloned(k) ?? 0i64
-        if ts > 0i64 && is_overdue(ts, now) { overdue_pu.push(k.clone()) }
+        if ts > 0i64 && now - ts >= UPDATE_PENDING_TIMEOUT_MS { overdue_pu.push(k.clone()) }
     }
     for k in overdue_pu {
         let _ = app.pending_updates.remove(k)
@@ -1159,6 +1176,7 @@ pub fn App.conn_opened(mut app: App, network: core.client.NetworkId, conn_id: u6
 
 /// A connection ended, or couldn't be made. Says whether that was news, and not about one that was replaced.
 pub fn App.conn_closed(mut app: App, network: core.client.NetworkId, conn_id: u64, why: Option<str>) -> bool {
+    if app.state.index_of(network).is_none() { return false }
     if conn_id < (app.active_conn.get_cloned(network) ?? 0) { return false }
     app.active_conn.insert(network.clone(), conn_id)
     app.disconnected(network, why)
@@ -1609,27 +1627,13 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
             }
         },
         .Snapshot { .. } => {
-            // It may hold the status change that they wait for.
+            // It may hold the status change that they wait for. Live in-flight req_id trackers stay intact
+            // so a live role/access Snapshot never drops a real CommandOk arriving milliseconds later.
             app.retrying.retain { one => one.network != network }
             app.answering.retain { one => one.network != network }
-            app.answering_channel.retain { one => one.network != network }
             app.cancelling.retain { one => one.network != network }
             app.configuring.retain { one => one.network != network }
-            app.clear_thread_config_pending_for_network(network)
-            app.clear_thing_pending_for_network(network)
-            app.clear_pending_updates_for_network(network)
-            app.clear_pending_thing_and_comment_saves_for_network(network)
             app.clear_stream_cache_for_network(network)
-            if app.thread_schedule_form.clone() is .Some(sf) && sf.network == network && sf.busy {
-                app.thread_schedule_form = .Some(ThreadScheduleForm { busy: false, pending_req_id: .None, sent_at_ms: 0i64, ..sf })
-            }
-            if app.secret_reading is .Some((_, rn, _)) && rn == network {
-                app.secret_reading = .None
-                app.secret_reading_at_ms = 0i64
-            }
-            if app.secret_rotate_form.clone() is .Some(rf) && rf.network == network && rf.busy {
-                app.secret_rotate_form = .Some(SecretRotateForm { busy: false, pending_req_id: .None, sent_at_ms: 0i64, ..rf })
-            }
         },
         .PresenceUpdate { .. } | .DeviceProvidersUpdated { .. } | .Pong { .. } | .ProtocolError { .. } => {},
     }
@@ -1639,16 +1643,9 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
     }
     if !(msg is .PresenceUpdate { .. }) && !(msg is .Pong { .. }) { app.effects.push(.Save { network: network.clone() }) }
     app.device_form_heard(network)
-    if msg is .Snapshot { .. } {
-        if app.device_form.clone() is .Some(df) && df.network == network && df.waiting.is_some() {
-            app.device_form = .Some(DeviceForm { waiting: .None, waiting_at_ms: 0i64, ..df })
-        }
-    }
     if app.form is .Some(form) && form.waiting is .Some((_, page)) && app.exists(page) {
         let open_beside = page is .Thing { .. }
         app.go(page.clone(), open_beside)
-    } else if msg is .Snapshot { .. } && app.form.clone() is .Some(f) && f.network == network && f.waiting.is_some() {
-        app.form = .Some(NewForm { waiting: .None, waiting_at_ms: 0i64, ..f })
     } else if app.awaited.clone() is .Some(page) && app.exists(page) {
         app.awaited = .None
         app.go(page)
@@ -2786,7 +2783,7 @@ priv fn App.send_answer_for(mut app: App, network: core.client.NetworkId, thread
 }
 
 fn thread_scope_key(network: core.client.NetworkId, thread_id: core.domain.ThreadId) -> str {
-    "${network.as_str()}:${thread_id.as_str()}"
+    "${network.as_str()}\u{0000}${thread_id.as_str()}"
 }
 
 pub fn App.is_thread_folded(app: App, network: core.client.NetworkId, thread_id: core.domain.ThreadId) -> bool {
@@ -3129,7 +3126,7 @@ pub fn App.effective_thread_model_options(
 }
 
 priv fn App.settle_thread_config_pending(mut app: App, network: core.client.NetworkId, req_id: str) {
-    let prefix = "${network.as_str()}:"
+    let prefix = "${network.as_str()}\u{0000}"
     let drop_keys: Vec<str> = []
     for k in app.thread_config_pending.keys_view() {
         if !k.starts_with(prefix) { continue }
@@ -3141,7 +3138,7 @@ priv fn App.settle_thread_config_pending(mut app: App, network: core.client.Netw
 }
 
 fn App.clear_thread_config_pending_for_network(mut app: App, network: core.client.NetworkId) {
-    let prefix = "${network.as_str()}:"
+    let prefix = "${network.as_str()}\u{0000}"
     let drop_keys: Vec<str> = []
     for k in app.thread_config_pending.keys_view() {
         if k.starts_with(prefix) { drop_keys.push(k.clone()) }
@@ -3271,6 +3268,7 @@ priv fn App.pick_harness_model_for(mut app: App, network: core.client.NetworkId,
             effort: next_e,
             model_options: next_opts,
             device_id: cur_dev,
+            sent_at_ms: app.now_ms,
         })
         app.configuring.push(Waiting { network: network.clone(), thread: thread_id.clone(), req_ids: [req_id], sent_at_ms: app.now_ms })
     }
@@ -3334,6 +3332,7 @@ priv fn App.pick_model_option_for(
             effort: next_effort,
             model_options: next_opts,
             device_id: cur_dev,
+            sent_at_ms: app.now_ms,
         })
         app.configuring.push(Waiting { network: network.clone(), thread: thread_id.clone(), req_ids: [req_id], sent_at_ms: app.now_ms })
     }
@@ -3389,6 +3388,7 @@ priv fn App.pick_device_for(mut app: App, network: core.client.NetworkId, thread
             effort: cur_e,
             model_options: cur_opts,
             device_id: .Some(id.clone()),
+            sent_at_ms: app.now_ms,
         })
         app.configuring.push(Waiting { network: network.clone(), thread: thread_id.clone(), req_ids: [req_id], sent_at_ms: app.now_ms })
     }
@@ -3554,8 +3554,32 @@ priv fn App.toggle_steps(mut app: App, key: str) {
     }
 }
 
+/// Moves the underlying active view away from an archived page without dismissing Inbox/Archive overlays.
+priv fn App.redirect_archived_view(mut app: App, next: core.client.ActiveView) {
+    if app.special_page == .None {
+        app.go(next)
+    } else {
+        app.state.show(next.clone())
+        let _ = app.nav.arrive(next, false)
+        app.close_unused_terminals()
+        app.prune_draft_docs()
+    }
+}
+
+priv fn is_archived_thread_tab(page: core.client.ActiveView, network: core.client.NetworkId, id: core.domain.ThreadId) -> bool {
+    match page {
+        .Thread { network: pn, id: pid } => pn == network && pid == id,
+        .Tool { network: pn, thread: .Some(pid), tool: .Files | .Changes, .. } => pn == network && pid == id,
+        _ => false,
+    }
+}
+
 /// Prunes tabs, split pane, modals, pending trackers, and cached state when an AI Thread is archived.
 priv fn App.handle_thread_archived(mut app: App, network: core.client.NetworkId, id: core.domain.ThreadId) {
+    // If a later event in the same batch unarchived the thread, keep it open.
+    if app.state.network(network) is .Some(net) && net.snapshot().threads.get_view(id) is .Some(t) && !t.archived {
+        return
+    }
     let scope = thread_scope_key(network, id)
     app.retrying.retain { one => one.network != network || one.thread != id }
     app.answering.retain { one => one.network != network || one.thread != id }
@@ -3584,7 +3608,7 @@ priv fn App.handle_thread_archived(mut app: App, network: core.client.NetworkId,
         if app.picker == .Some(.Move) { app.picker = .None }
     }
     let page = core.client.ActiveView.Thread { network: network.clone(), id: id.clone() }
-    if app.awaited == .Some(page.clone()) { app.awaited = .None }
+    if app.awaited == .Some(page) { app.awaited = .None }
     app.evict_coding_for_thread(network, id)
     let split_matches = match app.split {
         .Some(.Thread { network: sn, id: sid }) => sn == network && sid == id,
@@ -3594,9 +3618,9 @@ priv fn App.handle_thread_archived(mut app: App, network: core.client.NetworkId,
     if split_matches {
         app.close_split()
     }
-    let was_shown = app.state.view == page
+    let was_shown = is_archived_thread_tab(app.state.view, network, id)
     let front_page = app.nav.tabs.get_cloned(app.nav.front)
-    app.nav.tabs.retain { one => one != page }
+    app.nav.tabs.retain { one => !is_archived_thread_tab(one, network, id) }
     if app.nav.tabs.len() == 0 {
         app.nav.front = 0
     } else if front_page is .Some(fp) && app.nav.tabs.find_index({ one => one == fp }) is .Some(new_ix) {
@@ -3606,7 +3630,7 @@ priv fn App.handle_thread_archived(mut app: App, network: core.client.NetworkId,
     }
     if was_shown {
         if app.nav.tabs.len() > 0 {
-            app.go(app.nav.tabs[app.nav.front].clone())
+            app.redirect_archived_view(app.nav.tabs[app.nav.front].clone())
         } else {
             let fallback: core.client.ActiveView = match app.state.network(network) {
                 .Some(net) => match net.snapshot().threads.get_cloned(id) {
@@ -3615,7 +3639,7 @@ priv fn App.handle_thread_archived(mut app: App, network: core.client.NetworkId,
                 },
                 .None => .Home,
             }
-            app.go(fallback)
+            app.redirect_archived_view(fallback)
         }
     }
 }
@@ -3633,9 +3657,11 @@ priv fn page_in_archived_workspace(snap: core.domain.Snapshot, network: core.cli
 }
 
 /// Prunes tabs, split pane, modals, and coding caches when a Workspace (and its descendants) is archived.
-priv fn App.handle_workspace_archived(mut app: App, network: core.client.NetworkId, _id: core.domain.WorkspaceId) {
+priv fn App.handle_workspace_archived(mut app: App, network: core.client.NetworkId, id: core.domain.WorkspaceId) {
     let .Some(net_idx) = app.state.index_of(network) else { return }
-    let snap = app.state.networks[net_idx].snapshot().clone()
+    let snap = app.state.networks[net_idx].snapshot().to_owned()
+    if !core.domain.is_effectively_archived(snap, id) { return }
+    let was_shown = page_in_archived_workspace(snap, network, app.state.view)
     let front_page = app.nav.tabs.get_cloned(app.nav.front)
     app.nav.tabs.retain { one => !page_in_archived_workspace(snap, network, one) }
     if app.nav.tabs.len() == 0 {
@@ -3644,6 +3670,9 @@ priv fn App.handle_workspace_archived(mut app: App, network: core.client.Network
         app.nav.front = new_ix
     } else if app.nav.front >= app.nav.tabs.len() {
         app.nav.front = app.nav.tabs.len() - 1
+    }
+    if was_shown && app.nav.tabs.len() > 0 {
+        app.redirect_archived_view(app.nav.tabs[app.nav.front].clone())
     }
     if app.split is .Some(side) && page_in_archived_workspace(snap, network, side) {
         app.close_split()

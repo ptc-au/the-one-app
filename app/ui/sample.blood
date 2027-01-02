@@ -8,7 +8,7 @@ pub fn sample_app(theme: core.client.ThemeMode, viewport: core.client.Viewport) 
     app.state.join(acme()?)
     app.state.join(garden()?)
     for i in 0..app.state.networks.len() { app.state.networks[i].connected = true }
-    let _ = app.folded_threads.insert("${ACME_URL}:s-orch")
+    let _ = app.folded_threads.insert(thread_scope_key(core.client.NetworkId.new(ACME_URL), core.domain.ThreadId.new("s-orch")))
     app.restore_pinned_threads(core.client.NetworkId.new(ACME_URL), [chat("s1"), chat("s3")])
     app.go(.Workspace { network: app.state.networks[0].id.clone(), id: ws("product") })
     let _ = app.take_effects()

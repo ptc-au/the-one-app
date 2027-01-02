@@ -46,7 +46,7 @@ priv fn is_active_update_state(state: core.domain.DeviceUpdateState) -> bool {
 }
 
 priv fn update_pending_key(network: core.client.NetworkId, device: core.domain.DeviceId) -> str {
-    "${network.as_str()}:${device.as_str()}"
+    "${network.as_str()}\u{0000}${device.as_str()}"
 }
 
 fn App.is_update_pending(app: App, network: core.client.NetworkId, device: core.domain.DeviceId) -> bool {
@@ -54,7 +54,7 @@ fn App.is_update_pending(app: App, network: core.client.NetworkId, device: core.
 }
 
 fn App.clear_pending_updates_for_network(mut app: App, network: core.client.NetworkId) {
-    let prefix = "${network.as_str()}:"
+    let prefix = "${network.as_str()}\u{0000}"
     let drop_keys: Vec<str> = []
     for k in app.pending_updates.items_view() {
         if k.starts_with(prefix) { drop_keys.push(k.clone()) }
@@ -71,7 +71,7 @@ fn App.reconcile_pending_updates(mut app: App, network: core.client.NetworkId, m
         return
     }
     let .Some(net) = app.state.network(network) else { return }
-    let prefix = "${network.as_str()}:"
+    let prefix = "${network.as_str()}\u{0000}"
     let drop_keys: Vec<str> = []
     for k in app.pending_updates.items_view() {
         if !k.starts_with(prefix) { continue }

@@ -177,7 +177,8 @@ priv struct CachedThreadStream {
     msg_count: u64,
     last_msg_id: str,
     last_parts_len: u64,
-    last_content_len: u64,
+    last_parts_hash: u64,
+    last_content_hash: u64,
     status: core.domain.ThreadStatus,
     items: Vec<StreamItem>,
 }
@@ -186,11 +187,17 @@ priv const MAX_STREAM_CACHE: u64 = 4u64
 
 priv fn stream_cache_matches(cached: CachedThreadStream, thread: core.domain.Thread, messages: [core.domain.Message]) -> bool {
     if cached.msg_count != messages.len() || cached.status != thread.status { return false }
-    if messages.len() == 0 { return cached.last_msg_id.is_empty() && cached.last_parts_len == 0u64 && cached.last_content_len == 0u64 }
+    if messages.len() == 0 {
+        return cached.last_msg_id.is_empty()
+            && cached.last_parts_len == 0u64
+            && cached.last_parts_hash == 0u64
+            && cached.last_content_hash == 0u64
+    }
     let last = messages[messages.len() - 1]
     cached.last_msg_id == last.id.as_str()
         && cached.last_parts_len == last.parts.len()
-        && cached.last_content_len == last.content.len()
+        && cached.last_parts_hash == message_parts_hash(last.parts)
+        && cached.last_content_hash == last.content.hash()
 }
 
 fn App.refresh_stream_cache(mut app: App, network: core.client.NetworkId, thread_id: core.domain.ThreadId) {
@@ -210,18 +217,21 @@ fn App.refresh_stream_cache(mut app: App, network: core.client.NetworkId, thread
     let items = build_stream(network, thread, messages)
     let last_msg_id: str = ""
     let last_parts_len: u64 = 0u64
-    let last_content_len: u64 = 0u64
+    let last_parts_hash: u64 = 0u64
+    let last_content_hash: u64 = 0u64
     if messages.len() > 0 {
         let last = messages[messages.len() - 1]
         last_msg_id = last.id.as_str().to_owned()
         last_parts_len = last.parts.len()
-        last_content_len = last.content.len()
+        last_parts_hash = message_parts_hash(last.parts)
+        last_content_hash = last.content.hash()
     }
     app.stream_cache.insert(scope.clone(), CachedThreadStream {
         msg_count: messages.len(),
         last_msg_id,
         last_parts_len,
-        last_content_len,
+        last_parts_hash,
+        last_content_hash,
         status: thread.status.clone(),
         items,
     })
@@ -235,7 +245,7 @@ fn App.refresh_stream_cache(mut app: App, network: core.client.NetworkId, thread
 }
 
 fn App.clear_stream_cache_for_network(mut app: App, network: core.client.NetworkId) {
-    let prefix = "${network.as_str()}:"
+    let prefix = "${network.as_str()}\u{0000}"
     let drop_keys: Vec<str> = []
     for k in app.stream_cache.keys_view() {
         if k.starts_with(prefix) { drop_keys.push(k.clone()) }
@@ -299,8 +309,8 @@ priv fn build_stream(network: core.client.NetworkId, thread: core.domain.Thread,
     }
     let needs_you = thread.status is .NeedsYou { .. }
     let working = thread.status == .Working
-    // Networks can use the same thread ID.
-    let scope = "${network.as_str()}:${thread.id.as_str()}"
+    // Networks can use the same thread ID; NUL separator prevents host:port prefix collisions.
+    let scope = thread_scope_key(network, thread.id)
     let step_group: u64 = 0
     let pending_steps: Vec<StepEntry> = []
     let pending_live = false

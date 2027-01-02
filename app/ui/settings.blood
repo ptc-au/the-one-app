@@ -127,16 +127,16 @@ fn App.leave_network(mut app: App, id: core.client.NetworkId) {
     app.clear_drafts_for_network(id)
     app.clear_stream_cache_for_network(id)
     app.slots.retain { one => one.network != id }
-    let colon_prefix = "${id.as_str()}:"
-    let order_keys: Vec<str> = [k.clone() for k in app.workspace_order.keys() if k.starts_with(colon_prefix)]
+    let net_prefix = "${id.as_str()}\u{0000}"
+    let order_keys: Vec<str> = [k.clone() for k in app.workspace_order.keys() if k.starts_with(net_prefix)]
     for k in order_keys { let _ = app.workspace_order.remove(k) }
-    let fold_keys: Vec<str> = [k.clone() for k in app.folded_threads.items_view() if k.starts_with(colon_prefix)]
+    let fold_keys: Vec<str> = [k.clone() for k in app.folded_threads.items_view() if k.starts_with(net_prefix)]
     for k in fold_keys { let _ = app.folded_threads.remove(k) }
-    let sub_keys: Vec<str> = [k.clone() for k in app.collapsed_subagent_cards.items_view() if k.starts_with(colon_prefix)]
+    let sub_keys: Vec<str> = [k.clone() for k in app.collapsed_subagent_cards.items_view() if k.starts_with(net_prefix)]
     for k in sub_keys { let _ = app.collapsed_subagent_cards.remove(k) }
-    let live_prefix = "live:${id.as_str()}:"
-    let done_prefix = "done:${id.as_str()}:"
-    let ch_prefix = "ch:${id.as_str()}:"
+    let live_prefix = "live:${id.as_str()}\u{0000}"
+    let done_prefix = "done:${id.as_str()}\u{0000}"
+    let ch_prefix = "ch:${id.as_str()}\u{0000}"
     app.expanded_steps.retain { k =>
         !k.starts_with(live_prefix) && !k.starts_with(done_prefix) && !k.starts_with(ch_prefix)
     }
