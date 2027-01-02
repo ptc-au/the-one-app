@@ -610,6 +610,7 @@ pub struct App {
     priv pending_select_focus: Option<ui.Id> = .None,
     pub now_ms: i64,
     pub anim_tick_ms: i64 = 0i64,
+    pub reduced_motion: bool = false,
     pub tz_offset_min: i64,
     pub win_w: f32,
     pub win_h: f32,
@@ -797,11 +798,23 @@ priv fn view_is_working(state: core.client.MultiNetworkState, view: core.client.
 
 /// True only while a visible screen is actively loading or an open AI Thread is `.Working`.
 pub fn App.needs_animation(app: App) -> bool {
-    if app.join.busy { return true }
+    let join_visible = app.state.networks.len() == 0 || (app.special_page == .None && app.state.view == .JoinNetwork)
+    if app.join.busy && join_visible { return true }
     if app.special_page != .None { return false }
     if view_is_working(app.state, app.state.view) { return true }
     if app.has_active_split() && app.split is .Some(sv) && view_is_working(app.state, sv) { return true }
     false
+}
+
+/// Active sprite index (`0..32`) for the Playdoh-to-Things morph loader.
+pub fn App.morph_frame_idx(app: App) -> u64 {
+    morph_frame_at(app.anim_tick_ms, 0u64, app.reduced_motion)
+}
+
+/// Milliseconds until the next morph frame change, or `.None` when idle.
+pub fn App.next_anim_delay_ms(app: App) -> Option<u64> {
+    if !app.needs_animation() { return .None }
+    .Some(morph_next_delay_ms(app.anim_tick_ms, app.reduced_motion))
 }
 
 /// How long a request may go without an answer on a connection that still works.
@@ -1817,7 +1830,7 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .CloseFloating => app.close_floating(),
         .Ignore => {},
         .AnimTick => {
-            if app.now_ms > app.anim_tick_ms {
+            if app.now_ms > 0i64 {
                 app.anim_tick_ms = app.now_ms
             } else {
                 app.anim_tick_ms += MORPH_TICK_MS
@@ -3590,6 +3603,8 @@ priv fn App.redirect_archived_view(mut app: App, next: core.client.ActiveView) {
         let _ = app.nav.arrive(next, false)
         app.close_unused_terminals()
         app.prune_draft_docs()
+        app.sync_thing_editor()
+        app.ensure_draft_doc(app.draft_key(), app.draft())
     }
 }
 

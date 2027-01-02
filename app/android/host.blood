@@ -44,6 +44,7 @@ priv struct AndroidHost {
     demo: bool = false,
     /// When the window lost the focus, on the wall clock, which goes on while the phone sleeps.
     left_ms: Option<i64> = .None,
+    last_anim_frame: Option<u64> = .None,
 }
 
 priv fn make_id_seed() -> str needs { std.sys.Clock, std.sys.Random } {
@@ -673,6 +674,7 @@ priv fn step_event(
     if kind == ui.engine.EV_FOCUS && came_back(mut host, wall_ms) { send_cmd(host.owner, .Reconnect) }
 
     host.surface.inner.window.prefer(if reduce_motion { .Reduced } else { .Full })
+    host.state.app.reduced_motion = reduce_motion
     let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
 
     if kind == ui.android.EV_EXTERNAL {
@@ -742,9 +744,8 @@ priv fn step_event(
     app.links.trim_logs(mut host.state.app)
     let _ = app.links.follow_scroll(mut host.state.app, mut host.surface.inner.window, android_base_id(host.state), now_ns)
 
-    let animating = host.state.app.needs_animation()
+    sync_android_anim_timer(mut host, now_ns)
     if kind == ui.engine.EV_TICK {
-        if animating { host.surface.inner.window.invalidate() }
         host.surface.frame_with(host.state, handle, draw_android)
         let base = android_base_id(host.state)
         let focused = host.surface.inner.window.focused()
@@ -759,6 +760,31 @@ priv fn step_event(
     }
 
     let editor_bytes = if host.active_field_id.is_none() { 0u32 } else { EDITOR_BYTE_BUDGET }
-    let flags = host.surface.view_requests(handle, editor_bytes, animating)
+    let flags = host.surface.view_requests(handle, editor_bytes, false)
     if can_go_back(host.state.app) { flags | ui.android.REQ_BACK } else { flags }
+}
+
+priv fn sync_android_anim_timer(mut host: AndroidHost, now_ns: u64) {
+    match host.state.app.next_anim_delay_ms() {
+        .Some(delay_ms) => {
+            let cur = host.state.app.morph_frame_idx()
+            if host.last_anim_frame != .Some(cur) {
+                host.last_anim_frame = .Some(cur)
+                host.surface.inner.window.invalidate()
+            }
+            let has_tick = for i in 0..host.surface.inner.window.later.len() {
+                if host.surface.inner.window.later[i].msg is .AnimTick { break true }
+            } else { false }
+            if !has_tick {
+                host.surface.inner.window.later.push(ui.engine.Later<app.ui.Msg> {
+                    due_ns: now_ns + delay_ms * 1_000_000u64,
+                    msg: .AnimTick,
+                })
+            }
+        },
+        .None => {
+            host.last_anim_frame = .None
+            host.surface.inner.window.later.retain { item => !(item.msg is .AnimTick) }
+        },
+    }
 }

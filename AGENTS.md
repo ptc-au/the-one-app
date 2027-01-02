@@ -1,6 +1,6 @@
-# the One App — Agent Guidelines
+# Tohu — Agent Guidelines
 
-Read `PROMPT.md` first. Always write **the One App** with a lowercase `"the"` (gold ring logo, network-agnostic multi-network app where PTC is just one network and anyone can run their own).
+Read `PROMPT.md` first. Always write **Tohu** (`tohu.build`, 5-color playdoh blob mark, network-agnostic multi-network app where PTC is just one network and anyone can run their own). Keep the GitHub repo `ptc-au/the-one-app`, bundle IDs, and `one-server`/`one-runner` binary names untouched.
 
 ## Toolchain
 - **Blood `0.0.30`:** Always use `/home/drevan/.blood/toolchains/v0.0.30/blood` (do not touch `~/.blood/default`, which `the-one-app-v2-old` depends on).

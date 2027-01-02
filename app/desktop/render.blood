@@ -184,6 +184,7 @@ priv fn shots() -> Vec<Shot> {
             },
         ] },
         Shot { name: "desktop-dark-join", theme: .Dark, phone: false, msgs: [.Show(.JoinNetwork)] },
+        Shot { name: "desktop-dark-join-busy", theme: .Dark, phone: false, msgs: [.Show(.JoinNetwork), .JoinText("${app.ui.ACME_URL}/join?token=abc"), .Join] },
         Shot { name: "iphone-dark", theme: .Dark, phone: true, msgs: [.Show(.Home)] },
         Shot { name: "iphone-light", theme: .Light, phone: true, msgs: [.Show(.Home)] },
         Shot { name: "iphone-dark-workspace", theme: .Dark, phone: true, msgs: [] },

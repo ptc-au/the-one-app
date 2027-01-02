@@ -26,12 +26,8 @@ priv fn draw_join(mut v: ui.View<Msg>, app: App, p: Palette) {
 }
 
 priv fn brand(mut v: ui.View<Msg>, app: App, p: Palette, size: f32) {
-    if app.join.busy {
-        draw_morph_loader(mut v, app, "morph", 120.0, "Joining")
-    } else {
-        v.image("ring", ui.Size.new(120.0, 120.0), app.art.ring)
-        v.decorative()
-    }
+    v.image("ring", ui.Size.new(120.0, 120.0), app.art.ring)
+    v.decorative()
     say(mut v, "title", "Tohu", size, SEMIBOLD, p.foreground)
     v.describe_heading()
 }
@@ -45,9 +41,12 @@ priv fn form(mut v: ui.View<Msg>, app: App, p: Palette, h: f32, size: f32) {
         radius: if h > 44.0 { 10.0 } else { 8.0 },
         opacity: if app.join.busy { 0.6 } else { 1.0 },
     })
-    v.row("go", ui.Box { h: .Fixed(h), align: .Center, justify: .Center, style }) { mut v =>
+    v.row("go", ui.Box { h: .Fixed(h), gap: 8.0, align: .Center, justify: .Center, style }) { mut v =>
         v.on_click(.Join)
         v.describe_label(label)
+        if app.join.busy {
+            draw_morph_loader(mut v, app, "morph", 24.0, "Joining")
+        }
         say(mut v, "text", label, size, SEMIBOLD, p.primary_foreground)
     }
     problem(mut v, p, app.join.error)

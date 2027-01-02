@@ -5045,14 +5045,14 @@ test "a device's icon in a message changes as soon as the device says that it ha
     ]
     for item in items { assert ref_icons(s.app.state.networks[0], item) == [Icon.Server] }
     let before = strokes(s)
-    let revs = [item_rev(s.app, s.app.state.networks[0], one, false, 600.0, 0, false) for one in items]
+    let revs = [item_rev(s.app, s.app.state.networks[0], one, false, 600.0, 0, 0u64) for one in items]
 
     let _ = s.app.receive(acme_id(), .PresenceUpdate { entries: [], updates: [.DeviceUpdateStatus { report: core.domain.DeviceUpdateReport {
         device_id: id, app_version: "0.1.0", components: [], state: .UpToDate, running_threads: 0, checked_at_ms: 8_200_000, has_app: true,
     } }] })
     for i in 0..items.len() {
         assert ref_icons(s.app.state.networks[0], items[i]) == [Icon.Monitor]
-        assert item_rev(s.app, s.app.state.networks[0], items[i], false, 600.0, 0, false) != revs[i]
+        assert item_rev(s.app, s.app.state.networks[0], items[i], false, 600.0, 0, 0u64) != revs[i]
     }
     for _ in 0..2 { s.redraw() }
     let fresh = showing(s.app.clone())
@@ -5805,4 +5805,106 @@ test "playdoh morph loader cycles all 8 things without repeating and only animat
     // Back to Idle -> needs_animation() == false.
     s.device_says("s1", .Idle)
     assert !s.app.needs_animation()
+}
+
+test "morph animation delay, reduced motion, split pane, join navigation, multi-step single loader, and col_rev stability" {
+    // 1. Exact next_anim_delay_ms during hold, morph transition, and reduced motion.
+    assert morph_next_delay_ms(0i64, false) == 840u64
+    assert morph_next_delay_ms(200i64, false) == 640u64
+    assert morph_next_delay_ms(840i64, false) == 60u64
+    assert morph_next_delay_ms(900i64, false) == 60u64
+    assert morph_next_delay_ms(0i64, true) == 4_000u64
+    assert morph_next_delay_ms(1_500i64, true) == 2_500u64
+    assert morph_frame_at(840i64, 0u64, true) == morph_thing_at(0u64) * 4u64
+    assert morph_frame_at(4_000i64, 0u64, true) == morph_thing_at(1u64) * 4u64
+
+    // 2. Leaving Join while join.busy pauses animation when a network is already joined.
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let net_id = acme_id()
+    s.app.update(.Show(.JoinNetwork))
+    s.app.update(.JoinText("${ACME_URL}/join?token=abc"))
+    s.app.update(.Join)
+    assert s.app.join.busy && s.app.needs_animation()
+    assert s.app.next_anim_delay_ms().is_some()
+    s.app.update(.Show(.Settings))
+    assert s.app.join.busy && !s.app.needs_animation()
+    assert s.app.next_anim_delay_ms().is_none()
+    s.app.update(.Show(.JoinNetwork))
+    assert s.app.needs_animation()
+    s.app.update(.ShowInbox)
+    assert !s.app.needs_animation()
+    s.app.joined(.Err("cancelled"))
+
+    // 3. Working split pane keeps needs_animation() true even when primary view is idle.
+    let t_id = chat("s1")
+    s.app.update(.Show(.Workspace { network: net_id.clone(), id: ws("product") }))
+    s.app.update(.OpenSplit(.Thread { network: net_id.clone(), id: t_id.clone() }))
+    assert !s.app.needs_animation()
+    s.device_says("s1", .Working)
+    assert s.app.needs_animation()
+
+    // 4. AnimTick with real clock never overshoots now_ms (no backward jump).
+    s.app.set_clock(7_560_000i64)
+    assert s.app.anim_tick_ms == 7_560_000i64
+    s.app.update(.AnimTick)
+    assert s.app.anim_tick_ms == 7_560_000i64
+    s.app.set_clock(7_560_005i64)
+    assert s.app.anim_tick_ms == 7_560_005i64
+
+    // 5. Multi-step-group turn (tool -> text -> tool -> text) has 0 live intermediate step groups
+    //    and renders a single trailing "Working..." loader instead of duplicate loaders.
+    s.app.update(.CloseSplit)
+    s.app.update(.Show(.Thread { network: net_id.clone(), id: t_id.clone() }))
+    s.app.fetched(net_id, t_id, [
+        core.domain.Message {
+            id: core.domain.MessageId.new("m-u"),
+            thread_id: t_id.clone(),
+            author_id: .None,
+            role: "user",
+            content: "Check everything",
+            parts: [],
+            seq: 1,
+            created_at_ms: 1_000,
+        },
+        core.domain.Message {
+            id: core.domain.MessageId.new("m-a1"),
+            thread_id: t_id.clone(),
+            author_id: .None,
+            role: "assistant",
+            content: "",
+            parts: [
+                .ToolCall { call_id: "c1", name: "Read", status: "done", summary: "a.blood", payload_json: "{}" },
+                .Text { text: "Checked first file." },
+                .ToolCall { call_id: "c2", name: "Bash", status: "done", summary: "blood check", payload_json: "{}" },
+                .Text { text: "Checks passed so far." },
+            ],
+            seq: 2,
+            created_at_ms: 2_000,
+        },
+    ])
+    s.redraw()
+    let net_snap = s.app.state.networks[0].clone()
+    let .Some(th) = net_snap.snapshot().threads.get_cloned(t_id) else { assert false; return }
+    let items = build_stream(net_id, th, net_snap.messages_of(t_id))
+    let live_count = 0u64
+    for it in items {
+        if it is .Steps { live: true, .. } { live_count += 1u64 }
+    }
+    assert live_count == 0u64
+    assert s.says("Working...")
+    assert !s.says("Working · 1 step")
+
+    // 6. AnimTick does not change item_rev of non-live rows, while live .Steps item_rev advances on frame change.
+    let text_item = StreamItem.Text { text: "Checked first file.", at_ms: 2_000 }
+    let live_item = StreamItem.Steps { key: "k", live: true, duration_s: 0, steps: [StepEntry { call_id: "c1", tool: "Bash", label: "ls", raw_label: "ls", failed: false }] }
+    s.app.set_clock(0i64)
+    s.app.anim_tick_ms = 0i64
+    let r_text_0 = item_rev(s.app, net_snap, text_item, false, 600.0, 0u64, 0u64)
+    let r_live_0 = item_rev(s.app, net_snap, live_item, false, 600.0, 0u64, 0u64)
+    s.app.anim_tick_ms = 840i64
+    let r_text_1 = item_rev(s.app, net_snap, text_item, false, 600.0, 0u64, 0u64)
+    let r_live_1 = item_rev(s.app, net_snap, live_item, false, 600.0, 0u64, 0u64)
+    assert r_text_0 == r_text_1
+    assert r_live_0 != r_live_1
 }

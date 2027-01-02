@@ -256,7 +256,7 @@ fn App.clear_stream_cache_for_network(mut app: App, network: core.client.Network
 
 /// Everything that the look of an item depends on.
 @derive(Copy, Hash)
-priv struct ItemRev { item: u64, open: bool, dark: bool, size: f32, room: f32, tz: i64, copied: u64, sel_active: bool, icons: u64, morph_frame: u64 }
+priv struct ItemRev { item: u64, open: bool, dark: bool, size: f32, room: f32, tz: i64, copied: u64, sel_key: u64, icons: u64, morph_frame: u64 }
 
 priv fn ref_icon(net: core.client.JoinedNetwork, thing_id: core.domain.ThingId, kind: str) -> Icon {
     match net.snapshot().things.get_cloned(thing_id) {
@@ -274,10 +274,10 @@ priv fn ref_icons(net: core.client.JoinedNetwork, item: StreamItem) -> Vec<Icon>
     }
 }
 
-priv fn item_rev(app: App, net: core.client.JoinedNetwork, item: StreamItem, open: bool, room: f32, copied: u64, sel_active: bool) -> u64 {
-    let morph_frame = if item is .Steps { live: true, .. } { morph_frame_at(app.anim_tick_ms, 0u64) } else { 0u64 }
+priv fn item_rev(app: App, net: core.client.JoinedNetwork, item: StreamItem, open: bool, room: f32, copied: u64, sel_key: u64) -> u64 {
+    let morph_frame = if item is .Steps { live: true, .. } { morph_frame_at(app.anim_tick_ms, 0u64, app.reduced_motion) } else { 0u64 }
     ItemRev {
-        item: item.hash(), open, dark: app.state.theme == .Dark, size: TEXT_BASE, room, tz: app.tz_offset_min, copied, sel_active,
+        item: item.hash(), open, dark: app.state.theme == .Dark, size: TEXT_BASE, room, tz: app.tz_offset_min, copied, sel_key,
         icons: ref_icons(net, item).hash(),
         morph_frame,
     }.hash()
@@ -324,7 +324,7 @@ priv fn build_stream(network: core.client.NetworkId, thread: core.domain.Thread,
         let msg = messages[i]
         let in_last_turn = i >= last_user
         if msg.role == "user" {
-            flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
+            flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, false)
             turn_start_ms = msg.created_at_ms
             pending_end_ms = 0i64
             let text = message_plain_text(msg)
@@ -338,7 +338,7 @@ priv fn build_stream(network: core.client.NetworkId, thread: core.domain.Thread,
         }
         if msg.created_at_ms > pending_end_ms { pending_end_ms = msg.created_at_ms }
         if msg.parts.len() == 0 {
-            flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
+            flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, false)
             if !msg.content.is_empty() { out.push(.Text { text: msg.content.clone(), at_ms: msg.created_at_ms }) }
             continue
         }
@@ -368,23 +368,23 @@ priv fn build_stream(network: core.client.NetworkId, thread: core.domain.Thread,
                     }
                 },
                 .Text { text } => {
-                    flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
+                    flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, false)
                     if !text.is_empty() { out.push(.Text { text: text.clone(), at_ms: msg.created_at_ms }) }
                 },
                 .ThingRef { thing_id, kind, name } => {
-                    flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
+                    flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, false)
                     out.push(.ThingRef { thing_id: thing_id.clone(), kind: kind.clone(), name: name.clone() })
                 },
                 .Checkpoint { label, added, removed, .. } => {
-                    flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
+                    flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, false)
                     out.push(.Checkpoint { label: label.clone(), added, removed })
                 },
                 .Mention { label, .. } => {
-                    flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
+                    flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, false)
                     out.push(.Mention { label: label.clone() })
                 },
                 .Question { prompt, .. } => {
-                    flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
+                    flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, false)
                     // When the thread is waiting on this question, the composer shows it above the input.
                     if !(needs_you && in_last_turn) && !prompt.is_empty() {
                         out.push(.Text { text: prompt.clone(), at_ms: msg.created_at_ms })
@@ -393,6 +393,7 @@ priv fn build_stream(network: core.client.NetworkId, thread: core.domain.Thread,
             }
         }
     }
+    // Only the trailing step group with no subsequent assistant output is rendered live.
     flush_steps(mut out, scope, mut step_group, mut pending_steps, turn_start_ms, pending_end_ms, pending_live)
     out
 }
@@ -844,7 +845,13 @@ priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
                         _ => 0u64,
                     }
                     let has_live_steps = false
+                    let has_turn_output = false
                     for i in 0..stream.len() {
+                        if stream[i] is .User { .. } {
+                            has_turn_output = false
+                        } else {
+                            has_turn_output = true
+                        }
                         let step_toggle_key = match stream[i] {
                             .Steps { key, live, .. } => {
                                 if live { has_live_steps = true }
@@ -854,14 +861,18 @@ priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
                         }
                         let open = !step_toggle_key.is_empty() && app.steps_expanded(step_toggle_key)
                         let item_scope = "$scope:$i"
-                        let sel_active = app.has_active_select_in(item_scope)
-                        let rev = item_rev(app, net, stream[i], open, room, copied_hash, sel_active)
+                        let sel_key: u64 = match app.active_select_key {
+                            .Some(k) if app.has_active_select_in(item_scope) => k.hash(),
+                            _ => 0u64,
+                        }
+                        let rev = item_rev(app, net, stream[i], open, room, copied_hash, sel_key)
                         v.col_rev("item$i", rev, ui.Box {}) { mut v => draw_stream_item(mut v, app, p, net, TEXT_BASE, room, open, app.tz_offset_min, item_scope, stream[i]) }
                     }
                     if thread.status == .Working && !has_live_steps {
+                        let work_lbl = if has_turn_output { "Working..." } else { "Thinking..." }
                         v.row("thinking", ui.Box { h: .Fixed(28.0), gap: 10.0, align: .Center }) { mut v =>
-                            draw_morph_loader(mut v, app, "morph", 22.0, "Thinking")
-                            say(mut v, "did", "Thinking...", TEXT_SM, MEDIUM, p.muted_foreground)
+                            draw_morph_loader(mut v, app, "morph", 22.0, work_lbl)
+                            say(mut v, "did", work_lbl, TEXT_SM, MEDIUM, p.muted_foreground)
                         }
                     }
                     if children.len() > 0 {

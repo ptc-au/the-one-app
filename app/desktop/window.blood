@@ -128,8 +128,9 @@ priv fn run(args: Args, dir: str, workdir: str)
                     })
                     sh.on_change { info => app.ui.Msg.Resized { w: info.w, h: info.h } }
                     sh.fd(bell.fd, .Ignore)
-                    if s.needs_animation() {
-                        sh.every("anim", std.time.millis(app.ui.MORPH_TICK_MS), app.ui.Msg.AnimTick)
+                    if s.next_anim_delay_ms() is .Some(delay_ms) {
+                        let now_ns = ui.WindowHost.now_ns()
+                        sh.at("anim", now_ns + delay_ms * 1_000_000u64, app.ui.Msg.AnimTick)
                     }
                 },
                 { _, s, mut v => app.ui.draw(s, mut v) },

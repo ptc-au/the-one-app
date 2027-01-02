@@ -23,6 +23,7 @@ priv linear struct Phone {
     dressed: bool,
     /// The networks from the cache are still to come.
     waiting: bool,
+    last_anim_frame: Option<u64>,
     connected: Vec<core.client.NetworkId>,
     bell: app.links.Bell,
     jobs: std.sync.Sink<Job>,
@@ -52,6 +53,7 @@ priv fn open_phone(move start: Start, data: str, ca_path: str = "") -> (Phone, D
         start,
         dressed: false,
         waiting: true,
+        last_anim_frame: .None,
         connected: [],
         bell,
         jobs: jobs.sink(),
@@ -78,6 +80,7 @@ priv const EDITOR_BYTES: u32 = 65_536
 /// Takes one event from `BloodViewController`, draws, and says what the window wants next.
 pub fn Phone.event(mut phone: Phone, handle: u64, ev: ui.engine.HostEvent, text: [u8], still: bool) -> u32 needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.os.Libc } {
     phone.surface.window.prefer(if still { .Reduced } else { .Full })
+    phone.model.reduced_motion = still
     if !phone.dressed {
         phone.dressed = true
         phone.dress(handle)
@@ -100,10 +103,34 @@ pub fn Phone.event(mut phone: Phone, handle: u64, ev: ui.engine.HostEvent, text:
     if phone.model.take_reveal_scroll(phone.surface.window.focused()) is .Some((scroll_id, target_id)) {
         let _ = app.ui.apply_reveal_scroll(mut phone.surface.window, scroll_id, target_id, ev.t_ns)
     }
-    let animating = phone.model.needs_animation()
-    if animating { phone.surface.window.invalidate() }
+    sync_ios_anim_timer(mut phone, ev.t_ns)
     phone.surface.frame_with(phone.model, handle) { model, mut v => if !waiting { app.ui.draw(model, mut v) } }
-    phone.surface.requests(if phone.is_typing() { EDITOR_BYTES } else { 0 }, animating)
+    phone.surface.requests(if phone.is_typing() { EDITOR_BYTES } else { 0 }, false)
+}
+
+priv fn sync_ios_anim_timer(mut phone: Phone, now_ns: u64) {
+    match phone.model.next_anim_delay_ms() {
+        .Some(delay_ms) => {
+            let cur = phone.model.morph_frame_idx()
+            if phone.last_anim_frame != .Some(cur) {
+                phone.last_anim_frame = .Some(cur)
+                phone.surface.window.invalidate()
+            }
+            let has_tick = for i in 0..phone.surface.window.later.len() {
+                if phone.surface.window.later[i].msg is .AnimTick { break true }
+            } else { false }
+            if !has_tick {
+                phone.surface.window.later.push(ui.engine.Later<app.ui.Msg> {
+                    due_ns: now_ns + delay_ms * 1_000_000u64,
+                    msg: .AnimTick,
+                })
+            }
+        },
+        .None => {
+            phone.last_anim_frame = .None
+            phone.surface.window.later.retain { item => !(item.msg is .AnimTick) }
+        },
+    }
 }
 
 priv fn Phone.is_typing(phone: Phone) -> bool {

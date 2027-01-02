@@ -6,6 +6,8 @@ pub const MORPH_THINGS: u64 = 8
 pub const MORPH_FRAMES: u64 = 33
 /// Milliseconds per animation tick for the Playdoh-to-Things morph loader (~16.7 fps).
 pub const MORPH_TICK_MS: i64 = 60
+/// Under reduced motion, swap calmly between rest poses every 4 seconds (zero rapid squash/pop).
+pub const MORPH_REDUCED_HOLD_MS: i64 = 4_000
 /// Ticks per Thing cycle: 14 hold (840ms) + 4 transition frames (240ms) = 1,080ms.
 priv const MORPH_HOLD_TICKS: u64 = 14
 priv const MORPH_CYCLE_TICKS: u64 = 18
@@ -194,7 +196,11 @@ pub fn morph_thing_at(step: u64) -> u64 {
 }
 
 /// Sprite frame index (`0..32`) for the Playdoh-to-Things morph loader at `anim_ms`.
-pub fn morph_frame_at(anim_ms: i64, phase_offset: u64 = 0u64) -> u64 {
+pub fn morph_frame_at(anim_ms: i64, phase_offset: u64 = 0u64, reduced_motion: bool = false) -> u64 {
+    if reduced_motion {
+        let cycle = (if anim_ms < 0i64 { 0u64 } else { (anim_ms / MORPH_REDUCED_HOLD_MS).to_u64() }) + phase_offset
+        return morph_thing_at(cycle) * 4u64
+    }
     let clamped = if anim_ms < 0i64 { 0u64 } else { (anim_ms / MORPH_TICK_MS).to_u64() }
     let cycle = clamped / MORPH_CYCLE_TICKS + phase_offset
     let tick = clamped % MORPH_CYCLE_TICKS
@@ -207,9 +213,27 @@ pub fn morph_frame_at(anim_ms: i64, phase_offset: u64 = 0u64) -> u64 {
     else { next * 4u64 + 3u64 }
 }
 
+/// Milliseconds until `morph_frame_at` advances to a different frame.
+pub fn morph_next_delay_ms(anim_ms: i64, reduced_motion: bool = false) -> u64 {
+    if reduced_motion {
+        let pos = if anim_ms < 0i64 { 0i64 } else { anim_ms % MORPH_REDUCED_HOLD_MS }
+        let rem = MORPH_REDUCED_HOLD_MS - pos
+        return if rem < 16i64 { 16u64 } else { rem.to_u64() }
+    }
+    let cycle_ms = MORPH_CYCLE_TICKS.to_i64() * MORPH_TICK_MS
+    let hold_ms = MORPH_HOLD_TICKS.to_i64() * MORPH_TICK_MS
+    let pos = if anim_ms < 0i64 { 0i64 } else { anim_ms % cycle_ms }
+    let rem = if pos < hold_ms {
+        hold_ms - pos
+    } else {
+        MORPH_TICK_MS - (pos % MORPH_TICK_MS)
+    }
+    if rem < 16i64 { 16u64 } else { rem.to_u64() }
+}
+
 /// Draws the Playdoh-to-Things morphing loader, falling back to a dot icon when `Art.none()` is used in tests.
 priv fn draw_morph_loader(mut v: ui.View<Msg>, app: App, key: str, side: f32, label: str = "Loading", phase: u64 = 0u64) {
-    let idx = morph_frame_at(app.anim_tick_ms, phase)
+    let idx = morph_frame_at(app.anim_tick_ms, phase, app.reduced_motion)
     if idx < app.art.morph.len() {
         v.image(key, ui.Size.new(side, side), app.art.morph[idx])
         if !label.is_empty() { v.describe_image(label) }
