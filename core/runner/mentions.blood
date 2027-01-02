@@ -331,7 +331,9 @@ priv fn report_mention(mut c: Coordinator, snapshot: core.domain.Snapshot, i: u6
             return
         },
     }
-    if wanted && c.mentions[i].bytes > MAX_REPLY_BYTES { post_reply(mut c.mentions[i], mut out) }
+    if wanted && (c.mentions[i].bytes > MAX_REPLY_BYTES || c.mentions[i].parts.len() + 4 > core.domain.MAX_MESSAGE_PARTS) {
+        post_reply(mut c.mentions[i], mut out)
+    }
 }
 
 priv fn add_text(mut w: MentionWork, text: str) {
@@ -369,31 +371,40 @@ priv fn add_failure(mut w: MentionWork, reason: str) {
     w.parts.push(.Text { text: "I couldn't finish this. ${reason.trim()}" })
 }
 
-/// Posts what the agent said and did since its last reply, as one message.
+/// Posts what the agent said and did since its last reply, chunked within `MAX_MESSAGE_PARTS`.
 priv fn post_reply(mut w: MentionWork, mut out: Vec<Action>) {
     w.bytes = 0
-    let parts: Vec<core.domain.MessagePart> = []
-    let texts: Vec<str> = []
+    let all_parts: Vec<core.domain.MessagePart> = []
     for part in std.mem.replace(mut w.parts, []) {
         if part is .Text { text } {
             if text.trim().is_empty() { continue }
-            texts.push(text.trim().clone())
-            parts.push(.Text { text: text.trim().clone() })
+            all_parts.push(.Text { text: text.trim().clone() })
         } else {
-            parts.push(part.clone())
+            all_parts.push(part.clone())
         }
     }
-    if parts.len() == 0 { return }
-    w.posted += 1
-    out.push(.Post(.PostChannelMessage {
-        id: reply_id(w, w.posted),
-        channel_id: w.place.channel_id.clone(),
-        parent_id: if w.place.scheduled && w.posted == 1 { .None } else { .Some(w.place.root_id.clone()) },
-        author_id: .None,
-        agent_thing_id: .Some(w.place.agent_id.clone()),
-        content: std.text.join(texts, "\n\n"),
-        parts,
-    }))
+    if all_parts.len() == 0 { return }
+    let at: u64 = 0
+    while at < all_parts.len() {
+        let end = std.num.min(at + core.domain.MAX_MESSAGE_PARTS, all_parts.len())
+        let chunk: Vec<core.domain.MessagePart> = []
+        let texts: Vec<str> = []
+        for j in at..end {
+            if all_parts[j] is .Text { text } { texts.push(text.clone()) }
+            chunk.push(all_parts[j].clone())
+        }
+        w.posted += 1
+        out.push(.Post(.PostChannelMessage {
+            id: reply_id(w, w.posted),
+            channel_id: w.place.channel_id.clone(),
+            parent_id: if w.place.scheduled && w.posted == 1 { .None } else { .Some(w.place.root_id.clone()) },
+            author_id: .None,
+            agent_thing_id: .Some(w.place.agent_id.clone()),
+            content: std.text.join(texts, "\n\n"),
+            parts: chunk,
+        }))
+        at = end
+    }
 }
 
 /// Whether the channel is still open, the agent is still on in it, its schedule (if any) is still enabled,

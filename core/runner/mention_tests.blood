@@ -316,3 +316,46 @@ test "runners that see different things still agree on the one that answers" {
     }
     assert answered > 0
 }
+
+test "a channel mention with over 512 tool steps flushes early and posts the final answer without domain refusal" {
+    let w = World.with_agent(campus())?
+    let acts = w.post("m-1", "", "@Campus run 600 steps")?
+    let .Some(turn) = only_start(acts) else { assert false; return }
+
+    let posted: Vec<core.domain.Command> = []
+    for k in 0..600u64 {
+        let step = core.domain.MessagePart.ToolCall {
+            call_id: "c-$k",
+            name: "read",
+            status: "completed",
+            summary: "step $k",
+            payload_json: "{}",
+        }
+        for a in w.hear(turn.thread_id, .Step { part: step }) {
+            if a is .Post(cmd) { posted.push(cmd.clone()) }
+        }
+    }
+    for a in w.hear(turn.thread_id, .Said { text: "All 600 steps done." }) {
+        if a is .Post(cmd) { posted.push(cmd.clone()) }
+    }
+    for a in w.hear(turn.thread_id, ended(.Completed)) {
+        if a is .Post(cmd) { posted.push(cmd.clone()) }
+    }
+
+    assert posted.len() >= 2
+    let tool_calls: u64 = 0
+    let seq: u64 = 2
+    for cmd in posted {
+        assert cmd is .PostChannelMessage { parts, .. } && parts.len() <= core.domain.MAX_MESSAGE_PARTS
+        if cmd is .PostChannelMessage { parts, .. } {
+            for p in parts {
+                if p is .ToolCall { .. } { tool_calls += 1 }
+            }
+        }
+        let ctx = core.domain.MessageContext { message_exists: false, next_seq: seq, parent: .TopLevel }
+        assert core.domain.decide_with_message_context(w.snapshot, cmd, .Some(ctx), 100) is .Ok(_)
+        seq += 1
+    }
+    assert tool_calls == 600u64
+    assert posted[posted.len() - 1] is .PostChannelMessage { content, .. } && content == "All 600 steps done."
+}
