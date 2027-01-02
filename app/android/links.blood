@@ -173,13 +173,6 @@ priv fn drop_hub(move hub: NetHub) {
     std.sync.Sink.release(move said_sink)
 }
 
-priv fn drop_job(move job: Job) {
-    match move job {
-        .Join { .. } | .Fetch { .. } | .FetchChannel { .. } | .ReadSecret { .. } | .SetSecret { .. } => {},
-        .NetLink { asks, .. } => std.sync.Channel.release(move asks),
-    }
-}
-
 priv fn log_warn(msg: str) needs { Bridge } {
     Bridge.log(1i32, std.bytes.of_str(msg).view_of())
 }
@@ -205,27 +198,37 @@ priv fn tell(owner: u64, move news: Said) needs { Bridge } {
     }
 }
 
-priv fn fail_unspawned_job(owner: u64, move job: Job) needs { Bridge } {
+priv fn fail_unspawned_job(owner: u64, move job: Job) needs { std.sys.Clock, Bridge } {
+    log_warn("could not start a job thread")
     match move job {
+        .Join { .. } => tell(owner, .Joined(.Err("Could not start joining"))),
+        .Fetch { network, thread, .. } => tell(owner, .FetchFailed { network, thread, why: "Could not start loading messages" }),
+        .FetchChannel { network, channel, .. } => {
+            tell(owner, .ChannelFetchFailed { network, channel, why: "Could not start loading messages" })
+        },
+        .NetLink { network, asks, .. } => {
+            std.sync.Channel.release(move asks)
+            tell(owner, .Down { network, conn_id: app.links.next_conn_id(0), why: .Some("Could not start connecting") })
+        },
         .ReadSecret { req_id, network, thing_id, .. } => {
             tell(owner, .SecretRead { req_id, network, thing_id, result: .Err("Could not start secret request") })
         },
         .SetSecret { req_id, network, thing_id, .. } => {
             tell(owner, .SecretSet { req_id, network, thing_id, result: .Err("Could not start secret update") })
         },
-        other => drop_job(move other),
     }
 }
 
-priv fn spawn_detached(owner: u64, move job: Job) needs { Bridge } {
+/// Runs the job on a thread of its own. When it can't, tells the app that the job failed and returns false.
+priv fn spawn_detached(owner: u64, move job: Job) -> bool needs { std.sys.Clock, Bridge } {
     match std.hot.try_box_new_shared<Job>(move job) {
         .Ok(id) => {
-            if !Bridge.spawn_job(owner, id) {
-                if std.hot.try_box_into_inner<Job>(id) is .Some(j) { fail_unspawned_job(owner, move j) }
-            }
+            if Bridge.spawn_job(owner, id) { return true }
+            if std.hot.try_box_into_inner<Job>(id) is .Some(j) { fail_unspawned_job(owner, move j) }
         },
         .Err(j) => fail_unspawned_job(owner, move j),
     }
+    false
 }
 
 priv fn android_display_name(raw_id: str) -> str {
@@ -707,7 +710,7 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
             match cmds.try_recv() {
                 .Ok(.Join { base_url, token, person, device, workspace }) => {
                     got_any = true
-                    spawn_detached(owner, .Join {
+                    let _ = spawn_detached(owner, .Join {
                         owner,
                         ca_path: ca_path.clone(),
                         base_url: base_url.clone(),
@@ -719,7 +722,7 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
                 },
                 .Ok(.Fetch { network, base_url, token, person, thread }) => {
                     got_any = true
-                    spawn_detached(owner, .Fetch {
+                    let _ = spawn_detached(owner, .Fetch {
                         owner,
                         ca_path: ca_path.clone(),
                         base_url: base_url.clone(),
@@ -731,7 +734,7 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
                 },
                 .Ok(.FetchChannel { network, base_url, token, person, channel }) => {
                     got_any = true
-                    spawn_detached(owner, .FetchChannel {
+                    let _ = spawn_detached(owner, .FetchChannel {
                         owner,
                         ca_path: ca_path.clone(),
                         base_url: base_url.clone(),
@@ -748,8 +751,7 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
                     } else {
                         let asks = std.sync.Channel.unbounded<Ask>()
                         let sink = asks.sink()
-                        sinks.push_linear(NetSinkEntry { network: network.clone(), sink: move sink })
-                        spawn_detached(owner, .NetLink {
+                        let started = spawn_detached(owner, .NetLink {
                             owner,
                             ca_path: ca_path.clone(),
                             base_url: base_url.clone(),
@@ -757,6 +759,12 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
                             network: network.clone(),
                             asks: move asks,
                         })
+                        // Without a link, joining again has to start one.
+                        if started {
+                            sinks.push_linear(NetSinkEntry { network: network.clone(), sink: move sink })
+                        } else {
+                            std.sync.Sink.release(move sink)
+                        }
                     }
                 },
                 .Ok(.Send { network, msg }) => {
@@ -844,7 +852,7 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
                 },
                 .Ok(.ReadSecret { req_id, network, base_url, token, person_id, device_id, thing_id }) => {
                     got_any = true
-                    spawn_detached(owner, .ReadSecret {
+                    let _ = spawn_detached(owner, .ReadSecret {
                         owner,
                         req_id,
                         ca_path: ca_path.clone(),
@@ -858,7 +866,7 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
                 },
                 .Ok(.SetSecret { req_id, network, base_url, token, person_id, device_id, thing_id, value, used_by, notes }) => {
                     got_any = true
-                    spawn_detached(owner, .SetSecret {
+                    let _ = spawn_detached(owner, .SetSecret {
                         owner,
                         req_id,
                         ca_path: ca_path.clone(),

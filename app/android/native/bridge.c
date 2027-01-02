@@ -22,6 +22,8 @@
 #define ONE_MAX_SLOTS 32
 
 extern int32_t blood_android_register_view(uint64_t java_vm);
+extern int32_t blood_last_trap_code(void);
+extern const char *blood_last_trap_msg(void);
 extern uint64_t one_android_configure(
     uint64_t owner_id,
     const uint8_t *data_dir, uint64_t data_dir_len,
@@ -59,6 +61,41 @@ static OwnerSlot *g_active = NULL;
 static OwnerSlot *g_slots[ONE_MAX_SLOTS];
 static jobject g_view = NULL;
 static jmethodID g_post_event = NULL;
+
+// Call right after a Blood export returns, on the same thread. An export that trapped returns 0 like one that is done.
+static void log_trap(const char *what) {
+    if (blood_last_trap_code() == 0) return;
+    const char *msg = blood_last_trap_msg();
+    __android_log_print(ANDROID_LOG_ERROR, ONE_LOG_TAG, "%s crashed: %s", what, msg ? msg : "unknown trap");
+}
+
+static OwnerSlot *slot_new(void) {
+    OwnerSlot *s = calloc(1, sizeof(*s));
+    if (!s) return NULL;
+    pthread_condattr_t attr;
+    if (pthread_condattr_init(&attr) != 0) goto fail;
+    // A wall clock that is set back would stretch the waits in `one_android_wait_cmd`.
+    bool ok = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) == 0 && pthread_cond_init(&s->cmd_cond, &attr) == 0;
+    pthread_condattr_destroy(&attr);
+    if (!ok) goto fail;
+    if (pthread_mutex_init(&s->cmd_lock, NULL) != 0) {
+        pthread_cond_destroy(&s->cmd_cond);
+        goto fail;
+    }
+    atomic_init(&s->hub_id, 0);
+    atomic_init(&s->stopped, false);
+    s->refs = 1;
+    return s;
+fail:
+    free(s);
+    return NULL;
+}
+
+static void slot_free(OwnerSlot *s) {
+    pthread_cond_destroy(&s->cmd_cond);
+    pthread_mutex_destroy(&s->cmd_lock);
+    free(s);
+}
 
 static OwnerSlot *slot_find_locked(uint64_t owner_id) {
     if (owner_id == 0) return NULL;
@@ -99,9 +136,7 @@ static void slot_release(OwnerSlot *s) {
     if (should_free) {
         uint64_t hub = atomic_exchange_explicit(&s->hub_id, 0, memory_order_acq_rel);
         if (hub != 0) one_android_drop_hub(hub);
-        pthread_cond_destroy(&s->cmd_cond);
-        pthread_mutex_destroy(&s->cmd_lock);
-        free(s);
+        slot_free(s);
     }
 }
 
@@ -157,7 +192,7 @@ void one_android_wait_cmd(uint64_t owner_id, uint32_t timeout_ms) {
     pthread_mutex_lock(&s->cmd_lock);
     if (!s->cmd_pending && !atomic_load_explicit(&s->stopped, memory_order_acquire) && timeout_ms > 0) {
         struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
+        clock_gettime(CLOCK_MONOTONIC, &ts);
         uint64_t add_ns = (uint64_t)timeout_ms * 1000000ULL;
         ts.tv_sec += (time_t)(add_ns / 1000000000ULL);
         ts.tv_nsec += (long)(add_ns % 1000000000ULL);
@@ -218,6 +253,7 @@ static void *job_entry(void *arg) {
     uint64_t job_id = launch->job_id;
     free(launch);
     one_android_run_job(job_id);
+    log_trap("job");
     slot_release(slot);
     return NULL;
 }
@@ -313,6 +349,7 @@ int64_t one_android_file_size(const uint8_t *path, uint64_t path_len) {
     return size;
 }
 
+// False when another owner took over, as nothing was written.
 bool one_android_write_file_atomic(
     uint64_t owner_id,
     const uint8_t *path, uint64_t path_len,
@@ -328,7 +365,7 @@ bool one_android_write_file_atomic(
     if (!is_current) {
         pthread_mutex_unlock(&g_file_lock);
         free(cpath);
-        return true;
+        return false;
     }
 
     size_t tmp_cap = (size_t)path_len + 32;
@@ -393,11 +430,19 @@ typedef struct {
     jsize len;
 } JBytes;
 
-static JBytes jbytes_pin(JNIEnv *env, jbyteArray arr) {
-    if (!arr) return (JBytes){ NULL, NULL, 0 };
+// Returns false when there is no memory for it. `out` is then empty, as Blood traps on NULL with a length.
+static bool jbytes_pin(JNIEnv *env, jbyteArray arr, JBytes *out) {
+    *out = (JBytes){ NULL, NULL, 0 };
+    if (!arr) return true;
     jsize len = (*env)->GetArrayLength(env, arr);
-    jbyte *ptr = len > 0 ? (*env)->GetByteArrayElements(env, arr, NULL) : NULL;
-    return (JBytes){ arr, ptr, len };
+    if (len <= 0) return true;
+    jbyte *ptr = (*env)->GetByteArrayElements(env, arr, NULL);
+    if (!ptr) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        return false;
+    }
+    *out = (JBytes){ arr, ptr, len };
+    return true;
 }
 
 static void jbytes_unpin(JNIEnv *env, JBytes b) {
@@ -409,10 +454,50 @@ static void jbytes_unpin(JNIEnv *env, JBytes b) {
 static void *worker_entry(void *arg) {
     OwnerSlot *s = (OwnerSlot *)arg;
     one_android_worker_run(s->owner_id);
+    log_trap("worker");
     slot_release(s);
     return NULL;
 }
 
+// Stops the active owner without waiting for its threads, and lets go of its view. Only if it is `owner_id`, unless that is 0.
+static void retire_active(JNIEnv *env, uint64_t owner_id) {
+    pthread_mutex_lock(&g_lock);
+    OwnerSlot *s = g_active;
+    if (owner_id != 0 && (!s || s->owner_id != owner_id)) {
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    jobject view = g_view;
+    g_active = NULL;
+    g_view = NULL;
+    g_post_event = NULL;
+    pthread_mutex_unlock(&g_lock);
+    if (s) {
+        slot_stop(s);
+        slot_release(s);
+    }
+    if (view) (*env)->DeleteGlobalRef(env, view);
+}
+
+// Makes a new owner the active one. Returns NULL without memory, or while old jobs hold every slot.
+static OwnerSlot *activate_owner(void) {
+    OwnerSlot *slot = slot_new();
+    if (!slot) return NULL;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < ONE_MAX_SLOTS; i++) {
+        if (g_slots[i]) continue;
+        g_slots[i] = slot;
+        slot->owner_id = ++g_next_owner;
+        g_active = slot;
+        pthread_mutex_unlock(&g_lock);
+        return slot;
+    }
+    pthread_mutex_unlock(&g_lock);
+    slot_free(slot);
+    return NULL;
+}
+
+// Returns 0 when it fails. No owner is active then.
 static jlong jni_configure(
     JNIEnv *env, jclass cls,
     jbyteArray data_dir, jbyteArray server_url,
@@ -422,68 +507,36 @@ static jlong jni_configure(
     jboolean is_phone
 ) {
     (void)cls;
-    OwnerSlot *slot = calloc(1, sizeof(*slot));
-    if (!slot) return 0;
-    pthread_mutex_init(&slot->cmd_lock, NULL);
-    pthread_cond_init(&slot->cmd_cond, NULL);
-    atomic_init(&slot->hub_id, 0);
-    atomic_init(&slot->stopped, false);
-    slot->refs = 1;
+    retire_active(env, 0);
 
-    pthread_mutex_lock(&g_lock);
-    OwnerSlot *prev = g_active;
-    jobject old_view = g_view;
-    g_view = NULL;
-    g_post_event = NULL;
-    slot->owner_id = ++g_next_owner;
-    bool inserted = false;
-    for (int i = 0; i < ONE_MAX_SLOTS; i++) {
-        if (!g_slots[i]) {
-            g_slots[i] = slot;
-            inserted = true;
-            break;
-        }
+    JBytes d, s, p, dev;
+    bool pinned = jbytes_pin(env, data_dir, &d);
+    pinned = jbytes_pin(env, server_url, &s) && pinned;
+    pinned = jbytes_pin(env, person, &p) && pinned;
+    pinned = jbytes_pin(env, device, &dev) && pinned;
+    OwnerSlot *slot = pinned ? activate_owner() : NULL;
+    if (slot) {
+        uint64_t hub = one_android_configure(
+            slot->owner_id,
+            (const uint8_t *)d.ptr, (uint64_t)d.len,
+            (const uint8_t *)s.ptr, (uint64_t)s.len,
+            (const uint8_t *)p.ptr, (uint64_t)p.len,
+            person_explicit == JNI_TRUE,
+            (const uint8_t *)dev.ptr, (uint64_t)dev.len,
+            demo == JNI_TRUE,
+            is_phone == JNI_TRUE
+        );
+        log_trap("configure");
+        atomic_store_explicit(&slot->hub_id, hub, memory_order_release);
+    } else {
+        __android_log_print(ANDROID_LOG_ERROR, ONE_LOG_TAG, "can't configure: %s",
+                            pinned ? "no memory, or old jobs hold every owner slot" : "no memory for its arguments");
     }
-    if (!inserted) {
-        pthread_mutex_unlock(&g_lock);
-        pthread_cond_destroy(&slot->cmd_cond);
-        pthread_mutex_destroy(&slot->cmd_lock);
-        free(slot);
-        return 0;
-    }
-    g_active = slot;
-    pthread_mutex_unlock(&g_lock);
-
-    // Retire the previous owner asynchronously (NO pthread_join on UI thread!).
-    if (prev) {
-        slot_stop(prev);
-        slot_release(prev);
-    }
-    if (old_view) {
-        (*env)->DeleteGlobalRef(env, old_view);
-    }
-
-    JBytes d = jbytes_pin(env, data_dir);
-    JBytes s = jbytes_pin(env, server_url);
-    JBytes p = jbytes_pin(env, person);
-    JBytes dev = jbytes_pin(env, device);
-    uint64_t hub = one_android_configure(
-        slot->owner_id,
-        (const uint8_t *)d.ptr, (uint64_t)d.len,
-        (const uint8_t *)s.ptr, (uint64_t)s.len,
-        (const uint8_t *)p.ptr, (uint64_t)p.len,
-        person_explicit == JNI_TRUE,
-        (const uint8_t *)dev.ptr, (uint64_t)dev.len,
-        demo == JNI_TRUE,
-        is_phone == JNI_TRUE
-    );
     jbytes_unpin(env, dev);
     jbytes_unpin(env, p);
     jbytes_unpin(env, s);
     jbytes_unpin(env, d);
-
-    atomic_store_explicit(&slot->hub_id, hub, memory_order_release);
-    return (jlong)slot->owner_id;
+    return slot ? (jlong)slot->owner_id : 0;
 }
 
 static void jni_start_worker(JNIEnv *env, jclass cls, jlong owner_id, jobject view) {
@@ -529,24 +582,7 @@ static void jni_start_worker(JNIEnv *env, jclass cls, jlong owner_id, jobject vi
 
 static void jni_stop_worker(JNIEnv *env, jclass cls, jlong owner_id) {
     (void)cls;
-    pthread_mutex_lock(&g_lock);
-    if (!g_active || g_active->owner_id != (uint64_t)owner_id) {
-        pthread_mutex_unlock(&g_lock);
-        return;
-    }
-    OwnerSlot *s = g_active;
-    g_active = NULL;
-    jobject old_view = g_view;
-    g_view = NULL;
-    g_post_event = NULL;
-    pthread_mutex_unlock(&g_lock);
-
-    // Signal asynchronously and return immediately (zero UI-thread blocking!).
-    slot_stop(s);
-    slot_release(s);
-    if (old_view) {
-        (*env)->DeleteGlobalRef(env, old_view);
-    }
+    if (owner_id != 0) retire_active(env, (uint64_t)owner_id);
 }
 
 int32_t one_android_register(uint64_t java_vm) {

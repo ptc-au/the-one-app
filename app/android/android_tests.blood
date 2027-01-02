@@ -1187,3 +1187,49 @@ test "leaving the app writes the cache, coming back connects again, and tall new
         assert third.most >= second.most + 200.0 && host.surface.inner.window.scroll_of(log) == up
     } }
 }
+
+test "a job whose thread can't start tells the app, and the network's link can be started again" {
+    provide { std.sys.Host, Bridge, TestPhone, sql.sqlite.Memory } {
+        let owner = TestPhone.open()
+        let hub = one_android_configure(owner, b"", b"", b"ada", false, b"ada-phone", false, true)
+        defer one_android_drop_hub(hub)
+        TestPhone.set_hub(owner, hub)
+        let model = app.ui.sample_app(.Dark, .Phone)?
+        let net = model.state.networks[0].id.clone()
+        let (url, ada) = (app.ui.ACME_URL, core.domain.PersonId.new("ada"))
+        let (thread, channel) = (core.domain.ThreadId.new("s1"), core.domain.ChannelId.new("general"))
+
+        // `native/host_stubs.c` starts no threads.
+        let cmds = std.sync.Channel.unbounded<NetCmd>()
+        defer std.sync.Channel.release(move cmds)
+        let _ = cmds.send(.Join { base_url: url.clone(), token: "t", person: ada.clone(), device: core.domain.DeviceId.new("phone"), workspace: .None })
+        let _ = cmds.send(.Fetch { network: net.clone(), base_url: url.clone(), token: "t", person: ada.clone(), thread: thread.clone() })
+        let _ = cmds.send(.FetchChannel { network: net.clone(), base_url: url.clone(), token: "t", person: ada.clone(), channel: channel.clone() })
+        let _ = cmds.send(.Connect { base_url: url.clone(), token: "t", network: net.clone() })
+        let _ = cmds.send(.Connect { base_url: url.clone(), token: "t2", network: net.clone() })
+        cmds.close()
+        run_worker_db(owner, "", "", cmds)?
+
+        let heard: Vec<Said> = []
+        with_hub_blocking(owner) { h => let _ = h.said_rx.drain(mut heard) }
+        assert heard.len() == 5
+        assert heard[0] is .Joined(.Err(_))
+        assert heard[1] is .FetchFailed { network: n, thread: t, .. } && n == net && t == thread
+        assert heard[2] is .ChannelFetchFailed { network: n, channel: c, .. } && n == net && c == channel
+        // Each Connect tried to start a link, so the first left nothing behind.
+        assert heard[3] is .Down { network: n, why: .Some(_), .. } && n == net
+        assert heard[4] is .Down { network: n, why: .Some(_), .. } && n == net
+
+        model.update(.Show(.JoinNetwork))
+        model.update(.JoinText("http://127.0.0.1:8091/join?token=abc"))
+        model.update(.Join)
+        assert model.join.busy
+        let host = AndroidHost { owner, surface: ui.android.Surface.new<app.ui.Msg>(4096u64, .Dark), state: AndroidModel { app: move model }, demo: true }
+        host.fetching.push((net.clone(), thread.clone()))
+        host.fetching_channels.push((net.clone(), channel.clone()))
+        Vec.drain_with(move heard) { move news => apply_news(mut host, move news) }
+        assert !host.state.app.join.busy && host.state.app.join.error.is_some()
+        assert host.fetching.is_empty() && host.fetching_channels.is_empty()
+        assert host.state.app.state.network(net) is .Some(now) && !now.connected && now.last_error == .Some("Could not start connecting")
+    }
+}

@@ -46,13 +46,24 @@ static NSString *sanitizeSingleLinePaste(NSString *raw) {
     return out;
 }
 
-static __weak OneWindow *window;
-static dispatch_source_t bell;
-static int bellSocket;
+/// The bell of one open phone. Only the main thread touches it.
+@interface OneBell : NSObject
+@property(nonatomic) uint64_t phone;
+@property(nonatomic) dispatch_source_t source;
+/// -1 once the phone is closed. The system may give the number to another file after that.
+@property(nonatomic) int socket;
 /// Suspends and resumes of a source have to match, or the system stops the app.
-static BOOL bellPaused;
+@property(nonatomic) BOOL paused;
 /// The bell rang, and the phone hasn't listened since.
-static BOOL wakePending;
+@property(nonatomic) BOOL wakePending;
+@end
+
+@implementation OneBell
+@end
+
+static __weak OneWindow *window;
+/// By phone. A window that was replaced may close its phone after the next one opened.
+static NSMutableDictionary<NSNumber *, OneBell *> *bells;
 
 static UIView *surface(void) { return window.view.subviews.firstObject; }
 
@@ -80,19 +91,21 @@ static NSString *ownID(NSString *kind) {
     return made;
 }
 
-static void ring(void) {
-    wakePending = YES;
-    if ([surface() send:BLOOD_IOS_EV_WAKE mods:0 a:0 b:0 text:nil]) return;
+static void ring(OneBell *bell) {
+    if (bell.socket < 0) return;
+    bell.wakePending = YES;
+    UIView *view = surface();
+    if (view.handle == bell.phone && [view send:BLOOD_IOS_EV_WAKE mods:0 a:0 b:0 text:nil]) return;
     // The phone took no event, so it didn't empty the socket. The system would call this again and again until someone does.
     char rung[64];
-    while (recv(bellSocket, rung, sizeof rung, MSG_DONTWAIT) > 0) {}
+    while (recv(bell.socket, rung, sizeof rung, MSG_DONTWAIT) > 0) {}
 }
 
-static void pauseBell(BOOL pause) {
-    if (!bell || pause == bellPaused) return;
-    bellPaused = pause;
-    if (pause) dispatch_suspend(bell);
-    else dispatch_resume(bell);
+static void pauseBell(OneBell *bell, BOOL pause) {
+    if (pause == bell.paused) return;
+    bell.paused = pause;
+    if (pause) dispatch_suspend(bell.source);
+    else dispatch_resume(bell.source);
 }
 
 static uint64_t openPhone(const uint8_t *snapshot, size_t length) {
@@ -115,37 +128,45 @@ static uint64_t openPhone(const uint8_t *snapshot, size_t length) {
     NSThread *worker = [[NSThread alloc] initWithBlock:^{
         blood_thread_enter();
         one_ios_work(desk);
+        // It returns once the window is closed, and also when it trapped.
+        if (blood_last_trap_code()) NSLog(@"The worker crashed: %s", blood_last_trap_msg() ?: "unknown trap");
         blood_thread_leave();
     }];
     worker.name = @"app.theone.worker";
     worker.qualityOfService = NSQualityOfServiceUserInitiated;
     [worker start];
-    bellSocket = (int)made[1];
-    bellPaused = wakePending = NO;
-    bell = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)bellSocket, 0, dispatch_get_main_queue());
-    dispatch_source_set_event_handler(bell, ^{ ring(); });
+    OneBell *bell = [OneBell new];
+    bell.phone = phone;
+    bell.socket = (int)made[1];
+    bell.source = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)bell.socket, 0, dispatch_get_main_queue());
+    dispatch_source_set_event_handler(bell.source, ^{ ring(bell); });
     // The phone owns the bell's socket, so it closes only after the system stopped watching it.
-    dispatch_source_set_cancel_handler(bell, ^{ blood_ios_close(phone); });
-    dispatch_resume(bell);
+    dispatch_source_set_cancel_handler(bell.source, ^{ blood_ios_close(phone); });
+    dispatch_resume(bell.source);
+    if (!bells) bells = [NSMutableDictionary dictionary];
+    bells[@(phone)] = bell;
     return phone;
 }
 
 static bool closePhone(uint64_t phone) {
-    (void)phone;
-    if (bell) dispatch_source_cancel(bell);
+    OneBell *bell = bells[@(phone)];
+    if (!bell) return false;
+    [bells removeObjectForKey:@(phone)];
+    bell.socket = -1;
+    dispatch_source_cancel(bell.source);
     // A paused source never gets to its cancel handler.
-    pauseBell(NO);
-    bell = nil;
+    pauseBell(bell, NO);
     return true;
 }
 
 static uint32_t phoneEvent(uint64_t phone, uint32_t kind, uint32_t mods, int32_t a, int32_t b, uint64_t now, bool still,
                            const uint8_t *text, size_t length) {
     // The phone listens at every event, whatever it is.
-    wakePending = NO;
+    OneBell *bell = bells[@(phone)];
+    bell.wakePending = NO;
     uint32_t wants = blood_ios_event(phone, kind, mods, a, b, now, still, text, length);
     // It rang during the event, maybe after the phone listened.
-    if (wakePending) dispatch_async(dispatch_get_main_queue(), ^{ ring(); });
+    if (bell.wakePending) dispatch_async(dispatch_get_main_queue(), ^{ ring(bell); });
     return wants;
 }
 
@@ -278,6 +299,11 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l
     if (!s || !input || (!input.isFirstResponder && !s.wantsKeyboard)) return;
     NSString *pasted = UIPasteboard.generalPasteboard.string;
     if (!pasted.length) return;
+    // Cleaning a huge text would freeze the window. UTF-8 never takes fewer bytes than UTF-16 takes units.
+    if (pasted.length > kEditorMaxBytes) {
+        NSLog(@"Paste refused: %lu characters, and a field takes %lu bytes", (unsigned long)pasted.length, (unsigned long)kEditorMaxBytes);
+        return;
+    }
     NSString *clean = sanitizeSingleLinePaste(pasted);
     if (!clean.length) return;
     NSString *current = input.isFirstResponder ? (input.text ?: @"") : (s.fieldText ?: input.text ?: @"");
@@ -285,7 +311,10 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l
     NSString *next = [current stringByReplacingCharactersInRange:sel withString:clean];
     NSUInteger oldBytes = [current lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
     NSUInteger newBytes = [next lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-    if (newBytes > kEditorMaxBytes && newBytes >= oldBytes) return;
+    if (newBytes > kEditorMaxBytes && newBytes >= oldBytes) {
+        NSLog(@"Paste refused: the field would have %lu bytes, and takes %lu", (unsigned long)newBytes, (unsigned long)kEditorMaxBytes);
+        return;
+    }
     input.text = next;
     NSUInteger caret = sel.location + clean.length;
     UITextPosition *pos = [input positionFromPosition:input.beginningOfDocument offset:(NSInteger)caret];
@@ -366,17 +395,21 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l
     if (far || fast) [surface() send:BLOOD_IOS_EV_NAV_BACK mods:BLOOD_IOS_NAV_PHASE_COMMITTED a:10000 b:0 text:nil];
 }
 
-- (void)resigned { pauseBell(YES); }
+- (void)resigned {
+    for (OneBell *bell in bells.allValues) pauseBell(bell, YES);
+}
 
 - (void)left { _wasAway = YES; }
 
 - (void)returned {
     BOOL wasAway = _wasAway;
     _wasAway = NO;
-    pauseBell(NO);
+    for (OneBell *bell in bells.allValues) pauseBell(bell, NO);
     // The surface takes no events until it has seen this notification too.
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (wakePending) ring();
+        for (OneBell *bell in bells.allValues) {
+            if (bell.wakePending) ring(bell);
+        }
         if (wasAway) [surface() send:BLOOD_IOS_EV_FOREGROUND mods:0 a:1 b:0 text:nil];
     });
 }
