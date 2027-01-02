@@ -11,9 +11,34 @@ fn App.write_commit_message(mut app: App, key: WorkspaceKey, text: str) {
     app.coding.changes.insert(key.clone(), st)
 }
 
+priv fn App.shared_checkout_busy(app: App, key: WorkspaceKey) -> bool {
+    if key.worktree.is_some() { return false }
+    let .Some(net) = app.state.network(key.network) else { return false }
+    for thread in net.snapshot().threads.values_view() {
+        if !thread.archived
+            && thread.workspace_id == key.workspace
+            && thread.device_id == .Some(net.device_id.clone())
+            && thread.worktree_path.is_none()
+            && thread.status is .Working
+        {
+            return true
+        }
+    }
+    false
+}
+
 fn App.commit_changes(mut app: App, key: WorkspaceKey) {
+    if !app.local_coding { return }
     let st = app.coding.changes.get_cloned(key) ?? ChangesState.new()
-    if can_commit(st) { app.run_git(key, .Commit { message: st.message.trim().clone() }) }
+    if !can_commit(st) { return }
+    if app.shared_checkout_busy(key) {
+        app.focus_tool_pane(key, .Changes)
+        st.done = .None
+        st.problem = .Some("Stop or wait for the running AI Thread in this folder before committing")
+        app.coding.changes.insert(key.clone(), st)
+        return
+    }
+    app.run_git(key, .Commit { message: st.message.trim().clone() })
 }
 
 fn App.push_changes(mut app: App, key: WorkspaceKey) { app.run_git(key, .Push) }

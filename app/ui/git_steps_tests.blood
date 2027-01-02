@@ -2,10 +2,28 @@ namespace app.ui
 
 priv fn edited(path: str) -> ChangedFile { ChangedFile { path: path.clone(), status: "M", added: 1, removed: 0, hunks: [] } }
 
+priv fn idle_workspace_threads(mut app: App, network: core.client.NetworkId, workspace: core.domain.WorkspaceId) {
+    let ids: Vec<core.domain.ThreadId> = []
+    if app.state.network(network) is .Some(net) {
+        for t in net.snapshot().threads.values_view() {
+            if t.workspace_id == workspace && t.status is .Working { ids.push(t.id.clone()) }
+        }
+    }
+    for i in 0..app.state.networks.len() {
+        if app.state.networks[i].id != network { continue }
+        for id in ids {
+            if app.state.networks[i].snapshot().threads.get_cloned(id) is .Some(t) {
+                app.state.networks[i].sync.snapshot.threads.insert(id.clone(), core.domain.Thread { status: .Idle, ..t })
+            }
+        }
+    }
+}
+
 /// The Changes tab of a workspace, with one file changed.
 priv fn changes_screen(key: WorkspaceKey) -> Screen fails { core.domain.DomainError } {
     let s = screen(.Dark, .Desktop)?
     s.app.local_coding = true
+    idle_workspace_threads(mut s.app, key.network, key.workspace)
     s.app.update(.Open(.Tool { network: key.network.clone(), workspace: key.workspace.clone(), thread: key.worktree.clone(), tool: .Changes }))
     s.app.changes_loaded(key.network, key.workspace, "main", false, .Ok([edited("a.txt")]), key.worktree)
     let _ = s.app.take_effects()
@@ -203,6 +221,7 @@ test "Committing in a shared folder refreshes open sibling Changes views and inv
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
     s.app.local_coding = true
+    idle_workspace_threads(mut s.app, acme_id(), ws("mobile"))
     let k_mobile = WorkspaceKey { network: acme_id(), workspace: ws("mobile") }
     let k_global = WorkspaceKey { network: acme_id(), workspace: core.domain.WorkspaceId.global() }
     let k_other = WorkspaceKey { network: acme_id(), workspace: ws("backend") }
@@ -226,4 +245,62 @@ test "Committing in a shared folder refreshes open sibling Changes views and inv
     }
     assert reloaded_global
     assert !state_of(s, k_other).loaded
+}
+
+test "Audit I-10: shared checkout Commit is refused while local non-worktree thread is Working, while worktree and idle commits succeed" {
+    let k_shared = WorkspaceKey { network: acme_id(), workspace: ws("mobile") }
+    let s = changes_screen(k_shared)?
+    defer s.scene.close()
+    let device = s.app.state.networks[0].device_id.clone()
+    let t_shared = chat("s1")
+    let t_wt = chat("s3")
+
+    // Mark s1 as actively Working in the shared workspace folder on this device (no worktree).
+    if s.app.state.networks[0].snapshot().threads.get_cloned(t_shared) is .Some(t) {
+        let working = core.domain.Thread {
+            workspace_id: ws("mobile"),
+            device_id: .Some(device.clone()),
+            worktree_path: .None,
+            status: .Working,
+            archived: false,
+            ..t
+        }
+        s.app.state.networks[0].sync.snapshot.threads.insert(t_shared.clone(), working)
+    }
+    // Mark s3 as actively Working in its own isolated worktree on this device.
+    if s.app.state.networks[0].snapshot().threads.get_cloned(t_wt) is .Some(t) {
+        let working_wt = core.domain.Thread {
+            workspace_id: ws("mobile"),
+            device_id: .Some(device.clone()),
+            branch: .Some("feat-s3"),
+            worktree_path: .Some("/data/one-worktrees/0/s3"),
+            status: .Working,
+            archived: false,
+            ..t
+        }
+        s.app.state.networks[0].sync.snapshot.threads.insert(t_wt.clone(), working_wt)
+    }
+
+    // Attempting Commit on shared workspace Changes is refused cleanly with zero git effects.
+    s.app.update(.CommitMessage { key: k_shared.clone(), text: "Half-baked" })
+    s.app.update(.Commit(k_shared.clone()))
+    assert steps(mut s).is_empty()
+    assert state_of(s, k_shared).doing.is_none()
+    assert state_of(s, k_shared).problem is .Some(why) && why.contains("running AI Thread")
+
+    // Committing inside a worktree thread's own Changes succeeds even while s1 is Working in the shared folder.
+    let k_wt = WorkspaceKey { network: acme_id(), workspace: ws("mobile"), worktree: .Some(t_wt.clone()) }
+    s.app.changes_loaded(acme_id(), ws("mobile"), "feat-s3", false, .Ok([edited("wt.txt")]), .Some(t_wt.clone()))
+    let _ = s.app.take_effects()
+    s.app.update(.CommitMessage { key: k_wt.clone(), text: "Worktree commit" })
+    s.app.update(.Commit(k_wt.clone()))
+    assert steps(mut s) == [(k_wt.clone(), GitStep.Commit { message: "Worktree commit" })]
+
+    // Once s1 is Idle, committing on shared workspace Changes succeeds (s3 in its own worktree does not block it).
+    if s.app.state.networks[0].snapshot().threads.get_cloned(t_shared) is .Some(t) {
+        let idle = core.domain.Thread { status: .Idle, ..t }
+        s.app.state.networks[0].sync.snapshot.threads.insert(t_shared.clone(), idle)
+    }
+    s.app.update(.Commit(k_shared.clone()))
+    assert steps(mut s) == [(k_shared.clone(), GitStep.Commit { message: "Half-baked" })]
 }

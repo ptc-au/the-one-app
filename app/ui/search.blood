@@ -51,7 +51,7 @@ priv fn draw_search(mut v: ui.View<Msg>, app: App, p: Palette) {
         let threads = hits.channels.len()
         let things = threads + hits.threads.len()
         let workspaces = things + hits.things.len()
-        v.scroll("found", ui.Box { h: .Hug, max_h: v.vp().h - 180.0 }) { mut v =>
+        v.scroll("found", ui.Box { h: .Hug, max_h: std.num.max(80.0, app.visible_h(v.vp().h) - 180.0) }) { mut v =>
             v.col("hits", ui.Box { pad: ui.Insets.all(8.0) }) { mut v =>
                 if workspaces + hits.workspaces.len() == 0 { menu_label(mut v, p, "Nothing found") }
                 hit_group(mut v, app, p, "Channels", hits.channels, 0, search.at)

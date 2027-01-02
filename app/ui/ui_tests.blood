@@ -6003,3 +6003,127 @@ test "unsent composer drafts debounce, flush on blur/send/clear, restore, and cl
     cross_app.restore_drafts(other_net, stale_saved)
     assert cross_app.drafts.get_cloned(draft_of(thread_page)).is_none()
 }
+
+test "Audit I-4: App.close_tab closes background worktree Terminal PTY while keeping workspace PTY open" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.local_coding = true
+    with_worktree(mut s, "s3")
+    let _ = terminal_steps(mut s)
+
+    // Open workspace Terminal tab and thread worktree Terminal tab.
+    s.app.update(.Open(terminal_page(.None)))
+    let (ws_opened, _) = terminal_steps(mut s)
+    assert ws_opened.len() == 1 && ws_opened[0].0 == terminal_key(.None)
+    let ws_tid = ws_opened[0].1
+
+    s.app.update(.Open(terminal_page(.Some("s3"))))
+    let (wt_opened, _) = terminal_steps(mut s)
+    assert wt_opened.len() == 1 && wt_opened[0].0 == terminal_key(.Some("s3"))
+    let wt_tid = wt_opened[0].1
+    assert ws_tid != wt_tid
+
+    // Switch back to workspace Terminal tab so the worktree Terminal tab is in the background.
+    s.app.update(.Show(terminal_page(.None)))
+    let _ = terminal_steps(mut s)
+    let .Some(wt_idx) = s.app.nav.tabs.find_index({ one => one == terminal_page(.Some("s3")) }) else { assert false; return }
+
+    // Close the background worktree tab directly via App.close_tab.
+    s.app.close_tab(wt_idx)
+    let (opened_after, closed_after) = terminal_steps(mut s)
+    assert opened_after.is_empty() && closed_after == [wt_tid]
+    assert !s.app.coding.terms.contains(terminal_key(.Some("s3")))
+    assert s.app.coding.terms.get_cloned(terminal_key(.None)) is .Some(st) && st.open && st.term_id == ws_tid
+}
+
+test "Audit I-8: mentioned uses longest handle match and treats - and _ as identifier-continuing" {
+    let app = sample_app(.Dark, .Desktop)?
+    let net = app.state.networks[0]
+    let seq = net.sync.last_seq
+    let ops_id = core.domain.ThingId.new("agent-ops")
+    let deploy_id = core.domain.ThingId.new("agent-ops-deploy")
+    let _ = net.receive(.EventBatch { events: [
+        core.domain.SequencedEvent {
+            seq: seq + 1,
+            event: .ThingCreated {
+                id: ops_id.clone(),
+                workspace_id: ws("product"),
+                kind: core.domain.AGENT_KIND,
+                name: "Ops Helper",
+                payload_json: std.json.encode(core.domain.AgentConfig { handle: "ops", instructions: "", harness: "claude-code" }),
+                override_of: .None,
+                disabled: false,
+            },
+        },
+        core.domain.SequencedEvent {
+            seq: seq + 2,
+            event: .ThingCreated {
+                id: deploy_id.clone(),
+                workspace_id: ws("product"),
+                kind: core.domain.AGENT_KIND,
+                name: "Bot",
+                payload_json: std.json.encode(core.domain.AgentConfig { handle: "ops-deploy", instructions: "", harness: "claude-code" }),
+                override_of: .None,
+                disabled: false,
+            },
+        },
+    ] })
+    // @ops-deploy must match ONLY ops-deploy (not ops despite "Ops Helper" having a longer display name).
+    let deploy_hits = mentioned(net, ws("product"), "Please ask @ops-deploy to ship")
+    assert deploy_hits.len() == 1 && deploy_hits[0].id == deploy_id
+    // @ops must match ops.
+    let ops_hits = mentioned(net, ws("product"), "Please ask @ops to check")
+    assert ops_hits.len() == 1 && ops_hits[0].id == ops_id
+    // Hyphenated or underscored extensions must not partially match @ops.
+    assert mentioned(net, ws("product"), "Ignore @ops_v2 and @ops-other").is_empty()
+}
+
+test "Audit I-11: search dialog clamps max_h on short phone viewport with keyboard open" {
+    let s = screen(.Dark, .Phone)?
+    defer s.scene.close()
+    s.app.ime_inset = s.app.win_h - 160.0
+    assert s.app.visible_h(s.app.win_h) <= 200.0
+    s.app.update(.Search)
+    s.redraw()
+    assert s.find("Search everything").is_some()
+}
+
+test "Audit I-12: desktop terminal_grid_size does not double-subtract TABS_H" {
+    let app = sample_app(.Dark, .Desktop)?
+    app.win_w = 1280.0
+    app.win_h = 800.0
+    let (rows, cols) = app.terminal_grid_size()
+    let expected_chrome = title_height(app) + 1.0 + 40.0 + 1.0
+    let expected_inner_h = std.num.max(40.0, app.win_h - expected_chrome - 20.0)
+    let expected_rows = std.num.clamp((expected_inner_h / CODE_LINE_H).to_u64(), 6u64, 120u64).to_u16()
+    let with_stale_tabs_h = std.num.clamp(((app.win_h - (expected_chrome + TABS_H) - 20.0) / CODE_LINE_H).to_u64(), 6u64, 120u64).to_u16()
+    assert rows == expected_rows && rows > with_stale_tabs_h && cols >= 20u16
+}
+
+test "Audit I-14: focused terminal on Linux/Windows suppresses Cmd+Shift+E and Cmd+Shift+G while keeping Ctrl+backtick" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.is_macos = false
+    s.app.local_coding = true
+    s.app.update(.OpenTool(.Terminal))
+    s.redraw()
+    assert s.app.terminal_focused && s.app.state.view is .Tool { tool: .Terminal, .. }
+
+    // Cmd+Shift+E and Cmd+Shift+G must be suppressed while Linux/Windows terminal is focused.
+    s.scene.input_with(mut s.app, ui.Input.Key { key: .Char { ch: 'e' }, mods: ui.Mods { cmd: true, shift: true } }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    assert s.app.state.view is .Tool { tool: .Terminal, .. }
+    s.scene.input_with(mut s.app, ui.Input.Key { key: .Char { ch: 'G' }, mods: ui.Mods { cmd: true, shift: true } }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    assert s.app.state.view is .Tool { tool: .Terminal, .. }
+
+    // Ctrl+` stays active as the terminal toggle shortcut.
+    s.app.update(.Open(.Workspace { network: acme_id(), id: ws("mobile") }))
+    s.redraw()
+    s.scene.input_with(mut s.app, ui.Input.Key { key: .Char { ch: '`' }, mods: ui.Mods { ctrl: true } }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    assert s.app.state.view is .Tool { tool: .Terminal, .. }
+
+    // On macOS, Cmd+Shift+E remains active even with terminal focused.
+    s.app.is_macos = true
+    s.redraw()
+    s.scene.input_with(mut s.app, ui.Input.Key { key: .Char { ch: 'e' }, mods: ui.Mods { cmd: true, shift: true } }, draw) { mut m, move msg, move cmds => m.handle(msg, mut cmds, ui.Id.root()); cmds }
+    assert s.app.state.view is .Tool { tool: .Files, .. }
+}

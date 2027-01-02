@@ -199,18 +199,6 @@ fn CodingState.alloc_term_id(mut c: CodingState) -> u64 {
     id
 }
 
-fn CodingState.mark_terminal_closed(
-    mut c: CodingState,
-    network: core.client.NetworkId,
-    ws: core.domain.WorkspaceId,
-) -> Option<u64> {
-    let key = WorkspaceKey { network: network.clone(), workspace: ws.clone() }
-    match c.terms.remove(key) {
-        .Some(st) if st.open => .Some(st.term_id),
-        _ => .None,
-    }
-}
-
 // --- Shell Callbacks into App ---
 
 pub fn App.files_loaded(
@@ -365,7 +353,8 @@ pub fn App.terminal_error(
 pub fn App.terminal_grid_size(app: App) -> (u16, u16) {
     let avail_w = std.num.max(240.0, app.win_w - effective_rail_w(app))
     let pane_w = if app.has_active_split() { avail_w * 0.5 } else { avail_w }
-    let chrome_h = title_height(app) + 1.0 + TABS_H + 40.0 + 1.0
+    let tabs_h: f32 = if app.state.viewport == .Phone { tabs_height(app, app.win_h) } else { 0.0 }
+    let chrome_h = title_height(app) + 1.0 + tabs_h + 40.0 + 1.0
     let inner_w = std.num.max(80.0, pane_w - 28.0)
     let inner_h = std.num.max(40.0, app.win_h - chrome_h - 20.0)
     let cell_w: f32 = 7.2

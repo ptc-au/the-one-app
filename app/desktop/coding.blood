@@ -270,19 +270,40 @@ priv fn term_loop(asks: std.sync.Channel<TermAsk>, out: std.sync.Channel<CodingE
 
 // --- Local Files ---
 
+priv fn is_windows_drive_path(path: str) -> bool {
+    let bytes = std.bytes.of_str(path)
+    bytes.len() >= 2u64
+        && ((bytes[0] >= 65u8 && bytes[0] <= 90u8) || (bytes[0] >= 97u8 && bytes[0] <= 122u8))
+        && bytes[1] == 58u8
+}
+
 priv fn safe_join(workdir: str, rel: str) -> Option<str> {
     if rel.is_empty() { return .Some(workdir.clone()) }
-    if rel.starts_with("/") || rel.starts_with("\\") { return .None }
-    for part in rel.split("/") {
+    if rel.starts_with("/") || rel.starts_with("\\") || is_windows_drive_path(rel) { return .None }
+    let norm_rel = rel.replace("\\", "/")
+    for part in norm_rel.split("/") {
         if part == ".." || part == "." || part.is_empty() { return .None }
     }
-    if workdir.ends_with("/") { .Some("$workdir$rel") } else { .Some("$workdir/$rel") }
+    let use_backslash = workdir.contains("\\") && !workdir.contains("/")
+    let sep = if use_backslash { "\\" } else { "/" }
+    let clean_rel = if use_backslash { norm_rel.replace("/", "\\") } else { norm_rel }
+    if workdir.ends_with("/") || workdir.ends_with("\\") {
+        .Some("$workdir$clean_rel")
+    } else {
+        .Some("$workdir$sep$clean_rel")
+    }
 }
 
 priv fn is_within_root(canon_root: str, canon_target: str) -> bool {
-    if canon_target == canon_root { return true }
-    if canon_root == "/" { return canon_target.starts_with("/") }
-    canon_target.starts_with("$canon_root/")
+    let root = canon_root.replace("\\", "/")
+    let target = canon_target.replace("\\", "/")
+    while root.len() > 1u64 && root.ends_with("/") && !(is_windows_drive_path(root) && root.len() == 3u64) {
+        root = root[0..root.len() - 1u64].clone()
+    }
+    if target == root { return true }
+    if root == "/" { return target.starts_with("/") }
+    if root.ends_with("/") { return target.starts_with(root) }
+    target.starts_with("$root/")
 }
 
 /// Canonicalizes `workdir` and `rel`, rejecting traversal and symlinks that escape the workspace root.
@@ -297,7 +318,7 @@ priv fn resolve_safe_path(workdir: str, rel: str) -> Result<str, str> needs { st
 }
 
 priv fn base_name(path: str) -> str {
-    let trimmed = path.trim().clone()
+    let trimmed = path.trim().replace("\\", "/")
     while trimmed.len() > 1 && trimmed.ends_with("/") { trimmed = trimmed[0..trimmed.len() - 1].clone() }
     let parts = trimmed.split("/")
     if parts.len() == 0 { return trimmed }
@@ -344,14 +365,23 @@ priv fn list_local_files(workdir: str, rel: str) -> Result<Vec<app.ui.FileEntry>
 }
 
 priv fn read_local_file(workdir: str, rel: str) -> app.ui.FileContent needs { std.sys.Fs } {
+    let canon_root = std.sys.Fs.resolve(workdir) catch { e =>
+        return .Error { path: rel.clone(), why: "Workspace root unavailable: ${e.kind.message()}" }
+    }
+    let .Some(joined) = safe_join(canon_root, rel) else {
+        return .Error { path: rel.clone(), why: "Invalid path" }
+    }
     let full = match resolve_safe_path(workdir, rel) {
         .Ok(p) => p,
         .Err(why) => return .Error { path: rel.clone(), why },
     }
-    let st = std.sys.Fs.stat(full) catch { e =>
+    if (try std.sys.Fs.lstat(joined)) is .Ok(lst) && lst.kind == .Symlink {
+        return .Skipped { path: rel.clone(), reason: "Symlinks are not previewed" }
+    }
+    let st = std.sys.Fs.lstat(full) catch { e =>
         return .Error { path: rel.clone(), why: "Couldn't inspect file: ${e.kind.message()}" }
     }
-    // Reject FIFOs, devices, sockets, and directories BEFORE ever opening or reading.
+    // Reject FIFOs, devices, sockets, symlinks, and directories BEFORE ever opening or reading.
     if st.kind != .File {
         return .Skipped { path: rel.clone(), reason: "Not a regular file" }
     }
@@ -359,8 +389,13 @@ priv fn read_local_file(workdir: str, rel: str) -> app.ui.FileContent needs { st
         let kb = (st.len + 1023u64) / 1024u64
         return .Skipped { path: rel.clone(), reason: "File too large to preview ($kb KB)" }
     }
-    let bytes = std.sys.Fs.read(full) catch { e =>
-        return .Error { path: rel.clone(), why: "Couldn't read file: ${e.kind.message()}" }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(full, MAX_PREVIEW_BYTES) catch {
+        e => {
+            if e.kind == .Invalid {
+                return .Skipped { path: rel.clone(), reason: "File cannot be previewed (too large or not a regular file)" }
+            }
+            return .Error { path: rel.clone(), why: "Couldn't read file: ${e.kind.message()}" }
+        },
     }
     let .Some(text) = preview_text(bytes.view_of()) else {
         let kb = std.num.max(1u64, (bytes.len() + 1023u64) / 1024u64)

@@ -60,6 +60,26 @@ priv fn push_remote(workdir: str, branch: str) -> str needs { std.sys.Process, s
     "origin"
 }
 
+priv fn is_abs_git_path(path: str) -> bool {
+    if path.starts_with("/") || path.starts_with("\\") { return true }
+    let bytes = std.bytes.of_str(path)
+    bytes.len() >= 3u64
+        && ((bytes[0] >= 65u8 && bytes[0] <= 90u8) || (bytes[0] >= 97u8 && bytes[0] <= 122u8))
+        && bytes[1] == 58u8
+        && (bytes[2] == 47u8 || bytes[2] == 92u8)
+}
+
+priv fn resolve_git_path(workdir: str, git_path: str) -> str {
+    if is_abs_git_path(git_path) { return git_path.clone() }
+    if workdir.ends_with("/") || workdir.ends_with("\\") {
+        "$workdir$git_path"
+    } else if workdir.contains("\\") && !workdir.contains("/") {
+        "$workdir\\${git_path.replace("/", "\\")}"
+    } else {
+        "$workdir/$git_path"
+    }
+}
+
 /// What someone began in this repository, where a commit of everything would end up in the middle.
 priv fn unfinished_work(workdir: str) -> Result<Option<str>, str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     let marks = [
@@ -69,7 +89,7 @@ priv fn unfinished_work(workdir: str) -> Result<Option<str>, str> needs { std.sy
     for (mark, what) in marks {
         // A linked worktree keeps these outside its own folder.
         let path = git_step(workdir, ["rev-parse", "--git-path", mark.clone()], COMMIT_TIMEOUT_NS)?
-        let full = if path.starts_with("/") { path } else { "$workdir/$path" }
+        let full = resolve_git_path(workdir, path)
         let found = std.sys.Fs.exists(full) catch { e => return .Err("Couldn't look into the Git folder: ${e.kind.message()}") }
         if found { return .Ok(.Some(what.clone())) }
     }

@@ -293,3 +293,12 @@ echo zz >> z.txt
         assert files[2].cut && files[2].hunks.is_empty()
     }
 }
+
+test "Audit I-13: resolve_git_path handles POSIX and Windows absolute and relative git paths" {
+    assert resolve_git_path("/work/repo", ".git/MERGE_HEAD") == "/work/repo/.git/MERGE_HEAD"
+    assert resolve_git_path("/work/wt", "/work/repo/.git/worktrees/wt/MERGE_HEAD") == "/work/repo/.git/worktrees/wt/MERGE_HEAD"
+    assert resolve_git_path("C:\\work\\wt", "C:/work/repo/.git/worktrees/wt/MERGE_HEAD") == "C:/work/repo/.git/worktrees/wt/MERGE_HEAD"
+    assert resolve_git_path("C:\\work\\wt", "C:\\work\\repo\\.git\\worktrees\\wt\\MERGE_HEAD") == "C:\\work\\repo\\.git\\worktrees\\wt\\MERGE_HEAD"
+    assert resolve_git_path("C:\\work\\repo", ".git/MERGE_HEAD") == "C:\\work\\repo\\.git\\MERGE_HEAD"
+    assert resolve_git_path("C:\\work\\wt", "\\\\server\\share\\.git\\MERGE_HEAD") == "\\\\server\\share\\.git\\MERGE_HEAD"
+}

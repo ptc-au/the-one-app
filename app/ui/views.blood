@@ -20,11 +20,11 @@ pub fn draw(app: App, mut v: ui.View<Msg>) {
             v.key(.Char { ch: 'n' }, ui.Mods { cmd: true }, .NewThread)
             v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .OpenSettingsHome)
             if can_close_tab { v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .CloseTab(app.nav.front)) }
+            v.key(.Char { ch: 'e' }, ui.Mods { cmd: true, shift: true }, .OpenTool(.Files))
+            v.key(.Char { ch: 'E' }, ui.Mods { cmd: true, shift: true }, .OpenTool(.Files))
+            v.key(.Char { ch: 'g' }, ui.Mods { cmd: true, shift: true }, .OpenTool(.Changes))
+            v.key(.Char { ch: 'G' }, ui.Mods { cmd: true, shift: true }, .OpenTool(.Changes))
         }
-        v.key(.Char { ch: 'e' }, ui.Mods { cmd: true, shift: true }, .OpenTool(.Files))
-        v.key(.Char { ch: 'E' }, ui.Mods { cmd: true, shift: true }, .OpenTool(.Files))
-        v.key(.Char { ch: 'g' }, ui.Mods { cmd: true, shift: true }, .OpenTool(.Changes))
-        v.key(.Char { ch: 'G' }, ui.Mods { cmd: true, shift: true }, .OpenTool(.Changes))
         v.key(.Char { ch: '`' }, ui.Mods { ctrl: true }, .OpenTool(.Terminal))
         if app.state.viewport == .Phone { draw_phone(mut v, app, p) } else { draw_desktop(mut v, app, p) }
         draw_share(mut v, app, p)

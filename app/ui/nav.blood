@@ -97,26 +97,9 @@ fn App.close_tab(mut app: App, i: u64) {
     let closed = app.nav.tabs[i].clone()
     app.nav.tabs.retain { one => one != closed }
     if app.nav.front > i || app.nav.front == app.nav.tabs.len() { app.nav.front -= 1 }
-    if closed is .Tool { network, workspace, tool: .Terminal, .. } {
-        app.close_terminal_if_unused(network, workspace)
-    }
     if shown { app.go(app.nav.tabs[app.nav.front].clone()) }
-}
-
-/// Closes a workspace's terminal PTY if no open tab or split pane still references it.
-fn App.close_terminal_if_unused(mut app: App, network: core.client.NetworkId, workspace: core.domain.WorkspaceId) {
-    for one in app.nav.tabs {
-        if one is .Tool { network: n, workspace: ws, tool: .Terminal, .. } && n == network && ws == workspace {
-            return
-        }
-    }
-    if app.split is .Some(.Tool { network: n, workspace: ws, tool: .Terminal, .. }) && n == network && ws == workspace {
-        return
-    }
-    if app.coding.mark_terminal_closed(network, workspace) is .Some(term_id) {
-        if app.local_coding {
-            app.effects.push(.TerminalClose { network: network.clone(), workspace: workspace.clone(), term_id })
-        }
+    if closed is .Tool { tool: .Terminal, .. } {
+        app.close_unused_terminals()
     }
 }
 

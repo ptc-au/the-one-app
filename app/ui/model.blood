@@ -1824,10 +1824,7 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .Show(page) => app.go(page),
         .Open(page) => app.go(page, true),
         .OpenTool(tool) => app.open_tool(tool),
-        .CloseTab(i) => {
-            app.close_tab(i)
-            app.close_unused_terminals()
-        },
+        .CloseTab(i) => app.close_tab(i),
         .GoBack => app.revisit(false),
         .GoForward => app.revisit(true),
         .Drawer => {

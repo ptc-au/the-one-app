@@ -107,12 +107,25 @@ fn App.start_mention_for(mut app: App, page: core.client.ActiveView) {
     app.focus = .Some(.Composer)
 }
 
-/// The Things that a text mentions by their whole name.
+/// The Things that a text mentions by their whole name or `@handle`.
 /// Requires start-of-string or whitespace before `@`, and uses longest-match-wins so `@Roadmap Q3`
-/// attaches only `Roadmap Q3` (never `Roadmap` too) and `bob@Road` never matches.
+/// attaches only `Roadmap Q3` (never `Roadmap` too), `@ops-deploy` matches `ops-deploy` (never `ops`),
+/// and `bob@Road` never matches.
 pub fn mentioned(net: core.client.JoinedNetwork, id: core.domain.WorkspaceId, text: str) -> Vec<core.domain.Thing> {
-    let candidates = core.domain.effective_things(net.snapshot(), id)
-    candidates.sort_by { a, b => b.name.len().cmp(a.name.len()).then(a.id.cmp(b.id)) }
+    let things = core.domain.effective_things(net.snapshot(), id)
+    let candidates: Vec<(str, core.domain.Thing)> = []
+    for thing in things {
+        if !thing.name.is_empty() {
+            candidates.push((thing.name.clone(), thing.clone()))
+        }
+        if thing.kind == core.domain.AGENT_KIND {
+            let handle = agent_handle_label(thing)
+            if !handle.is_empty() && handle != thing.name {
+                candidates.push((handle, thing.clone()))
+            }
+        }
+    }
+    candidates.sort_by { a, b => b.0.len().cmp(a.0.len()).then(a.1.id.cmp(b.1.id)) }
     let out: Vec<core.domain.Thing> = []
     let seen: Set<core.domain.ThingId> = Set.new()
     let pos: u64 = 0u64
@@ -127,19 +140,12 @@ pub fn mentioned(net: core.client.JoinedNetwork, id: core.domain.WorkspaceId, te
         }
         let after = text[at + 1u64..n]
         let matched_len: u64 = 0u64
-        for thing in candidates {
-            let label = if thing.kind == core.domain.AGENT_KIND { agent_handle_label(thing) } else { thing.name.clone() }
-            let matched = if !thing.name.is_empty() && after.starts_with(thing.name) {
-                thing.name.clone()
-            } else if !label.is_empty() && after.starts_with(label) {
-                label
-            } else {
-                continue
-            }
-            let tail = after[matched.len()..after.len()]
-            if first_letter(tail) is .Some(c) && std.text.is_alphanumeric(c) { continue }
+        for (token, thing) in candidates {
+            if !after.starts_with(token) { continue }
+            let tail = after[token.len()..after.len()]
+            if first_letter(tail) is .Some(c) && (std.text.is_alphanumeric(c) || c == '-' || c == '_') { continue }
             if seen.insert(thing.id.clone()) { out.push(thing.clone()) }
-            matched_len = matched.len()
+            matched_len = token.len()
             break
         }
         pos = at + 1u64 + matched_len
