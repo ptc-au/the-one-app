@@ -148,15 +148,28 @@ test "auth failure classification distinguishes 401 and ACP auth_required from 4
     assert classify_auth_error("Claude", err_403, .Some(403)) == err_403
     assert classify_auth_error("ACP", "Internal error", .None, .Some(-32603)) == "Internal error"
 
-    // Unrelated numbers (line numbers, port numbers, request IDs) are NEVER classified as HTTP 401.
+    // Unrelated numbers (line numbers, port numbers, request IDs, compiler/stack lines) are NEVER classified as HTTP 401.
     for non_auth in [
         "Error at line 401: syntax error",
         "Error at line 401: incorrect indentation",
+        "line: 401: incorrect",
+        "foo.py:401: invalid syntax",
+        "main.rs:401: incorrect type",
         "connect ECONNREFUSED 127.0.0.1:401",
         "connect ECONNREFUSED 127.0.0.1:4010",
         "request id 40123 failed",
     ] {
         assert !is_auth_required_error(non_auth)
         assert classify_auth_error("OpenCode", non_auth) == non_auth
+    }
+
+    // Real HTTP 401 / auth errors still classify cleanly.
+    for real_auth in [
+        "401 Incorrect API key provided",
+        "HTTP 401: Invalid API key",
+        "status: 401",
+        "API Error: 401 Credentials expired.",
+    ] {
+        assert is_auth_required_error(real_auth)
     }
 }

@@ -546,22 +546,37 @@ priv fn failed(reason: str) -> Report {
     .Ended { outcome: .Failed { reason: reason.clone() }, checkpoint: .None, driver_session_id: .Some("old") }
 }
 
-test "a session that can't go on is dropped, and one that only failed is kept" {
-    let cases: Vec<(Vec<Report>, Option<str>)> = [
-        ([failed("Claude exited with code 1: No conversation found with session ID: old")], .None),
-        ([.Said { text: "Hm." }, failed("thread/resume failed: no rollout found for thread id old")], .None),
-        ([.Said { text: "Hm." }, failed("RESUME_TARGET_NOT_FOUND")], .None),
-        ([failed("exited with code 1")], .None),
-        // An agent that says its failure out loud said nothing else.
-        ([.Said { text: "Signed out" }, failed("Signed out")], .None),
-        ([.Said { text: "Half" }, failed("exited with code 1")], .Some("old")),
-        ([.Ended { outcome: .Cancelled, checkpoint: .None, driver_session_id: .Some("old") }], .Some("old")),
+test "a session that can't go on is dropped, and transient pre-text errors preserve the session" {
+    let cases: Vec<(Vec<Report>, Option<str>, bool)> = [
+        ([failed("Claude exited with code 1: No conversation found with session ID: old")], .None, true),
+        ([.Said { text: "Hm." }, failed("thread/resume failed: no rollout found for thread id old")], .None, true),
+        ([.Said { text: "Hm." }, failed("RESUME_TARGET_NOT_FOUND")], .None, true),
+        ([failed("Session not found")], .None, true),
+        ([failed("Invalid session id")], .None, true),
+        ([failed("Unknown session")], .None, true),
+        ([failed("Conversation not found")], .None, true),
+        ([failed("Thread not found")], .None, true),
+        // Transient pre-text failures (429, 529, 5xx, timeout, exit code 1, signed out) preserve driver_session!
+        ([failed("429 Too Many Requests")], .Some("old"), false),
+        ([failed("529 Overloaded")], .Some("old"), false),
+        ([failed("connection timed out")], .Some("old"), false),
+        ([failed("exited with code 1")], .Some("old"), false),
+        ([.Said { text: "Signed out" }, failed("Signed out")], .Some("old"), false),
+        ([.Said { text: "Half" }, failed("exited with code 1")], .Some("old"), false),
+        ([.Ended { outcome: .Cancelled, checkpoint: .None, driver_session_id: .Some("old") }], .Some("old"), false),
     ]
-    for (reports, expected) in cases {
+    for (reports, expected_session, expected_handoff) in cases {
         let w = World.new()?
         let _ = w.serve(w.say("m-1", "user", "Hello")?)?
         assert next_session(mut w, "m-2", [.Ended { outcome: .Completed, checkpoint: .None, driver_session_id: .Some("old") }])? == .Some("old")
-        assert next_session(mut w, "m-3", reports.clone())? == expected
+        for report in reports.clone() { let _ = w.serve(w.report(report.clone()))? }
+        let started: Option<Turn> = .None
+        for action in w.serve(w.say("m-3", "user", "Go on")?)? {
+            if action is .Start(turn) { started = .Some(turn.clone()) }
+        }
+        assert started is .Some(turn)
+            && turn.resume_driver_id == expected_session
+            && turn.include_prior_transcript == expected_handoff
     }
 }
 
@@ -1004,4 +1019,68 @@ test "permission answers correlate question_seq and enforce fresh authorization"
     // Authorized user (Ada) answers with matching question_seq 3.
     let ada_ans = w.serve(w.say("m-2", "user", "Allow once")?)?
     assert ada_ans == [Action.Answer { turn_id: turn_id("m-1"), option_id: .Some("yes-1"), question_seq: 3 }]
+}
+
+test "structured user questions with allow_free_text deliver verbatim answers without refusal or queueing" {
+    let w = World.new()?
+    let _ = w.serve(w.say("m-1", "user", "Plan it")?)?
+    let q_opts: Vec<core.harness.PermissionOption> = [
+        core.harness.PermissionOption { id: "Postgres", name: "Postgres", kind: core.harness.FREE_TEXT_OPTION_KIND },
+        core.harness.PermissionOption { id: "SQLite", name: "SQLite", kind: core.harness.FREE_TEXT_OPTION_KIND },
+    ]
+    let _ = w.serve(w.report(.Asked { summary: "Which DB?", options: q_opts, question_seq: 1, allow_free_text: true }))?
+    assert w.turn() is .Some(.WaitingPermission { allow_free_text: true, question_seq: 1, .. })
+    // Typing a free-text answer that does not match any button delivers it verbatim and does NOT queue a second turn.
+    let ans = w.serve(w.say("m-2", "user", "Use DuckDB instead")?)?
+    assert ans == [Action.Answer { turn_id: turn_id("m-1"), option_id: .Some("Use DuckDB instead"), question_seq: 1 }]
+    assert w.turn() is .Some(.Running { cancel_requested: false })
+
+    // A 0-option free-text question also stays open and accepts free-text without auto-refusing.
+    let _ = w.serve(w.report(.Asked { summary: "Any extra notes?", options: [], question_seq: 2, allow_free_text: true }))?
+    assert w.turn() is .Some(.WaitingPermission { allow_free_text: true, question_seq: 2, .. })
+    let ans2 = w.serve(w.say("m-3", "user", "Ship fast")?)?
+    assert ans2 == [Action.Answer { turn_id: turn_id("m-1"), option_id: .Some("Ship fast"), question_seq: 2 }]
+
+    // Completing the turn starts no extra queued turn.
+    assert w.serve(w.report(ended(.Completed)))?.is_empty() && w.c.is_idle()
+}
+
+test "recover_wakeups does not let an earlier retry reply swallow a wakeup posted while the retry ran" {
+    let w = World.new()?
+    // Prompt m-1 (seq 1) was retried as retry-2-s-1. While retry-2-s-1 ran, a child posted wakeup-during (seq 2),
+    // and then retry-2-s-1 posted its assistant reply at seq 3.
+    let msgs: Vec<core.domain.Message> = [
+        core.domain.Message { id: core.domain.MessageId.new("m-1"), thread_id: chat(), author_id: .Some(ada()), role: "user", content: "Original", parts: [], seq: 1 },
+        core.domain.Message { id: core.domain.MessageId.new("wakeup-during"), thread_id: chat(), author_id: .Some(ada()), role: "user", content: "Child finished during retry", parts: [], seq: 2 },
+        core.domain.Message { id: core.domain.MessageId.new("retry-2-s-1-1"), thread_id: chat(), author_id: .None, role: "assistant", content: "Retry reply", parts: [], seq: 3 },
+    ]
+    let recovered = w.serve(w.report(.RecoveredWakeups { messages: msgs }))?
+    assert recovered.len() == 1 && recovered[0] is .Start(turn)
+        && turn.id == core.domain.MessageId.new("wakeup-during")
+        && turn.text.contains("Child finished during retry")
+}
+
+test "shared child keeps using its saved parent worktree_path after parent moves to another device" {
+    let w = World.new()?
+    let wt_path = "/data/${core.domain.WORKTREES_DIR}/0/s-1"
+    let _ = w.run(.ConfigureThread { thread_id: chat(), actor_id: .None, device_id: .None, harness: .None, model: .None, branch: .Some("fix/shared") }, .None)?
+    let _ = w.serve(w.say("m-1", "user", "Work")?)?
+    let _ = w.serve(w.report(.Placed { worktree_path: wt_path.clone() }))?
+    let _ = w.serve(w.report(ended(.Completed)))?
+    let shared_kid = core.domain.ThreadId.new("shared-kid")
+    let _ = w.run(.CreateThread {
+        id: shared_kid.clone(), workspace_id: den(), actor_id: ada(), device_id: .Some(core.domain.DeviceId.new(LAPTOP)),
+        title: "Shared Kid", parent_thread_id: .Some(chat()), branch: .Some("fix/shared"), worktree_path: .Some(wt_path.clone()),
+    })?
+    // Move parent to another device (clears parent.worktree_path).
+    assert w.run(move_to("desktop"))?.is_empty()
+    assert w.snapshot.threads.get(chat())?.worktree_path.is_none()
+    // Starting a turn on shared_kid must still use workdir_override = wt_path (worktree = None) so git doesn't fail!
+    let kid_acts = w.serve(w.run(.AppendMessage {
+        id: core.domain.MessageId.new("kid-m-1"), thread_id: shared_kid, author_id: .Some(ada()),
+        role: "user", content: "Continue", parts: [],
+    })?)?
+    assert kid_acts.len() == 1 && kid_acts[0] is .Start(turn)
+        && turn.workdir_override == .Some(wt_path)
+        && turn.worktree.is_none()
 }

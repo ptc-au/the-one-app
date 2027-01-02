@@ -113,7 +113,7 @@ pub layer UpdateDriver.Live: UpdateDriver
         let .Some(target) = released.app_version else { fail UpdateFailed { why: "no release of it is known" } }
         if !is_newer(target, core.domain.APP_VERSION) { fail UpdateFailed { why: "$target isn't newer than ${core.domain.APP_VERSION}" } }
         let printed = run_hook(hook, target, released.app_sha256, give_up)?
-        if installed_version(printed) is .Some(installed) && installed != target {
+        if installed_version(printed)? is .Some(installed) && installed != target {
             fail UpdateFailed { why: "its updater installed $installed instead of $target" }
         }
         let waited: i64 = 0
@@ -147,9 +147,18 @@ priv fn run_hook(hook: str, target: str, sha256: Option<str>, give_up: || -> boo
     }
 }
 
-priv fn installed_version(printed: str) -> Option<str> {
-    for line in printed.lines() { if (try line.trim().strip_prefix(INSTALLED_VERSION)) is .Ok(version) { return .Some(version.trim().clone()) } }
-    .None
+priv fn installed_version(printed: str) -> Option<str> fails { UpdateFailed } {
+    let found: Option<str> = .None
+    for line in printed.lines() {
+        if (try line.trim().strip_prefix(INSTALLED_VERSION)) is .Ok(raw) {
+            let version = raw.trim().clone()
+            if found is .Some(prev) && prev != version {
+                fail UpdateFailed { why: "its updater reported conflicting installed versions ($prev and $version)" }
+            }
+            found = .Some(version)
+        }
+    }
+    found
 }
 
 /// None when no place is set or it can't be reached. One that can't be trusted fails.

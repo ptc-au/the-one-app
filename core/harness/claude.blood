@@ -2,6 +2,86 @@ namespace core.harness
 
 priv const MAX_DESCRIPTION_BYTES: u64 = 200
 
+/// `PermissionOption.kind` marker indicating that the prompt is a structured user question
+/// accepting free-text answers in addition to any listed option labels.
+pub const FREE_TEXT_OPTION_KIND: str = "free_text"
+
+@derive(Eq, Show)
+priv struct UserQuestionOption {
+    label: str,
+    description: str,
+}
+
+@derive(Eq, Show)
+priv struct UserQuestion {
+    id: str,
+    header: str,
+    question: str,
+    options: Vec<UserQuestionOption>,
+}
+
+fn parse_user_questions(val: std.json.Value) -> Vec<UserQuestion> {
+    let out: Vec<UserQuestion> = []
+    let raw_list = json_list(val, "questions")
+    for i in 0..raw_list.len() {
+        let q = raw_list[i]
+        let question = (json_str(q, "question") ?? "").trim().clone()
+        let header = (json_str(q, "header") ?? "").trim().clone()
+        if question.is_empty() && header.is_empty() { continue }
+        let id = filled_text(json_str(q, "id")) ?? (if !question.is_empty() { question.clone() } else { "q-$i" })
+        let opts: Vec<UserQuestionOption> = []
+        for opt in json_list(q, "options") {
+            let label = (json_str(opt, "label") ?? "").trim().clone()
+            if label.is_empty() { continue }
+            let description = (json_str(opt, "description") ?? "").trim().clone()
+            opts.push(UserQuestionOption { label, description })
+        }
+        out.push(UserQuestion { id, header, question, options: opts })
+    }
+    out
+}
+
+fn format_user_question(q: UserQuestion) -> str {
+    let lines: Vec<str> = []
+    if !q.header.is_empty() && !q.question.is_empty() {
+        lines.push("${short_line(q.header)}: ${q.question}")
+    } else if !q.question.is_empty() {
+        lines.push(q.question.clone())
+    } else {
+        lines.push(short_line(q.header))
+    }
+    for opt in q.options {
+        if !opt.description.is_empty() {
+            lines.push("- ${opt.label}: ${opt.description}")
+        }
+    }
+    std.text.join(lines, "\n")
+}
+
+fn user_question_options(q: UserQuestion) -> Vec<PermissionOption> {
+    if q.options.is_empty() {
+        return [PermissionOption { id: "", name: "", kind: FREE_TEXT_OPTION_KIND }]
+    }
+    [PermissionOption { id: o.label.clone(), name: o.label.clone(), kind: FREE_TEXT_OPTION_KIND } for o in q.options]
+}
+
+/// Merges `answers` into the original `AskUserQuestion` tool input object, preserving all original fields.
+pub fn encode_claude_ask_user_question_input(input_json: str, answers: [(str, str)]) -> str {
+    let entries: Vec<str> = []
+    if (try std.json.Value.parse(input_json)) is .Ok(std.json.Value.Object { keys: orig_keys, values: orig_values }) {
+        for i in 0..orig_keys.len() {
+            if orig_keys[i] == "answers" { continue }
+            entries.push("${std.json.encode(orig_keys[i])}:${std.json.encode(orig_values[i])}")
+        }
+    }
+    let ans_map: Map<str, str> = Map.new()
+    for pair in answers {
+        ans_map.insert(pair.0.clone(), pair.1.clone())
+    }
+    entries.push("\"answers\":${std.json.encode(ans_map)}")
+    "{${std.text.join(entries, ",")}}"
+}
+
 @derive(std.Json)
 priv struct ClaudeMcpServerEntry {
     @std.Json(rename: "type")
@@ -404,8 +484,10 @@ pub fn decode_claude_line(line: str) -> Vec<ClaudeFrame> fails { HarnessError } 
         let .Some(request_id) = json_str(val, "request_id") else { return [ClaudeFrame.Ignored] }
         let .Some(req) = json_field(val, "request") else { return [ClaudeFrame.Ignored] }
         let subtype = json_str(req, "subtype") ?? ""
-        let tool_name = json_str(req, "display_name") ?? json_str(req, "tool_name") ?? "tool"
-        let summary = permission_summary(req, tool_name)
+        let raw_tool_name = json_str(req, "tool_name")
+        let display_label = json_str(req, "display_name") ?? raw_tool_name.clone() ?? "tool"
+        let tool_name = raw_tool_name ?? display_label.clone()
+        let summary = permission_summary(req, display_label)
         let input_json = match json_field(req, "input") {
             .Some(std.json.Value.Null) | .None => "{}",
             .Some(inp) => std.json.encode(inp),
@@ -791,31 +873,96 @@ pub fn run_claude_stream_json(
                                 interrupt_claude(mut child, mut pending, mut stderr_buf, mut cancel)?
                             }
                         },
-                        ClaudeFrame.ControlRequest { request_id, subtype, summary, input_json, .. } => {
+                        ClaudeFrame.ControlRequest { request_id, subtype, tool_name, summary, input_json } => {
                             if subtype == "can_use_tool" {
                                 if take_claude_cancel(mut queued_lines, queued_idx, request_id) { continue }
-                                let options: Vec<PermissionOption> = [
-                                    PermissionOption { id: "allow", name: "Allow", kind: "allow_once" },
-                                    PermissionOption { id: "deny", name: "Deny", kind: "reject_once" },
-                                ]
-                                let perm_keep_going = emit_event(HarnessEvent.NeedsYou { summary: summary.clone() }, mut events, on_event)
-                                let (choice, withdrawn): (Option<str>, bool) = if perm_keep_going && !cancel.sent {
-                                    ask_claude_person(
-                                        mut child, mut pending, mut stderr_buf, mut queued_lines, mut queued_bytes,
-                                        request_id, summary, options.view_of(), on_permission,
-                                    )
+                                let questions = if tool_name == "AskUserQuestion" {
+                                    match try std.json.Value.parse(input_json) {
+                                        .Ok(v) => parse_user_questions(v),
+                                        .Err(_) => [],
+                                    }
                                 } else {
-                                    (.None, false)
+                                    []
                                 }
-                                if !withdrawn {
-                                    let allow = choice == .Some("allow")
-                                    write_reply(
-                                        mut child, encode_claude_control_response(request_id, allow, input_json),
-                                        mut pending, mut stderr_buf, cancel, should_cancel,
-                                    )?
-                                }
-                                if !perm_keep_going {
-                                    interrupt_claude(mut child, mut pending, mut stderr_buf, mut cancel)?
+                                if !questions.is_empty() {
+                                    let answers: Vec<(str, str)> = []
+                                    let any_withdrawn = false
+                                    let denied = false
+                                    let stop_after = false
+                                    for q in questions {
+                                        if take_claude_cancel(mut queued_lines, queued_idx, request_id) {
+                                            any_withdrawn = true
+                                            break
+                                        }
+                                        let q_summary = format_user_question(q)
+                                        let q_options = user_question_options(q)
+                                        let perm_keep_going = emit_event(HarnessEvent.NeedsYou { summary: q_summary.clone() }, mut events, on_event)
+                                        if !perm_keep_going || cancel.sent {
+                                            denied = true
+                                            if !perm_keep_going { stop_after = true }
+                                            break
+                                        }
+                                        let (choice, withdrawn) = ask_claude_person(
+                                            mut child, mut pending, mut stderr_buf, mut queued_lines, mut queued_bytes,
+                                            request_id, q_summary, q_options.view_of(), on_permission,
+                                        )
+                                        if withdrawn {
+                                            any_withdrawn = true
+                                            break
+                                        }
+                                        match choice {
+                                            .Some(ans) => {
+                                                let key = if !q.question.is_empty() { q.question.clone() } else { q.id.clone() }
+                                                answers.push((key, ans))
+                                            },
+                                            .None => {
+                                                denied = true
+                                                break
+                                            },
+                                        }
+                                    }
+                                    if !any_withdrawn {
+                                        if !denied {
+                                            let updated = encode_claude_ask_user_question_input(input_json, answers.view_of())
+                                            write_reply(
+                                                mut child, encode_claude_control_response(request_id, true, updated),
+                                                mut pending, mut stderr_buf, cancel, should_cancel,
+                                            )?
+                                        } else {
+                                            write_reply(
+                                                mut child,
+                                                encode_claude_control_response(request_id, false, "{}", "User cancelled question"),
+                                                mut pending, mut stderr_buf, cancel, should_cancel,
+                                            )?
+                                        }
+                                    }
+                                    if stop_after {
+                                        interrupt_claude(mut child, mut pending, mut stderr_buf, mut cancel)?
+                                    }
+                                } else {
+                                    let options: Vec<PermissionOption> = [
+                                        PermissionOption { id: "allow", name: "Allow", kind: "allow_once" },
+                                        PermissionOption { id: "deny", name: "Deny", kind: "reject_once" },
+                                    ]
+                                    let perm_keep_going = emit_event(HarnessEvent.NeedsYou { summary: summary.clone() }, mut events, on_event)
+                                    let (choice, withdrawn): (Option<str>, bool) = if perm_keep_going && !cancel.sent {
+                                        ask_claude_person(
+                                            mut child, mut pending, mut stderr_buf, mut queued_lines, mut queued_bytes,
+                                            request_id, summary, options.view_of(), on_permission,
+                                        )
+                                    } else {
+                                        (.None, false)
+                                    }
+                                    if !withdrawn {
+                                        let allow = choice == .Some("allow")
+                                        write_reply(
+                                            mut child, encode_claude_control_response(request_id, allow, input_json),
+                                            mut pending, mut stderr_buf, cancel, should_cancel,
+                                        )?
+                                    }
+                                    if !perm_keep_going {
+                                        interrupt_claude(mut child, mut pending, mut stderr_buf, mut cancel)?
+                                    }
                                 }
                             } else {
                                 write_reply(

@@ -48,6 +48,16 @@ priv struct CodexTurnParams {
 @std.Json(rename_all: "camelCase")
 priv struct CodexInterruptParams { thread_id: str, turn_id: str }
 
+@derive(std.Json)
+priv struct CodexUserAnswerEntry {
+    answers: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct CodexUserInputResult {
+    answers: Map<str, CodexUserAnswerEntry>,
+}
+
 priv const INTERRUPT_RETRY_NS: u64 = 50_000_000
 
 /// The headers by which the One App knows whose turn its tools are used in.
@@ -166,6 +176,7 @@ priv fn codex_changed_files(item: std.json.Value) -> Vec<str> {
 @derive(Eq, Show)
 priv enum CodexQuestion {
     Person { summary: str, allow: str, deny: str },
+    UserInput { questions: Vec<UserQuestion> },
     /// Nobody here can choose, so this is the answer.
     Nobody { answer: str },
     Unknown,
@@ -206,8 +217,14 @@ priv fn codex_question(method: str, params: std.json.Value, item: std.json.Value
             }
         },
         "mcpServer/elicitation/request" => codex_tool_question(params),
-        // Codex goes on without an answer.
-        "item/tool/requestUserInput" => .Nobody { answer: "{\"answers\":{}}" },
+        "item/tool/requestUserInput" => {
+            let questions = parse_user_questions(params)
+            if questions.is_empty() {
+                .Nobody { answer: "{\"answers\":{}}" }
+            } else {
+                .UserInput { questions }
+            }
+        },
         _ => .Unknown,
     }
 }
@@ -415,11 +432,12 @@ priv fn ask_codex_person(
     max_held: u64,
     request_id: str,
     summary: str,
+    options: [PermissionOption],
     on_event: HarnessEvent -> bool,
     on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
 ) -> (Option<str>, bool) {
     let withdrawn = false
-    let choice = log.ask_until(summary, allow_or_deny(), on_event, on_permission, { =>
+    let choice = log.ask_until(summary, options, on_event, on_permission, { =>
         if withdrawn { return true }
         for _ in 0..MAX_APPROVAL_DRAIN_LINES {
             if queued_bytes >= MAX_APPROVAL_QUEUE_BYTES { return has_exited(mut child) }
@@ -463,12 +481,32 @@ priv fn CodexTurn.answer(
     let line = match codex_question(method, params, item) {
         .Person { summary, allow, deny } => {
             if server.take_resolved(id) { return }
+            let opts = allow_or_deny()
             let (choice, withdrawn) = ask_codex_person(
                 mut t.log, mut server.child, mut server.pending, mut server.stderr_buf, mut server.queued,
-                mut server.queued_bytes, server.max_held, id, summary, on_event, on_permission,
+                mut server.queued_bytes, server.max_held, id, summary, opts.view_of(), on_event, on_permission,
             )
             if withdrawn { return }
             "{\"id\":$id,\"result\":${if choice == .Some("allow") { allow } else { deny }}}"
+        },
+        .UserInput { questions } => {
+            if server.take_resolved(id) { return }
+            let answers: Map<str, CodexUserAnswerEntry> = Map.new()
+            for q in questions {
+                if server.take_resolved(id) { return }
+                let q_summary = format_user_question(q)
+                let q_opts = user_question_options(q)
+                let (choice, withdrawn) = ask_codex_person(
+                    mut t.log, mut server.child, mut server.pending, mut server.stderr_buf, mut server.queued,
+                    mut server.queued_bytes, server.max_held, id, q_summary, q_opts.view_of(), on_event, on_permission,
+                )
+                if withdrawn { return }
+                match choice {
+                    .Some(ans) => { answers.insert(q.id.clone(), CodexUserAnswerEntry { answers: [ans] }) },
+                    .None => break,
+                }
+            }
+            "{\"id\":$id,\"result\":${std.json.encode(CodexUserInputResult { answers })}}"
         },
         .Nobody { answer } => "{\"id\":$id,\"result\":$answer}",
         .Unknown => codex_refusal(id, method),

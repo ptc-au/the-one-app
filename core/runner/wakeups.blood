@@ -199,8 +199,14 @@ pub fn Coordinator.recover_wakeups(
     if t.cancel_requested { return out }
     let handled_up_to: u64 = 0
     for m in messages {
-        if m.role == "assistant" && m.id.as_str().starts_with("retry-") && m.seq > handled_up_to {
-            handled_up_to = m.seq
+        if m.role == "assistant" && parse_retry_seq(m.id) is .Some(retry_seq) {
+            let retried_seq: u64 = 0
+            for u in messages {
+                if u.role == "user" && u.seq < retry_seq && u.seq > retried_seq {
+                    retried_seq = u.seq
+                }
+            }
+            if retried_seq > handled_up_to { handled_up_to = retried_seq }
         }
         if m.role != "user" { continue }
         if c.handled_wakeups.contains(m.id) && m.seq > handled_up_to {
@@ -224,6 +230,18 @@ pub fn Coordinator.recover_wakeups(
         c.hear(snapshot, thread, prompt, mut out)
     }
     out
+}
+
+priv fn parse_retry_seq(id: core.domain.MessageId) -> Option<u64> {
+    let .Ok(rest) = try id.as_str().strip_prefix("retry-") else { return .None }
+    let .Ok(dash) = try rest.find("-") else { return .None }
+    if dash == 0 { return .None }
+    let val: u64 = 0
+    for b in std.bytes.of_str(rest[0..dash]) {
+        if b < 48u8 || b > 57u8 { return .None }
+        val = val * 10 + (b - 48u8).to_u64()
+    }
+    .Some(val)
 }
 
 priv fn Coordinator.is_turn_known(c: Coordinator, thread: core.domain.ThreadId, id: core.domain.MessageId) -> bool {

@@ -34,9 +34,37 @@ for line in sys.stdin:
             send("stream_event", event={"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Resumed."}})
             send("result", subtype="success", is_error=False, stop_reason="end_turn", result="")
             continue
+        if prompt == "ask_user":
+            send("control_request", request_id="ask-1", request={
+                "subtype": "can_use_tool",
+                "tool_name": "AskUserQuestion",
+                "display_name": "Ask User Question",
+                "input": {
+                    "questions": [
+                        {
+                            "header": "Database",
+                            "question": "Which database should we use?",
+                            "options": [
+                                {"label": "Postgres", "description": "Relational SQL"},
+                                {"label": "SQLite", "description": "Embedded file"},
+                            ],
+                        },
+                        {
+                            "header": "Notes",
+                            "question": "Any extra constraints?",
+                            "options": [],
+                        },
+                    ],
+                    "extra_field": "keep-me",
+                },
+            })
+            continue
         if prompt != "wait": send("result", subtype="success", is_error=False, stop_reason="end_turn", result="")
     elif msg["type"] == "control_response":
         note("control_response", json.dumps(msg))
+        if msg.get("response", {}).get("request_id") == "ask-1":
+            send("stream_event", event={"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Got answers."}})
+            send("result", subtype="success", is_error=False, stop_reason="end_turn", result="")
     else:
         assert msg["type"] == "control_request"
         what = msg["request"]["subtype"]
@@ -221,5 +249,56 @@ test "Claude withdraws a pending approval on exact-typed control_cancel_request 
         assert ending(done) == .TurnCompleted
         assert texts(done) == ["Working.", "Resumed."]
         assert !std.sys.Fs.exists("$dir/control_response")?
+    }
+}
+
+test "Claude AskUserQuestion asks each question with free-text enabled and returns updatedInput preserving original fields" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-claude")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let seen_summaries: Vec<str> = []
+        let seen_kinds: Vec<str> = []
+        let idx = 0u64
+        let done = run_prompt_stream(
+            mock_claude(dir)?, codex_config(dir), "ask_user", { _ev => true },
+            { summary, opts, _gone =>
+                seen_summaries.push(summary.clone())
+                for o in opts { seen_kinds.push(o.kind.clone()) }
+                idx += 1
+                if idx == 1 { return .Some("Postgres") }
+                .Some("Must handle \"quotes\" & UTF-8")
+            },
+            { => false },
+        )?
+        assert ending(done) == .TurnCompleted
+        assert texts(done) == ["Working.", "Got answers."]
+        assert seen_summaries.len() == 2
+        assert seen_summaries[0].contains("Database: Which database should we use?")
+        assert seen_summaries[0].contains("Postgres: Relational SQL")
+        assert seen_summaries[1].contains("Notes: Any extra constraints?")
+        assert !seen_kinds.is_empty() && seen_kinds.all({ k => k == FREE_TEXT_OPTION_KIND })
+        let reply = noted(dir, "control_response")
+        let inner = json_at(json_at(reply, "response"), "response")
+        assert json_str(inner, "behavior") == .Some("allow")
+        let updated = json_at(inner, "updatedInput")
+        assert json_str(updated, "extra_field") == .Some("keep-me")
+        assert json_list(updated, "questions").len() == 2
+        let answers = json_at(updated, "answers")
+        assert json_str(answers, "Which database should we use?") == .Some("Postgres")
+        assert json_str(answers, "Any extra constraints?") == .Some("Must handle \"quotes\" & UTF-8")
+
+        // Cancelling a question returns a clean deny control_response without hanging.
+        let temp2 = std.test.TempDir.with_prefix("one-claude-deny")?
+        defer temp2.close_quiet()
+        let dir2 = temp2.path().clone()
+        let denied = run_prompt_stream(
+            mock_claude(dir2)?, codex_config(dir2), "ask_user", { _ev => true },
+            { _s, _o, _gone => .None },
+            { => false },
+        )?
+        assert ending(denied) == .TurnCompleted
+        let deny_inner = json_at(json_at(noted(dir2, "control_response"), "response"), "response")
+        assert json_str(deny_inner, "behavior") == .Some("deny")
     }
 }

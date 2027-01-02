@@ -9,7 +9,16 @@ priv const MAX_OPTION_BYTES: u64 = 512
 priv const MAX_OPTIONS: u64 = 32
 
 /// What agents say when the session to go on with isn't there any more.
-priv const LOST_SESSION: [str; 3] = ["no conversation found", "resume_target_not_found", "no rollout found"]
+priv const LOST_SESSION: [str; 8] = [
+    "no conversation found",
+    "resume_target_not_found",
+    "no rollout found",
+    "session not found",
+    "invalid session",
+    "unknown session",
+    "conversation not found",
+    "thread not found",
+]
 
 /// One prompt for an agent, with the settings its thread had when the turn started.
 @derive(Eq, Show)
@@ -33,6 +42,8 @@ pub struct Turn {
     pub worktree: Option<str> = .None,
     /// Explicit checkout directory when sharing a parent thread's worktree.
     pub workdir_override: Option<str> = .None,
+    /// Set when starting a fresh driver session on a thread with prior history (lost session, harness/device switch).
+    pub include_prior_transcript: bool = false,
 }
 
 @derive(Eq, Show)
@@ -48,7 +59,7 @@ pub enum Report {
     /// What the thread's next turn goes on with.
     Session { driver_session_id: str },
     /// The agent waits for a person to choose.
-    Asked { summary: str, options: Vec<core.harness.PermissionOption>, question_seq: u64 = 0 },
+    Asked { summary: str, options: Vec<core.harness.PermissionOption>, question_seq: u64 = 0, allow_free_text: bool = false },
     /// The agent withdrew its pending permission question before a person answered.
     QuestionWithdrawn { question_seq: u64 = 0 },
     Ended { outcome: Outcome, checkpoint: Option<core.domain.MessagePart>, driver_session_id: Option<str> = .None },
@@ -73,7 +84,7 @@ pub enum Action {
 @derive(Eq, Show)
 pub enum TurnState {
     Running { cancel_requested: bool },
-    WaitingPermission { summary: str, options: Vec<core.harness.PermissionOption>, question_seq: u64 = 0 },
+    WaitingPermission { summary: str, options: Vec<core.harness.PermissionOption>, question_seq: u64 = 0, allow_free_text: bool = false },
 }
 
 priv struct Prompt { id: core.domain.MessageId, actor_id: Option<core.domain.PersonId>, text: str }
@@ -126,12 +137,15 @@ pub struct Coordinator {
     priv deferred_wakeups: Map<core.domain.ThreadId, Vec<Prompt>>,
     // Wakeup message IDs already completed by this coordinator (tracks silent completions without polluting chat).
     priv handled_wakeups: Set<core.domain.MessageId>,
+    // Threads whose driver session was lost and need a prior-transcript handoff on their next fresh turn.
+    priv needs_transcript_handoff: Set<core.domain.ThreadId>,
 }
 
 pub fn Coordinator.new(device_id: core.domain.DeviceId) -> Coordinator {
     Coordinator {
         device_id: device_id.clone(), seen_seq: 0, work: [], mentions: [], driver_sessions: Map.new(), synced: false, owned: Set.new(), stopping: false,
         halted: Set.new(), placed: Map.new(), tidied: Set.new(), tidying: Map.new(), deferred_wakeups: Map.new(), handled_wakeups: Set.new(),
+        needs_transcript_handoff: Set.new(),
     }
 }
 
@@ -221,6 +235,7 @@ pub fn Coordinator.observe(
             },
             .ThreadArchived { id, .. } => {
                 let _ = c.deferred_wakeups.remove(id)
+                let _ = c.needs_transcript_handoff.remove(id)
                 c.cancel_strays(snapshot, mut out)
                 c.tidy_archived(snapshot, mut out)
             },
@@ -298,8 +313,8 @@ pub fn Coordinator.report(
         .Placed { worktree_path } => c.keep_place(snapshot, thread, worktree_path, mut out),
         .Step { part } => c.work[i].post_step(part, mut out),
         .Session { driver_session_id } => c.keep_session(i, .Some(driver_session_id), mut out),
-        .Asked { summary, options, question_seq } => {
-            if options.len() == 0 || c.work[i].state is .Running { cancel_requested: true } {
+        .Asked { summary, options, question_seq, allow_free_text } => {
+            if (options.len() == 0 && !allow_free_text) || c.work[i].state is .Running { cancel_requested: true } {
                 out.push(.Answer { turn_id: c.work[i].turn_id.clone(), option_id: .None, question_seq })
                 return out
             }
@@ -313,7 +328,7 @@ pub fn Coordinator.report(
                 let news = News.Blocked { question: short.clone(), options: option_labels(options) }
                 c.wake_parent(snapshot, child, moment, c.work[i].actor_id, news, "", mut out)
             }
-            c.work[i].state = .WaitingPermission { summary: short, options, question_seq }
+            c.work[i].state = .WaitingPermission { summary: short, options, question_seq, allow_free_text }
         },
         .QuestionWithdrawn { question_seq } => {
             if c.work[i].state is .WaitingPermission { question_seq: cur_seq, .. } && cur_seq == question_seq {
@@ -326,9 +341,10 @@ pub fn Coordinator.report(
                 c.work[i].text = ""
                 c.work[i].spoke = false
             }
-            if c.work[i].resumed && outcome is .Failed { reason } && (!c.work[i].spoke || is_lost_session(reason)) {
-                // Going on with this session would fail every time, so the next turn starts a new one.
+            if c.work[i].resumed && outcome is .Failed { reason } && is_lost_session(reason) {
+                // Going on with this session would fail every time, so the next turn starts a new one with a transcript handoff.
                 c.keep_session(i, .None, mut out)
+                c.needs_transcript_handoff.insert(thread.clone())
             } else if driver_session_id is .Some(dsid) && dsid.len() > 0 {
                 c.keep_session(i, .Some(dsid.clone()), mut out)
             }
@@ -517,17 +533,24 @@ fn Coordinator.hear(
         return
     }
     // News from a delegated thread is no answer to what this one asks a person.
-    if !is_wakeup(prompt.id) && c.work[i].state is .WaitingPermission { options, question_seq, .. } {
+    if !is_wakeup(prompt.id) && c.work[i].state is .WaitingPermission { options, question_seq, allow_free_text, .. } {
         if !c.may_use(snapshot, thread, prompt.actor_id) { return }
         let chosen = option_named(options, prompt.text)
+        let answer_id: Option<str> = if chosen.is_some() {
+            chosen.clone()
+        } else if allow_free_text {
+            .Some(prompt.text.clone())
+        } else {
+            refusal(options)
+        }
         out.push(.Answer {
             turn_id: c.work[i].turn_id.clone(),
-            option_id: if chosen.is_some() { chosen.clone() } else { refusal(options) },
+            option_id: answer_id,
             question_seq,
         })
         out.push(set_status(thread, .Working))
         c.work[i].state = .Running { cancel_requested: false }
-        if chosen.is_some() { return }
+        if chosen.is_some() || allow_free_text { return }
         // Anything but an option means "no, do this instead".
     }
     c.work[i].queue.push(prompt)
@@ -547,9 +570,15 @@ priv fn Coordinator.start(
     }
     let harness_key = s.harness ?? DEFAULT_HARNESS
     let shares_parent_wt = s.parent_thread_id is .Some(pid)
-        && snapshot.threads.get_view(pid) is .Some(parent)
-        && parent.has_worktree()
-        && parent.worktree_path == s.worktree_path
+        && s.worktree_path is .Some(saved_path)
+        && !saved_path.is_empty()
+        && (
+            (snapshot.threads.get_view(pid) is .Some(parent)
+                && parent.has_worktree()
+                && parent.worktree_path == s.worktree_path)
+            || c.placed.get_cloned(pid) == .Some(saved_path.clone())
+            || (saved_path.contains("/${core.domain.WORKTREES_DIR}/") && saved_path.ends_with("/${pid.as_str()}"))
+        )
     let worktree: Option<str> = if shares_parent_wt { .None } else { s.worktree_branch() }
     let workdir_override: Option<str> = if shares_parent_wt { s.worktree_path.clone() } else { .None }
     // An agent finds its session only in the folder that it started in.
@@ -558,6 +587,9 @@ priv fn Coordinator.start(
         .Some(last) if !moves && last.harness == harness_key && last.device_id == c.device_id => .Some(last.id.clone()),
         _ => .None,
     }
+    let had_prior_session = c.needs_transcript_handoff.remove(thread)
+        || (resume_driver_id.is_none() && (c.driver_sessions.contains(thread) || s.driver_session.is_some()))
+    let include_prior_transcript = resume_driver_id.is_none() && had_prior_session
     c.work.push(Work {
         thread_id: thread.clone(),
         turn_id: prompt.id.clone(),
@@ -592,6 +624,7 @@ priv fn Coordinator.start(
         resume_driver_id,
         worktree,
         workdir_override,
+        include_prior_transcript,
     }))
 }
 
@@ -657,10 +690,11 @@ priv fn Report.without_nul(r: Report) -> Report {
             call_id: strip_nul(call_id), name: strip_nul(name), status: strip_nul(status), summary: strip_nul(summary),
             payload_json: strip_nul(payload_json),
         } },
-        .Asked { summary, options, question_seq } => .Asked {
+        .Asked { summary, options, question_seq, allow_free_text } => .Asked {
             summary: strip_nul(summary),
             options: [core.harness.PermissionOption { name: strip_nul(o.name), ..o.clone() } for o in options],
             question_seq,
+            allow_free_text,
         },
         .Ended { outcome: .Failed { reason }, checkpoint, driver_session_id } => .Ended {
             outcome: .Failed { reason: strip_nul(reason) }, checkpoint: checkpoint.clone(), driver_session_id: driver_session_id.clone(),

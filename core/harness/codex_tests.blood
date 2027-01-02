@@ -108,6 +108,27 @@ for line in sys.stdin:
             send(method="serverRequest/resolved", params={"threadId": "t-1", "requestId": "f-1"})
             item("completed", id="m-f", type="agentMessage", text="Survived flood.")
             done()
+        elif mode == "ask_user":
+            ans = ask(77, "item/tool/requestUserInput", questions=[
+                {
+                    "id": "schema_pref",
+                    "header": "Fixture",
+                    "question": "Strict schemas or UI flexibility?",
+                    "options": [
+                        {"label": "Strict schemas", "description": "Tightly validated"},
+                        {"label": "UI flexibility", "description": "Looser validation"},
+                    ],
+                },
+                {
+                    "id": "custom_note",
+                    "header": "Notes",
+                    "question": "Any custom note?",
+                    "options": [],
+                },
+            ])
+            note("user_input_answer", json.dumps(ans))
+            item("completed", id="m-u", type="agentMessage", text="Answered.")
+            done()
         elif mode == "codex_err_401":
             done("failed", {"message": "Request failed", "codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 401}}})
         elif mode == "codex_err_named":
@@ -444,4 +465,49 @@ test "the HTTP status of a Codex error is found in every shape that it comes in"
         ("{\"httpStatusCode\":401}", .Some(401)), ("\"unauthorized\"", .Some(401)), ("\"usageLimitExceeded\"", .None), ("null", .None),
     ] { assert codex_error_status(std.json.Value.parse("{\"codexErrorInfo\":$info}")?) == status }
     assert codex_error_status(std.json.Value.Null).is_none()
+}
+
+test "Codex item/tool/requestUserInput asks each question with free-text enabled and returns JSON-escaped answers" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-codex-q")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let seen_summaries: Vec<str> = []
+        let seen_kinds: Vec<str> = []
+        let idx = 0u64
+        let done = run_prompt_stream(
+            mock_codex(dir)?, codex_config(dir), "ask_user", { _ev => true },
+            { summary, opts, _gone =>
+                seen_summaries.push(summary.clone())
+                for o in opts { seen_kinds.push(o.kind.clone()) }
+                idx += 1
+                if idx == 1 { return .Some("Strict schemas") }
+                .Some("Line 1\n\"quoted\"")
+            },
+            { => false },
+        )?
+        assert ending(done) == .TurnCompleted && texts(done) == ["Answered."]
+        assert seen_summaries.len() == 2
+        assert seen_summaries[0].contains("Fixture: Strict schemas or UI flexibility?")
+        assert seen_summaries[0].contains("Strict schemas: Tightly validated")
+        assert seen_summaries[1].contains("Notes: Any custom note?")
+        assert !seen_kinds.is_empty() && seen_kinds.all({ k => k == FREE_TEXT_OPTION_KIND })
+        let ans = noted(dir, "user_input_answer")
+        let answers = json_at(json_at(ans, "result"), "answers")
+        assert json_texts(json_at(answers, "schema_pref"), "answers") == ["Strict schemas"]
+        assert json_texts(json_at(answers, "custom_note"), "answers") == ["Line 1\n\"quoted\""]
+
+        // Cancelled / denied requestUserInput returns cleanly without hanging.
+        let temp2 = std.test.TempDir.with_prefix("one-codex-q-cancel")?
+        defer temp2.close_quiet()
+        let dir2 = temp2.path().clone()
+        let cancelled = run_prompt_stream(
+            mock_codex(dir2)?, codex_config(dir2), "ask_user", { _ev => true },
+            { _s, _o, _gone => .None },
+            { => false },
+        )?
+        assert ending(cancelled) == .TurnCompleted
+        let empty_answers = json_at(json_at(noted(dir2, "user_input_answer"), "result"), "answers")
+        assert std.json.encode(empty_answers) == "{}"
+    }
 }

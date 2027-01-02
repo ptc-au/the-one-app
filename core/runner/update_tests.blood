@@ -696,3 +696,10 @@ test "one live runner in two networks updates its computer once, after the turns
         play(.UpdatedApart)?
     }
 }
+
+test "installed_version accepts matching lines and rejects conflicting ONE_UPDATE_INSTALLED_VERSION lines" {
+    assert (try installed_version("done\n")) == .Ok(.None)
+    assert (try installed_version("ok\nONE_UPDATE_INSTALLED_VERSION=0.2.4\n")) == .Ok(.Some("0.2.4"))
+    assert (try installed_version("ONE_UPDATE_INSTALLED_VERSION=0.2.4\nONE_UPDATE_INSTALLED_VERSION=0.2.4\n")) == .Ok(.Some("0.2.4"))
+    assert (try installed_version("ONE_UPDATE_INSTALLED_VERSION=0.2.4\nONE_UPDATE_INSTALLED_VERSION=0.2.3\n")) is .Err(UpdateFailed { .. })
+}

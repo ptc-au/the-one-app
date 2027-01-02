@@ -1031,3 +1031,98 @@ test "why_not, reason_of, not_run, and outcome_of redact secrets before clipping
     })
     assert out is .Failed { reason } && !reason.contains("sk-9876543210fedcba") && !reason.contains("ghp_fromstderr123")
 }
+
+test "prior_transcript_briefing redacts secrets, excludes current turn, and bounds messages and bytes" {
+    let msgs: Vec<core.domain.Message> = []
+    for i in 1u64..25 {
+        let role = if i % 2 == 1 { "user" } else { "assistant" }
+        let content = if i == 23 { "Use key sk-1234567890abcdef please" } else { "Message #$i" }
+        msgs.push(core.domain.Message {
+            id: core.domain.MessageId.new("m-$i"),
+            thread_id: plan(),
+            author_id: .None,
+            role,
+            content,
+            parts: [],
+            seq: i,
+        })
+    }
+    // Current turn's message and reply must be excluded.
+    msgs.push(core.domain.Message {
+        id: core.domain.MessageId.new("m-cur"),
+        thread_id: plan(),
+        author_id: .None,
+        role: "user",
+        content: "Current prompt",
+        parts: [],
+        seq: 25,
+    })
+    let handoff = prior_transcript_briefing(msgs.view_of(), core.domain.MessageId.new("m-cur"))
+    assert handoff.starts_with("<prior_conversation>\n") && handoff.ends_with("\n</prior_conversation>")
+    assert !handoff.contains("Current prompt")
+    // Only last 20 messages (m-5..m-24) are kept; m-1..m-4 are dropped.
+    assert !handoff.contains("Message #1\n") && !handoff.contains("Message #4\n")
+    assert handoff.contains("Message #5") && handoff.contains("Message #24")
+    assert !handoff.contains("sk-1234567890abcdef") && handoff.contains("[REDACTED]")
+
+    // Byte cap: very long history is bounded to <= MAX_HANDOFF_BYTES + wrapper overhead.
+    let huge = "x".repeat(5_000)
+    let big_msgs: Vec<core.domain.Message> = []
+    for i in 1u64..10 {
+        big_msgs.push(core.domain.Message {
+            id: core.domain.MessageId.new("b-$i"),
+            thread_id: plan(),
+            author_id: .None,
+            role: "user",
+            content: "Big #$i $huge",
+            parts: [],
+            seq: i,
+        })
+    }
+    let capped = prior_transcript_briefing(big_msgs.view_of(), core.domain.MessageId.new("b-cur"))
+    assert capped.len() <= MAX_HANDOFF_BYTES + 64
+    assert capped.contains("Big #9") && !capped.contains("Big #1")
+}
+
+test "Desk resyncs on gapped EventBatch followed by PresenceUpdate before Ready without stalling" {
+    provide { std.Log.Sim } {
+        let chores = std.sync.Channel.unbounded<Chore>()
+        defer std.sync.Channel.release(move chores)
+        let signals = Signals.new()
+        defer signals.release()
+        let machine = MachineUpdates.new()
+        defer machine.release()
+        let desk = Desk.new(laptop(), "r-1")
+        let config = config_for("http://127.0.0.1:1", "/tmp")
+
+        // Before Ready: a gapped EventBatch (seq 2 when last_seq is 0) leaves ClientSync in NeedResync { after_seq: 0 }.
+        let gap_event = core.domain.SequencedEvent {
+            seq: 2,
+            event: .DeviceOnlineChanged { id: laptop(), online: true },
+        }
+        let resync1 = desk.handle_server_msg(config, .EventBatch { events: [gap_event] }, chores, signals, machine)
+        assert resync1 is .Some(.Subscribe { after_seq: 0, .. })
+        assert desk.resync_in_flight && !desk.caught_up
+
+        // PresenceUpdate arrives while still NeedResync: must NOT call catch_up and must NOT spam duplicate Subscribe!
+        let resync2 = desk.handle_server_msg(config, .PresenceUpdate { entries: [], updates: [] }, chores, signals, machine)
+        assert resync2.is_none()
+        assert desk.resync_in_flight && !desk.caught_up
+
+        // Snapshot arrives answering the resync Subscribe: clears resync_in_flight and transitions to Ready.
+        let resync3 = desk.handle_server_msg(
+            config,
+            .Snapshot { seq: 2, snapshot: core.domain.Snapshot.empty(), epoch: "e1" },
+            chores,
+            signals,
+            machine,
+        )
+        assert resync3.is_none()
+        assert !desk.resync_in_flight && desk.sync.action() == .Ready && !desk.caught_up
+
+        // Now PresenceUpdate arrives while Ready: triggers catch_up!
+        let resync4 = desk.handle_server_msg(config, .PresenceUpdate { entries: [], updates: [] }, chores, signals, machine)
+        assert resync4.is_none()
+        assert desk.caught_up
+    }
+}

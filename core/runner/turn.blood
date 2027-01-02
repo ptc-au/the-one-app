@@ -3,6 +3,8 @@ namespace core.runner
 // The agent that a thread without one gets.
 priv const DEFAULT_HARNESS: str = "claude-code"
 priv const MAX_REASON_BYTES: u64 = 500
+priv const MAX_HANDOFF_MESSAGES: u64 = 20
+priv const MAX_HANDOFF_BYTES: u64 = 16_384
 
 /// Does one chore after the other until `chores` closes.
 priv fn work(
@@ -79,17 +81,78 @@ priv fn reason_of(e: core.harness.HarnessError) -> str {
     core.harness.redact_secrets(raw)
 }
 
-/// The turn with everything its agent has to know in the prompt. A mention gets what was said in its thread so far.
+/// The turn with everything its agent has to know in the prompt. A mention gets what was said in its thread so far,
+/// and a fresh session recovering prior history gets a bounded, redacted transcript handoff.
 priv fn with_thread(config: RunnerConfig, turn: Turn) -> Turn
-    needs { http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+    needs { http.HostLookup, tls.Tls, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
     fails { core.client.LinkError }
 {
-    let .Some(mention) = turn.mention else { return turn.clone() }
-    if mention.scheduled { return Turn { text: mention_prompt(mention, turn.text, []), ..turn.clone() } }
-    provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
-        let said = core.client.fetch_channel_thread(config.base_url, config.token, mention.channel_id, mention.root_id)?
-        Turn { text: mention_prompt(mention, turn.text, said), ..turn.clone() }
+    if turn.mention is .Some(mention) {
+        if mention.scheduled { return Turn { text: mention_prompt(mention, turn.text, []), ..turn.clone() } }
+        return provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+            let said = core.client.fetch_channel_thread(config.base_url, config.token, mention.channel_id, mention.root_id)?
+            Turn { text: mention_prompt(mention, turn.text, said), ..turn.clone() }
+        }
     }
+    if turn.include_prior_transcript && turn.resume_driver_id.is_none() {
+        let messages = provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
+            core.client.fetch_messages(config.base_url, config.token, turn.thread_id) catch {
+                e => {
+                    let why = "$e"
+                    std.Log.warn("core.runner.handoff_fetch_failed", [.Str("thread", turn.thread_id.as_str()), .Str("error", why)])
+                    return turn.clone()
+                },
+            }
+        }
+        let handoff = prior_transcript_briefing(messages, turn.id)
+        if !handoff.is_empty() {
+            return Turn { text: "$handoff\n\n${turn.text}", ..turn.clone() }
+        }
+    }
+    turn.clone()
+}
+
+/// Builds a bounded, secret-redacted `<prior_conversation>` briefing from recent user/assistant messages
+/// (up to 20 messages and 16 KiB) for a fresh driver session inheriting an existing thread.
+priv fn prior_transcript_briefing(messages: [core.domain.Message], current_turn_id: core.domain.MessageId) -> str {
+    let reply_prefix = "${current_turn_id.as_str()}-"
+    let eligible: Vec<str> = []
+    for m in messages {
+        if m.role != "user" && m.role != "assistant" { continue }
+        if m.id == current_turn_id || m.id.as_str().starts_with(reply_prefix) { continue }
+        let raw = prompt_text(m.content, m.parts)
+        if raw.is_empty() { continue }
+        let redacted = core.harness.redact_secrets(raw)
+        eligible.push("${m.role}: $redacted")
+    }
+    if eligible.is_empty() { return "" }
+    let start = if eligible.len() > MAX_HANDOFF_MESSAGES { eligible.len() - MAX_HANDOFF_MESSAGES } else { 0 }
+    let chosen_rev: Vec<str> = []
+    let used: u64 = 0
+    let i = eligible.len()
+    while i > start {
+        i -= 1
+        let entry = eligible[i].clone()
+        let entry_len = entry.len()
+        let sep: u64 = if chosen_rev.is_empty() { 0 } else { 2 }
+        if used + sep + entry_len <= MAX_HANDOFF_BYTES {
+            chosen_rev.push(entry)
+            used += sep + entry_len
+        } else if chosen_rev.is_empty() {
+            chosen_rev.push(clip(entry, MAX_HANDOFF_BYTES))
+            break
+        } else {
+            break
+        }
+    }
+    if chosen_rev.is_empty() { return "" }
+    let ordered: Vec<str> = []
+    let j = chosen_rev.len()
+    while j > 0 {
+        j -= 1
+        ordered.push(chosen_rev[j].clone())
+    }
+    "<prior_conversation>\n${std.text.join(ordered, "\n\n")}\n</prior_conversation>"
 }
 
 priv fn tell(reports: std.sync.Channel<(core.domain.ThreadId, Report)>, turn: Turn, move report: Report) {
@@ -134,7 +197,11 @@ priv fn run_turn(
                 next_question_seq += 1
                 let q_seq = next_question_seq
                 signals.ask(turn.id, q_seq)
-                tell(reports, turn, .Asked { summary: summary.clone(), options: options.to_vec(), question_seq: q_seq })
+                let allow_free_text = options.any { o => o.kind == core.harness.FREE_TEXT_OPTION_KIND }
+                let clean_options: Vec<core.harness.PermissionOption> = [
+                    o.clone() for o in options if !(o.kind == core.harness.FREE_TEXT_OPTION_KIND && o.name.is_empty())
+                ]
+                tell(reports, turn, .Asked { summary: summary.clone(), options: clean_options, question_seq: q_seq, allow_free_text })
                 match signals.wait_for_answer_status(turn.id, agent_gone, q_seq) {
                     .Answered(choice) => choice,
                     .Cancelled => .None,

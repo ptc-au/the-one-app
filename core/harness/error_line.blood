@@ -97,7 +97,7 @@ priv const HTTP_403_SUFFIXES: [str; 4] = [
 
 /// Whether `low` (already lowercased) contains `code` (`"401"` or `"403"`) in a real HTTP status context
 /// (such as `HTTP 401`, `status: 401`, `{"status":401}`, `statusCode:401`, `API Error: 401`, `401 Unauthorized`),
-/// rejecting unrelated numbers such as `"line 401"`, `:401`, or `:4010`.
+/// rejecting unrelated numbers such as `"line 401"`, `"line: 401: incorrect"`, `"foo.py:401: invalid syntax"`, or `:4010`.
 priv fn has_http_status_context(low: str, code: str) -> bool {
     let trimmed = low.trim()
     if trimmed == code { return true }
@@ -108,13 +108,25 @@ priv fn has_http_status_context(low: str, code: str) -> bool {
         if low.matches_at(i, code) {
             let before_digit = i > 0 && is_digit(low.byte(i - 1))
             let after_digit = i + n < low.len() && is_digit(low.byte(i + n))
-            if !before_digit && !after_digit && !low[0..i].ends_with("line ") {
-                if has_status_prefix(low, i) || has_status_suffix(low, i + n, code) { return true }
+            if !before_digit && !after_digit && !is_line_prefix(low, i) {
+                if has_status_prefix(low, i) { return true }
+                let colon_adjacent = i > 0 && low.byte(i - 1) == 58u8
+                if !colon_adjacent && has_status_suffix(low, i + n, code) { return true }
             }
         }
         i += 1
     }
     false
+}
+
+priv fn is_line_prefix(low: str, at: u64) -> bool {
+    let end = at
+    while end > 0 && (low.byte(end - 1) == 32u8 || low.byte(end - 1) == 9u8 || low.byte(end - 1) == 58u8 || low.byte(end - 1) == 61u8) {
+        end -= 1
+    }
+    if !low[0..end].ends_with("line") { return false }
+    let start = end - 4
+    start == 0 || !is_word_byte(low.byte(start - 1))
 }
 
 priv fn has_status_prefix(low: str, at: u64) -> bool {
