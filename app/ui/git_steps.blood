@@ -13,15 +13,15 @@ fn App.write_commit_message(mut app: App, key: WorkspaceKey, text: str) {
 
 priv fn App.shared_checkout_busy(app: App, key: WorkspaceKey) -> bool {
     if key.worktree.is_some() { return false }
-    let .Some(net) = app.state.network(key.network) else { return false }
-    for thread in net.snapshot().threads.values_view() {
-        if !thread.archived
-            && thread.workspace_id == key.workspace
-            && thread.device_id == .Some(net.device_id.clone())
-            && thread.worktree_path.is_none()
-            && thread.status is .Working
-        {
-            return true
+    for net in app.state.networks {
+        for thread in net.snapshot().threads.values_view() {
+            if !thread.archived
+                && thread.device_id == .Some(net.device_id.clone())
+                && thread.worktree_path.is_none()
+                && thread.status is .Working | .NeedsYou { .. }
+            {
+                return true
+            }
         }
     }
     false

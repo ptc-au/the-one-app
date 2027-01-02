@@ -297,15 +297,11 @@ priv fn apply_news(mut host: AndroidHost, move news: Said) needs { Bridge } {
         },
         .Heard { network, conn_id, msg } => {
             if !host.state.app.is_active_conn(network, conn_id) { return }
-            let was_ready = match host.state.app.state.network(network) {
-                .Some(net) => net.sync.action() == .Ready,
-                .None => false,
-            }
-            if host.state.app.receive(network, msg) is .NeedResync { .. }
-                && was_ready
-                && host.state.app.state.network(network) is .Some(net)
+            let _ = host.state.app.receive(network, msg)
+            if host.state.app.state.index_of(network) is .Some(i)
+                && host.state.app.state.networks[i].take_resync() is .Some(resync)
             {
-                send_cmd(host.owner, .Send { network: network.clone(), msg: net.subscribe_msg() })
+                send_cmd(host.owner, .Send { network: network.clone(), msg: resync })
             }
         },
         .Fetched { network, thread, messages } => {

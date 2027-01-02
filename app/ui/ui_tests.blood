@@ -6071,9 +6071,11 @@ test "Audit I-8: mentioned uses longest handle match and treats - and _ as ident
     // @ops-deploy must match ONLY ops-deploy (not ops despite "Ops Helper" having a longer display name).
     let deploy_hits = mentioned(net, ws("product"), "Please ask @ops-deploy to ship")
     assert deploy_hits.len() == 1 && deploy_hits[0].id == deploy_id
-    // @ops must match ops.
+    // @ops must match ops, including when followed by a trailing dash/punctuation.
     let ops_hits = mentioned(net, ws("product"), "Please ask @ops to check")
     assert ops_hits.len() == 1 && ops_hits[0].id == ops_id
+    let dash_hits = mentioned(net, ws("product"), "@ops- please look")
+    assert dash_hits.len() == 1 && dash_hits[0].id == ops_id
     // Hyphenated or underscored extensions must not partially match @ops.
     assert mentioned(net, ws("product"), "Ignore @ops_v2 and @ops-other").is_empty()
 }
@@ -6086,6 +6088,16 @@ test "Audit I-11: search dialog clamps max_h on short phone viewport with keyboa
     s.app.update(.Search)
     s.redraw()
     assert s.find("Search everything").is_some()
+    let found_id = ui.Id.root().child("root").child("float").child("popover").child("dialog-scroll").child("found")
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let removed: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = s.scene.a11y.pack_full(mut nodes, mut removed, mut bytes)
+    let found_h: f32 = 0.0
+    for node in nodes {
+        if node.id == found_id.bits { found_h = node.h }
+    }
+    assert found_h > 0.0
 }
 
 test "Audit I-12: desktop terminal_grid_size does not double-subtract TABS_H" {

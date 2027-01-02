@@ -325,11 +325,17 @@ test "desktop frame loop does not respawn a Replaced runner, and respawns cleanl
             }
             assert spawned == 1 && runners.len() == 1
 
-            // Rotate invite_token: tombstone is marked stopping, reaped immediately, and 1 fresh runner spawns.
+            // Rotate invite_token: tombstone is marked stopping, reaped once its task finishes, and 1 fresh runner spawns.
             let cfg2 = runner_config(net2, "/work", "/data")
             runners = core.runner.reap_runners(move runners)
             if !core.runner.has_runner(runners.view_linear(), cfg2) {
-                runners = core.runner.reap_runners(move runners)
+                let deadline = std.sys.Clock.now() + 5_000_000_000u64
+                while runners.len() > 0 && std.sys.Clock.now() < deadline {
+                    runners = core.runner.reap_runners(move runners)
+                    if runners.len() == 0 { break }
+                    let _ = replaced_done.recv_timeout(1_000_000u64)
+                }
+                assert runners.len() == 0
                 spawned += 1
                 let job = core.runner.post_job(jobs, cfg2)
                 let task = fork {

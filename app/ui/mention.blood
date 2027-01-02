@@ -107,6 +107,15 @@ fn App.start_mention_for(mut app: App, page: core.client.ActiveView) {
     app.focus = .Some(.Composer)
 }
 
+priv fn is_handle_continuation(tail: str) -> bool {
+    let .Some(c) = first_letter(tail) else { return false }
+    if std.text.is_alphanumeric(c) { return true }
+    if (c == '-' || c == '_') && tail.len() > 1u64 {
+        return first_letter(tail[1u64..tail.len()]) is .Some(next) && std.text.is_alphanumeric(next)
+    }
+    false
+}
+
 /// The Things that a text mentions by their whole name or `@handle`.
 /// Requires start-of-string or whitespace before `@`, and uses longest-match-wins so `@Roadmap Q3`
 /// attaches only `Roadmap Q3` (never `Roadmap` too), `@ops-deploy` matches `ops-deploy` (never `ops`),
@@ -143,7 +152,7 @@ pub fn mentioned(net: core.client.JoinedNetwork, id: core.domain.WorkspaceId, te
         for (token, thing) in candidates {
             if !after.starts_with(token) { continue }
             let tail = after[token.len()..after.len()]
-            if first_letter(tail) is .Some(c) && (std.text.is_alphanumeric(c) || c == '-' || c == '_') { continue }
+            if is_handle_continuation(tail) { continue }
             if seen.insert(thing.id.clone()) { out.push(thing.clone()) }
             matched_len = token.len()
             break

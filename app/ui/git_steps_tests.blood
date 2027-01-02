@@ -2,15 +2,12 @@ namespace app.ui
 
 priv fn edited(path: str) -> ChangedFile { ChangedFile { path: path.clone(), status: "M", added: 1, removed: 0, hunks: [] } }
 
-priv fn idle_workspace_threads(mut app: App, network: core.client.NetworkId, workspace: core.domain.WorkspaceId) {
-    let ids: Vec<core.domain.ThreadId> = []
-    if app.state.network(network) is .Some(net) {
-        for t in net.snapshot().threads.values_view() {
-            if t.workspace_id == workspace && t.status is .Working { ids.push(t.id.clone()) }
-        }
-    }
+priv fn idle_all_threads(mut app: App) {
     for i in 0..app.state.networks.len() {
-        if app.state.networks[i].id != network { continue }
+        let ids: Vec<core.domain.ThreadId> = []
+        for t in app.state.networks[i].snapshot().threads.values_view() {
+            if t.status is .Working | .NeedsYou { .. } { ids.push(t.id.clone()) }
+        }
         for id in ids {
             if app.state.networks[i].snapshot().threads.get_cloned(id) is .Some(t) {
                 app.state.networks[i].sync.snapshot.threads.insert(id.clone(), core.domain.Thread { status: .Idle, ..t })
@@ -23,7 +20,7 @@ priv fn idle_workspace_threads(mut app: App, network: core.client.NetworkId, wor
 priv fn changes_screen(key: WorkspaceKey) -> Screen fails { core.domain.DomainError } {
     let s = screen(.Dark, .Desktop)?
     s.app.local_coding = true
-    idle_workspace_threads(mut s.app, key.network, key.workspace)
+    idle_all_threads(mut s.app)
     s.app.update(.Open(.Tool { network: key.network.clone(), workspace: key.workspace.clone(), thread: key.worktree.clone(), tool: .Changes }))
     s.app.changes_loaded(key.network, key.workspace, "main", false, .Ok([edited("a.txt")]), key.worktree)
     let _ = s.app.take_effects()
@@ -221,7 +218,7 @@ test "Committing in a shared folder refreshes open sibling Changes views and inv
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
     s.app.local_coding = true
-    idle_workspace_threads(mut s.app, acme_id(), ws("mobile"))
+    idle_all_threads(mut s.app)
     let k_mobile = WorkspaceKey { network: acme_id(), workspace: ws("mobile") }
     let k_global = WorkspaceKey { network: acme_id(), workspace: core.domain.WorkspaceId.global() }
     let k_other = WorkspaceKey { network: acme_id(), workspace: ws("backend") }
@@ -303,4 +300,52 @@ test "Audit I-10: shared checkout Commit is refused while local non-worktree thr
     }
     s.app.update(.Commit(k_shared.clone()))
     assert steps(mut s) == [(k_shared.clone(), GitStep.Commit { message: "Half-baked" })]
+    s.app.git_step_ended(k_shared, .Ok("Committed 1a2b3c4"))
+    s.app.changes_loaded(acme_id(), ws("mobile"), "main", false, .Ok([edited("b.txt")]))
+    let _ = s.app.take_effects()
+
+    // .NeedsYou on a non-worktree thread in a DIFFERENT workspace on this device also blocks shared checkout Commit.
+    let t_other_ws = chat("s2")
+    if s.app.state.networks[0].snapshot().threads.get_cloned(t_other_ws) is .Some(t) {
+        let paused = core.domain.Thread {
+            workspace_id: ws("website"),
+            device_id: .Some(device.clone()),
+            worktree_path: .None,
+            status: .NeedsYou { summary: "Approve edit" },
+            archived: false,
+            ..t
+        }
+        s.app.state.networks[0].sync.snapshot.threads.insert(t_other_ws.clone(), paused)
+    }
+    s.app.update(.CommitMessage { key: k_shared.clone(), text: "Blocked by NeedsYou in other ws" })
+    s.app.update(.Commit(k_shared.clone()))
+    assert steps(mut s).is_empty()
+    assert state_of(s, k_shared).problem is .Some(why2) && why2.contains("running AI Thread")
+
+    // Idle s2, then mark a non-worktree thread .Working in a SECOND network on this device -> still blocks!
+    if s.app.state.networks[0].snapshot().threads.get_cloned(t_other_ws) is .Some(t) {
+        s.app.state.networks[0].sync.snapshot.threads.insert(t_other_ws.clone(), core.domain.Thread { status: .Idle, ..t })
+    }
+    let other_dev = s.app.state.networks[1].device_id.clone()
+    let other_tid = chat("s1")
+    if s.app.state.networks[1].snapshot().threads.get_cloned(other_tid) is .Some(t) {
+        let working_net2 = core.domain.Thread {
+            device_id: .Some(move other_dev),
+            worktree_path: .None,
+            status: .Working,
+            archived: false,
+            ..t
+        }
+        s.app.state.networks[1].sync.snapshot.threads.insert(other_tid.clone(), working_net2)
+    }
+    s.app.update(.Commit(k_shared.clone()))
+    assert steps(mut s).is_empty()
+    assert state_of(s, k_shared).problem is .Some(why3) && why3.contains("running AI Thread")
+
+    // Once the second network's thread is Idle, shared Commit succeeds.
+    if s.app.state.networks[1].snapshot().threads.get_cloned(other_tid) is .Some(t) {
+        s.app.state.networks[1].sync.snapshot.threads.insert(other_tid.clone(), core.domain.Thread { status: .Idle, ..t })
+    }
+    s.app.update(.Commit(k_shared.clone()))
+    assert steps(mut s) == [(k_shared.clone(), GitStep.Commit { message: "Blocked by NeedsYou in other ws" })]
 }

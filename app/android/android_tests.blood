@@ -1359,3 +1359,57 @@ test "android step_event blur after debounce delay still sends SaveDraft before 
         assert save_ix is .Some(si) && flush_ix is .Some(fi) && si < fi
     } }
 }
+
+test "Audit I-1: Android apply_news initial EventBatch gap triggers Subscribe once via take_resync" {
+    provide { ui.WindowHost, ui.AndroidViewHost, std.sys.Host, Bridge, TestPhone } {
+        let owner = TestPhone.open()
+        let hub = one_android_configure(owner, b"", b"", b"ada", false, b"ada-phone", false, true)
+        defer one_android_drop_hub(hub)
+        TestPhone.set_hub(owner, hub)
+
+        let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+        let model = app.ui.sample_app(.Dark, .Phone)?
+        model.lock_phone = true
+        let host = AndroidHost {
+            owner,
+            surface: ui.android.Surface.new<app.ui.Msg>(4096u64, .Dark),
+            state: AndroidModel { app: move model },
+            demo: false,
+        }
+
+        // Open connection (draining the initial Subscribe). Sync is not Ready yet.
+        apply_news(mut host, .Up { network: acme.clone(), conn_id: 1u64 })
+        let init_cmds: Vec<NetCmd> = []
+        with_hub_blocking(owner) { h => if h.cmds_rx is .Some(rx) { let _ = rx.drain(mut init_cmds) } }
+        assert init_cmds.len() == 1 && init_cmds[0] is .Send { msg: .Subscribe { .. }, .. }
+
+        // Deliver an initial EventBatch with a sequence gap before Sync ever became Ready.
+        let last_seq = host.state.app.state.networks[0].sync.last_seq
+        let gap_event = core.domain.SequencedEvent {
+            seq: last_seq + 2u64,
+            event: .Hidden,
+        }
+        apply_news(mut host, .Heard {
+            network: acme.clone(),
+            conn_id: 1u64,
+            msg: .EventBatch { events: [gap_event] },
+        })
+        let resync_cmds: Vec<NetCmd> = []
+        with_hub_blocking(owner) { h => if h.cmds_rx is .Some(rx) { let _ = rx.drain(mut resync_cmds) } }
+        assert resync_cmds.len() == 1 && resync_cmds[0] is .Send { network, msg: .Subscribe { .. } } && network == acme
+
+        // A second out-of-order EventBatch before resync completes must not spam duplicate Subscribes.
+        let gap_event2 = core.domain.SequencedEvent {
+            seq: last_seq + 3u64,
+            event: .Hidden,
+        }
+        apply_news(mut host, .Heard {
+            network: acme.clone(),
+            conn_id: 1u64,
+            msg: .EventBatch { events: [gap_event2] },
+        })
+        let dup_cmds: Vec<NetCmd> = []
+        with_hub_blocking(owner) { h => if h.cmds_rx is .Some(rx) { let _ = rx.drain(mut dup_cmds) } }
+        assert dup_cmds.is_empty()
+    }
+}

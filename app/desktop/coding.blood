@@ -277,33 +277,54 @@ priv fn is_windows_drive_path(path: str) -> bool {
         && bytes[1] == 58u8
 }
 
+priv fn is_windows_path(path: str) -> bool {
+    is_windows_drive_path(path) || path.starts_with("\\\\")
+}
+
 priv fn safe_join(workdir: str, rel: str) -> Option<str> {
     if rel.is_empty() { return .Some(workdir.clone()) }
-    if rel.starts_with("/") || rel.starts_with("\\") || is_windows_drive_path(rel) { return .None }
-    let norm_rel = rel.replace("\\", "/")
-    for part in norm_rel.split("/") {
+    if is_windows_path(workdir) {
+        if rel.starts_with("/") || rel.starts_with("\\") || is_windows_drive_path(rel) { return .None }
+        let norm_rel = rel.replace("\\", "/")
+        for part in norm_rel.split("/") {
+            if part == ".." || part == "." || part.is_empty() { return .None }
+        }
+        let use_backslash = workdir.contains("\\") && !workdir.contains("/")
+        let sep = if use_backslash { "\\" } else { "/" }
+        let clean_rel = if use_backslash { norm_rel.replace("/", "\\") } else { norm_rel }
+        if workdir.ends_with("/") || workdir.ends_with("\\") {
+            return .Some("$workdir$clean_rel")
+        }
+        return .Some("$workdir$sep$clean_rel")
+    }
+    if rel.starts_with("/") { return .None }
+    for part in rel.split("/") {
         if part == ".." || part == "." || part.is_empty() { return .None }
     }
-    let use_backslash = workdir.contains("\\") && !workdir.contains("/")
-    let sep = if use_backslash { "\\" } else { "/" }
-    let clean_rel = if use_backslash { norm_rel.replace("/", "\\") } else { norm_rel }
-    if workdir.ends_with("/") || workdir.ends_with("\\") {
-        .Some("$workdir$clean_rel")
-    } else {
-        .Some("$workdir$sep$clean_rel")
+    for part in rel.replace("\\", "/").split("/") {
+        if part == ".." { return .None }
     }
+    if workdir.ends_with("/") { .Some("$workdir$rel") } else { .Some("$workdir/$rel") }
 }
 
 priv fn is_within_root(canon_root: str, canon_target: str) -> bool {
-    let root = canon_root.replace("\\", "/")
-    let target = canon_target.replace("\\", "/")
-    while root.len() > 1u64 && root.ends_with("/") && !(is_windows_drive_path(root) && root.len() == 3u64) {
+    if is_windows_path(canon_root) {
+        let root = canon_root.replace("\\", "/")
+        let target = canon_target.replace("\\", "/")
+        while root.len() > 1u64 && root.ends_with("/") && !(is_windows_drive_path(root) && root.len() == 3u64) {
+            root = root[0..root.len() - 1u64].clone()
+        }
+        if target == root { return true }
+        if root.ends_with("/") { return target.starts_with(root) }
+        return target.starts_with("$root/")
+    }
+    let root = canon_root.clone()
+    while root.len() > 1u64 && root.ends_with("/") {
         root = root[0..root.len() - 1u64].clone()
     }
-    if target == root { return true }
-    if root == "/" { return target.starts_with("/") }
-    if root.ends_with("/") { return target.starts_with(root) }
-    target.starts_with("$root/")
+    if canon_target == root { return true }
+    if root == "/" { return canon_target.starts_with("/") }
+    canon_target.starts_with("$root/")
 }
 
 /// Canonicalizes `workdir` and `rel`, rejecting traversal and symlinks that escape the workspace root.
@@ -318,7 +339,7 @@ priv fn resolve_safe_path(workdir: str, rel: str) -> Result<str, str> needs { st
 }
 
 priv fn base_name(path: str) -> str {
-    let trimmed = path.trim().replace("\\", "/")
+    let trimmed = if is_windows_path(path) { path.trim().replace("\\", "/") } else { path.trim().clone() }
     while trimmed.len() > 1 && trimmed.ends_with("/") { trimmed = trimmed[0..trimmed.len() - 1].clone() }
     let parts = trimmed.split("/")
     if parts.len() == 0 { return trimmed }

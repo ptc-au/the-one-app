@@ -1238,7 +1238,8 @@ test "Audit I-5: read_local_file skips files over MAX_PREVIEW_BYTES and symlinks
     }
 }
 
-test "Audit I-13: safe_join and is_within_root support Windows separators and drive-letter roots" {
+test "Audit I-13: safe_join and is_within_root support Windows separators and drive-letter roots without breaking POSIX filenames" {
+    // Windows paths
     assert safe_join("C:\\repo", "src\\main.blood") == .Some("C:\\repo\\src\\main.blood")
     assert safe_join("C:\\repo", "src/main.blood") == .Some("C:\\repo\\src\\main.blood")
     assert safe_join("C:\\", "src/main.blood") == .Some("C:\\src\\main.blood")
@@ -1247,8 +1248,16 @@ test "Audit I-13: safe_join and is_within_root support Windows separators and dr
     assert safe_join("C:\\repo", "src\\..\\secret").is_none()
     assert safe_join("C:\\repo", "C:\\other\\a.txt").is_none()
     assert safe_join("C:\\repo", "D:rel.txt").is_none()
+    assert safe_join("C:\\repo", "\\etc\\passwd").is_none()
+
+    // POSIX paths preserve valid filenames with backslashes/colons while still blocking traversal and sibling escapes.
+    assert safe_join("/repo", "a\\b.txt") == .Some("/repo/a\\b.txt")
+    assert safe_join("/repo", "a:b.txt") == .Some("/repo/a:b.txt")
     assert safe_join("/repo", "src\\..\\etc").is_none()
-    assert safe_join("/repo", "\\etc\\passwd").is_none()
+    assert safe_join("/repo", "../etc/passwd").is_none()
+    assert !is_within_root("/tmp/root", "/tmp/root\\evil")
+    assert is_within_root("/tmp/root", "/tmp/root/a\\b.txt")
+    assert is_within_root("/tmp/root", "/tmp/root/a:b.txt")
 
     assert is_within_root("C:\\repo", "C:\\repo\\src\\main.blood")
     assert is_within_root("C:\\repo", "C:/repo/src/main.blood")
