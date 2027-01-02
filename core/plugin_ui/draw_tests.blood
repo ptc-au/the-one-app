@@ -53,3 +53,44 @@ test "every node is drawn, and says what the person did" {
     assert app.seen[3] is .Avatar("avatar")
     scene.close()
 }
+
+test "draw caps deeply nested plugin UI trees at MAX_UI_DEPTH" {
+    let deep: core.plugins.PluginUiNode = .Text { key: "leaf", text: "Too deep", style: .Body }
+    let i: u64 = 200
+    while i > 0 {
+        i -= 1
+        let children: Vec<core.plugins.PluginUiNode> = [move deep]
+        if i == 5 {
+            children.push(.Text { key: "near", text: "Shallow", style: .Body })
+        }
+        deep = .Column { key: "d_$i", children }
+    }
+    let app = App { node: move deep, seen: [] }
+    let scene = ui.Scene.open<AppMsg>(256, 640.0, 480.0)
+    let _ = scene.step_with(app, mut ui.FakeShell {}, ui.OutlineText {}, view)
+
+    let shallow_id = ui.key("d_0").child("d_1").child("d_2").child("d_3").child("d_4").child("d_5").child("near")
+    assert scene.a11y.speak(shallow_id) == "Shallow, text"
+
+    let leaf_id = ui.key("d_0")
+    for k in 1..200 { leaf_id = leaf_id.child("d_$k") }
+    leaf_id = leaf_id.child("leaf")
+    assert scene.a11y.speak(leaf_id) == ""
+    scene.close()
+}
+
+test "draw caps huge flat plugin UI trees at MAX_UI_NODES" {
+    let items: Vec<core.plugins.PluginUiNode> = []
+    for i in 0..10_000 {
+        items.push(.Text { key: "item_$i", text: "Row $i", style: .Body })
+    }
+    let app = App { node: .Column { key: "flat", children: move items }, seen: [] }
+    let scene = ui.Scene.open<AppMsg>(16_384, 640.0, 480.0)
+    let _ = scene.step_with(app, mut ui.FakeShell {}, ui.OutlineText {}, view)
+
+    let flat = ui.key("flat")
+    assert scene.a11y.speak(flat.child("item_0")) == "Row 0, text"
+    assert scene.a11y.speak(flat.child("item_5000")) == ""
+    assert scene.a11y.speak(flat.child("item_9999")) == ""
+    scene.close()
+}

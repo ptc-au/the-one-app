@@ -168,6 +168,23 @@ priv fn PluginHost.remove_at(mut host: PluginHost, i: u64) needs { PluginNative 
     close_plugin(move plugin)
 }
 
+pub const MAX_PLUGIN_BINARY_BYTES: u64 = 33_554_432
+
+priv fn check_plugin_binary_file(path: str) needs { std.sys.Fs } fails { PluginError } {
+    let st = std.sys.Fs.stat_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { path: io_path, kind } => fail PluginError.Io { message: "$io_path: $kind" },
+    }
+    if st.kind == .Symlink {
+        fail PluginError.Unusable { message: "$path: plugin binary must not be a symlink" }
+    }
+    if st.kind != .File {
+        fail PluginError.Unusable { message: "$path: plugin binary must be a regular file" }
+    }
+    if st.len > MAX_PLUGIN_BINARY_BYTES {
+        fail PluginError.Unusable { message: "$path: plugin binary exceeds $MAX_PLUGIN_BINARY_BYTES byte limit (${st.len} bytes)" }
+    }
+}
+
 priv fn PluginHost.open_code(host: PluginHost, release: PluginRelease, backend: Backend) -> PluginCode needs { PluginNative, std.sys.Fs } fails { PluginError } {
     match backend {
         .Static => {
@@ -176,10 +193,12 @@ priv fn PluginHost.open_code(host: PluginHost, release: PluginRelease, backend: 
         },
         .Dylib => {
             let .Some(path) = release.dylib_path else { fail .NoBuild { backend } }
+            check_plugin_binary_file(path)?
             .Dylib { dylib: PluginDylib.open(path)? }
         },
         .Wasm => {
             let .Some(path) = release.wasm_path else { fail .NoBuild { backend } }
+            check_plugin_binary_file(path)?
             let wasm = std.sys.Fs.read(path) catch {
                 std.sys.IoError { path, kind } => fail PluginError.Io { message: "$path: $kind" },
             }

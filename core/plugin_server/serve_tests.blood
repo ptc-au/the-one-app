@@ -1,0 +1,60 @@
+namespace core.plugin_server
+
+priv layer TestPlugin: ServerPlugin {
+    fn manifest() -> core.plugins.PluginManifest {
+        core.plugins.PluginManifest {
+            id: core.plugins.PluginId.new("test.srv"),
+            name: "Test Server",
+            revision: core.plugins.PluginRevision.new("v1"),
+            server_tools: ["echo"],
+            slots: [],
+        }
+    }
+    fn tool_call(_name: str, input_json: str) -> str fails { core.plugins.PluginFault } {
+        input_json.clone()
+    }
+    fn event(_name: str, _payload_json: str) fails { core.plugins.PluginFault } {}
+}
+
+test "serve ignores blank lines and answers requests cleanly" {
+    provide { TestPlugin, std.sys.Stdio.Capture } {
+        let req = jsonrpc.encode_request(jsonrpc.Request.new(.Int(1), core.plugins.WORKER_MANIFEST.clone()))?
+        let stop = jsonrpc.encode_notification(jsonrpc.Notification.new(core.plugins.WORKER_SHUTDOWN.clone()))?
+        std.sys.Stdio.Capture.feed_text("\n   \t\r\n$req\n\n  \n$stop\n")
+        serve()?
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("\"test.srv\"")
+    }
+}
+
+test "serve rejects an oversized line without newline" {
+    provide { TestPlugin, std.sys.Stdio.Capture } {
+        let chunk = "a".repeat(1_048_576)
+        // Feed > DEFAULT_MAX_PAYLOAD_BYTES (16 MiB) with no trailing newline.
+        for _ in 0..17 {
+            std.sys.Stdio.Capture.feed_text(chunk)
+        }
+        let got: Option<str> = .None
+        serve() catch {
+            core.plugins.PluginFault { message } => { got = .Some(message) },
+            std.sys.IoError { .. } => { assert false },
+        }
+        assert got == .Some("request too large")
+    }
+}
+
+test "serve rejects an oversized line with newline" {
+    provide { TestPlugin, std.sys.Stdio.Capture } {
+        let chunk = "a".repeat(1_048_576)
+        for _ in 0..17 {
+            std.sys.Stdio.Capture.feed_text(chunk)
+        }
+        std.sys.Stdio.Capture.feed_text("\n")
+        let got: Option<str> = .None
+        serve() catch {
+            core.plugins.PluginFault { message } => { got = .Some(message) },
+            std.sys.IoError { .. } => { assert false },
+        }
+        assert got == .Some("request too large")
+    }
+}

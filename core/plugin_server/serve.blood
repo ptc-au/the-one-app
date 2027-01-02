@@ -16,6 +16,10 @@ pub fn serve() needs { ServerPlugin, std.sys.Stdio } fails { std.sys.IoError, co
     while std.sys.Stdio.read_in(mut reader.bytes)? > 0 {
         loop {
             let .Some(line) = reader.take() else { break }
+            if line.len() > jsonrpc.DEFAULT_MAX_PAYLOAD_BYTES {
+                fail core.plugins.PluginFault { message: "request too large" }
+            }
+            if is_blank_line(line.view_of()) { continue }
             let incoming = jsonrpc.parse_incoming_bytes(line.view_of()) catch {
                 jsonrpc.Error { message, .. } => fail core.plugins.PluginFault { message: "the server sent a bad request: $message" },
             }
@@ -29,7 +33,20 @@ pub fn serve() needs { ServerPlugin, std.sys.Stdio } fails { std.sys.IoError, co
             }
             std.sys.Stdio.write_out("$reply\n")?
         }
+        if reader.bytes.len() > jsonrpc.DEFAULT_MAX_PAYLOAD_BYTES {
+            fail core.plugins.PluginFault { message: "request too large" }
+        }
     }
+    if reader.bytes.len() > jsonrpc.DEFAULT_MAX_PAYLOAD_BYTES {
+        fail core.plugins.PluginFault { message: "request too large" }
+    }
+}
+
+priv fn is_blank_line(bytes: [u8]) -> bool {
+    for b in bytes {
+        if b != 32u8 && b != 9u8 && b != 13u8 && b != 10u8 { return false }
+    }
+    true
 }
 
 priv fn answer(request: jsonrpc.Request) -> jsonrpc.Response needs { ServerPlugin } {

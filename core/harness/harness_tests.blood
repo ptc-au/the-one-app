@@ -1322,3 +1322,99 @@ for line in sys.stdin:
         assert ending(r_403) is .TurnFailed { reason } && reason.contains("403 Forbidden") && !reason.starts_with("Authentication required.")
     }
 }
+
+test "secret_read tool calls never retain raw secret bytes and other tool calls redact secrets" {
+    assert is_secret_read_tool("secret_read")
+    assert is_secret_read_tool("SECRET_READ")
+    assert is_secret_read_tool("mcp__the_one_app__secret_read")
+    assert is_secret_read_tool("the-one-app:secret_read")
+    assert is_secret_read_tool("the-one-app/secret_read")
+    assert is_secret_read_tool("one.secret_read")
+    assert !is_secret_read_tool("read")
+    assert !is_secret_read_tool("secret_list")
+    assert !is_secret_read_tool("secret_read_audit")
+
+    // 1. Bare secret_read tool call: safe metadata on input, full redaction on completion/result,
+    // even for arbitrary unprefixed passwords like "hunter2-prod-db".
+    let state: Map<str, ToolCallState> = Map.new()
+    let p_in = merge_tool_call(mut state, ToolCallDelta {
+        call_id: "sec_1",
+        name: .Some("secret_read"),
+        status: .Some("in_progress"),
+        summary: .Some("secret_read prod-db-password"),
+        payload_json: .Some("{\"thing_id\":\"th_123\"}"),
+        raw_input: .Some("{\"thing_id\":\"th_123\"}"),
+    })
+    assert p_in is core.domain.MessagePart.ToolCall {
+        call_id: "sec_1",
+        name: "secret_read",
+        status: "in_progress",
+        summary: "Read secret",
+        payload_json: "{\"thing_id\":\"th_123\"}",
+    }
+
+    let p_out = merge_tool_call(mut state, ToolCallDelta {
+        call_id: "sec_1",
+        name: .None,
+        status: .Some("completed"),
+        summary: .Some("Read hunter2-prod-db"),
+        payload_json: .Some("[{\"type\":\"text\",\"text\":\"hunter2-prod-db\"}]"),
+        content: .Some("[{\"type\":\"text\",\"text\":\"hunter2-prod-db\"}]"),
+    })
+    assert p_out is core.domain.MessagePart.ToolCall {
+        call_id: "sec_1",
+        name: "secret_read",
+        status: "completed",
+        summary: "Read secret",
+        payload_json: "{\"redacted\":true}",
+    }
+    let stored = state.get_cloned("sec_1")
+    assert stored is .Some(st) && !st.payload_json.contains("hunter2") && !st.summary.contains("hunter2")
+        && st.content.is_none() && st.raw_input.is_none()
+
+    // 2. MCP-prefixed secret_read detected via title even when kind is generic ("other").
+    let p_mcp = merge_tool_call(mut state, ToolCallDelta {
+        call_id: "sec_2",
+        name: .Some("other"),
+        status: .Some("in_progress"),
+        summary: .Some("mcp__the_one_app__secret_read"),
+        payload_json: .Some("{\"thing_id\":\"th_9\",\"value\":\"hunter2-prod-db\"}"),
+        raw_input: .Some("{\"thing_id\":\"th_9\",\"value\":\"hunter2-prod-db\"}"),
+    })
+    assert p_mcp is core.domain.MessagePart.ToolCall {
+        summary: "Read secret",
+        payload_json: "{\"redacted\":true}",
+        ..
+    }
+
+    // 3. Defense-in-depth sanitize_tool_part catches unprefixed secret_read parts directly.
+    let raw_part = core.domain.MessagePart.ToolCall {
+        call_id: "sec_3",
+        name: "the-one-app:secret_read",
+        status: "completed",
+        summary: "leaked hunter2-prod-db",
+        payload_json: "{\"value\":\"hunter2-prod-db\"}",
+    }
+    let clean_part = sanitize_tool_part(raw_part)
+    assert clean_part is core.domain.MessagePart.ToolCall {
+        summary: "Read secret",
+        payload_json: "{\"redacted\":true}",
+        ..
+    }
+
+    // 4. All other tool calls redact tokens, URL credentials, and home paths while keeping valid JSON.
+    let p_other = merge_tool_call(mut state, ToolCallDelta {
+        call_id: "cmd_1",
+        name: .Some("bash"),
+        status: .Some("completed"),
+        summary: .Some("Run curl with sk-1234567890abcdef in /Users/alice/work"),
+        payload_json: .Some("{\"token\":\"ghp_abcdef123456\",\"url\":\"https://bob:secret@git.example.com/r?token=xyz\"}"),
+    })
+    let core.domain.MessagePart.ToolCall { summary: other_sum, payload_json: other_json, .. } = p_other else {
+        assert false
+        return
+    }
+    assert !other_sum.contains("sk-1234567890abcdef") && !other_sum.contains("/Users/alice")
+    assert !other_json.contains("ghp_abcdef123456") && !other_json.contains("bob:secret") && !other_json.contains("token=xyz")
+    assert (try std.json.Value.parse(other_json)) is .Ok(_)
+}

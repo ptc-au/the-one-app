@@ -1,0 +1,47 @@
+namespace core.plugin_host
+
+test "open_code rejects symlinks, non-regular files, and binaries over 32 MiB" {
+    provide { std.sys.SystemFs, PluginNative } {
+        let (pid, seq) = std.sys.Fs.temp_seed("plugin-host-sec")
+        let dir = "/tmp/one-plugin-host-sec-$pid-$seq"
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+
+        let target = "$dir/real.wasm"
+        std.sys.Fs.write(target, [0u8, 97u8, 115u8, 109u8])?
+
+        let link = "$dir/link.wasm"
+        std.sys.Fs.symlink(target, link)?
+
+        let big = "$dir/oversized.wasm"
+        {
+            let fd = std.sys.Fs.open(big, std.sys.OpenHow.ReadWriteCreate)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.truncate(fd, MAX_PLUGIN_BINARY_BYTES + 1)?
+        }
+
+        // 0. Regular file within 32 MiB limit passes pre-load check.
+        assert (try check_plugin_binary_file(target)) is .Ok(_)
+
+        let host = PluginHost.new(HostConfig { bundled: [], downloaded: .Wasm })
+        defer host.close()
+
+        let id = core.plugins.PluginId.new("sec.test")
+        let rev = core.plugins.PluginRevision.new("v1")
+
+        // 1. Symlink rejected for both Wasm and Dylib without following it.
+        let sym_rel = PluginRelease { id: id.clone(), revision: rev.clone(), wasm_path: .Some(link.clone()), dylib_path: .Some(link.clone()) }
+        assert (try host.load_with(sym_rel, .Wasm)) is .Err(.Unusable { message }) && message.contains("symlink")
+        assert (try host.load_with(sym_rel, .Dylib)) is .Err(.Unusable { message }) && message.contains("symlink")
+
+        // 2. Directory (non-regular file) rejected for both Wasm and Dylib.
+        let dir_rel = PluginRelease { id: id.clone(), revision: rev.clone(), wasm_path: .Some(dir.clone()), dylib_path: .Some(dir.clone()) }
+        assert (try host.load_with(dir_rel, .Wasm)) is .Err(.Unusable { message }) && message.contains("regular file")
+        assert (try host.load_with(dir_rel, .Dylib)) is .Err(.Unusable { message }) && message.contains("regular file")
+
+        // 3. Oversized (> 32 MiB) binary rejected before reading/loading for both Wasm and Dylib.
+        let big_rel = PluginRelease { id: id.clone(), revision: rev.clone(), wasm_path: .Some(big.clone()), dylib_path: .Some(big.clone()) }
+        assert (try host.load_with(big_rel, .Wasm)) is .Err(.Unusable { message }) && message.contains("limit")
+        assert (try host.load_with(big_rel, .Dylib)) is .Err(.Unusable { message }) && message.contains("limit")
+    }
+}

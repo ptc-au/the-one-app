@@ -1,26 +1,184 @@
 namespace core.runner_cli
 
 test "the command line names each network once, with its device and the agents to use" {
-    let args = cli.parse_versioned<RunnerArgs>("one-runner", "0.1.0", [
-        "--server", "https://one.example.com/join?token=t", "--device", "laptop",
-        "--server", "http://127.0.0.1:8080", "--device", "box",
-        "--driver-override", "codex=/opt/codex-acp --fast",
-    ])?
-    let configs = configs_from(args, "/work", "/data")?
-    assert [c.base_url.clone() for c in configs] == ["https://one.example.com", "http://127.0.0.1:8080"]
-    assert [c.token.clone() for c in configs] == ["t", ""]
-    assert [c.device_id.as_str().to_owned() for c in configs] == ["laptop", "box"]
-    assert configs[1].workdir == "/work" && configs[1].data_dir == "/data" && configs[1].drivers[0].name == "Codex"
-    assert configs[1].drivers[0].command == "/opt/codex-acp" && configs[1].drivers[0].args == ["--fast"]
+    provide { std.sys.Env.Test, std.sys.SystemFs } {
+        let args = cli.parse_versioned<RunnerArgs>("one-runner", "0.1.0", [
+            "--server", "https://one.example.com/join?token=t", "--device", "laptop",
+            "--server", "http://127.0.0.1:8080", "--device", "box",
+            "--driver-override", "codex=/opt/codex-acp --fast",
+        ])?
+        let configs = configs_from(args, "/work", "/data")?
+        assert [c.base_url.clone() for c in configs] == ["https://one.example.com", "http://127.0.0.1:8080"]
+        assert [c.token.clone() for c in configs] == ["t", ""]
+        assert [c.device_id.as_str().to_owned() for c in configs] == ["laptop", "box"]
+        assert configs[1].workdir == "/work" && configs[1].data_dir == "/data" && configs[1].drivers[0].name == "Codex"
+        assert configs[1].drivers[0].command == "/opt/codex-acp" && configs[1].drivers[0].args == ["--fast"]
 
-    assert is_bad(["http://a"], ["x", "y"], "a=b")
-    assert is_bad(["http://a", "http://a"], ["x", "y"], "a=b")
-    assert is_bad(["nonsense"], ["x"], "a=b")
-    assert is_bad(["http://a"], [" "], "a=b")
-    assert is_bad(["http://a"], ["x"], "claude-code")
-    assert is_bad(["http://a"], ["x"], "claude-code= ")
+        assert is_bad(["http://a"], ["x", "y"], "a=b")
+        assert is_bad(["http://a", "http://a"], ["x", "y"], "a=b")
+        assert is_bad(["nonsense"], ["x"], "a=b")
+        assert is_bad(["http://a"], [" "], "a=b")
+        assert is_bad(["http://a"], ["x"], "claude-code")
+        assert is_bad(["http://a"], ["x"], "claude-code= ")
+    }
 }
 
-priv fn is_bad(move server: Vec<str>, move device: Vec<str>, agent: str) -> bool {
+test "bad --server errors never echo invite tokens or credentials" {
+    provide { std.sys.Env.Test, std.sys.SystemFs } {
+        let bad_args = RunnerArgs {
+            server: ["ftp://alice:hunter2@one.example.com/join?token=supersecret999#fragsecret"],
+            device: ["laptop"],
+            workdir: ".",
+            driver_override: [],
+            from_app_data: .None,
+            data: .None,
+        }
+        let .Err(BadArgs { why }) = try configs_from(bad_args, "/work", "/data") else {
+            assert false
+            return
+        }
+        assert !why.contains("supersecret999")
+        assert !why.contains("fragsecret")
+        assert !why.contains("hunter2")
+    }
+}
+
+test "ONE_RUNNER_SERVER supplies servers when --server is omitted" {
+    provide { std.sys.Env.Test, std.sys.SystemFs } {
+        std.sys.Env.Test.set(
+            "ONE_RUNNER_SERVER",
+            "https://a.example.com/join?token=tokA, http://127.0.0.1:9000/join?token=tokB\n",
+        )
+        let args = RunnerArgs {
+            server: [],
+            device: ["dev-a", "dev-b"],
+            workdir: ".",
+            driver_override: [],
+            from_app_data: .None,
+            data: .None,
+        }
+        let configs = configs_from(args, "/work", "/data")?
+        assert configs.len() == 2
+        assert configs[0].base_url == "https://a.example.com" && configs[0].token == "tokA"
+        assert configs[1].base_url == "http://127.0.0.1:9000" && configs[1].token == "tokB"
+    }
+}
+
+test "--server-file loads private invite files and rejects symlinks, dirs, and loose modes" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("runner-cli-srv")?
+        defer dir.close_quiet()
+
+        let good_path = "${dir.path()}/servers.txt"
+        {
+            let fd = std.sys.Fs.open_mode_os(
+                std.path.OsPath.from_str(good_path),
+                std.sys.OpenHow.ReadWriteCreateNoFollow,
+                384u32,
+            )?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(
+                fd,
+                "# comment line\n\nhttps://one.example.com/join?token=filetok1\nhttp://127.0.0.1:7777\n",
+            )?
+        }
+
+        let args = cli.parse_versioned<RunnerArgs>("one-runner", "0.1.0", [
+            "--server-file", good_path.clone(),
+            "--device", "mac",
+            "--device", "linux",
+        ])?
+        let configs = configs_from(args, "/work", "/data")?
+        assert configs.len() == 2
+        assert configs[0].base_url == "https://one.example.com" && configs[0].token == "filetok1"
+        assert configs[1].base_url == "http://127.0.0.1:7777" && configs[1].token == ""
+
+        // Symlink is rejected.
+        let link_path = "${dir.path()}/servers.link"
+        std.sys.Fs.symlink(good_path, link_path)?
+        let link_args = RunnerArgs {
+            server: [],
+            server_file: .Some(link_path),
+            device: ["mac", "linux"],
+            workdir: ".",
+            driver_override: [],
+            from_app_data: .None,
+            data: .None,
+        }
+        assert (try configs_from(link_args, "/work", "/data")) is .Err(BadArgs { why }) && why.contains("symlink")
+
+        // Directory is rejected.
+        let dir_args = RunnerArgs {
+            server: [],
+            server_file: .Some(dir.path().clone()),
+            device: ["mac"],
+            workdir: ".",
+            driver_override: [],
+            from_app_data: .None,
+            data: .None,
+        }
+        assert (try configs_from(dir_args, "/work", "/data")) is .Err(BadArgs { why }) && why.contains("regular file")
+
+        // World/group-readable file (0644) is rejected.
+        let loose_path = "${dir.path()}/loose.txt"
+        {
+            let lfd = std.sys.Fs.open_mode_os(
+                std.path.OsPath.from_str(loose_path),
+                std.sys.OpenHow.ReadWriteCreateNoFollow,
+                420u32,
+            )?
+            defer std.sys.Fs.close_quiet(move lfd)
+            std.sys.Fs.write_all(lfd, "https://one.example.com/join?token=leak\n")?
+        }
+        let loose_args = RunnerArgs {
+            server: [],
+            server_file: .Some(loose_path),
+            device: ["mac"],
+            workdir: ".",
+            driver_override: [],
+            from_app_data: .None,
+            data: .None,
+        }
+        assert (try configs_from(loose_args, "/work", "/data")) is .Err(BadArgs { why }) && why.contains("0600")
+
+        // Both --server and --server-file is rejected.
+        let both_args = RunnerArgs {
+            server: ["https://one.example.com"],
+            server_file: .Some(good_path),
+            device: ["mac"],
+            workdir: ".",
+            driver_override: [],
+            from_app_data: .None,
+            data: .None,
+        }
+        assert (try configs_from(both_args, "/work", "/data")) is .Err(BadArgs { why }) && why.contains("not both")
+    }
+}
+
+priv fn is_bad(move server: Vec<str>, move device: Vec<str>, agent: str) -> bool needs { std.sys.Env, std.sys.Fs } {
     (try configs_from(RunnerArgs { server, device, workdir: ".", driver_override: [agent.clone()], from_app_data: .None, data: .None }, "/work", "/data")) is .Err(_)
+}
+
+test "--from-app-data rejects conflicting server, server-file, device, or data flags" {
+    let ok = RunnerArgs {
+        server: [],
+        server_file: .None,
+        device: [],
+        workdir: ".",
+        driver_override: [],
+        from_app_data: .Some("/app-data"),
+        data: .None,
+    }
+    assert (try check_from_app_data_conflicts(ok)) is .Ok(_)
+
+    let with_file = RunnerArgs {
+        server: [],
+        server_file: .Some("/tmp/servers.txt"),
+        device: [],
+        workdir: ".",
+        driver_override: ["bad-no-equals"],
+        from_app_data: .Some("/app-data"),
+        data: .None,
+    }
+    assert (try check_from_app_data_conflicts(with_file)) is .Err(BadArgs { why }) && why.contains("--from-app-data")
 }

@@ -1003,3 +1003,31 @@ test "LocalHttp.Live.request honors LocalRequest.timeout_ns against a hung local
         assert elapsed_ns < 3_000_000_000
     }
 }
+
+test "why_not, reason_of, not_run, and outcome_of redact secrets before clipping" {
+    let driver = core.harness.DriverSpec.new(
+        "mock", "Mock", "mock", [], .AcpStdio, core.harness.HarnessCapabilities.minimal(),
+    )
+    let w1 = why_not(driver, core.harness.HarnessError.MalformedFrame("bad frame sk-1234567890abcdef at /Users/alice/app"))
+    assert !w1.contains("sk-1234567890abcdef") && !w1.contains("/Users/alice") && w1.contains("[REDACTED]")
+
+    let w2 = why_not(driver, core.harness.HarnessError.Process("https://alice:hunter2@host.example/repo?token=secret123"))
+    assert !w2.contains("hunter2") && !w2.contains("secret123") && w2.contains("[REDACTED]")
+
+    let r1 = reason_of(core.harness.HarnessError.Git("fatal: could not read from https://user:ghp_secret999@github.com/org/repo.git in /home/bob/proj"))
+    assert !r1.contains("ghp_secret999") && !r1.contains("user:") && !r1.contains("/home/bob") && r1.contains("[REDACTED]")
+
+    let r2 = reason_of(core.harness.HarnessError.Protocol("Authorization: Bearer super_secret_tok"))
+    assert !r2.contains("super_secret_tok") && r2.contains("[REDACTED]")
+
+    let nr = not_run("Couldn't load https://u:p@example.com/x?token=tok123")
+    assert nr is .Ended { outcome: .Failed { reason }, .. } && !reason.contains("tok123") && !reason.contains("u:p")
+
+    let out = outcome_of(core.harness.AcpTurnResult {
+        events: [core.harness.HarnessEvent.TurnFailed { reason: "failed with sk-9876543210fedcba" }],
+        stop_reason: .None,
+        exit_code: .Some(1i32),
+        stderr: "Error: token=ghp_fromstderr123\n",
+    })
+    assert out is .Failed { reason } && !reason.contains("sk-9876543210fedcba") && !reason.contains("ghp_fromstderr123")
+}

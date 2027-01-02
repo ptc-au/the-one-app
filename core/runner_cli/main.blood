@@ -3,10 +3,11 @@ namespace core.runner_cli
 @derive(Eq, Show, cli.Command)
 @cli.Command(
     about: "Run the One App's threads on this computer",
-    after_help: "To serve several networks, repeat --server, with a --device for each in the same order. To serve all that the app has joined, now and later, use --from-app-data.",
+    after_help: "To serve several networks, repeat --server (or use --server-file / ONE_RUNNER_SERVER), with a --device for each in the same order. To serve all that the app has joined, now and later, use --from-app-data.",
 )
 pub struct RunnerArgs {
     @cli.Command(value_name: "URL", help: "invite link of a network this computer is enrolled in") pub server: Vec<str>,
+    @cli.Command(value_name: "FILE", help: "read invite links from a private file, one per line") pub server_file: Option<str> = .None,
     @cli.Command(value_name: "ID", help: "what that network calls this computer") pub device: Vec<str>,
     @cli.Command(default: ".", value_name: "DIR", help: "where the agents work") pub workdir: str,
     @cli.Command(value_name: "ID=COMMAND", help: "start an agent with a command of your own, such as claude-code=/opt/acp/claude") pub driver_override: Vec<str>,
@@ -16,6 +17,8 @@ pub struct RunnerArgs {
 
 /// How often the process looks whether its networks are done.
 priv const QUIT_CHECK_NS: u64 = 250_000_000
+priv const SERVER_ENV: str = "ONE_RUNNER_SERVER"
+priv const GROUP_OTHER_MASK: u16 = 63u16
 
 pub struct BadArgs { pub why: str }
 
@@ -35,6 +38,12 @@ priv fn complain(why: str) -> u8 needs { std.sys.Stdio } {
     2
 }
 
+priv fn check_from_app_data_conflicts(args: RunnerArgs) fails { BadArgs } {
+    if args.from_app_data.is_some() && (args.server.len() > 0 || args.server_file.is_some() || args.device.len() > 0 || args.data.is_some()) {
+        fail BadArgs { why: "--from-app-data already says which networks to serve and where" }
+    }
+}
+
 priv fn start(args: RunnerArgs)
     needs {
         std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll,
@@ -42,13 +51,14 @@ priv fn start(args: RunnerArgs)
     }
     fails { BadArgs, std.sys.IoError }
 {
+    check_from_app_data_conflicts(args)?
     let workdir = std.sys.Fs.resolve(args.workdir)?
     if std.sys.Fs.stat(workdir)?.kind != .Dir { fail BadArgs { why: "--workdir $workdir isn't a folder" } }
     let data_dir: str = match args.from_app_data { .Some(dir) => dir.clone(), .None => args.data.clone() ?? core.runner.app_data_dir() ?? "" }
-    let configs = if args.from_app_data.is_some() { [] } else { configs_from(args, workdir, data_dir)? }
-    let drivers = drivers_from(args)?
-    if args.from_app_data.is_some() && (args.server.len() > 0 || args.device.len() > 0 || args.data.is_some()) {
-        fail BadArgs { why: "--from-app-data already says which networks to serve and where" }
+    let (drivers, configs): (Vec<core.harness.DriverSpec>, Vec<core.runner.RunnerConfig>) = if args.from_app_data.is_some() {
+        (drivers_from(args)?, [])
+    } else {
+        ([], configs_from(args, workdir, data_dir)?)
     }
     std.sys.Process.ignore_sigpipe()
     let signals = std.sys.Signals.open([.Int, .Term])?
@@ -71,19 +81,86 @@ priv fn start(args: RunnerArgs)
     }
 }
 
+/// Strips query and fragment (which carry invite tokens) and redacts any embedded credentials.
+priv fn safe_server_label(raw: str) -> str {
+    let cut = raw.len()
+    if (try raw.find("?")) is .Ok(at) && at < cut { cut = at }
+    if (try raw.find("#")) is .Ok(at) && at < cut { cut = at }
+    core.harness.redact_secrets(raw[0..cut])
+}
+
+priv fn read_server_file(path: str) -> Vec<str> needs { std.sys.Fs } fails { BadArgs } {
+    let st = std.sys.Fs.stat_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { kind, .. } => fail BadArgs { why: "--server-file: ${kind.message()}" },
+    }
+    if st.kind == .Symlink {
+        fail BadArgs { why: "--server-file must not be a symlink" }
+    }
+    if st.kind != .File {
+        fail BadArgs { why: "--server-file must be a regular file" }
+    }
+    if (st.mode & GROUP_OTHER_MASK) != 0u16 {
+        fail BadArgs { why: "--server-file must not be accessible by group or others (chmod 0600)" }
+    }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => fail BadArgs { why: "--server-file: ${kind.message()}" },
+        std.Malformed { .. } => fail BadArgs { why: "--server-file isn't valid UTF-8" },
+    }
+    let out: Vec<str> = []
+    for line in text.split("\n") {
+        let trimmed = line.trim()
+        if trimmed.is_empty() || trimmed.starts_with("#") { continue }
+        out.push(trimmed.clone())
+    }
+    if out.len() == 0 {
+        fail BadArgs { why: "--server-file has no server URLs" }
+    }
+    out
+}
+
+priv fn parse_server_env(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in raw.split("\n") {
+        for part in line.split(",") {
+            let trimmed = part.trim()
+            if !trimmed.is_empty() { out.push(trimmed.clone()) }
+        }
+    }
+    out
+}
+
+priv fn servers_from(args: RunnerArgs) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { BadArgs } {
+    if args.server.len() > 0 && args.server_file.is_some() {
+        fail BadArgs { why: "use either --server or --server-file, not both" }
+    }
+    if args.server.len() > 0 {
+        return args.server.clone()
+    }
+    if args.server_file is .Some(path) {
+        return read_server_file(path)?
+    }
+    if std.sys.Env.var(SERVER_ENV) is .Some(raw) {
+        let from_env = parse_server_env(raw)
+        if from_env.len() > 0 { return from_env }
+    }
+    fail BadArgs { why: "say which network to serve with --server, --server-file, or $SERVER_ENV" }
+}
+
 /// Reads the arguments into one config for each network.
-pub fn configs_from(args: RunnerArgs, workdir: str, data_dir: str) -> Vec<core.runner.RunnerConfig> fails { BadArgs } {
-    if args.server.len() == 0 { fail BadArgs { why: "say which network to serve with --server" } }
-    if args.server.len() != args.device.len() { fail BadArgs { why: "each --server needs a --device" } }
+pub fn configs_from(args: RunnerArgs, workdir: str, data_dir: str) -> Vec<core.runner.RunnerConfig>
+    needs { std.sys.Env, std.sys.Fs } fails { BadArgs }
+{
+    let servers = servers_from(args)?
+    if servers.len() != args.device.len() { fail BadArgs { why: "each --server needs a --device" } }
     let drivers = drivers_from(args)?
     let out: Vec<core.runner.RunnerConfig> = []
-    for i in 0..args.server.len() {
-        let invite = core.client.parse_invite(args.server[i], .None) catch {
-            bad => fail BadArgs { why: "--server ${args.server[i]}: ${bad.describe()}" },
+    for i in 0..servers.len() {
+        let invite = core.client.parse_invite(servers[i], .None) catch {
+            bad => fail BadArgs { why: "--server ${safe_server_label(servers[i])}: ${core.harness.redact_secrets(bad.describe())}" },
         }
         if args.device[i].trim().is_empty() { fail BadArgs { why: "--device must not be blank" } }
         for other in out {
-            if other.base_url == invite.base_url { fail BadArgs { why: "--server ${invite.base_url} is there twice" } }
+            if other.base_url == invite.base_url { fail BadArgs { why: "--server ${safe_server_label(invite.base_url)} is there twice" } }
         }
         out.push(core.runner.RunnerConfig {
             base_url: invite.base_url.clone(),
@@ -106,11 +183,11 @@ priv fn drivers_from(args: RunnerArgs) -> Vec<core.harness.DriverSpec> fails { B
 
 /// Reads `id=command and its arguments`, which are split at spaces. The agent has to speak ACP.
 priv fn parse_driver(text: str) -> core.harness.DriverSpec fails { BadArgs } {
-    let at = text.find("=") catch { std.NotFound { .. } => fail BadArgs { why: "--driver-override needs ID=COMMAND, not $text" } }
+    let at = text.find("=") catch { std.NotFound { .. } => fail BadArgs { why: "--driver-override needs ID=COMMAND, not ${core.harness.redact_secrets(text)}" } }
     let id = text[0..at].trim().clone()
     let command = text[at + 1..text.len()].clone()
     let words = [w.clone() for w in command.split(" ") if !w.is_empty()]
-    if id.is_empty() || words.len() == 0 { fail BadArgs { why: "--driver-override needs ID=COMMAND, not $text" } }
+    if id.is_empty() || words.len() == 0 { fail BadArgs { why: "--driver-override needs ID=COMMAND, not ${core.harness.redact_secrets(text)}" } }
     let (name, capabilities) = match core.harness.lookup_driver(id) {
         .Ok(spec) => (spec.name.clone(), spec.capabilities),
         .Err(_) => (id.clone(), core.harness.HarnessCapabilities.minimal()),

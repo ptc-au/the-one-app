@@ -54,7 +54,7 @@ priv fn work(
     }
 }
 
-priv fn not_run(why: str) -> Report { .Ended { outcome: .Failed { reason: clip(why, MAX_REASON_BYTES) }, checkpoint: .None } }
+priv fn not_run(why: str) -> Report { .Ended { outcome: .Failed { reason: clip(core.harness.redact_secrets(why), MAX_REASON_BYTES) }, checkpoint: .None } }
 
 /// Runs the turn where its thread works.
 priv fn run_in_folder(
@@ -74,7 +74,10 @@ priv fn run_in_folder(
     run_turn(RunnerConfig { workdir: folder, ..config.clone() }, turn, signals, reports, stopping)
 }
 
-priv fn reason_of(e: core.harness.HarnessError) -> str { if e is .Git(why) { why.clone() } else { "$e" } }
+priv fn reason_of(e: core.harness.HarnessError) -> str {
+    let raw = if e is .Git(why) { why.clone() } else { "$e" }
+    core.harness.redact_secrets(raw)
+}
 
 /// The turn with everything its agent has to know in the prompt. A mention gets what was said in its thread so far.
 priv fn with_thread(config: RunnerConfig, turn: Turn) -> Turn
@@ -121,7 +124,7 @@ priv fn run_turn(
                 match event {
                     .TextDelta { text } => tell(reports, turn, .Said { text: text.clone() }),
                     .DriverSession { driver_session_id } => tell(reports, turn, .Session { driver_session_id: driver_session_id.clone() }),
-                    .Part { part } => tell(reports, turn, .Step { part: part.clone() }),
+                    .Part { part } => tell(reports, turn, .Step { part: core.harness.sanitize_tool_part(part) }),
                     // The rest shows in the result, and the permission callback asks for itself.
                     .TurnStarted | .NeedsYou { .. } | .TurnCompleted | .TurnCancelled { .. } | .TurnFailed { .. } => {},
                 }
@@ -190,7 +193,7 @@ priv fn outcome_of(result: core.harness.AcpTurnResult) -> Outcome {
         match result.events[i] {
             .TurnCompleted => return .Completed,
             .TurnCancelled { .. } => return .Cancelled,
-            .TurnFailed { reason } => return .Failed { reason: clip(with_error_line(reason, result.stderr), MAX_REASON_BYTES) },
+            .TurnFailed { reason } => return .Failed { reason: clip(core.harness.redact_secrets(with_error_line(reason, result.stderr)), MAX_REASON_BYTES) },
             .TurnStarted | .DriverSession { .. } | .TextDelta { .. } | .Part { .. } | .NeedsYou { .. } => {},
         }
     }
@@ -203,10 +206,11 @@ priv fn with_error_line(reason: str, stderr: str) -> str {
 }
 
 priv fn why_not(driver: core.harness.DriverSpec, e: core.harness.HarnessError) -> str {
-    match e {
+    let raw = match e {
         .Process(why) => "Couldn't run ${driver.name} on this computer: $why",
         .UnknownDriver { .. } | .Protocol(_) | .MalformedFrame(_) | .Git(_) => "${driver.name} failed: $e",
     }
+    core.harness.redact_secrets(raw)
 }
 
 /// Saves the files as they are now, when they are in a Git repository. A turn goes on without it.

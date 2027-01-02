@@ -18,7 +18,8 @@ linear struct WorkerProcess {
 fn launch(config: WorkerConfig) -> (WorkerProcess, core.plugins.PluginManifest)
     needs { std.sys.Process, std.sys.Clock } fails { WorkerError }
 {
-    let io = std.sys.spawn_io(config.command, std.sys.SpawnOptions.piped()) catch {
+    let cmd = sanitized_command(config)
+    let io = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
         std.sys.IoError { kind, path } => fail .CannotStart { message: "$path: ${kind.message()}" },
     }
     let process = WorkerProcess { io, reader: core.plugins.LineReader.new(), stderr: std.bytes.Bytes.new(), stderr_bytes: config.stderr_bytes }
@@ -30,6 +31,91 @@ fn launch(config: WorkerConfig) -> (WorkerProcess, core.plugins.PluginManifest)
         },
     }
     (process, manifest)
+}
+
+priv fn env_key_of(entry: str) -> Option<str> {
+    match try entry.find("=") {
+        .Ok(at) if at > 0 => .Some(entry[0..at].clone()),
+        _ => .None,
+    }
+}
+
+priv fn is_valid_env_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == 0u8 || b == 61u8 { return false }
+    }
+    true
+}
+
+/// Reads a single environment variable from the parent process without inheriting any other vars.
+priv fn parent_env_var(key: str) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("printenv")
+    std.sys.arg(mut cmd, key)
+    let .Ok(out) = try std.sys.Process.run_status(cmd) else { return .None }
+    if out.status != (.Code { code: 0u8 }) { return .None }
+    let val = out.stdout
+    if val.ends_with("\n") {
+        .Some(val[0..val.len() - 1].clone())
+    } else {
+        .Some(val)
+    }
+}
+
+/// Builds an explicit environment containing only allowlisted parent variables plus any explicit
+/// `command.env` entries, so a plugin worker never inherits parent secrets.
+priv fn filter_env_entries(
+    parent_vars: [(str, str)],
+    allowlist: [str],
+    explicit: [str],
+) -> Vec<str> {
+    let explicit_keys: Set<str> = Set.new()
+    for entry in explicit {
+        if env_key_of(entry) is .Some(k) { let _ = explicit_keys.insert(k) }
+    }
+    let allowed_keys: Set<str> = Set.new()
+    for key in allowlist {
+        if is_valid_env_name(key) && !explicit_keys.contains(key) {
+            let _ = allowed_keys.insert(key.clone())
+        }
+    }
+    let out: Vec<str> = []
+    let added: Set<str> = Set.new()
+    for (k, v) in parent_vars {
+        if allowed_keys.contains(k) && added.insert(k.clone()) {
+            out.push("$k=$v")
+        }
+    }
+    for entry in explicit {
+        out.push(entry.clone())
+    }
+    out
+}
+
+priv fn sanitized_command(config: WorkerConfig) -> std.sys.Command needs { std.sys.Process } {
+    let explicit = match config.command.env {
+        .Some(entries) => entries.clone(),
+        .None => [],
+    }
+    let parent_vars: Vec<(str, str)> = []
+    let seen: Set<str> = Set.new()
+    for key in config.env_allowlist {
+        if !is_valid_env_name(key) || !seen.insert(key.clone()) { continue }
+        if parent_env_var(key) is .Some(val) {
+            parent_vars.push((key.clone(), val))
+        }
+    }
+    let entries = filter_env_entries(parent_vars, config.env_allowlist, explicit)
+    let cmd = std.sys.command(config.command.program)
+    cmd.args = config.command.args.clone()
+    cmd.cwd = config.command.cwd.clone()
+    cmd.env = .Some(entries)
+    cmd.stdout = config.command.stdout.clone()
+    cmd.stderr = config.command.stderr.clone()
+    cmd.timeout_ns = config.command.timeout_ns
+    cmd.raw_win_args = config.command.raw_win_args.clone()
+    cmd
 }
 
 priv fn read_manifest(config: WorkerConfig, response: jsonrpc.Response) -> core.plugins.PluginManifest fails { WorkerError } {

@@ -1,6 +1,8 @@
 namespace core.plugin_ui
 
 priv const GAP: f32 = 8.0
+pub const MAX_UI_DEPTH: u64 = 64
+pub const MAX_UI_NODES: u64 = 4_096
 
 /// Draws `node`. `send` turns what the person does into the app's message, and `built_in` draws the
 /// app's own component by its name and props.
@@ -10,10 +12,24 @@ pub fn draw<Msg: std.Storable>(
     send: |move core.plugins.PluginUiEvent| -> Msg,
     built_in: |mut ui.View<Msg>, str, str| -> (),
 ) {
+    let remaining: u64 = MAX_UI_NODES
+    draw_bounded(mut v, node, 0, mut remaining, send, built_in)
+}
+
+priv fn draw_bounded<Msg: std.Storable>(
+    mut v: ui.View<Msg>,
+    node: core.plugins.PluginUiNode,
+    depth: u64,
+    mut remaining: u64,
+    send: |move core.plugins.PluginUiEvent| -> Msg,
+    built_in: |mut ui.View<Msg>, str, str| -> (),
+) {
+    if depth >= MAX_UI_DEPTH || remaining == 0 { return }
+    remaining -= 1
     match node {
-        .Column { key, children } => v.col(key, ui.Box { gap: GAP }) { mut v => draw_all(mut v, children, send, built_in) },
-        .Row { key, children } => v.row(key, ui.Box { gap: GAP }) { mut v => draw_all(mut v, children, send, built_in) },
-        .Scroll { key, children } => v.scroll(key, ui.Box { gap: GAP, h: .Fill }) { mut v => draw_all(mut v, children, send, built_in) },
+        .Column { key, children } => v.col(key, ui.Box { gap: GAP }) { mut v => draw_all(mut v, children, depth + 1, mut remaining, send, built_in) },
+        .Row { key, children } => v.row(key, ui.Box { gap: GAP }) { mut v => draw_all(mut v, children, depth + 1, mut remaining, send, built_in) },
+        .Scroll { key, children } => v.scroll(key, ui.Box { gap: GAP, h: .Fill }) { mut v => draw_all(mut v, children, depth + 1, mut remaining, send, built_in) },
         .Text { key, text, style } => {
             let style = v.style(text_style(style))
             v.text(key, text, style)
@@ -28,10 +44,16 @@ pub fn draw<Msg: std.Storable>(
 priv fn draw_all<Msg: std.Storable>(
     mut v: ui.View<Msg>,
     nodes: [core.plugins.PluginUiNode],
+    depth: u64,
+    mut remaining: u64,
     send: |move core.plugins.PluginUiEvent| -> Msg,
     built_in: |mut ui.View<Msg>, str, str| -> (),
 ) {
-    for node in nodes { draw(mut v, node, send, built_in) }
+    if depth >= MAX_UI_DEPTH || remaining == 0 { return }
+    for node in nodes {
+        if remaining == 0 { break }
+        draw_bounded(mut v, node, depth, mut remaining, send, built_in)
+    }
 }
 
 priv fn text_style(style: core.plugins.TextStyle) -> ui.Style {

@@ -541,6 +541,92 @@ priv fn can_load_session(init_result: str) -> bool {
     json_field(val, "agentCapabilities") is .Some(caps) && json_bool(caps, "loadSession") == .Some(true)
 }
 
+priv const REDACTED_PAYLOAD_JSON: str = "{\"redacted\":true}"
+priv const SECRET_READ_SUMMARY: str = "Read secret"
+priv const SAFE_SECRET_META_KEYS: [str; 4] = ["thing_id", "id", "name", "secret_id"]
+
+/// Returns true if `name` refers to a `secret_read` tool (bare or MCP-prefixed).
+pub fn is_secret_read_tool(name: str) -> bool {
+    let low = std.text.lower(name.trim())
+    low == "secret_read"
+        || low.ends_with("__secret_read")
+        || low.ends_with(":secret_read")
+        || low.ends_with("/secret_read")
+        || low.ends_with(".secret_read")
+}
+
+priv fn first_word(text: str) -> str {
+    let trimmed = text.trim()
+    let end = trimmed.skip_bytes(0, { b => b != 32 && b != 9 && b != 10 && b != 13 && b != 40 })
+    trimmed[0..end].clone()
+}
+
+priv fn is_secret_read_call(name: str, summary: str) -> bool {
+    is_secret_read_tool(name) || is_secret_read_tool(first_word(summary))
+}
+
+priv fn sanitize_secret_read_payload(status: str, payload_json: str, has_output: bool) -> str {
+    let low_status = std.text.lower(status.trim())
+    if has_output || low_status != "in_progress" {
+        return REDACTED_PAYLOAD_JSON.clone()
+    }
+    let .Ok(std.json.Value.Object { keys, values }) = try std.json.Value.parse(payload_json) else {
+        return REDACTED_PAYLOAD_JSON.clone()
+    }
+    let kept: Vec<str> = []
+    for i in 0..keys.len() {
+        let k = std.text.lower(keys[i])
+        if k == "value" || k == "secret" || k == "output" || k == "result" || k == "content" || k == "text" {
+            return REDACTED_PAYLOAD_JSON.clone()
+        }
+        if SAFE_SECRET_META_KEYS.any({ allowed => k == allowed }) {
+            if values[i] is std.json.Value.Str { value } {
+                let safe_val = redact_secrets(value)
+                kept.push("${std.json.encode(keys[i])}:${std.json.encode(safe_val)}")
+            }
+        }
+    }
+    if kept.len() == 0 {
+        REDACTED_PAYLOAD_JSON.clone()
+    } else {
+        "{${std.text.join(kept, ",")}}"
+    }
+}
+
+/// Sanitizes a `MessagePart` before persistence or streaming: `secret_read` tool calls never
+/// retain raw secret bytes, and all other tool calls are passed through `redact_secrets`.
+pub fn sanitize_tool_part(part: core.domain.MessagePart) -> core.domain.MessagePart {
+    match part {
+        .ToolCall { call_id, name, status, summary, payload_json } => {
+            if is_secret_read_call(name, summary) {
+                core.domain.MessagePart.ToolCall {
+                    call_id: call_id.clone(),
+                    name: name.clone(),
+                    status: status.clone(),
+                    summary: SECRET_READ_SUMMARY.clone(),
+                    payload_json: sanitize_secret_read_payload(status, payload_json, false),
+                }
+            } else {
+                core.domain.MessagePart.ToolCall {
+                    call_id: call_id.clone(),
+                    name: name.clone(),
+                    status: status.clone(),
+                    summary: redact_secrets(summary),
+                    payload_json: redact_secrets(payload_json),
+                }
+            }
+        },
+        other => other.clone(),
+    }
+}
+
+priv fn redact_opt(val: Option<str>) -> Option<str> {
+    match val {
+        .Some(s) => .Some(redact_secrets(s)),
+        .None => .None,
+    }
+}
+
 /// Merges a partial `tool_call` or `tool_call_update` delta into the per-turn tool-call
 /// state map, preserving previously received fields when omitted by later updates.
 pub fn merge_tool_call(
@@ -548,7 +634,9 @@ pub fn merge_tool_call(
     move delta: ToolCallDelta,
 ) -> core.domain.MessagePart {
     let call_id = delta.call_id.clone()
-    let merged = match state.get_cloned(call_id) {
+    let has_output = delta.content.is_some()
+        || (delta.payload_json.is_some() && delta.payload_json != delta.raw_input)
+    let raw_merged = match state.get_cloned(call_id) {
         .Some(prev) => ToolCallState {
             call_id: prev.call_id,
             name: delta.name ?? prev.name,
@@ -574,6 +662,28 @@ pub fn merge_tool_call(
                 content: delta.content,
             }
         },
+    }
+    let merged = if is_secret_read_call(raw_merged.name, raw_merged.summary) {
+        let safe_payload = sanitize_secret_read_payload(raw_merged.status, raw_merged.payload_json, has_output)
+        ToolCallState {
+            call_id: raw_merged.call_id,
+            name: raw_merged.name,
+            status: raw_merged.status,
+            summary: SECRET_READ_SUMMARY.clone(),
+            payload_json: move safe_payload,
+            raw_input: .None,
+            content: .None,
+        }
+    } else {
+        ToolCallState {
+            call_id: raw_merged.call_id,
+            name: raw_merged.name,
+            status: raw_merged.status,
+            summary: redact_secrets(raw_merged.summary),
+            payload_json: redact_secrets(raw_merged.payload_json),
+            raw_input: redact_opt(raw_merged.raw_input),
+            content: redact_opt(raw_merged.content),
+        }
     }
     let part = core.domain.MessagePart.ToolCall {
         call_id: merged.call_id.clone(),

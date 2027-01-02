@@ -35,6 +35,8 @@ pub struct WorkerConfig {
     pub id: core.plugins.PluginId,
     pub revision: core.plugins.PluginRevision,
     pub command: std.sys.Command,
+    /// Parent environment variables copied into the worker process. Everything else is stripped.
+    pub env_allowlist: Vec<str> = ["PATH", "LANG", "LC_ALL", "TMPDIR"],
     pub start_timeout: std.time.Duration = std.time.seconds(10),
     pub call_timeout: std.time.Duration = std.time.seconds(30),
     /// How long a worker has to finish up before it's killed.

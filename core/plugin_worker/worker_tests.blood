@@ -1,0 +1,86 @@
+namespace core.plugin_worker
+
+priv const ENV_WORKER_PY: str = """
+import json, os, sys
+
+MANIFEST = {
+    "id": {"raw": "env.probe"},
+    "name": "Env Probe",
+    "revision": {"raw": "v1"},
+    "server_tools": ["env"],
+    "slots": [],
+}
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "plugin/shutdown":
+        break
+    mid = msg.get("id")
+    if method == "plugin/manifest":
+        out = {"jsonrpc": "2.0", "id": mid, "result": MANIFEST}
+    elif method == "plugin/tool_call":
+        payload = json.dumps(dict(os.environ))
+        out = {"jsonrpc": "2.0", "id": mid, "result": {"output_json": payload}}
+    else:
+        out = {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "unknown"}}
+    print(json.dumps(out), flush=True)
+"""
+
+test "filter_env_entries strips parent secrets and keeps only allowlisted and explicit vars" {
+    let parent = [
+        ("PATH", "/usr/bin:/bin"),
+        ("LANG", "en_US.UTF-8"),
+        ("ONE_SECRET_TEST", "super-secret-value"),
+        ("AWS_SECRET_ACCESS_KEY", "top-secret"),
+        ("HOME", "/home/alice"),
+    ]
+    let kept = filter_env_entries(parent, ["PATH", "LANG", "LC_ALL", "TMPDIR"], ["PLUGIN_FLAG=1"])
+    assert kept.contains("PATH=/usr/bin:/bin")
+    assert kept.contains("LANG=en_US.UTF-8")
+    assert kept.contains("PLUGIN_FLAG=1")
+    for entry in kept {
+        assert !entry.contains("ONE_SECRET_TEST")
+        assert !entry.contains("super-secret-value")
+        assert !entry.contains("AWS_SECRET_ACCESS_KEY")
+        assert !entry.contains("HOME=")
+    }
+}
+
+test "spawned plugin worker does not inherit parent secret env vars" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        // Spawn a real worker process with default allowlist + one explicit var.
+        let cmd = std.sys.command("python3")
+        cmd.args = ["-c", ENV_WORKER_PY.clone()]
+        cmd.env = .Some(["PLUGIN_EXPLICIT=allowed-val"])
+        let cfg = WorkerConfig {
+            id: core.plugins.PluginId.new("env.probe"),
+            revision: core.plugins.PluginRevision.new("v1"),
+            command: move cmd,
+        }
+        let worker = PluginWorker.start(move cfg)?
+        defer { let _ = worker.stop() }
+
+        let env_json = worker.tool_call("env", "{}")?
+        assert env_json.contains("\"PLUGIN_EXPLICIT\"") && env_json.contains("allowed-val")
+        assert !env_json.contains("ONE_SECRET_TEST") && !env_json.contains("super-secret-value")
+        assert !env_json.contains("\"HOME\"")
+
+        // Removing PATH from env_allowlist strips PATH from the child process too.
+        let cmd2 = std.sys.command("python3")
+        cmd2.args = ["-c", ENV_WORKER_PY.clone()]
+        let cfg2 = WorkerConfig {
+            id: core.plugins.PluginId.new("env.probe"),
+            revision: core.plugins.PluginRevision.new("v1"),
+            command: move cmd2,
+            env_allowlist: ["LANG"],
+        }
+        let worker2 = PluginWorker.start(move cfg2)?
+        defer { let _ = worker2.stop() }
+
+        let env_json2 = worker2.tool_call("env", "{}")?
+        assert !env_json2.contains("\"PATH\"")
+        assert !env_json2.contains("ONE_SECRET_TEST")
+        assert !env_json2.contains("\"HOME\"")
+    }
+}
