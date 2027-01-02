@@ -301,7 +301,7 @@ test "a thread starts on a usable device, and opens once the server has it" {
     assert s.says("Opus") && s.says("This device")
 
     assert s.click("Opus")
-    assert s.says("Codex") && s.says("Antigravity") && s.says("Pi") && s.says("OpenCode") && s.says("Cursor")
+    assert s.says("Codex") && s.says("Antigravity") && !s.says("Pi CLI") && s.says("OpenCode") && s.says("Cursor")
     assert s.click("GPT-6.3-Astra")
     assert s.click("This device")
     assert !s.says("Yours")
@@ -2782,7 +2782,8 @@ test "Slice T1: searchable model picker with 260 OpenCode models, Show all toggl
     let _ = s.app.receive(acme_id(), .DeviceProvidersUpdated { device_id: dev.clone(), providers: live_provs })
     assert core.client.models_for_device(s.app.state.networks[0], .Some(dev.clone()), "opencode").len() == 260
 
-    // Open thread s3 and open model picker: OpenCode starts collapsed to 8 + "Show all 260 models", Cursor shows "Not installed".
+    // Open thread s3 (opencode) and open model picker: OpenCode starts collapsed to 8 + "Show all 260 models";
+    // uninstalled/disabled Cursor is hidden because it is not the thread's selected harness.
     s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
     s.app.update(.OpenScopedPicker {
         picker: .Harness,
@@ -2791,8 +2792,27 @@ test "Slice T1: searchable model picker with 260 OpenCode models, Show all toggl
     })
     s.redraw()
     assert s.says("Show all 260 models")
-    assert s.says("Not installed")
+    assert !s.says("Cursor") && !s.says("Not installed")
     assert !s.says("DeepSeek V4.1 Flash")
+
+    // On thread s5 (whose currently selected harness IS cursor), Cursor remains visible with its "Not installed" badge.
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s5") }))
+    s.app.update(.OpenScopedPicker {
+        picker: .Harness,
+        target: .Existing { network: acme_id(), thread: chat("s5") },
+        at: Spot { x: 400.0, y: 700.0, h: 28.0 },
+    })
+    s.redraw()
+    assert s.says("Cursor") && s.says("Not installed")
+
+    // Return to thread s3 for expansion + search assertions.
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
+    s.app.update(.OpenScopedPicker {
+        picker: .Harness,
+        target: .Existing { network: acme_id(), thread: chat("s3") },
+        at: Spot { x: 400.0, y: 700.0, h: 28.0 },
+    })
+    s.redraw()
 
     // Toggle "Show all 260 models" expands OpenCode.
     s.app.update(.ModelPickerToggleExpand("opencode"))
@@ -4107,4 +4127,97 @@ test "sidebar drag-and-drop reorders Pinned threads and persists via SetThreadPi
     assert s.app.pinned_threads.get_cloned(acme_id()) == .Some([chat("s3"), chat("s1")])
     let pin_effects: Vec<Effect> = [e.clone() for e in s.app.take_effects() if e is .SetThreadPin { .. }]
     assert pin_effects.len() == 4
+}
+
+test "sidebar drag survives live row insertion above dragged item and never locks the window" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Fold { network: acme_id(), id: ws("ada-home") })
+    s.app.update(.Fold { network: acme_id(), id: ws("mobile") })
+    s.redraw()
+
+    let .Some(web) = s.find("Website") else { assert false; return }
+    assert web.x < 240.0
+    s.point(.Down { x: web.x, y: web.y }, .Left)
+    s.point(.Move { x: web.x, y: web.y - 12.0 }, .Left)
+    assert s.app.sidebar_drag is .Some(d) && d.active
+
+    // A new AI Thread arrives in Product above Website mid-drag, shifting Website's positional index.
+    let seq = s.app.state.networks[0].sync.last_seq + 1
+    let _ = s.app.receive(acme_id(), .EventBatch {
+        events: [core.domain.SequencedEvent {
+            seq,
+            event: .ThreadCreated {
+                id: chat("s-mid-drag"),
+                workspace_id: ws("product"),
+                device_id: .None,
+                title: "Mid-drag incoming thread",
+                at_ms: 8_100_000i64,
+            },
+        }],
+    })
+    s.redraw()
+
+    // Releasing the pointer cleanly finishes the drag on Website's stable row identity.
+    s.point(.Up { x: web.x + 280.0, y: web.y - 12.0 }, .Left)
+    assert s.app.sidebar_drag.is_none()
+
+    // Subsequent clicks work immediately — clicking Board opens Board!
+    assert s.click("Board")
+    assert s.app.state.view == page(acme_id(), "board")
+}
+
+test "sidebar drag auto-clears when dragged Workspace is archived mid-drag and clicks stay responsive" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Fold { network: acme_id(), id: ws("ada-home") })
+    s.app.update(.Fold { network: acme_id(), id: ws("mobile") })
+    s.redraw()
+
+    let .Some(web) = s.find("Website") else { assert false; return }
+    assert web.x < 240.0
+    s.point(.Down { x: web.x, y: web.y }, .Left)
+    s.point(.Move { x: web.x, y: web.y - 12.0 }, .Left)
+    assert s.app.sidebar_drag is .Some(d) && d.active
+
+    // Website is archived by another client mid-drag.
+    let seq = s.app.state.networks[0].sync.last_seq + 1
+    let _ = s.app.receive(acme_id(), .EventBatch {
+        events: [core.domain.SequencedEvent { seq, event: .WorkspaceArchived { id: ws("website") } }],
+    })
+    assert s.app.sidebar_drag.is_none()
+    s.redraw()
+
+    // Releasing the pointer does nothing and subsequent clicks (Board) work immediately.
+    s.point(.Up { x: web.x, y: web.y - 12.0 }, .Left)
+    assert s.app.sidebar_drag.is_none()
+    assert s.click("Board")
+    assert s.app.state.view == page(acme_id(), "board")
+}
+
+test "steps_label case-folds custom tool names and maps websearch, webfetch, multiedit, and apply_patch" {
+    let case_fold: Vec<StepEntry> = [
+        StepEntry { call_id: "c1", tool: "Test", label: "a", raw_label: "a", failed: false },
+        StepEntry { call_id: "c2", tool: "test", label: "b", raw_label: "b", failed: false },
+    ]
+    assert steps_label(case_fold) == "Test ×2"
+
+    let searches: Vec<StepEntry> = [
+        StepEntry { call_id: "s1", tool: "websearch", label: "a", raw_label: "a", failed: false },
+        StepEntry { call_id: "s2", tool: "web_search", label: "b", raw_label: "b", failed: false },
+    ]
+    assert steps_label(searches) == "Searched 2 times"
+
+    let fetches: Vec<StepEntry> = [
+        StepEntry { call_id: "f1", tool: "webfetch", label: "a", raw_label: "a", failed: false },
+        StepEntry { call_id: "f2", tool: "web_fetch", label: "b", raw_label: "b", failed: false },
+    ]
+    assert steps_label(fetches) == "Fetched 2 pages"
+
+    let edits: Vec<StepEntry> = [
+        StepEntry { call_id: "e1", tool: "multiedit", label: "a", raw_label: "a", failed: false },
+        StepEntry { call_id: "e2", tool: "multi_edit", label: "b", raw_label: "b", failed: false },
+        StepEntry { call_id: "e3", tool: "apply_patch", label: "c", raw_label: "c", failed: false },
+    ]
+    assert steps_label(edits) == "Edited 3 files"
 }

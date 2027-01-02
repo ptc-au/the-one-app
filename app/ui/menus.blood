@@ -308,6 +308,7 @@ priv fn draw_provider_model_list(
 
     for h_ix in 0..providers.len() {
         let prov = providers[h_ix]
+        if (!prov.installed || prov.state == .Disabled) && prov.id != chosen_harness { continue }
         let matching: Vec<core.domain.ServerProviderModel> = if searching {
             [m.clone() for m in prov.models if model_matches_query(prov, m, low_q)]
         } else {

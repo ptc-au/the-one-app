@@ -218,7 +218,7 @@ priv fn draw_tabs(mut v: ui.View<Msg>, app: App, p: Palette, width: f32) {
 }
 
 /// Desktop tabs integrated directly into the single 44px top chrome row.
-/// Empty space beside `+` has no click/drag handler so it acts as the native window drag region.
+/// On macOS, leaving the empty space beside `+` free of pointer handlers lets the system titlebar drag strip handle window drags.
 priv fn draw_desktop_tabs(mut v: ui.View<Msg>, app: App, p: Palette, width: f32, include_user: bool) {
     let tabs = app.nav.tabs
     let user_reserve: f32 = if include_user { desktop_user_menu_reserve(mut v, app) } else { 0.0 }
@@ -245,7 +245,7 @@ priv fn draw_desktop_tabs(mut v: ui.View<Msg>, app: App, p: Palette, width: f32,
                 rule(mut v, "under", p.sidebar_border)
             }
         }
-        // Native window drag region: intentionally no on_click / on_drag / on_input handler.
+        // No pointer handlers here so macOS relies on the system titlebar drag strip in this empty space.
         v.col("rest", ui.Box { h: .Fill, justify: .End }) { mut v => rule(mut v, "under", p.sidebar_border) }
         if include_user {
             let person = person_name(app)

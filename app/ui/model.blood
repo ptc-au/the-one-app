@@ -1344,6 +1344,7 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
     if app.special_page == .Inbox && msg is .Snapshot { .. } | .EventBatch { .. } | .CommandOk { .. } {
         app.fetch_inbox_messages_for(network)
     }
+    app.reconcile_sidebar_drag()
     if msg is .Snapshot { .. } | .EventBatch { .. } | .CommandOk { .. } {
         app.ensure_open_changes_loaded(network)
     }
@@ -2459,6 +2460,39 @@ fn App.toggle_pin_thread(mut app: App, network: core.client.NetworkId, thread_id
 
 priv const SIDEBAR_DRAG_THRESHOLD_SQ: f32 = 25.0
 
+/// Clears `app.sidebar_drag` if its source item no longer exists, was archived, or is no longer visible in the sidebar.
+priv fn App.reconcile_sidebar_drag(mut app: App) {
+    let .Some(drag) = app.sidebar_drag else { return }
+    let alive = match drag.item {
+        .PinnedThread { network, id, .. } => {
+            app.state.network(network) is .Some(net)
+                && app.is_thread_pinned(network, id)
+                && has_thread_for(net, id)
+                && net.snapshot().threads.get_view(id) is .Some(t)
+                && (!core.domain.is_inherited_admin_only(net.snapshot(), net.person_id, t.workspace_id) || net.show_private)
+        },
+        .Workspace { network, id, .. } => {
+            app.state.network(network) is .Some(net)
+                && has_workspace_for(net, id)
+                && (!core.domain.is_inherited_admin_only(net.snapshot(), net.person_id, id) || net.show_private)
+        },
+        .Thread { network, id, .. } => {
+            app.state.network(network) is .Some(net)
+                && has_thread_for(net, id)
+                && net.snapshot().threads.get_view(id) is .Some(t)
+                && (!core.domain.is_inherited_admin_only(net.snapshot(), net.person_id, t.workspace_id) || net.show_private)
+        },
+        .Thing { network, id, .. } => {
+            app.state.network(network) is .Some(net)
+                && net.snapshot().things.get_view(id) is .Some(t)
+                && !t.archived && !t.disabled
+                && has_workspace_for(net, t.workspace_id)
+                && (!core.domain.is_inherited_admin_only(net.snapshot(), net.person_id, t.workspace_id) || net.show_private)
+        },
+    }
+    if !alive { app.sidebar_drag = .None }
+}
+
 priv fn App.sidebar_drag_start(
     mut app: App,
     move item: SidebarDragItem,
@@ -2486,6 +2520,7 @@ priv fn App.sidebar_drag_start(
 }
 
 priv fn App.sidebar_drag_move(mut app: App, x: f32, y: f32) {
+    app.reconcile_sidebar_drag()
     let .Some(drag) = app.sidebar_drag.clone() else { return }
     let dx = x - drag.start_x
     let dy = y - drag.start_y
@@ -2505,6 +2540,7 @@ priv fn App.sidebar_drag_move(mut app: App, x: f32, y: f32) {
 }
 
 priv fn App.sidebar_drag_end(mut app: App, x: f32, y: f32) {
+    app.reconcile_sidebar_drag()
     let .Some(drag) = std.mem.replace(mut app.sidebar_drag, .None) else { return }
     if !drag.active {
         app.update(.Show(drag.click_page))

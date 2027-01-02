@@ -330,16 +330,16 @@ priv fn step_tool_kind(raw: str) -> str {
     if low == "other" { return "" }
     if low == "execute" || low == "bash" || low == "shell" || low == "run" { return "cmd" }
     if low == "read" { return "read" }
-    if low == "edit" || low == "write" { return "edit" }
-    if low == "search" || low == "grep" || low == "glob" { return "search" }
-    if low == "fetch" || low == "web" { return "web" }
+    if low == "edit" || low == "write" || low == "multiedit" || low == "multi_edit" || low == "apply_patch" { return "edit" }
+    if low == "search" || low == "grep" || low == "glob" || low == "websearch" || low == "web_search" { return "search" }
+    if low == "fetch" || low == "web" || low == "webfetch" || low == "web_fetch" { return "web" }
     if low == "think" { return "think" }
     if low == "delete" { return "delete" }
     if low == "move" { return "move" }
-    "custom:$trimmed"
+    "custom:$low"
 }
 
-priv fn step_phrase(kind: str, n: u64, first: bool) -> str {
+priv fn step_phrase(kind: str, n: u64, first: bool, custom_names: Map<str, str>) -> str {
     if kind == "cmd" {
         let verb = if first { "Ran" } else { "ran" }
         return if n == 1 { "$verb 1 command" } else { "$verb $n commands" }
@@ -372,7 +372,7 @@ priv fn step_phrase(kind: str, n: u64, first: bool) -> str {
         return if first { "Thought" } else { "thought" }
     }
     if kind.starts_with("custom:") {
-        let name = kind[7..kind.len()].clone()
+        let name = custom_names.get_cloned(kind) ?? kind[7..kind.len()].clone()
         return if n == 1 { name } else { "$name ×$n" }
     }
     ""
@@ -382,12 +382,16 @@ priv fn step_phrase(kind: str, n: u64, first: bool) -> str {
 priv fn steps_label(steps: [StepEntry]) -> str {
     let order: Vec<str> = []
     let counts: Map<str, u64> = Map.new()
+    let custom_names: Map<str, str> = Map.new()
     let categorized: u64 = 0u64
     for step in steps {
         let kind = step_tool_kind(step.tool)
         if kind.is_empty() { continue }
         categorized += 1u64
-        if !order.contains(kind) { order.push(kind.clone()) }
+        if !order.contains(kind) {
+            order.push(kind.clone())
+            if kind.starts_with("custom:") { custom_names.insert(kind.clone(), step.tool.trim().clone()) }
+        }
         let cur = counts.get_cloned(kind) ?? 0u64
         counts.insert(kind, cur + 1u64)
     }
@@ -397,7 +401,7 @@ priv fn steps_label(steps: [StepEntry]) -> str {
     for i in 0..order.len() {
         let kind = order[i]
         let n = counts.get_cloned(kind) ?? 1u64
-        let p = step_phrase(kind, n, i == 0)
+        let p = step_phrase(kind, n, i == 0, custom_names)
         if !p.is_empty() { phrases.push(p) }
     }
     if phrases.len() == 0 { return count }
