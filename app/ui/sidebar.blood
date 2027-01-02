@@ -8,10 +8,11 @@ priv fn effective_rail_w(app: App) -> f32 {
     if app.state.viewport == .Phone || app.rail_collapsed { 0.0 } else { RAIL_W }
 }
 
-/// Everything the person can go to: the side of a desktop, the drawer of a phone, and its first page. It is `w` wide.
-priv fn draw_rail(mut v: ui.View<Msg>, app: App, p: Palette, w: f32) {
+/// Everything the person can go to: the side of a desktop, the drawer of a phone, and its first page. It is `w` wide,
+/// and keeps `top` clear for the system's bar.
+priv fn draw_rail(mut v: ui.View<Msg>, app: App, p: Palette, w: f32, top: f32) {
     let phone = app.state.viewport == .Phone
-    v.col("rail", ui.Box { w: .Fixed(w), h: .Fill, style: v.style(ui.Style { bg: .Some(p.sidebar) }), pad: ui.Insets { top: if phone { app.bars.top } else { 0.0 } } }) { mut v =>
+    v.col("rail", ui.Box { w: .Fixed(w), h: .Fill, style: v.style(ui.Style { bg: .Some(p.sidebar) }), pad: ui.Insets { top } }) { mut v =>
         v.scroll("scroll", ui.Box { h: .Fill }) { mut v =>
             v.col("tree", ui.Box { pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 16.0 } }) { mut v =>
                 opener(mut v, "new", rail_box(mut v, app, p, 0, false), "New", .New) { mut v =>

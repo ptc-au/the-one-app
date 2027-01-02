@@ -6761,3 +6761,30 @@ test "Audit K-1 (P2-1): cache_notice renders visibly at narrow 500px desktop wid
     assert join_rect.h > 0.0 && join_rect.w > 0.0
     assert js.says("Couldn't save on this computer")
 }
+
+test "the cache notice stays clear of the window's buttons on the Join page and a narrow Home, and the page below it starts right away" {
+    for width in [500.0f32, 1000.0] {
+        for joined in [false, true] {
+            // A wide Home has a title bar above its page.
+            if joined && width > 500.0 { continue }
+            let app = if joined { sample_app(.Dark, .Desktop)? } else { App.new(.Dark, .Desktop, "notice-bars") }
+            app.cache_notice = .Some("Couldn't save on this computer")
+            app.bars = ui.Insets { top: 28.0, left: 72.0, right: 0.0, bottom: 0.0 }
+            let s = Screen { scene: ui.Scene.open<Msg>(1024, width, 720.0), app, clock_ns: 1_000_000_000 }
+            defer s.scene.close()
+            s.app.update(.Resized { w: width, h: 720.0 })
+            if joined { s.app.update(.Show(.Home)) }
+            s.redraw()
+            let window = ui.Id.root().child("root").child("window")
+            let notice = s.scene.rect_of(window.child("cache-notice")) ?? { assert false; return }
+            let icon = s.scene.rect_of(window.child("cache-notice").child("ic")) ?? { assert false; return }
+            assert notice.y >= 28.0 && notice.h > 0.0 && icon.x >= 72.0
+            assert notice.x + notice.w <= width + 0.5
+            if joined {
+                let rail = s.scene.rect_of(window.child("rail")) ?? { assert false; return }
+                let first = s.scene.rect_of(window.child("rail").child("scroll")) ?? { assert false; return }
+                assert rail.y >= notice.y + notice.h - 0.5 && first.y < rail.y + 1.0
+            }
+        }
+    }
+}

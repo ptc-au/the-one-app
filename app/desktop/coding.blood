@@ -31,6 +31,7 @@ priv enum TermAsk {
         theme: core.client.ThemeMode = .Dark,
     },
     Input { term_id: u64, data: str },
+    Key { term_id: u64, key: ui.KeyIn, mods: ui.Mods },
     Paste { term_id: u64, data: str },
     /// Something was pasted that no terminal would take.
     PasteTooBig { term_id: u64 },
@@ -79,6 +80,7 @@ priv enum CodingEvent {
 
 priv enum TermCmd {
     Input(str),
+    Key { key: ui.KeyIn, mods: ui.Mods },
     Paste(str),
     PasteTooBig,
     Resize { rows: u16, cols: u16 },
@@ -267,6 +269,7 @@ priv fn term_loop(asks: std.sync.Channel<TermAsk>, out: std.sync.Channel<CodingE
                     })
                 },
                 .Input { term_id, data } => send_term_cmd_by_id(terms.view_linear(), term_id, .Input(data.clone())),
+                .Key { term_id, key, mods } => send_term_cmd_by_id(terms.view_linear(), term_id, .Key { key, mods }),
                 .Paste { term_id, data } => send_term_cmd_by_id(terms.view_linear(), term_id, .Paste(data.clone())),
                 .PasteTooBig { term_id } => send_term_cmd_by_id(terms.view_linear(), term_id, .PasteTooBig),
                 .Resize { term_id, rows, cols } => send_term_cmd_by_id(terms.view_linear(), term_id, .Resize { rows, cols }),
@@ -1083,6 +1086,13 @@ priv fn run_terminal_worker(starts: std.sync.Channel<TermStart>, out: std.sync.C
             match cmd {
                 .Input(data) => {
                     if !enqueue_bytes(mut out_q, out_off, std.bytes.of_str(data).view_of()) {
+                        term.feed(PASTE_REFUSED)
+                        dirty = true
+                    }
+                },
+                .Key { key, mods } => {
+                    let seq = app.ui.encode_cursor_key(key, mods, term.modes().app_cursor)
+                    if !enqueue_bytes(mut out_q, out_off, std.bytes.of_str(seq).view_of()) {
                         term.feed(PASTE_REFUSED)
                         dirty = true
                     }

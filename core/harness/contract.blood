@@ -89,6 +89,8 @@ pub enum HarnessError {
     Protocol(str),
     Process(str),
     Git(str),
+    /// A Git command was cut off, as it can be in a repository that is huge or on a slow disk.
+    GitTimedOut(str),
     MalformedFrame(str),
     /// The saved resume session could not be reopened before any prompt was sent.
     SessionLost(str),
@@ -97,7 +99,7 @@ pub enum HarnessError {
 /// What went wrong, in words for people.
 fn HarnessError.why(e: HarnessError) -> str {
     match e {
-        .Protocol(why) | .Process(why) | .Git(why) | .MalformedFrame(why) | .SessionLost(why) => why.clone(),
+        .Protocol(why) | .Process(why) | .Git(why) | .GitTimedOut(why) | .MalformedFrame(why) | .SessionLost(why) => why.clone(),
         .UnknownDriver { id } => "there is no driver $id",
     }
 }

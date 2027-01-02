@@ -9,6 +9,9 @@ priv const GIT_TIMEOUT_NS: u64 = 30_000_000_000
 priv const CHECKOUT_TIMEOUT_NS: u64 = 300_000_000_000
 priv const MAX_THREAD_CHECKPOINTS: u64 = 200
 priv const MAX_SPACE_CHECKPOINTS: u64 = 2_000
+priv const TIMEOUTS_TO_BACK_OFF: u64 = 2
+priv const BACKOFF_COOLDOWN_NS: u64 = 600_000_000_000
+priv const MAX_BACKOFF_FOLDERS: u64 = 256
 
 /// What a Git hook sets for the programs it starts. Git would work on the hook's repository instead of the one in `cwd`.
 priv const REPO_VARS: [str; 11] = [
@@ -72,6 +75,54 @@ pub struct CheckpointSpec {
     pub timeout_ns: u64 = GIT_TIMEOUT_NS,
 }
 
+@derive(Copy)
+priv struct FolderTimeouts { in_a_row: u64, last_ns: u64 }
+
+/// The folders whose last checkpoints ran out of time. One that did so twice in a row gets no checkpoints for a while,
+/// so that a repository too big for them doesn't hold up every turn.
+pub struct CheckpointBackoff { priv folders: std.sync.Mutex<Map<str, FolderTimeouts>> }
+
+pub fn CheckpointBackoff.new() -> CheckpointBackoff { CheckpointBackoff { folders: std.sync.Mutex.new(Map.new()) } }
+
+pub fn CheckpointBackoff.release(move b: CheckpointBackoff) {
+    let CheckpointBackoff { folders } = move b
+    let _ = std.sync.Mutex.into_inner(move folders)
+}
+
+/// Whether to leave out checkpoints of `folder` for now. After the cooldown it starts over.
+pub fn CheckpointBackoff.is_waiting(b: CheckpointBackoff, folder: str, now_ns: u64) -> bool {
+    b.folders.with { mut folders =>
+        let .Some(found) = folders.get_cloned(folder) else { return false }
+        if found.in_a_row < TIMEOUTS_TO_BACK_OFF { return false }
+        if now_ns.saturating_sub(found.last_ns) < BACKOFF_COOLDOWN_NS { return true }
+        let _ = folders.remove(folder)
+        false
+    }
+}
+
+pub fn CheckpointBackoff.timed_out(b: CheckpointBackoff, folder: str, now_ns: u64) {
+    b.folders.with { mut folders =>
+        let before = match folders.get_cloned(folder) { .Some(found) => found.in_a_row, .None => 0 }
+        if before == 0 && folders.len() >= MAX_BACKOFF_FOLDERS { forget_oldest(mut folders) }
+        folders.insert(folder.clone(), FolderTimeouts { in_a_row: before + 1, last_ns: now_ns })
+    }
+}
+
+/// Git answered in time, whatever it said.
+pub fn CheckpointBackoff.answered(b: CheckpointBackoff, folder: str) {
+    b.folders.with { mut folders => let _ = folders.remove(folder) }
+}
+
+priv fn forget_oldest(mut folders: Map<str, FolderTimeouts>) {
+    let oldest: Option<(str, u64)> = .None
+    for name in folders.keys() {
+        let .Some(found) = folders.get_cloned(name) else { continue }
+        if oldest is .Some(pair) && pair.1 <= found.last_ns { continue }
+        oldest = .Some((name.clone(), found.last_ns))
+    }
+    if oldest is .Some(pair) { let _ = folders.remove(pair.0) }
+}
+
 /// Hex-encodes arbitrary strings into a collision-free Git-ref-safe and filename-safe token.
 /// Escapes `_` as `_x5f` so `"a b"` (`a_x20b`) and `"a_x20b"` (`a_x5fx20b`) never collide.
 pub fn safe_ref_token(raw: str) -> str {
@@ -121,7 +172,7 @@ priv fn git_run_env(
     timeout_ns: u64 = GIT_TIMEOUT_NS,
 ) -> str needs { std.sys.Process, std.sys.Env } fails { HarnessError } {
     let out = std.sys.Process.run(git_command(cwd, args, env, timeout_ns)) catch {
-        std.sys.IoError { kind: .TimedOut, .. } => fail HarnessError.Git("git ${args[0]} took too long in $cwd"),
+        std.sys.IoError { kind: .TimedOut, .. } => fail HarnessError.GitTimedOut("git ${args[0]} took too long in $cwd"),
         std.sys.IoError { .. } => fail HarnessError.Git("git io failed in $cwd"),
         std.sys.Nonzero { output, .. } => fail HarnessError.Git("git failed: ${output.stderr}"),
     }
@@ -155,8 +206,12 @@ priv fn remove_file_quiet(path: str) needs { std.sys.Fs } {
 }
 
 /// Whether `dir` is inside a Git working tree, so that it can be checkpointed.
-pub fn is_git_worktree(dir: str) -> bool needs { std.sys.Process, std.sys.Env } {
-    (try git_run(dir, ["rev-parse", "--is-inside-work-tree"])) is .Ok(out) && out.trim() == "true"
+pub fn is_git_worktree(dir: str) -> bool needs { std.sys.Process, std.sys.Env } fails { HarnessError } {
+    match try git_run(dir, ["rev-parse", "--is-inside-work-tree"]) {
+        .Ok(out) => out.trim() == "true",
+        .Err(.GitTimedOut(why)) => fail HarnessError.GitTimedOut(why),
+        .Err(_) => false,
+    }
 }
 
 pub fn create_worktree(spec: WorktreeSpec) -> WorktreeInfo needs { std.sys.Process, std.sys.Env } fails { HarnessError } {
@@ -194,7 +249,11 @@ priv fn read_head(toplevel: str, git_dir: str, tmp_index: str, idx_env: [(str, s
     needs { std.sys.Process, std.sys.Env, std.sys.Fs }
     fails { HarnessError }
 {
-    if (try reuse_index(toplevel, "$git_dir/index", tmp_index, idx_env, timeout_ns)) == .Ok(true) { return }
+    match try reuse_index(toplevel, "$git_dir/index", tmp_index, idx_env, timeout_ns) {
+        .Ok(true) => return,
+        .Err(.GitTimedOut(why)) => fail HarnessError.GitTimedOut(why),
+        .Ok(false) | .Err(_) => {},
+    }
     remove_file_quiet(tmp_index)
     remove_file_quiet("$tmp_index.lock")
     let _ = git_run_env(toplevel, ["read-tree", "HEAD"], idx_env, timeout_ns)?
@@ -227,6 +286,7 @@ priv fn stage_all(toplevel: str, idx_env: [(str, str)], timeout_ns: u64) needs {
     let add: Vec<str> = ["-c", "core.fsmonitor=false", "add", "-A", "--", "."]
     let refused = match try git_run_env(toplevel, add, idx_env, timeout_ns) {
         .Ok(_) => return,
+        .Err(.GitTimedOut(why)) => fail HarnessError.GitTimedOut(why),
         .Err(e) => e,
     }
     let left_out: Vec<str> = []
@@ -265,6 +325,7 @@ priv fn save_files(worktree_dir: str, label: str, timeout_ns: u64) -> SavedFiles
     let git_dir = git_run(toplevel, ["rev-parse", "--absolute-git-dir"], timeout_ns)?.trim().clone()
     let head_oid: Option<str> = match try git_run(toplevel, ["rev-parse", "--verify", "HEAD"], timeout_ns) {
         .Ok(s) => .Some(s.trim().clone()),
+        .Err(.GitTimedOut(why)) => fail HarnessError.GitTimedOut(why),
         .Err(_) => .None,
     }
 

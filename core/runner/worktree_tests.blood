@@ -126,6 +126,8 @@ test "a turn that can't have its worktree doesn't run in the main checkout" {
         defer signals.release()
         let worktree_lock = WorktreeLock.new()
         defer worktree_lock.release()
+        let backoff = core.harness.CheckpointBackoff.new()
+        defer backoff.release()
         let reports = std.sync.Channel.unbounded<(core.domain.ThreadId, Report)>()
         defer std.sync.Channel.release(move reports)
         let stopping = std.sync.Atomic.new<bool>(false)
@@ -137,7 +139,7 @@ test "a turn that can't have its worktree doesn't run in the main checkout" {
             (ready.clone(), "--upload-pack=touch", "can't be the name of a branch"),
         ]
         for (config, branch, why) in cases {
-            let ended = run_in_folder(config, Turn { worktree: .Some(branch.clone()), ..turn.clone() }, signals, reports, stopping, worktree_lock)
+            let ended = run_in_folder(config, Turn { worktree: .Some(branch.clone()), ..turn.clone() }, signals, reports, stopping, worktree_lock, backoff)
             assert ended is .Ended { outcome: .Failed { reason }, .. } && reason.starts_with("Couldn't make the thread's worktree") && reason.contains(why)
         }
         assert shell(r"ls $1/notes $1/work", dir, "")?.contains("made.txt") == false

@@ -625,6 +625,9 @@ priv fn carry_out(
             .TerminalInput { term_id, data, .. } => {
                 let _ = term_asks.send(.Input { term_id, data: data.clone() })
             },
+            .TerminalKey { term_id, key, mods, .. } => {
+                let _ = term_asks.send(.Key { term_id, key, mods })
+            },
             .TerminalResize { term_id, rows, cols, .. } => {
                 let _ = term_asks.send(.Resize { term_id, rows, cols })
             },

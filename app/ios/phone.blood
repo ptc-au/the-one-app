@@ -391,7 +391,7 @@ priv fn Phone.carry_out(mut phone: Phone, handle: u64) needs { ui.WindowHost } {
                 if handle != 0u64 { let _ = ui.engine.host_clipboard_write(handle, text) }
             },
             .LoadFiles { .. } | .ReadFile { .. } | .LoadChanges(_) | .RunGit { .. }
-            | .TerminalOpen { .. } | .TerminalInput { .. } | .TerminalResize { .. } | .TerminalClose { .. } | .TerminalPaste { .. } => {},
+            | .TerminalOpen { .. } | .TerminalInput { .. } | .TerminalKey { .. } | .TerminalResize { .. } | .TerminalClose { .. } | .TerminalPaste { .. } => {},
         }
     }
     for id in changed {

@@ -307,7 +307,7 @@ test "Git that hangs fails a checkpoint in time, and a Git hook's variables chan
         let _ = sh(r"cd $1/repo; git config filter.hang.clean 'sleep 60'; echo '*.hang filter=hang' > .gitattributes; echo x > a.hang", dir)?
         let started = std.sys.Clock.now()
         let hung = try capture_checkpoint("$dir/repo", CheckpointSpec { thread_id: "t", turn_id: "hung", timeout_ns: 1_000_000_000 })
-        assert hung is .Err(.Git(why)) && why.contains("took too long")
+        assert hung is .Err(.GitTimedOut(why)) && why.contains("took too long")
         assert std.sys.Clock.now() - started < 20_000_000_000
         assert sh(r"ls $1/repo/.git | grep one-cp || true", dir)? == ""
     }

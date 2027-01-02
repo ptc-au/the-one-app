@@ -1,0 +1,36 @@
+namespace core.harness
+
+test "two timeouts in a row stop a folder's checkpoints until the cooldown ends, and an answer starts the count over" {
+    let b = CheckpointBackoff.new()
+    defer b.release()
+    let t0: u64 = 5_000_000_000
+    b.timed_out("/big", t0)
+    assert !b.is_waiting("/big", t0)
+    b.timed_out("/big", t0 + 1)
+    assert b.is_waiting("/big", t0 + 1)
+    assert !b.is_waiting("/small", t0 + 1)
+    assert b.is_waiting("/big", t0 + BACKOFF_COOLDOWN_NS)
+    assert !b.is_waiting("/big", t0 + 1 + BACKOFF_COOLDOWN_NS)
+
+    // After the cooldown it takes two again.
+    b.timed_out("/big", t0 * 2 + BACKOFF_COOLDOWN_NS)
+    assert !b.is_waiting("/big", t0 * 2 + BACKOFF_COOLDOWN_NS)
+    b.answered("/big")
+    b.timed_out("/big", t0 * 3 + BACKOFF_COOLDOWN_NS)
+    assert !b.is_waiting("/big", t0 * 3 + BACKOFF_COOLDOWN_NS)
+}
+
+test "the folders that checkpoints time out in stay bounded, and the oldest goes first" {
+    let b = CheckpointBackoff.new()
+    defer b.release()
+    for i in 0..MAX_BACKOFF_FOLDERS {
+        b.timed_out("/r$i", i)
+        b.timed_out("/r$i", i)
+    }
+    // One that is already known takes no place of another.
+    b.timed_out("/r5", 1_000)
+    assert b.is_waiting("/r0", 1_000)
+    b.timed_out("/new", 1_001)
+    assert b.folders.with { mut folders => folders.len() } == MAX_BACKOFF_FOLDERS
+    assert !b.is_waiting("/r0", 1_001) && b.is_waiting("/r1", 1_001) && b.is_waiting("/r5", 1_001)
+}

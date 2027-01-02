@@ -15,6 +15,7 @@ priv fn work(
     machine: MachineUpdates,
     stopping: std.sync.Atomic<bool>,
     worktree_lock: WorktreeLock,
+    backoff: core.harness.CheckpointBackoff,
 )
     needs {
         http.HostLookup, tls.Tls, std.Log, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll,
@@ -48,7 +49,7 @@ priv fn work(
                 while machine.is_updating() && !stopping.load(.Acquire) && !signals.is_cancelled(turn.id) {
                     std.sys.Clock.sleep(std.time.nanos(LISTEN_MS * 1_000_000))
                 }
-                let ended = run_chore_turn(config, turn, signals, reports, stopping, worktree_lock)
+                let ended = run_chore_turn(config, turn, signals, reports, stopping, worktree_lock, backoff)
                 signals.close(turn.id)
                 tell(reports, turn, ended)
             },
@@ -101,6 +102,7 @@ priv fn run_chore_turn(
     reports: std.sync.Channel<(core.domain.ThreadId, Report)>,
     stopping: std.sync.Atomic<bool>,
     worktree_lock: WorktreeLock,
+    backoff: core.harness.CheckpointBackoff,
 ) -> Report
     needs {
         http.HostLookup, tls.Tls, std.Log, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll,
@@ -118,7 +120,7 @@ priv fn run_chore_turn(
             return with_end_flags(not_run(label), !turn.include_prior_transcript, false)
         },
     }
-    let first = run_in_folder_checked(config, ready, signals, reports, stopping, worktree_lock)
+    let first = run_in_folder_checked(config, ready, signals, reports, stopping, worktree_lock, backoff)
     // If a resumed turn failed BEFORE doing any work (no text, no tool step, no question) because the driver's
     // saved session is gone, retry once with a fresh session, full agent briefing, and redacted prior conversation.
     if turn.resume_driver_id.is_some()
@@ -138,7 +140,7 @@ priv fn run_chore_turn(
             .Ok(r) => r,
             .Err(e) => return with_end_flags(not_run("Couldn't load prior conversation. ${e.describe()}"), false, true),
         }
-        let retry = run_in_folder_checked(config, retry_ready, signals, reports, stopping, worktree_lock)
+        let retry = run_in_folder_checked(config, retry_ready, signals, reports, stopping, worktree_lock, backoff)
         if retry.report is .Ended { outcome: .Failed { .. }, driver_session_id: .None, .. } {
             return with_end_flags(retry.report, true, true)
         }
@@ -173,12 +175,13 @@ priv fn run_in_folder(
     reports: std.sync.Channel<(core.domain.ThreadId, Report)>,
     stopping: std.sync.Atomic<bool>,
     worktree_lock: WorktreeLock,
+    backoff: core.harness.CheckpointBackoff,
 ) -> Report
     needs {
         std.Log, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
     }
 {
-    run_in_folder_checked(config, turn, signals, reports, stopping, worktree_lock).report
+    run_in_folder_checked(config, turn, signals, reports, stopping, worktree_lock, backoff).report
 }
 
 priv fn run_in_folder_checked(
@@ -188,6 +191,7 @@ priv fn run_in_folder_checked(
     reports: std.sync.Channel<(core.domain.ThreadId, Report)>,
     stopping: std.sync.Atomic<bool>,
     worktree_lock: WorktreeLock,
+    backoff: core.harness.CheckpointBackoff,
 ) -> TurnRun
     needs {
         std.Log, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
@@ -203,11 +207,11 @@ priv fn run_in_folder_checked(
     if turn.worktree.is_some() && turn.workdir_override != .Some(folder.clone()) {
         tell(reports, turn, .Placed { worktree_path: worktree_of(config, turn.thread_id).path() })
     }
-    run_turn_checked(RunnerConfig { workdir: folder, ..config.clone() }, turn, signals, reports, stopping)
+    run_turn_checked(RunnerConfig { workdir: folder, ..config.clone() }, turn, signals, reports, stopping, backoff)
 }
 
 priv fn reason_of(e: core.harness.HarnessError) -> str {
-    let raw = if e is .Git(why) { why.clone() } else { "$e" }
+    let raw = if e is .Git(why) | .GitTimedOut(why) { why.clone() } else { "$e" }
     core.harness.redact_secrets(raw)
 }
 
@@ -312,12 +316,13 @@ priv fn run_turn(
     signals: Signals,
     reports: std.sync.Channel<(core.domain.ThreadId, Report)>,
     stopping: std.sync.Atomic<bool>,
+    backoff: core.harness.CheckpointBackoff,
 ) -> Report
     needs {
         std.Log, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
     }
 {
-    run_turn_checked(config, turn, signals, reports, stopping).report
+    run_turn_checked(config, turn, signals, reports, stopping, backoff).report
 }
 
 priv fn run_turn_checked(
@@ -326,6 +331,7 @@ priv fn run_turn_checked(
     signals: Signals,
     reports: std.sync.Channel<(core.domain.ThreadId, Report)>,
     stopping: std.sync.Atomic<bool>,
+    backoff: core.harness.CheckpointBackoff,
 ) -> TurnRun
     needs {
         std.Log, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
@@ -340,7 +346,7 @@ priv fn run_turn_checked(
             did_work: false,
         },
     }
-    let before = checkpoint(config, turn, "${turn.id.as_str()}-before", .None)
+    let before = checkpoint(config, turn, backoff, "${turn.id.as_str()}-before", .None)
     let next_question_seq: u64 = 0
     let did_event_work = false
     let result = provide { LocalHttp.Live, http.LiteralLookup, http.TlsNone } {
@@ -401,7 +407,7 @@ priv fn run_turn_checked(
         .Err(e) => (.Failed { reason: clip(why_not(driver, e), MAX_REASON_BYTES) }, .None, false),
     }
     TurnRun {
-        report: .Ended { outcome, checkpoint: changes_since(config, turn, before), driver_session_id },
+        report: .Ended { outcome, checkpoint: changes_since(config, turn, backoff, before), driver_session_id },
         session_lost,
         did_work,
     }
@@ -461,16 +467,19 @@ priv fn with_error_line(reason: str, stderr: str) -> str {
 priv fn why_not(driver: core.harness.DriverSpec, e: core.harness.HarnessError) -> str {
     let raw = match e {
         .Process(why) => "Couldn't run ${driver.name} on this computer: $why",
-        .UnknownDriver { .. } | .Protocol(_) | .MalformedFrame(_) | .Git(_) | .SessionLost(_) => "${driver.name} failed: $e",
+        .UnknownDriver { .. } | .Protocol(_) | .MalformedFrame(_) | .Git(_) | .GitTimedOut(_) | .SessionLost(_) => "${driver.name} failed: $e",
     }
     core.harness.redact_secrets(raw)
 }
 
 /// Saves the files as they are now, when they are in a Git repository. A turn goes on without it.
-priv fn checkpoint(config: RunnerConfig, turn: Turn, name: str, since: Option<str>) -> Option<core.harness.CheckpointInfo>
-    needs { std.Log, std.sys.Process, std.sys.Env, std.sys.Fs }
+priv fn checkpoint(config: RunnerConfig, turn: Turn, backoff: core.harness.CheckpointBackoff, name: str, since: Option<str>) -> Option<core.harness.CheckpointInfo>
+    needs { std.Log, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock }
 {
-    if !core.harness.is_git_worktree(config.workdir) { return .None }
+    if backoff.is_waiting(config.workdir, std.sys.Clock.now()) {
+        std.Log.info("core.runner.checkpoint_skipped", [.Str("turn", name), .Str("reason", "Git was too slow here")])
+        return .None
+    }
     let spec = core.harness.CheckpointSpec {
         thread_id: turn.thread_id.as_str().to_owned(),
         turn_id: name.clone(),
@@ -479,8 +488,16 @@ priv fn checkpoint(config: RunnerConfig, turn: Turn, name: str, since: Option<st
         // Another network may work in the same repository, with the same IDs.
         space: .Some(config.base_url.clone()),
     }
-    match try core.harness.capture_checkpoint(config.workdir, spec) {
-        .Ok(saved) => .Some(saved),
+    let saved = try {
+        if !core.harness.is_git_worktree(config.workdir)? {
+            backoff.answered(config.workdir)
+            return .None
+        }
+        core.harness.capture_checkpoint(config.workdir, spec)?
+    }
+    if saved is .Err(.GitTimedOut(_)) { backoff.timed_out(config.workdir, std.sys.Clock.now()) } else { backoff.answered(config.workdir) }
+    match saved {
+        .Ok(info) => .Some(info),
         .Err(e) => {
             let why = "$e"
             std.Log.warn("core.runner.checkpoint_failed", [.Str("turn", name), .Str("error", why)])
@@ -489,11 +506,11 @@ priv fn checkpoint(config: RunnerConfig, turn: Turn, name: str, since: Option<st
     }
 }
 
-priv fn changes_since(config: RunnerConfig, turn: Turn, before: Option<core.harness.CheckpointInfo>) -> Option<core.domain.MessagePart>
-    needs { std.Log, std.sys.Process, std.sys.Env, std.sys.Fs }
+priv fn changes_since(config: RunnerConfig, turn: Turn, backoff: core.harness.CheckpointBackoff, before: Option<core.harness.CheckpointInfo>) -> Option<core.domain.MessagePart>
+    needs { std.Log, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock }
 {
     let .Some(start) = before else { return .None }
-    let .Some(now) = checkpoint(config, turn, turn.id.as_str().to_owned(), .Some(start.ref_name.clone())) else { return .None }
+    let .Some(now) = checkpoint(config, turn, backoff, turn.id.as_str().to_owned(), .Some(start.ref_name.clone())) else { return .None }
     if now.tree_oid == start.tree_oid { return .None }
     .Some(now.to_message_part("Changes"))
 }

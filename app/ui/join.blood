@@ -1,10 +1,10 @@
 namespace app.ui
 
-priv fn draw_join(mut v: ui.View<Msg>, app: App, p: Palette) {
+priv fn draw_join(mut v: ui.View<Msg>, app: App, p: Palette, top: f32) {
     if app.state.viewport == .Phone {
         let pad = ui.Insets {
             left: std.num.max(20.0, app.bars.left + 12.0),
-            top: 16.0 + app.bars.top,
+            top: 16.0 + top,
             right: std.num.max(20.0, app.bars.right + 12.0),
             bottom: 28.0 + app.bars.bottom,
         }

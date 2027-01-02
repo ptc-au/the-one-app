@@ -169,6 +169,8 @@ priv fn serve_network(machine: MachineUpdates, config: RunnerConfig, stopping: s
     defer signals.release()
     let worktree_lock = WorktreeLock.new()
     defer worktree_lock.release()
+    let backoff = core.harness.CheckpointBackoff.new()
+    defer backoff.release()
     // The time sets it apart from earlier ones even when there are no random numbers.
     let runner_id = "${random_u64()}-${std.time.wall_ns()}"
     let updater = Updater.new()
@@ -198,7 +200,7 @@ priv fn serve_network(machine: MachineUpdates, config: RunnerConfig, stopping: s
             signals.cancel_all()
             Vec.drain_with(move workers) { move worker => worker.join_ok() }
         }
-        for _ in 0..MAX_TURNS { workers.push_linear(fork { work(config, chores, signals, reports, machine, stopping, worktree_lock) }) }
+        for _ in 0..MAX_TURNS { workers.push_linear(fork { work(config, chores, signals, reports, machine, stopping, worktree_lock, backoff) }) }
         keep_connected(config, runner_id, chores, signals, reports, probed, updater, machine, stopping)
     }
 }

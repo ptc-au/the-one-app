@@ -44,8 +44,8 @@ pub fn draw(app: App, mut v: ui.View<Msg>) {
 priv fn draw_desktop(mut v: ui.View<Msg>, app: App, p: Palette) {
     if app.state.networks.len() == 0 {
         v.col("window", ui.Box { h: .Fill }) { mut v =>
-            if app.cache_notice is .Some(notice) { draw_cache_notice(mut v, p, notice) }
-            draw_join(mut v, app, p)
+            let top = draw_top_notice(mut v, app, p)
+            draw_join(mut v, app, p, top)
         }
         return
     }
@@ -54,7 +54,7 @@ priv fn draw_desktop(mut v: ui.View<Msg>, app: App, p: Palette) {
         title_bar(mut v, app, p, rail_w)
         v.row("body", ui.Box { h: .Fill }) { mut v =>
             if !app.rail_collapsed {
-                draw_rail(mut v, app, p, RAIL_W - 1.0)
+                draw_rail(mut v, app, p, RAIL_W - 1.0, 0.0)
                 upright(mut v, "edge", 1.0, p.sidebar_border)
             }
             v.col("page", ui.Box { h: .Fill }) { mut v =>
@@ -69,7 +69,16 @@ priv fn draw_desktop(mut v: ui.View<Msg>, app: App, p: Palette) {
     }
 }
 
-priv fn draw_cache_notice(mut v: ui.View<Msg>, p: Palette, notice: str) {
+/// The notice on a page without a bar above it, clear of the window's buttons or the phone's status bar. Returns how much
+/// of the system's bar is left for the page to keep clear.
+priv fn draw_top_notice(mut v: ui.View<Msg>, app: App, p: Palette) -> f32 {
+    let .Some(notice) = app.cache_notice else { return app.bars.top }
+    v.spacer("notice-top", .Fill, .Fixed(app.bars.top))
+    draw_cache_notice(mut v, p, notice, std.num.max(12.0, app.bars.left), std.num.max(12.0, app.bars.right))
+    0.0
+}
+
+priv fn draw_cache_notice(mut v: ui.View<Msg>, p: Palette, notice: str, left: f32 = 12.0, right: f32 = 12.0) {
     let style = v.style(ui.Style {
         bg: .Some(p.warning.with_alpha(0.10)),
         border: .Some(p.warning.with_alpha(0.45)),
@@ -80,7 +89,7 @@ priv fn draw_cache_notice(mut v: ui.View<Msg>, p: Palette, notice: str) {
         h: .Hug,
         gap: 8.0,
         align: .Center,
-        pad: ui.Insets { top: 6.0, bottom: 6.0, left: 12.0, right: 12.0 },
+        pad: ui.Insets { top: 6.0, bottom: 6.0, left, right },
         style,
     }) { mut v =>
         draw_icon(mut v, "ic", .CircleAlert, 14.0, p.warning)
@@ -124,7 +133,7 @@ priv fn draw_specific_page(mut v: ui.View<Msg>, app: App, p: Palette, page: core
     }
     match page {
         .Home => {},
-        .JoinNetwork => draw_join(mut v, app, p),
+        .JoinNetwork => draw_join(mut v, app, p, app.bars.top),
         .Settings => draw_settings(mut v, app, p),
         .Workspace { network, id } => if app.state.network(network) is .Some(net) { draw_workspace(mut v, app, p, net, id, in_split) },
         .Thread { network, id } => if app.state.network(network) is .Some(net) && net.snapshot().threads.get_cloned(id) is .Some(thread) {
@@ -304,15 +313,15 @@ priv fn person_name(app: App) -> str {
 priv fn draw_phone(mut v: ui.View<Msg>, app: App, p: Palette) {
     if app.state.networks.len() == 0 {
         v.col("window", ui.Box { h: .Fill }) { mut v =>
-            if app.cache_notice is .Some(notice) { draw_cache_notice(mut v, p, notice) }
-            draw_join(mut v, app, p)
+            let top = draw_top_notice(mut v, app, p)
+            draw_join(mut v, app, p, top)
         }
         return
     }
     v.col("window", ui.Box { h: .Fill }) { mut v =>
         if app.special_page == .None && app.state.view == .Home {
-            if app.cache_notice is .Some(notice) { draw_cache_notice(mut v, p, notice) }
-            draw_rail(mut v, app, p, v.vp().w)
+            let top = draw_top_notice(mut v, app, p)
+            draw_rail(mut v, app, p, v.vp().w, top)
             return
         }
         phone_bar(mut v, app, p)
@@ -331,7 +340,7 @@ priv fn draw_drawer(mut v: ui.View<Msg>, app: App, p: Palette) {
         let drawer_w = std.num.min(300.0, v.vp().w - 40.0)
         v.row("drawer", ui.Box { w: .Fixed(drawer_w), h: .Fill, style: v.style(ui.Style { overlay: true, bg: .Some(p.sidebar) }) }) { mut v =>
             v.on_click(.Ignore)
-            draw_rail(mut v, app, p, drawer_w - 1.0)
+            draw_rail(mut v, app, p, drawer_w - 1.0, app.bars.top)
             upright(mut v, "edge", 1.0, p.sidebar_border)
         }
     }

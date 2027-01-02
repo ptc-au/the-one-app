@@ -89,7 +89,7 @@ pub fn open_thread_worktree(w: ThreadWorktree, repo_dir: str, branch: str) -> Op
     fails { HarnessError }
 {
     if !core.domain.is_safe_branch(branch) { fail HarnessError.Git("\"$branch\" can't be the name of a branch") }
-    if !is_git_worktree(repo_dir) { fail HarnessError.Git("$repo_dir isn't in a Git repository") }
+    if !is_git_worktree(repo_dir)? { fail HarnessError.Git("$repo_dir isn't in a Git repository") }
     std.sys.Fs.make_dir_all("${w.root}/${w.space_dir()}") catch { e => fail HarnessError.Git("couldn't make a folder for it: $e") }
     let path = "${resolved(w.root)?}/${w.inner_path()}"
     let repo = common_dir(repo_dir)?

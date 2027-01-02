@@ -1186,9 +1186,11 @@ test "a turn ends once the runner is stopping, before anyone cancels it" {
         let reports = std.sync.Channel.unbounded<(core.domain.ThreadId, Report)>()
         defer std.sync.Channel.release(move reports)
         let stopping = std.sync.Atomic.new<bool>(false)
+        let backoff = core.harness.CheckpointBackoff.new()
+        defer backoff.release()
         provide { std.sys.Env.Fixed(std.sys.Env.snapshot()) } {
             scope {
-                let running = fork { run_turn(config, turn, signals, reports, stopping) }
+                let running = fork { run_turn(config, turn, signals, reports, stopping, backoff) }
                 let began = try shell(BEGAN, dir, "listen")
                 stopping.store(true, .Release)
                 let ended = running.join_ok()
@@ -1670,6 +1672,8 @@ for line in sys.stdin:
         let stopping = std.sync.Atomic.new<bool>(false)
         let lock = WorktreeLock.new()
         defer lock.release()
+        let backoff = core.harness.CheckpointBackoff.new()
+        defer backoff.release()
 
         // P1-A: Resumed turn that emits a tool step and then fails with "MCP server one: Session not found"
         // MUST NOT be retried (counter_file has exactly 1 line) and returns session_lost: false!
@@ -1683,7 +1687,7 @@ for line in sys.stdin:
             resume_driver_id: .Some("ses-1"),
         }
         signals.open(step_turn.id)
-        let res1 = run_chore_turn(config, step_turn, signals, reports, stopping, lock)
+        let res1 = run_chore_turn(config, step_turn, signals, reports, stopping, lock, backoff)
         assert res1 is .Ended { outcome: .Failed { reason }, session_lost: false, .. }
             && reason.contains("Session not found")
         let runs1 = std.sys.Fs.read_text(counter_file)?
@@ -1701,7 +1705,7 @@ for line in sys.stdin:
             include_prior_transcript: true,
         }
         signals.open(handoff_turn.id)
-        let res2 = run_chore_turn(config, handoff_turn, signals, reports, stopping, lock)
+        let res2 = run_chore_turn(config, handoff_turn, signals, reports, stopping, lock, backoff)
         assert res2 is .Ended { outcome: .Failed { reason }, driver_session_id: .None, handoff_delivered: false, .. }
             && reason.contains("Couldn't load prior conversation")
         let runs2 = std.sys.Fs.read_text(counter_file)?
@@ -1762,7 +1766,7 @@ for line in sys.stdin:
                 resume_driver_id: .Some("ses-old"),
             }
             signals.open(retry_turn.id)
-            let res3 = run_chore_turn(retry_cfg, retry_turn, signals, reports, stopping, lock)
+            let res3 = run_chore_turn(retry_cfg, retry_turn, signals, reports, stopping, lock, backoff)
             http_task.join_ok()
             assert res3 is .Ended {
                 outcome: .Failed { .. },
@@ -2079,4 +2083,56 @@ test "Outbox never coalesces empty call_ids or completed/failed tool steps reuse
         ids.push(id.as_str().to_owned())
     }
     assert ids == ["empty-1", "empty-2", "turn1-call1", "turn1-call2-fail", "turn2-call1-done", "turn2-call2-done"]
+}
+
+/// Git that never ends in time, or that fails at once. Counts how often it was started.
+priv layer BadGit(slow: bool, starts: std.sync.Shared<std.sync.Atomic<u64>>): std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let _ = starts.with({ n => n.fetch_add(1, .AcqRel) })
+        fail std.sys.IoError { path: cmd.program.clone(), kind: if slow { .TimedOut } else { .Denied } }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { fail std.sys.IoError { path: "", kind: .Denied } }
+    fn pid() -> u32 { 1 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+test "checkpoints back off after Git times out twice in a row, and come back after the cooldown" {
+    provide { std.sys.Host, std.Log.Sim } { provide { std.sys.Clock.Test } {
+        let temp = std.test.TempDir.with_prefix("one-backoff")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        furnish(dir)?
+        let config = config_for("http://127.0.0.1:1", dir)
+        let turn = Turn { id: core.domain.MessageId.new("m1"), thread_id: plan(), actor_id: .None, text: "", harness: .None, model: .None }
+        let backoff = core.harness.CheckpointBackoff.new()
+        defer backoff.release()
+        let starts = std.sync.Shared.new_atomic<u64>(0)
+        defer std.sync.Shared.release_atomic(move starts)
+
+        // Once is not enough, and a checkpoint that works starts the count over.
+        for _ in 0..2 {
+            provide { BadGit(true, starts) } { assert checkpoint(config, turn, backoff, "slow", .None).is_none() }
+            assert checkpoint(config, turn, backoff, "fine", .None).is_some()
+        }
+        assert starts.with({ n => n.load(.Acquire) }) == 2
+
+        // Twice in a row is, and then Git isn't even started.
+        provide { BadGit(true, starts) } {
+            for _ in 0..5 { assert checkpoint(config, turn, backoff, "slow", .None).is_none() }
+        }
+        assert starts.with({ n => n.load(.Acquire) }) == 4
+        std.sys.Clock.Test.advance(std.time.millis(599_000))
+        assert checkpoint(config, turn, backoff, "early", .None).is_none()
+        std.sys.Clock.Test.advance(std.time.millis(1_000))
+        assert checkpoint(config, turn, backoff, "late", .None).is_some()
+
+        // Other failures never do.
+        provide { BadGit(false, starts) } {
+            for _ in 0..5 { assert checkpoint(config, turn, backoff, "broken", .None).is_none() }
+        }
+        assert starts.with({ n => n.load(.Acquire) }) == 9
+        assert checkpoint(config, turn, backoff, "fixed", .None).is_some()
+    } }
 }

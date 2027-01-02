@@ -790,6 +790,19 @@ fn App.send_terminal_input(mut app: App, key: WorkspaceKey, data: str) {
 }
 
 fn App.send_terminal_key(mut app: App, key: WorkspaceKey, key_in: ui.KeyIn, mods: ui.Mods) {
+    if key_in is .Up | .Down | .Right | .Left | .Home | .End {
+        if !app.local_coding { return }
+        let .Some(st) = app.coding.terms.get_view(key) else { return }
+        if !st.open { return }
+        app.effects.push(.TerminalKey {
+            network: key.network.clone(),
+            workspace: key.workspace.clone(),
+            term_id: st.term_id,
+            key: key_in,
+            mods,
+        })
+        return
+    }
     let seq = encode_terminal_key(key_in, mods, app.is_macos)
     if !seq.is_empty() { app.send_terminal_input(key, seq) }
 }
@@ -831,6 +844,22 @@ pub fn is_terminal_paste(key: ui.KeyIn, mods: ui.Mods, is_macos: bool = false) -
     }
 }
 
+/// What an arrow key, Home or End sends, and nothing for other keys. `app_cursor` is the terminal's application cursor
+/// mode (`CSI ? 1 h`), which full-screen programs turn on.
+pub fn encode_cursor_key(key: ui.KeyIn, mods: ui.Mods, app_cursor: bool) -> str {
+    let (letter, arrow) = match key {
+        .Up => ("A", true),
+        .Down => ("B", true),
+        .Right => ("C", true),
+        .Left => ("D", true),
+        .Home => ("H", false),
+        .End => ("F", false),
+        _ => return "",
+    }
+    if mods.opt && arrow { return "\u{001b}[1;3$letter" }
+    if app_cursor { "\u{001b}O$letter" } else { "\u{001b}[$letter" }
+}
+
 pub fn encode_terminal_key(key: ui.KeyIn, mods: ui.Mods, is_macos: bool = false) -> str {
     // On macOS, `Cmd` is reserved for app shortcuts / clipboard and must NEVER send terminal `Ctrl` (e.g. `^C`).
     let ctrl = if is_macos { mods.ctrl } else { mods.ctrl || mods.cmd }
@@ -840,12 +869,7 @@ pub fn encode_terminal_key(key: ui.KeyIn, mods: ui.Mods, is_macos: bool = false)
         .Tab => if mods.shift { "\u{001b}[Z" } else { "\t" },
         .Escape => "\u{001b}",
         .Space => " ",
-        .Up => if mods.opt { "\u{001b}[1;3A" } else { "\u{001b}[A" },
-        .Down => if mods.opt { "\u{001b}[1;3B" } else { "\u{001b}[B" },
-        .Right => if mods.opt { "\u{001b}[1;3C" } else { "\u{001b}[C" },
-        .Left => if mods.opt { "\u{001b}[1;3D" } else { "\u{001b}[D" },
-        .Home => "\u{001b}[H",
-        .End => "\u{001b}[F",
+        .Up | .Down | .Right | .Left | .Home | .End => encode_cursor_key(key, mods, false),
         .Insert => "\u{001b}[2~",
         .Delete => "\u{001b}[3~",
         .PageUp => "\u{001b}[5~",

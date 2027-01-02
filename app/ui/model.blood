@@ -396,6 +396,8 @@ pub enum Effect {
     TerminalOpen { key: WorkspaceKey, term_id: u64, rows: u16, cols: u16 },
     /// Desktop-only: send input bytes to the workspace's PTY.
     TerminalInput { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, term_id: u64, data: str },
+    /// Desktop-only: press a key whose bytes depend on the mode that the program in the workspace's PTY chose.
+    TerminalKey { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, term_id: u64, key: ui.KeyIn, mods: ui.Mods },
     /// Desktop-only: resize the workspace's PTY.
     TerminalResize { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, term_id: u64, rows: u16, cols: u16 },
     /// Desktop-only: close the workspace's PTY.

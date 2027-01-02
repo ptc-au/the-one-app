@@ -1611,3 +1611,35 @@ test "Audit K-1 (P1-2): failed draft save re-dirties with backoff, keeps notice 
         }
     }
 }
+
+// Shows in hex what six keys send: in normal mode, in application cursor mode, and in normal mode again.
+priv const KEY_PROBE: str = "stty raw -echo 2>/dev/null; show() { dd bs=1 count=18 2>/dev/null | od -An -v -tx1 | tr -d ' \\n'; }; printf 'READY'; a=$$(show); printf '\\033[?1h\\r\\nN=%s=APP' \"$$a\"; b=$$(show); printf '\\033[?1l\\r\\nA=%s=NORMAL' \"$$b\"; c=$$(show); printf '\\r\\nB=%s=DONE' \"$$c\"; sleep 2"
+
+test "arrow keys, Home and End follow the terminal's application cursor mode" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, pty.PtySys, NoWake } {
+        let temp = std.test.TempDir.with_prefix("one-term-cursor")?
+        defer temp.close_quiet()
+        let env = use_shell(temp.path(), KEY_PROBE)?
+        let asks = std.sync.Channel.unbounded<TermAsk>()
+        defer std.sync.Channel.release(move asks)
+        let evs = std.sync.Channel.unbounded<CodingEvent>()
+        defer std.sync.Channel.release(move evs)
+        provide { std.sys.Env.Fixed(env) } {
+            scope {
+                let worker = fork { term_loop(asks, evs) }
+                defer {
+                    asks.close()
+                    finish_task(move worker, TERM_QUIT_WAIT_MS)
+                }
+                let _ = asks.send(open_term(1, temp.path()))
+                assert wait_for_term_text(evs, 1, "READY")
+                let (csi, ss3) = ("1b5b411b5b421b5b431b5b441b5b481b5b46", "1b4f411b4f421b4f431b4f441b4f481b4f46")
+                for want in ["N=$csi=APP", "A=$ss3=NORMAL", "B=$csi=DONE"] {
+                    let keys: [ui.KeyIn] = [.Up, .Down, .Right, .Left, .Home, .End]
+                    for key in keys { let _ = asks.send(.Key { term_id: 1, key, mods: ui.Mods {} }) }
+                    assert wait_for_term_text(evs, 1, want)
+                }
+            }
+        }
+    }
+}
