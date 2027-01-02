@@ -4221,3 +4221,44 @@ test "steps_label case-folds custom tool names and maps websearch, webfetch, mul
     ]
     assert steps_label(edits) == "Edited 3 files"
 }
+
+test "sidebar drag scrolled via wheel mid-drag targets the visually hovered Workspace" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.Fold { network: acme_id(), id: ws("ada-home") })
+    s.app.update(.Fold { network: acme_id(), id: ws("product") })
+    // Add Apex and 18 Zed workspaces so the sidebar is tall enough to scroll.
+    let seq = s.app.state.networks[0].sync.last_seq
+    let events: Vec<core.domain.SequencedEvent> = []
+    seq += 1
+    events.push(core.domain.SequencedEvent {
+        seq,
+        event: .WorkspaceCreated { id: ws("apex"), parent_id: core.domain.WorkspaceId.global(), name: "Apex", private: false },
+    })
+    for n in 0..18u64 {
+        seq += 1
+        events.push(core.domain.SequencedEvent {
+            seq,
+            event: .WorkspaceCreated { id: ws("zed-$n"), parent_id: core.domain.WorkspaceId.global(), name: "Zed $n", private: false },
+        })
+    }
+    let _ = s.app.receive(acme_id(), .EventBatch { events })
+    s.redraw()
+
+    let .Some(apex) = s.find("Apex") else { assert false; return }
+    assert apex.x < 240.0
+    s.point(.Down { x: apex.x, y: apex.y }, .Left)
+    s.point(.Move { x: apex.x, y: apex.y + 12.0 }, .Left)
+    assert s.app.sidebar_drag is .Some(d) && d.active
+
+    // Wheel-scroll the sidebar down by 64px mid-drag.
+    s.point(.Wheel { x: apex.x, y: apex.y + 12.0, dy: 64.0, dx: 0.0, phase: .None, momentum_phase: .None, precise: true, notch: false, page: false }, .Left)
+
+    // Release directly over the visually rendered Zed 10 row -> MoveWorkspace must target zed-10!
+    let .Some(zed10) = s.find("Zed 10") else { assert false; return }
+    assert zed10.x < 240.0
+    s.point(.Move { x: zed10.x, y: zed10.y }, .Left)
+    assert s.app.sidebar_drag is .Some(d2) && d2.drop == .Some(.WorkspaceInto { network: acme_id(), target: ws("zed-10") })
+    s.point(.Up { x: zed10.x, y: zed10.y }, .Left)
+    assert s.asked() == [(acme_id(), core.domain.Command.MoveWorkspace { id: ws("apex"), new_parent_id: ws("zed-10") })]
+}

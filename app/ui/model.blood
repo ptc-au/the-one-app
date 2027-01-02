@@ -175,8 +175,8 @@ pub enum Msg {
         tree_y: f32,
         tree_w: f32,
     },
-    SidebarDragMove { x: f32, y: f32 },
-    SidebarDragEnd { x: f32, y: f32 },
+    SidebarDragMove { x: f32, y: f32, tree_x: f32 = 0.0, tree_y: f32 = 0.0, tree_w: f32 = 0.0 },
+    SidebarDragEnd { x: f32, y: f32, tree_x: f32 = 0.0, tree_y: f32 = 0.0, tree_w: f32 = 0.0 },
     SidebarDragCancel,
 
     ThingEdit { network: core.client.NetworkId, id: core.domain.ThingId },
@@ -1576,8 +1576,8 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .SidebarDragStart { item, click_page, x, y, tree_x, tree_y, tree_w } => {
             app.sidebar_drag_start(item, click_page, x, y, tree_x, tree_y, tree_w)
         },
-        .SidebarDragMove { x, y } => app.sidebar_drag_move(x, y),
-        .SidebarDragEnd { x, y } => app.sidebar_drag_end(x, y),
+        .SidebarDragMove { x, y, tree_x, tree_y, tree_w } => app.sidebar_drag_move(x, y, tree_x, tree_y, tree_w),
+        .SidebarDragEnd { x, y, tree_x, tree_y, tree_w } => app.sidebar_drag_end(x, y, tree_x, tree_y, tree_w),
         .SidebarDragCancel => { app.sidebar_drag = .None },
 
         .ThingEdit { network, id } => {
@@ -2519,34 +2519,43 @@ priv fn App.sidebar_drag_start(
     })
 }
 
-priv fn App.sidebar_drag_move(mut app: App, x: f32, y: f32) {
+priv fn App.sidebar_drag_move(mut app: App, x: f32, y: f32, tree_x: f32, tree_y: f32, tree_w: f32) {
     app.reconcile_sidebar_drag()
     let .Some(drag) = app.sidebar_drag.clone() else { return }
+    let live_x = if tree_w > 0.0 { tree_x } else { drag.tree_x }
+    let live_y = if tree_w > 0.0 { tree_y } else { drag.tree_y }
+    let live_w = if tree_w > 0.0 { tree_w } else { drag.tree_w }
     let dx = x - drag.start_x
     let dy = y - drag.start_y
     let now_active = drag.active || (dx * dx + dy * dy >= SIDEBAR_DRAG_THRESHOLD_SQ)
     let drop: Option<SidebarDropTarget> = if now_active {
-        resolve_sidebar_drop(app, drag.item, drag.tree_x, drag.tree_y, drag.tree_w, x, y)
+        resolve_sidebar_drop(app, drag.item, live_x, live_y, live_w, x, y)
     } else {
         .None
     }
     app.sidebar_drag = .Some(SidebarDrag {
         cur_x: x,
         cur_y: y,
+        tree_x: live_x,
+        tree_y: live_y,
+        tree_w: live_w,
         active: now_active,
         drop,
         ..drag
     })
 }
 
-priv fn App.sidebar_drag_end(mut app: App, x: f32, y: f32) {
+priv fn App.sidebar_drag_end(mut app: App, x: f32, y: f32, tree_x: f32, tree_y: f32, tree_w: f32) {
     app.reconcile_sidebar_drag()
     let .Some(drag) = std.mem.replace(mut app.sidebar_drag, .None) else { return }
     if !drag.active {
         app.update(.Show(drag.click_page))
         return
     }
-    let drop = resolve_sidebar_drop(app, drag.item, drag.tree_x, drag.tree_y, drag.tree_w, x, y)
+    let live_x = if tree_w > 0.0 { tree_x } else { drag.tree_x }
+    let live_y = if tree_w > 0.0 { tree_y } else { drag.tree_y }
+    let live_w = if tree_w > 0.0 { tree_w } else { drag.tree_w }
+    let drop = resolve_sidebar_drop(app, drag.item, live_x, live_y, live_w, x, y)
     match (drag.item, drop) {
         (.PinnedThread { network, id, .. }, .Some(.PinnedSlot { network: tn, target, after })) if network == tn => {
             app.reorder_pinned_threads(network, id, target, after)

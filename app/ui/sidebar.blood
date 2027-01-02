@@ -194,7 +194,6 @@ priv fn tree_row(
             v.stack("ws-${id.as_str()}", ui.Box { h: .Fixed(row_h) }) { mut v =>
                 v.row("row", row_box) { mut v =>
                     v.on_click(.Show(page.clone()))
-                    if !phone { attach_sidebar_drag(mut v, drag_item, page.clone(), local_y) }
                     v.describe_label(name)
                     draw_icon(mut v, "icon", if open && !empty { .FolderOpen } else { .Folder }, 16.0, fg)
                     let extra = if phone { 38.0 } else { 0.0 }
@@ -212,7 +211,7 @@ priv fn tree_row(
                         }
                     }
                 }
-                if !phone { attach_context_right_click(mut v, target) }
+                if !phone { attach_sidebar_row_input(mut v, target, drag_item, page.clone(), local_y, !empty) }
                 if drop_line is .Some(after) { draw_drop_line_overlay(mut v, p, indent(depth), after) }
             }
         },
@@ -256,7 +255,6 @@ priv fn tree_row(
             }
             v.row(row_key, rail_box(mut v, app, p, depth, on)) { mut v =>
                 v.on_click(.Show(page.clone()))
-                if !phone { attach_sidebar_drag(mut v, drag_item, page.clone(), local_y) }
                 v.describe_label(display)
                 draw_icon(mut v, "icon", thing_icon(thing.kind), 16.0, fg)
                 let extra = if phone { 38.0 } else { 0.0 }
@@ -266,7 +264,7 @@ priv fn tree_row(
                     phone_more_button(mut v, p, display, target.clone())
                 }
             }
-            if !phone { attach_context_right_click(mut v, target) }
+            if !phone { attach_sidebar_row_input(mut v, target, drag_item, page.clone(), local_y, false) }
         },
         .Thread { thread, depth } => {
             // Avoid rendering child subagent threads a second time at the top level of the workspace when their parent is active there.
@@ -318,13 +316,10 @@ priv fn draw_thread_subtree(
     if !visited.insert(thread.id.clone()) { return }
     let capped_depth = std.num.min(depth, MAX_SUBAGENT_INDENT)
     let children = children_by_parent.get_cloned(thread.id) ?? []
-    if children.len() == 0 {
-        thread_row(mut v, app, p, net, thread, capped_depth, w, false, false, find_thread_local_y(slots, net.id, thread.id))
-        return
-    }
-    let open = !app.is_thread_folded(net.id, thread.id)
+    let has_children = children.len() > 0
+    let open = has_children && !app.is_thread_folded(net.id, thread.id)
     v.col("tgrp-${thread.id.as_str()}", ui.Box {}) { mut v =>
-        thread_row(mut v, app, p, net, thread, capped_depth, w, true, open, find_thread_local_y(slots, net.id, thread.id))
+        thread_row(mut v, app, p, net, thread, capped_depth, w, has_children, open, find_thread_local_y(slots, net.id, thread.id))
         if open {
             for c_ix in 0..children.len() {
                 draw_thread_subtree(mut v, app, p, net, children[c_ix], depth + 1u64, w, children_by_parent, mut visited, slots)
@@ -354,7 +349,6 @@ priv fn thread_row(
     let fg = if dimmed { p.muted_foreground.with_alpha(0.45) } else { tint(p, on) }
     v.row("thread-${thread.id.as_str()}", rail_box(mut v, app, p, depth, on)) { mut v =>
         v.on_click(.Show(page.clone()))
-        if !phone { attach_sidebar_drag(mut v, drag_item, page.clone(), local_y) }
         v.describe_label(thread.title)
         thread_mark(mut v, app, thread.harness, fg)
         let word = status_word(thread.status)
@@ -391,7 +385,7 @@ priv fn thread_row(
             }
         }
     }
-    if !phone { attach_context_right_click(mut v, target) }
+    if !phone { attach_sidebar_row_input(mut v, target, drag_item, page.clone(), local_y, has_children) }
 }
 
 priv fn status_word(status: core.domain.ThreadStatus) -> str {
@@ -448,7 +442,6 @@ priv fn draw_pinned_section(mut v: ui.View<Msg>, app: App, p: Palette, net: core
             v.stack("pin-${thread.id.as_str()}", ui.Box { h: .Fixed(row_h) }) { mut v =>
                 v.row("row", ui.Box { h: .Fill, gap: 10.0, align: .Center, style: row_style(mut v, p, on), pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
                     v.on_click(.Show(page.clone()))
-                    if !phone { attach_sidebar_drag(mut v, drag_item, page.clone(), pin_y) }
                     v.describe_label("Pinned: ${thread.title}")
                     thread_mark(mut v, app, thread.harness, fg)
                     v.col("txt", ui.Box { gap: 1.0 }) { mut v =>
@@ -460,7 +453,7 @@ priv fn draw_pinned_section(mut v: ui.View<Msg>, app: App, p: Palette, net: core
                         phone_more_button(mut v, p, thread.title, target.clone())
                     }
                 }
-                if !phone { attach_context_right_click(mut v, target) }
+                if !phone { attach_sidebar_row_input(mut v, target, drag_item, page.clone(), pin_y, false) }
                 if drop_line is .Some(after) { draw_drop_line_overlay(mut v, p, 10.0, after) }
             }
         }
@@ -782,26 +775,49 @@ priv fn resolve_sidebar_drop(
     .None
 }
 
-priv fn attach_sidebar_drag(
+/// Combined right-click context menu + left-button drag capture on a draggable sidebar row.
+/// Uses `on_input_masked` so Blood UI delivers the row's live presented `e.rect` on every `Move` and `Up`,
+/// keeping `tree_y = e.rect.y - local_y` exact even when the sidebar wheel-scrolls or rows shift mid-drag.
+priv fn attach_sidebar_row_input(
     mut v: ui.View<Msg>,
+    move target: ContextTarget,
     move item: SidebarDragItem,
     move click_page: core.client.ActiveView,
     local_y: f32,
+    has_fold: bool,
 ) {
-    v.on_drag { ev =>
-        match ev.kind {
-            .Start => .Some(.SidebarDragStart {
-                item: item.clone(),
-                click_page: click_page.clone(),
-                x: ev.x,
-                y: ev.y,
-                tree_x: ev.rect.x,
-                tree_y: ev.rect.y - local_y,
-                tree_w: ev.rect.w,
+    let mask = ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel)
+    v.on_input_masked(mask) { move e =>
+        match e.kind {
+            .Down { button: .Right, .. } => .Send(.ContextMenu { target: target.clone(), at: menu_spot(e) }),
+            .Down { button: .Left, .. } => {
+                if has_fold && e.x >= e.rect.w - 28.0 { return .Pass }
+                .Send(.SidebarDragStart {
+                    item: item.clone(),
+                    click_page: click_page.clone(),
+                    x: e.rect.x + e.x,
+                    y: e.rect.y + e.y,
+                    tree_x: e.rect.x,
+                    tree_y: e.rect.y - local_y,
+                    tree_w: e.rect.w,
+                })
+            },
+            .Move => .Send(.SidebarDragMove {
+                x: e.rect.x + e.x,
+                y: e.rect.y + e.y,
+                tree_x: e.rect.x,
+                tree_y: e.rect.y - local_y,
+                tree_w: e.rect.w,
             }),
-            .Move => .Some(.SidebarDragMove { x: ev.x, y: ev.y }),
-            .End => .Some(.SidebarDragEnd { x: ev.x, y: ev.y }),
-            .Cancel => .Some(.SidebarDragCancel),
+            .Up { button: .Left } => .Send(.SidebarDragEnd {
+                x: e.rect.x + e.x,
+                y: e.rect.y + e.y,
+                tree_x: e.rect.x,
+                tree_y: e.rect.y - local_y,
+                tree_w: e.rect.w,
+            }),
+            .Cancel => .Send(.SidebarDragCancel),
+            _ => .Pass,
         }
     }
 }
