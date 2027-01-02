@@ -97,24 +97,46 @@ priv fn device_for(
 ) -> Option<core.domain.DeviceId> {
     if config.device_id is .Some(id) { return .Some(id.clone()) }
     let chain = core.domain.workspace_ancestors(snapshot, workspace)
+    let all_known = knows_roles_above(snapshot, chain)
+    let has_private = chain.any { id => snapshot.workspaces.get_view(id) is .Some(ws) && ws.private }
+    let asks: Option<core.domain.Sight> = match actor { .Some(asker) => .Some(core.domain.sight_of_person(snapshot, asker)), .None => .None }
     let found: Vec<(bool, u64, core.domain.DeviceId)> = []
     for device in snapshot.devices.values_view() {
         if !device.capabilities.run_harness { continue }
         if core.domain.require_device_access(snapshot, device.id, actor, workspace) is .Err(_) { continue }
-        let sight = core.domain.sight_of_runner(snapshot, device.id)
-        if !sight.workspaces.contains(workspace) { continue }
-        if channel is .Some(id) && !sight.has_channel(snapshot, id) { continue }
-        // A runner that doesn't see into every workspace up to its own may miss a closer device, so it counts as elsewhere.
         let distance = chain.find_index { id => id == device.workspace_id } ?? chain.len()
-        for i in 0..distance { if !sight.workspaces.contains(chain[i]) { distance = chain.len() } }
-        if device.owner_id != actor {
-            if device.owner_id is .Some(owner) && core.domain.is_inherited_admin_only(snapshot, owner, workspace) { continue }
-            if distance == chain.len() { continue }
+        // The speaker's own runner may not see all of the way up to the device, and then it counts as elsewhere to everyone.
+        if asks is .Some(sight) && !sees_first(sight, chain, distance) { distance = chain.len() }
+        if device.owner_id is .Some(owner) && device.owner_id != actor {
+            // Nobody's role from above a private workspace counts, so what is hidden up there changes nothing.
+            if (all_known || actor.is_none() || has_private) && !core.domain.can_read(core.domain.local_workspace_role(snapshot, owner, workspace)) { continue }
         }
+        // The speaker's own runner can't rule out someone else's device when it doesn't see every role, so it leaves it the answer.
+        if all_known || actor.is_none() || device.owner_id.is_none() || device.owner_id == actor {
+            let sight = core.domain.sight_of_runner(snapshot, device.id)
+            if !sight.workspaces.contains(workspace) { continue }
+            if channel is .Some(id) && !sight.has_channel(snapshot, id) { continue }
+            // Nor does a runner take what a closer device that it can't see may take.
+            if !sees_first(sight, chain, distance + 1) { distance = chain.len() }
+        }
+        if distance == chain.len() && device.owner_id != actor { continue }
         found.push((!device.online, distance, device.id.clone()))
     }
     found.sort()
     if found.len() == 0 { .None } else { .Some(found[0].2.clone()) }
+}
+
+/// Whether `sight` covers the first `count` workspaces of `chain`, or all when there are fewer.
+priv fn sees_first(sight: core.domain.Sight, chain: [core.domain.WorkspaceId], count: u64) -> bool {
+    for i in 0..chain.len() { if i < count && !sight.workspaces.contains(chain[i]) { return false } }
+    true
+}
+
+/// Whether a runner's snapshot has every role in the workspaces of `chain`. It may stop below the network's root, and a root
+/// that the runner knows nothing of is there without its roles.
+priv fn knows_roles_above(snapshot: core.domain.Snapshot, chain: [core.domain.WorkspaceId]) -> bool {
+    let root = core.domain.WorkspaceId.global()
+    chain.any { id => id == root } && snapshot.grants.any { g => g.target == .Workspace(root.clone()) }
 }
 
 priv fn device_name(snapshot: core.domain.Snapshot, id: core.domain.DeviceId) -> str {

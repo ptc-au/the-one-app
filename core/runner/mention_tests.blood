@@ -500,3 +500,134 @@ test "a runner that can't see the computers in between doesn't take a mention fr
         assert takers == [taker.clone()]
     }
 }
+
+priv fn role_in(place: core.domain.WorkspaceId, who: str, role: core.domain.Role) -> core.domain.Command {
+    .SetRoleGrant { target: .Workspace(place.clone()), subject: .Person(core.domain.PersonId.new(who)), role }
+}
+
+/// The network, Mid in it, and Low in Mid. Ada, Bob and Cy have a private home each, and no role anywhere else.
+priv fn nested_world(mid_private: bool, low_private: bool) -> World fails { core.domain.DomainError } {
+    let w = World.new()?
+    let (root, mid) = (core.domain.WorkspaceId.global(), core.domain.WorkspaceId.new("mid"))
+    for cmd in [
+        role_in(root, "ada", .None),
+        .CreateWorkspace { id: mid.clone(), parent_id: root.clone(), name: "Mid", private: mid_private },
+        .CreateWorkspace { id: core.domain.WorkspaceId.new("low"), parent_id: mid, name: "Low", private: low_private },
+    ] { let _ = w.run(cmd.clone())? }
+    for name in ["bob", "cy"] {
+        let home = core.domain.WorkspaceId.new("$name-home")
+        let _ = w.run(.CreatePerson { id: core.domain.PersonId.new(name), name: name.clone(), email: "$name@example.com" })?
+        let _ = w.run(.CreateWorkspace { id: home.clone(), parent_id: root.clone(), name: "Home", private: true })?
+        let _ = w.run(role_in(home, name, .Admin))?
+    }
+    w
+}
+
+/// The computers that would each answer in `place`, going by what its own runner sees.
+priv fn takers_in(snap: core.domain.Snapshot, place: core.domain.WorkspaceId, actor: Option<core.domain.PersonId>) -> Vec<str> {
+    let config = core.domain.AgentConfig { device_id: .None, ..campus() }
+    let out: Vec<str> = []
+    for device in snap.devices.values_view() {
+        let sight = core.domain.sight_of_runner(snap, device.id)
+        if !device.online || !sight.workspaces.contains(place) { continue }
+        if device_for(core.domain.visible_in(snap, sight), place, config, actor) == .Some(device.id.clone()) { out.push(device.id.as_str().to_owned()) }
+    }
+    out.sort()
+    out
+}
+
+priv fn person(name: str) -> core.domain.PersonId { core.domain.PersonId.new(name) }
+
+priv fn turn_on(mut w: World, ids: [str]) fails { core.domain.DomainError } {
+    for id in ids { let _ = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new(id), online: true })? }
+}
+
+test "a computer whose owner can't read the workspace that it is in doesn't take a scheduled run from one beside it" {
+    let w = nested_world(false, false)?
+    let root = core.domain.WorkspaceId.global()
+    for cmd in [
+        role_in(root, "ada", .Editor), role_in(den(), "bob", .Editor),
+        shared_box("a-box", .Some(ada()), root), shared_box("b-box", .Some(person("bob")), root),
+    ] { let _ = w.run(cmd.clone())? }
+    turn_on(mut w, ["a-box", "b-box"])?
+    assert takers_in(w.snapshot, den(), .None) == ["a-box"]
+}
+
+test "a private workspace that the speaker can't see doesn't make two computers answer below it" {
+    let w = nested_world(true, false)?
+    let (root, mid, low) = (core.domain.WorkspaceId.global(), core.domain.WorkspaceId.new("mid"), core.domain.WorkspaceId.new("low"))
+    for cmd in [
+        role_in(root, "ada", .Editor), role_in(low, "ada", .Editor), role_in(root, "bob", .Editor), role_in(mid, "bob", .Editor), role_in(low, "bob", .Editor),
+        shared_box("a-ada", .Some(ada()), root), shared_box("b-bob", .Some(person("bob")), root),
+    ] { let _ = w.run(cmd.clone())? }
+    turn_on(mut w, ["a-ada", "b-bob"])?
+    assert takers_in(w.snapshot, low, .Some(ada())) == ["a-ada"]
+    assert takers_in(w.snapshot, low, .Some(person("bob"))) == ["b-bob"]
+}
+
+test "the speaker's own computer leaves the answer to a closer one when it can't see who may hear there" {
+    let w = nested_world(false, false)?
+    let (mid, low) = (core.domain.WorkspaceId.new("mid"), core.domain.WorkspaceId.new("low"))
+    for cmd in [
+        role_in(core.domain.WorkspaceId.global(), "bob", .Admin), role_in(mid, "ada", .Editor), role_in(low, "cy", .Participant),
+        shared_box("m-ada", .Some(ada()), low), shared_box("c-cy", .Some(person("cy")), core.domain.WorkspaceId.new("cy-home")),
+    ] { let _ = w.run(cmd.clone())? }
+    for (on, taker) in [("m-ada", "m-ada"), ("c-cy", "m-ada")] {
+        turn_on(mut w, [on.clone()])?
+        assert takers_in(w.snapshot, low, .Some(person("cy"))) == [taker.clone()]
+    }
+    // Once it is off, Cy's own one answers.
+    let _ = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new("m-ada"), online: false })?
+    assert takers_in(w.snapshot, low, .Some(person("cy"))) == ["c-cy"]
+}
+
+/// A xorshift64 step, so that every run meets the same worlds.
+priv fn roll(mut seed: u64, sides: u64) -> u64 {
+    seed = seed ^ (seed << 13)
+    seed = seed ^ (seed >> 7)
+    seed = seed ^ (seed << 17)
+    (seed >> 32) % sides
+}
+
+test "at most one computer answers, whoever has which role in nested workspaces" {
+    let seed: u64 = 28
+    let (people, roles): (Vec<str>, Vec<core.domain.Role>) = (["ada", "bob", "cy"], [.None, .Viewer, .Participant, .Editor, .Admin])
+    let places = [core.domain.WorkspaceId.global(), core.domain.WorkspaceId.new("mid"), core.domain.WorkspaceId.new("low")]
+    let answered: u64 = 0
+    for round in 0..150u64 {
+        let w = nested_world(roll(mut seed, 2) == 0, roll(mut seed, 2) == 0)?
+        for place in places {
+            for name in people { if roll(mut seed, 2) == 0 { let _ = w.run(role_in(place, name, roles[roll(mut seed, 5)]))? } }
+        }
+        let boxes: Vec<str> = []
+        for i in 0..4u64 {
+            let owner = roll(mut seed, 4)
+            let at = roll(mut seed, 4)
+            let id = "box-$i"
+            let place = if at < 3 { places[at].clone() } else { core.domain.WorkspaceId.new("${people[owner % 3]}-home") }
+            let _ = w.run(shared_box(id, if owner < 3 { .Some(person(people[owner])) } else { .None }, place))?
+            boxes.push(id)
+        }
+        // A thread on a computer shows its runner that the workspaces around the thread are there.
+        if roll(mut seed, 2) == 0 {
+            let _ = w.run(.CreateThread {
+                id: core.domain.ThreadId.new("around"), workspace_id: places[roll(mut seed, 3)].clone(), actor_id: ada(),
+                device_id: .Some(core.domain.DeviceId.new(boxes[0])), title: "Around",
+            }) ?? []
+        }
+        for online in 0..16u64 {
+            for i in 0..boxes.len() {
+                core.domain.apply_event(mut w.snapshot, .DeviceOnlineChanged { id: core.domain.DeviceId.new(boxes[i]), online: (online >> i) & 1 == 1 })
+            }
+            for place in places {
+                for who in 0..4u64 {
+                    let actor: Option<core.domain.PersonId> = if who < 3 { .Some(person(people[who])) } else { .None }
+                    let takers = takers_in(w.snapshot, place, actor)
+                    if takers.len() > 1 { assert "round $round online $online ${place.as_str()} $actor $takers ${w.snapshot.grants} ${w.snapshot.devices.values()}" == "" }
+                    answered += takers.len()
+                }
+            }
+        }
+    }
+    assert answered > 0
+}
