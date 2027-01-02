@@ -280,6 +280,7 @@ priv fn open_opencode_session(mut server: OpenCodeServer, config: AcpThreadConfi
             return earlier
         }
         if found.status != 404 { fail HarnessError.Protocol("GET $path: ${opencode_refusal(found)}") }
+        if config.fail_on_missing_session { fail HarnessError.Protocol("session not found: $earlier") }
     }
     let body = OpenCodeSessionBody { location: OpenCodeFolder { directory: config.cwd.clone() }, model, permissions: opencode_rules() }
     let made = server.call(.Post, "/api/session", .Some(std.json.encode(body)), give_up)?

@@ -552,10 +552,11 @@ test "a session that can't go on is dropped, and transient pre-text errors prese
         ([.Said { text: "Hm." }, failed("thread/resume failed: no rollout found for thread id old")], .None, true),
         ([.Said { text: "Hm." }, failed("RESUME_TARGET_NOT_FOUND")], .None, true),
         ([failed("Session not found")], .None, true),
-        ([failed("Invalid session id")], .None, true),
         ([failed("Unknown session")], .None, true),
         ([failed("Conversation not found")], .None, true),
-        ([failed("Thread not found")], .None, true),
+        // Auth errors mentioning "session" MUST NEVER drop a good driver_session!
+        ([failed("Invalid session token. Please sign in again.")], .Some("old"), false),
+        ([failed("401 Unauthorized: session not found")], .Some("old"), false),
         // Transient pre-text failures (429, 529, 5xx, timeout, exit code 1, signed out) preserve driver_session!
         ([failed("429 Too Many Requests")], .Some("old"), false),
         ([failed("529 Overloaded")], .Some("old"), false),
@@ -1058,6 +1059,48 @@ test "recover_wakeups does not let an earlier retry reply swallow a wakeup poste
     assert recovered.len() == 1 && recovered[0] is .Start(turn)
         && turn.id == core.domain.MessageId.new("wakeup-during")
         && turn.text.contains("Child finished during retry")
+
+    // Overflowing retry sequence numbers never trap; parse_retry_seq returns .None safely.
+    assert parse_retry_seq(core.domain.MessageId.new("retry-99999999999999999999999-x-1")).is_none()
+    let overflow_msgs: Vec<core.domain.Message> = [
+        core.domain.Message { id: core.domain.MessageId.new("retry-99999999999999999999999-x-1"), thread_id: chat(), author_id: .None, role: "assistant", content: "Huge", parts: [], seq: 1 },
+    ]
+    assert w.report(.RecoveredWakeups { messages: overflow_msgs }).is_empty()
+}
+
+test "needs_transcript_handoff survives failed fresh turns, failed handoff fetches, and runner restarts" {
+    let w = World.new()?
+    let _ = w.serve(w.say("m-1", "user", "First")?)?
+    let _ = w.serve(w.report(.Ended { outcome: .Completed, checkpoint: .None, driver_session_id: .Some("old") }))?
+    let _ = w.serve(w.say("m-2", "user", "Second")?)?
+    // Lost session clears driver_session and marks needs_transcript_handoff.
+    let _ = w.serve(w.report(failed("No conversation found")))?
+
+    // Fresh turn 1 fails with 529: needs_transcript_handoff must NOT be cleared!
+    let t3_acts = w.serve(w.say("m-3", "user", "Third")?)?
+    assert t3_acts.len() == 1 && t3_acts[0] is .Start(t3) && t3.resume_driver_id.is_none() && t3.include_prior_transcript
+    let _ = w.serve(w.report(.Ended { outcome: .Failed { reason: "529 Overloaded" }, checkpoint: .None }))?
+
+    // Fresh turn 2 has fetch_messages failure (handoff_delivered: false): flag must STILL remain set!
+    let t4_acts = w.serve(w.say("m-4", "user", "Fourth")?)?
+    assert t4_acts.len() == 1 && t4_acts[0] is .Start(t4) && t4.include_prior_transcript
+    let _ = w.serve(w.report(.Ended { outcome: .Failed { reason: "network blip" }, checkpoint: .None, handoff_delivered: false }))?
+
+    // Fresh turn 3 succeeds with handoff_delivered: true and saves new session: flag IS cleared!
+    let t5_acts = w.serve(w.say("m-5", "user", "Fifth")?)?
+    assert t5_acts.len() == 1 && t5_acts[0] is .Start(t5) && t5.include_prior_transcript
+    let _ = w.serve(w.report(.Ended { outcome: .Completed, checkpoint: .None, driver_session_id: .Some("new-ses"), handoff_delivered: true }))?
+    let t6_acts = w.serve(w.say("m-6", "user", "Sixth")?)?
+    assert t6_acts.len() == 1 && t6_acts[0] is .Start(t6) && t6.resume_driver_id == .Some("new-ses") && !t6.include_prior_transcript
+    let _ = w.serve(w.report(.Ended { outcome: .Completed, checkpoint: .None, driver_session_id: .Some("new-ses") }))?
+
+    // After runner restart on a thread with prior prompts (has_prompt: true) and cleared driver_session:
+    // Coordinator.synced marks it for prior-transcript handoff.
+    let _ = w.run(.SetThreadDriverSession { thread_id: chat(), session: .None }, .None)?
+    w.c = Coordinator.new(core.domain.DeviceId.new(LAPTOP))
+    let _ = w.c.synced(w.snapshot, w.seq)
+    let t7_acts = w.serve(w.say("m-7", "user", "After restart")?)?
+    assert t7_acts.len() == 1 && t7_acts[0] is .Start(t7) && t7.resume_driver_id.is_none() && t7.include_prior_transcript
 }
 
 test "shared child keeps using its saved parent worktree_path after parent moves to another device" {
@@ -1075,12 +1118,12 @@ test "shared child keeps using its saved parent worktree_path after parent moves
     // Move parent to another device (clears parent.worktree_path).
     assert w.run(move_to("desktop"))?.is_empty()
     assert w.snapshot.threads.get(chat())?.worktree_path.is_none()
-    // Starting a turn on shared_kid must still use workdir_override = wt_path (worktree = None) so git doesn't fail!
+    // Starting a turn on shared_kid keeps workdir_override = wt_path (and preserves branch as fallback if folder is deleted).
     let kid_acts = w.serve(w.run(.AppendMessage {
         id: core.domain.MessageId.new("kid-m-1"), thread_id: shared_kid, author_id: .Some(ada()),
         role: "user", content: "Continue", parts: [],
     })?)?
     assert kid_acts.len() == 1 && kid_acts[0] is .Start(turn)
         && turn.workdir_override == .Some(wt_path)
-        && turn.worktree.is_none()
+        && turn.worktree == .Some("fix/shared")
 }

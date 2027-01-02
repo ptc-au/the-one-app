@@ -70,7 +70,11 @@ priv fn wakeup_text(child: core.domain.Thread, news: News, last_words: str) -> s
         .Failed { reason } => ("failed", "Error: ${clip(reason, MAX_RESULT_BYTES)}"),
         .Blocked { question, options } => (
             "blocked",
-            "It waits for a person to answer: ${clip(question, MAX_RESULT_BYTES)}\nOptions: ${std.text.join(options, ", ")}",
+            if options.is_empty() {
+                "It waits for a person to answer: ${clip(question, MAX_RESULT_BYTES)}"
+            } else {
+                "It waits for a person to answer: ${clip(question, MAX_RESULT_BYTES)}\nOptions: ${std.text.join(options, ", ")}"
+            },
         ),
     }
     let lines: Vec<str> = [
@@ -239,7 +243,9 @@ priv fn parse_retry_seq(id: core.domain.MessageId) -> Option<u64> {
     let val: u64 = 0
     for b in std.bytes.of_str(rest[0..dash]) {
         if b < 48u8 || b > 57u8 { return .None }
-        val = val * 10 + (b - 48u8).to_u64()
+        let digit = (b - 48u8).to_u64()
+        if val > (std.u64.MAX - digit) / 10 { return .None }
+        val = val * 10 + digit
     }
     .Some(val)
 }

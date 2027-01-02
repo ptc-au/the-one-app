@@ -126,6 +126,9 @@ pub fn run_pi_rpc(
     let extension = write_private_file("one-pi", ".ts", PI_EXTENSION)?
     defer { remove_file_quiet(extension) }
     let session_args = pi_session_args(config)
+    if config.fail_on_missing_session && filled_text(config.resume_driver_id).is_some() && session_args.is_empty() {
+        fail HarnessError.Protocol("session not found")
+    }
     let args = pi_args(driver, config, session_args, extension)
     let server = PiServer.start(driver.command, args, config.cwd, pi_env(config))?
     let turn = PiTurn {
@@ -141,8 +144,14 @@ pub fn run_pi_rpc(
     if talked is .Err(e) { turn.log.stopped_by(e, should_cancel()) }
     let (exit_code, stderr) = server.stop(turn.log.cancel.grace_expired, turn.log.patience(config))
 
-    // If Pi rejected the saved session file and exited before answering `get_state`, respawn once without `--session`.
+    // If Pi rejected the saved session file and exited before answering `get_state`, respawn once without `--session`
+    // (or fail with session not found when the caller wants to attach a transcript handoff).
     if !session_args.is_empty() && !turn.prompted && !turn.log.cancel.sent && !turn.log.over && talked is .Ok(()) {
+        if config.fail_on_missing_session {
+            turn.log.error = .Some("session not found")
+            let PiTurn { log, .. } = move turn
+            return log.finish("Pi", exit_code, stderr, .None, on_event)
+        }
         turn.session_file = .None
         turn.log.cancel = CancelState.new(config)
         let fresh_args = pi_args(driver, config, [], extension)

@@ -153,7 +153,10 @@ test "auth failure classification distinguishes 401 and ACP auth_required from 4
         "Error at line 401: syntax error",
         "Error at line 401: incorrect indentation",
         "line: 401: incorrect",
+        "row 401: invalid value",
+        "L401: invalid syntax",
         "foo.py:401: invalid syntax",
+        "file.py: 401: invalid syntax",
         "main.rs:401: incorrect type",
         "connect ECONNREFUSED 127.0.0.1:401",
         "connect ECONNREFUSED 127.0.0.1:4010",
@@ -166,6 +169,8 @@ test "auth failure classification distinguishes 401 and ACP auth_required from 4
     // Real HTTP 401 / auth errors still classify cleanly.
     for real_auth in [
         "401 Incorrect API key provided",
+        "Error:401 Unauthorized",
+        "HTTP:401 Unauthorized",
         "HTTP 401: Invalid API key",
         "status: 401",
         "API Error: 401 Credentials expired.",

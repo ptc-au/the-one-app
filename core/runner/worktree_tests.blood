@@ -184,5 +184,23 @@ test "WorktreeLock serializes concurrent worktree open/remove and sweep_orphan_w
         }
         let gone_path = thread_worktree(config.data_dir, config.base_url, core.domain.ThreadId.new("par-3")).path()
         assert (try std.sys.Fs.stat(gone_path)) is .Err(_)
+
+        // folder_for with a missing workdir_override fails cleanly when no branch is set, and falls back to creating
+        // the thread's own worktree when a branch is set.
+        let missing_dir = "$dir/data/deleted-parent-wt"
+        let no_branch_turn = Turn {
+            id: core.domain.MessageId.new("m-miss-1"), thread_id: core.domain.ThreadId.new("kid-miss-1"),
+            actor_id: .None, text: "hi", harness: .None, model: .None, worktree: .None, workdir_override: .Some(missing_dir.clone()),
+        }
+        assert (try folder_for(config, no_branch_turn, lock)) is .Err(core.harness.HarnessError.Git(_))
+
+        let with_branch_turn = Turn {
+            id: core.domain.MessageId.new("m-miss-2"), thread_id: core.domain.ThreadId.new("kid-miss-2"),
+            actor_id: .None, text: "hi", harness: .None, model: .None, worktree: .Some("fix/fallback-wt"), workdir_override: .Some(missing_dir),
+        }
+        provide { std.sys.Env.Fixed(std.sys.Env.snapshot()) } {
+            let created = folder_for(config, with_branch_turn, lock)?
+            assert (try std.sys.Fs.stat(created)) is .Ok(_)
+        }
     }
 }

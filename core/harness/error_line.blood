@@ -96,8 +96,8 @@ priv const HTTP_403_SUFFIXES: [str; 4] = [
 ]
 
 /// Whether `low` (already lowercased) contains `code` (`"401"` or `"403"`) in a real HTTP status context
-/// (such as `HTTP 401`, `status: 401`, `{"status":401}`, `statusCode:401`, `API Error: 401`, `401 Unauthorized`),
-/// rejecting unrelated numbers such as `"line 401"`, `"line: 401: incorrect"`, `"foo.py:401: invalid syntax"`, or `:4010`.
+/// (such as `HTTP 401`, `status: 401`, `{"status":401}`, `statusCode:401`, `API Error: 401`, `Error:401 Unauthorized`, `401 Unauthorized`),
+/// rejecting unrelated numbers such as `"line 401"`, `"line: 401: incorrect"`, `"row 401: invalid"`, `"L401: invalid"`, `"file.py:401: invalid"`, or `:4010`.
 priv fn has_http_status_context(low: str, code: str) -> bool {
     let trimmed = low.trim()
     if trimmed == code { return true }
@@ -108,10 +108,9 @@ priv fn has_http_status_context(low: str, code: str) -> bool {
         if low.matches_at(i, code) {
             let before_digit = i > 0 && is_digit(low.byte(i - 1))
             let after_digit = i + n < low.len() && is_digit(low.byte(i + n))
-            if !before_digit && !after_digit && !is_line_prefix(low, i) {
+            if !before_digit && !after_digit {
                 if has_status_prefix(low, i) { return true }
-                let colon_adjacent = i > 0 && low.byte(i - 1) == 58u8
-                if !colon_adjacent && has_status_suffix(low, i + n, code) { return true }
+                if !is_location_prefix(low, i) && has_status_suffix(low, i + n, code) { return true }
             }
         }
         i += 1
@@ -119,14 +118,36 @@ priv fn has_http_status_context(low: str, code: str) -> bool {
     false
 }
 
-priv fn is_line_prefix(low: str, at: u64) -> bool {
+priv const LOCATION_WORDS: [str; 4] = ["line", "row", "col", "column"]
+
+/// Rejects source-code locations / line-number / host:port prefixes such as `line 401`, `line: 401`, `row 401`,
+/// `L401`, `file.py:401`, `file.py: 401`, `src/main.rs:401`, or `127.0.0.1:401`.
+priv fn is_location_prefix(low: str, at: u64) -> bool {
+    // Shorthand line marker like `L401:` (lowercased to `l401:`).
+    if at > 0 && low.byte(at - 1) == 108u8 && (at == 1 || !is_word_byte(low.byte(at - 2))) { return true }
     let end = at
+    let saw_colon = false
     while end > 0 && (low.byte(end - 1) == 32u8 || low.byte(end - 1) == 9u8 || low.byte(end - 1) == 58u8 || low.byte(end - 1) == 61u8) {
+        if low.byte(end - 1) == 58u8 { saw_colon = true }
         end -= 1
     }
-    if !low[0..end].ends_with("line") { return false }
-    let start = end - 4
-    start == 0 || !is_word_byte(low.byte(start - 1))
+    let before = low[0..end]
+    for word in LOCATION_WORDS {
+        if !before.ends_with(word) { continue }
+        let start = end - word.len()
+        if start == 0 || !is_word_byte(low.byte(start - 1)) { return true }
+    }
+    if saw_colon && end > 0 {
+        let tok_start = end
+        while tok_start > 0 {
+            let b = low.byte(tok_start - 1)
+            if b == 32u8 || b == 9u8 || b == 34u8 || b == 39u8 || b == 40u8 || b == 41u8 || b == 91u8 || b == 93u8 { break }
+            tok_start -= 1
+        }
+        let tok = low[tok_start..end]
+        if tok.contains(".") || tok.contains("/") || tok.contains("\\") { return true }
+    }
+    false
 }
 
 priv fn has_status_prefix(low: str, at: u64) -> bool {

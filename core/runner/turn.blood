@@ -45,14 +45,60 @@ priv fn work(
                 while machine.is_updating() && !stopping.load(.Acquire) && !signals.is_cancelled(turn.id) {
                     std.sys.Clock.sleep(std.time.nanos(LISTEN_MS * 1_000_000))
                 }
-                let ended = match try with_thread(config, turn) {
-                    .Ok(ready) => run_in_folder(config, ready, signals, reports, stopping, worktree_lock),
-                    .Err(e) => not_run("Couldn't load the thread. ${e.describe()}"),
-                }
+                let ended = run_chore_turn(config, turn, signals, reports, stopping, worktree_lock)
                 signals.close(turn.id)
                 tell(reports, turn, ended)
             },
         }
+    }
+}
+
+priv fn run_chore_turn(
+    config: RunnerConfig,
+    turn: Turn,
+    signals: Signals,
+    reports: std.sync.Channel<(core.domain.ThreadId, Report)>,
+    stopping: std.sync.Atomic<bool>,
+    worktree_lock: WorktreeLock,
+) -> Report
+    needs {
+        http.HostLookup, tls.Tls, std.Log, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll,
+        std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    }
+{
+    let (ready, handoff_delivered) = match try with_thread(config, turn) {
+        .Ok(pair) => pair,
+        .Err(e) => return not_run("Couldn't load the thread. ${e.describe()}"),
+    }
+    let ended = run_in_folder(config, ready, signals, reports, stopping, worktree_lock)
+    // If a resumed turn failed because the driver's saved session is gone, immediately retry once with a fresh
+    // session and a bounded, redacted prior-conversation handoff (zero extra HTTP calls on normal resumes).
+    if turn.resume_driver_id.is_some()
+        && !stopping.load(.Acquire)
+        && !signals.is_cancelled(turn.id)
+        && ended is .Ended { outcome: .Failed { reason }, .. }
+        && is_lost_session(reason)
+    {
+        let fresh = Turn { resume_driver_id: .None, include_prior_transcript: true, ..turn.clone() }
+        let (retry_ready, retry_handoff_ok) = match try with_thread(config, fresh) {
+            .Ok(pair) => pair,
+            .Err(_) => return with_handoff_flag(ended, false),
+        }
+        let retry_ended = run_in_folder(config, retry_ready, signals, reports, stopping, worktree_lock)
+        return with_handoff_flag(retry_ended, retry_handoff_ok)
+    }
+    with_handoff_flag(ended, handoff_delivered)
+}
+
+priv fn with_handoff_flag(report: Report, handoff_delivered: bool) -> Report {
+    match report {
+        .Ended { outcome, checkpoint, driver_session_id, .. } => .Ended {
+            outcome: outcome.clone(),
+            checkpoint: checkpoint.clone(),
+            driver_session_id: driver_session_id.clone(),
+            handoff_delivered,
+        },
+        other => other.clone(),
     }
 }
 
@@ -72,7 +118,9 @@ priv fn run_in_folder(
     }
 {
     let folder = folder_for(config, turn, worktree_lock) catch { e => return not_run("Couldn't make the thread's worktree: ${reason_of(e)}") }
-    if turn.worktree.is_some() { tell(reports, turn, .Placed { worktree_path: worktree_of(config, turn.thread_id).path() }) }
+    if turn.worktree.is_some() && turn.workdir_override != .Some(folder.clone()) {
+        tell(reports, turn, .Placed { worktree_path: worktree_of(config, turn.thread_id).path() })
+    }
     run_turn(RunnerConfig { workdir: folder, ..config.clone() }, turn, signals, reports, stopping)
 }
 
@@ -81,17 +129,18 @@ priv fn reason_of(e: core.harness.HarnessError) -> str {
     core.harness.redact_secrets(raw)
 }
 
-/// The turn with everything its agent has to know in the prompt. A mention gets what was said in its thread so far,
-/// and a fresh session recovering prior history gets a bounded, redacted transcript handoff.
-priv fn with_thread(config: RunnerConfig, turn: Turn) -> Turn
+/// The turn with everything its agent has to know in the prompt, plus whether any requested prior-transcript handoff
+/// succeeded. A mention gets what was said in its thread so far, and a fresh session recovering prior history gets a
+/// bounded, redacted transcript handoff.
+priv fn with_thread(config: RunnerConfig, turn: Turn) -> (Turn, bool)
     needs { http.HostLookup, tls.Tls, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
     fails { core.client.LinkError }
 {
     if turn.mention is .Some(mention) {
-        if mention.scheduled { return Turn { text: mention_prompt(mention, turn.text, []), ..turn.clone() } }
+        if mention.scheduled { return (Turn { text: mention_prompt(mention, turn.text, []), ..turn.clone() }, true) }
         return provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
             let said = core.client.fetch_channel_thread(config.base_url, config.token, mention.channel_id, mention.root_id)?
-            Turn { text: mention_prompt(mention, turn.text, said), ..turn.clone() }
+            (Turn { text: mention_prompt(mention, turn.text, said), ..turn.clone() }, true)
         }
     }
     if turn.include_prior_transcript && turn.resume_driver_id.is_none() {
@@ -100,26 +149,44 @@ priv fn with_thread(config: RunnerConfig, turn: Turn) -> Turn
                 e => {
                     let why = "$e"
                     std.Log.warn("core.runner.handoff_fetch_failed", [.Str("thread", turn.thread_id.as_str()), .Str("error", why)])
-                    return turn.clone()
+                    return (turn.clone(), false)
                 },
             }
         }
         let handoff = prior_transcript_briefing(messages, turn.id)
         if !handoff.is_empty() {
-            return Turn { text: "$handoff\n\n${turn.text}", ..turn.clone() }
+            return (Turn { text: "$handoff\n\n${turn.text}", ..turn.clone() }, true)
         }
     }
-    turn.clone()
+    (turn.clone(), true)
 }
 
 /// Builds a bounded, secret-redacted `<prior_conversation>` briefing from recent user/assistant messages
 /// (up to 20 messages and 16 KiB) for a fresh driver session inheriting an existing thread.
+/// Excludes the current turn (and on retries, the retried original prompt) as well as any later queued messages.
 priv fn prior_transcript_briefing(messages: [core.domain.Message], current_turn_id: core.domain.MessageId) -> str {
     let reply_prefix = "${current_turn_id.as_str()}-"
+    let cutoff_seq: Option<u64> = .None
+    for m in messages {
+        if m.id == current_turn_id {
+            cutoff_seq = .Some(m.seq)
+            break
+        }
+    }
+    if cutoff_seq.is_none() && parse_retry_seq(current_turn_id) is .Some(retry_seq) {
+        let retried_seq: u64 = 0
+        for m in messages {
+            if m.role == "user" && m.seq < retry_seq && m.seq > retried_seq {
+                retried_seq = m.seq
+            }
+        }
+        cutoff_seq = .Some(if retried_seq > 0 { retried_seq } else { retry_seq })
+    }
     let eligible: Vec<str> = []
     for m in messages {
         if m.role != "user" && m.role != "assistant" { continue }
         if m.id == current_turn_id || m.id.as_str().starts_with(reply_prefix) { continue }
+        if cutoff_seq is .Some(cutoff) && m.seq >= cutoff { continue }
         let raw = prompt_text(m.content, m.parts)
         if raw.is_empty() { continue }
         let redacted = core.harness.redact_secrets(raw)
@@ -236,6 +303,7 @@ priv fn driver_config(config: RunnerConfig, turn: Turn) -> core.harness.AcpThrea
         model_options: turn.model_options.clone(),
         extra_env: [],
         resume_driver_id: turn.resume_driver_id.clone(),
+        fail_on_missing_session: turn.resume_driver_id.is_some(),
     }
 }
 

@@ -9,15 +9,13 @@ priv const MAX_OPTION_BYTES: u64 = 512
 priv const MAX_OPTIONS: u64 = 32
 
 /// What agents say when the session to go on with isn't there any more.
-priv const LOST_SESSION: [str; 8] = [
+priv const LOST_SESSION: [str; 6] = [
     "no conversation found",
     "resume_target_not_found",
     "no rollout found",
     "session not found",
-    "invalid session",
     "unknown session",
     "conversation not found",
-    "thread not found",
 ]
 
 /// One prompt for an agent, with the settings its thread had when the turn started.
@@ -62,7 +60,12 @@ pub enum Report {
     Asked { summary: str, options: Vec<core.harness.PermissionOption>, question_seq: u64 = 0, allow_free_text: bool = false },
     /// The agent withdrew its pending permission question before a person answered.
     QuestionWithdrawn { question_seq: u64 = 0 },
-    Ended { outcome: Outcome, checkpoint: Option<core.domain.MessagePart>, driver_session_id: Option<str> = .None },
+    Ended {
+        outcome: Outcome,
+        checkpoint: Option<core.domain.MessagePart>,
+        driver_session_id: Option<str> = .None,
+        handoff_delivered: bool = true,
+    },
     /// What `Action.Tidy` asked for is over.
     Tidied { ok: bool = true },
     /// Messages fetched on startup to recover unstarted `wakeup-` prompts.
@@ -163,7 +166,14 @@ pub fn Coordinator.synced(mut c: Coordinator, snapshot: core.domain.Snapshot, se
     c.come_online(snapshot, mut out)
     for thread in snapshot.threads.values_view() {
         let _ = c.note_owner(thread.id, thread.device_id)
-        if !c.synced && thread.driver_session is .Some(session) { c.driver_sessions.insert(thread.id.clone(), session.clone()) }
+        if !c.synced {
+            if thread.driver_session is .Some(session) {
+                c.driver_sessions.insert(thread.id.clone(), session.clone())
+            } else if thread.has_prompt {
+                // Thread had prior history before this runner started, with no saved driver session.
+                c.needs_transcript_handoff.insert(thread.id.clone())
+            }
+        }
         if c.synced || !c.runs(snapshot, thread.id) || c.index_of(thread.id).is_some() { continue }
         if thread.status is .Working | .NeedsYou { .. } { out.push(set_status(thread.id, .Failed { reason: RESTARTED_REASON })) }
         c.wake_for_lost(snapshot, thread, mut out)
@@ -336,7 +346,7 @@ pub fn Coordinator.report(
                 out.push(set_status(thread, .Working))
             }
         },
-        .Ended { outcome, checkpoint, driver_session_id } => {
+        .Ended { outcome, checkpoint, driver_session_id, handoff_delivered } => {
             if outcome is .Failed { reason } && c.work[i].posted == 0 && c.work[i].text.trim() == reason.trim() {
                 c.work[i].text = ""
                 c.work[i].spoke = false
@@ -347,6 +357,14 @@ pub fn Coordinator.report(
                 c.needs_transcript_handoff.insert(thread.clone())
             } else if driver_session_id is .Some(dsid) && dsid.len() > 0 {
                 c.keep_session(i, .Some(dsid.clone()), mut out)
+                if handoff_delivered && (outcome is .Completed || c.work[i].spoke) {
+                    let _ = c.needs_transcript_handoff.remove(thread)
+                }
+            } else if handoff_delivered && outcome is .Completed {
+                let _ = c.needs_transcript_handoff.remove(thread)
+            }
+            if !handoff_delivered && !c.work[i].resumed {
+                c.needs_transcript_handoff.insert(thread.clone())
             }
             c.work[i].post_text(mut out)
             if checkpoint is .Some(part) { c.work[i].post([part.clone()], mut out) }
@@ -579,7 +597,7 @@ priv fn Coordinator.start(
             || c.placed.get_cloned(pid) == .Some(saved_path.clone())
             || (saved_path.contains("/${core.domain.WORKTREES_DIR}/") && saved_path.ends_with("/${pid.as_str()}"))
         )
-    let worktree: Option<str> = if shares_parent_wt { .None } else { s.worktree_branch() }
+    let worktree: Option<str> = s.worktree_branch()
     let workdir_override: Option<str> = if shares_parent_wt { s.worktree_path.clone() } else { .None }
     // An agent finds its session only in the folder that it started in.
     let moves = worktree.is_some() && !s.has_worktree() && !c.placed.contains(thread)
@@ -587,9 +605,10 @@ priv fn Coordinator.start(
         .Some(last) if !moves && last.harness == harness_key && last.device_id == c.device_id => .Some(last.id.clone()),
         _ => .None,
     }
-    let had_prior_session = c.needs_transcript_handoff.remove(thread)
+    let had_prior_session = c.needs_transcript_handoff.contains(thread)
         || (resume_driver_id.is_none() && (c.driver_sessions.contains(thread) || s.driver_session.is_some()))
     let include_prior_transcript = resume_driver_id.is_none() && had_prior_session
+    if include_prior_transcript { c.needs_transcript_handoff.insert(thread.clone()) }
     c.work.push(Work {
         thread_id: thread.clone(),
         turn_id: prompt.id.clone(),
@@ -696,8 +715,11 @@ priv fn Report.without_nul(r: Report) -> Report {
             question_seq,
             allow_free_text,
         },
-        .Ended { outcome: .Failed { reason }, checkpoint, driver_session_id } => .Ended {
-            outcome: .Failed { reason: strip_nul(reason) }, checkpoint: checkpoint.clone(), driver_session_id: driver_session_id.clone(),
+        .Ended { outcome: .Failed { reason }, checkpoint, driver_session_id, handoff_delivered } => .Ended {
+            outcome: .Failed { reason: strip_nul(reason) },
+            checkpoint: checkpoint.clone(),
+            driver_session_id: driver_session_id.clone(),
+            handoff_delivered,
         },
         .Placed { .. } | .Step { .. } | .Ended { .. } | .QuestionWithdrawn { .. } | .Tidied { .. } | .RecoveredWakeups { .. } => r.clone(),
     }
@@ -750,7 +772,9 @@ priv fn option_named(options: [core.harness.PermissionOption], answer: str) -> O
 }
 
 priv fn is_lost_session(reason: str) -> bool {
+    if core.harness.is_auth_required_error(reason) { return false }
     let low = reason.lower()
+    if low.contains("session token") { return false }
     for sign in LOST_SESSION { if low.contains(sign) { return true } }
     false
 }

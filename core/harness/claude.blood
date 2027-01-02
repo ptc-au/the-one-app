@@ -17,7 +17,10 @@ priv struct UserQuestion {
     id: str,
     header: str,
     question: str,
+    raw_question: str,
     options: Vec<UserQuestionOption>,
+    multi_select: bool = false,
+    is_secret: bool = false,
 }
 
 fn parse_user_questions(val: std.json.Value) -> Vec<UserQuestion> {
@@ -25,7 +28,8 @@ fn parse_user_questions(val: std.json.Value) -> Vec<UserQuestion> {
     let raw_list = json_list(val, "questions")
     for i in 0..raw_list.len() {
         let q = raw_list[i]
-        let question = (json_str(q, "question") ?? "").trim().clone()
+        let raw_question = json_str(q, "question") ?? ""
+        let question = raw_question.trim().clone()
         let header = (json_str(q, "header") ?? "").trim().clone()
         if question.is_empty() && header.is_empty() { continue }
         let id = filled_text(json_str(q, "id")) ?? (if !question.is_empty() { question.clone() } else { "q-$i" })
@@ -36,24 +40,30 @@ fn parse_user_questions(val: std.json.Value) -> Vec<UserQuestion> {
             let description = (json_str(opt, "description") ?? "").trim().clone()
             opts.push(UserQuestionOption { label, description })
         }
-        out.push(UserQuestion { id, header, question, options: opts })
+        let multi_select = json_bool(q, "multiSelect") == .Some(true)
+        let is_secret = json_bool(q, "isSecret") == .Some(true)
+        out.push(UserQuestion { id, header, question, raw_question, options: opts, multi_select, is_secret })
     }
     out
 }
 
 fn format_user_question(q: UserQuestion) -> str {
     let lines: Vec<str> = []
-    if !q.header.is_empty() && !q.question.is_empty() {
-        lines.push("${short_line(q.header)}: ${q.question}")
+    let base = if !q.header.is_empty() && !q.question.is_empty() {
+        "${short_line(q.header)}: ${q.question}"
     } else if !q.question.is_empty() {
-        lines.push(q.question.clone())
+        q.question.clone()
     } else {
-        lines.push(short_line(q.header))
+        short_line(q.header)
     }
+    lines.push(if q.multi_select { "$base (you may pick multiple)" } else { base })
     for opt in q.options {
         if !opt.description.is_empty() {
             lines.push("- ${opt.label}: ${opt.description}")
         }
+    }
+    if q.is_secret {
+        lines.push("(Note: answer will be visible in chat)")
     }
     std.text.join(lines, "\n")
 }
@@ -912,7 +922,7 @@ pub fn run_claude_stream_json(
                                         }
                                         match choice {
                                             .Some(ans) => {
-                                                let key = if !q.question.is_empty() { q.question.clone() } else { q.id.clone() }
+                                                let key = if !q.raw_question.is_empty() { q.raw_question.clone() } else { q.id.clone() }
                                                 answers.push((key, ans))
                                             },
                                             .None => {

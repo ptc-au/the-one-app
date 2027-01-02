@@ -41,8 +41,10 @@ priv struct MentionWork {
     turn: Turn,
     started: bool,
     cancelled: bool,
-    // What the agent's request can be answered with. Empty while it asks nothing.
+    // What the agent's request can be answered with. Empty while it asks nothing (unless `waiting_question && allow_free_text`).
     options: Vec<core.harness.PermissionOption>,
+    waiting_question: bool = false,
+    allow_free_text: bool = false,
     question_seq: u64 = 0,
     // Text and steps in order, each step as it is now, until they are posted as one reply.
     parts: Vec<core.domain.MessagePart>,
@@ -247,13 +249,22 @@ priv fn start_mentions(mut c: Coordinator, mut out: Vec<Action>) {
 /// Passes on a person's choice when an agent in this thread waits for one. Anything else is only talk between people.
 priv fn answer_agent(mut c: Coordinator, snapshot: core.domain.Snapshot, said: ChannelWords, mut out: Vec<Action>) -> bool {
     for w in mut c.mentions {
-        if w.options.len() == 0 || w.place.channel_id != said.channel_id || w.place.root_id != said.root_id { continue }
+        if !w.waiting_question || w.place.channel_id != said.channel_id || w.place.root_id != said.root_id { continue }
         if core.domain.require_device_access(snapshot, c.device_id, said.author_id, w.workspace_id) is .Err(_) { continue }
+        let stripped = without_handle(said.text, w.handle)
         let chosen = option_named(w.options, said.text)
-        if chosen.is_none() { chosen = option_named(w.options, without_handle(said.text, w.handle)) }
-        if chosen.is_none() { continue }
+        if chosen.is_none() { chosen = option_named(w.options, stripped) }
+        let answer_id: Option<str> = if chosen.is_some() {
+            chosen
+        } else if w.allow_free_text {
+            .Some(if !stripped.is_empty() { stripped } else { said.text.clone() })
+        } else {
+            continue
+        }
         w.options = []
-        out.push(.Answer { turn_id: w.turn.id.clone(), option_id: chosen, question_seq: w.question_seq })
+        w.waiting_question = false
+        w.allow_free_text = false
+        out.push(.Answer { turn_id: w.turn.id.clone(), option_id: answer_id, question_seq: w.question_seq })
         return true
     }
     false
@@ -275,16 +286,22 @@ priv fn report_mention(mut c: Coordinator, snapshot: core.domain.Snapshot, i: u6
         // Each mention starts a new session.
         .Session { .. } | .Placed { .. } | .Tidied { .. } | .RecoveredWakeups { .. } => {},
         .QuestionWithdrawn { question_seq } => {
-            if c.mentions[i].question_seq == question_seq { c.mentions[i].options = [] }
+            if c.mentions[i].question_seq == question_seq {
+                c.mentions[i].options = []
+                c.mentions[i].waiting_question = false
+                c.mentions[i].allow_free_text = false
+            }
         },
-        .Asked { summary, options, question_seq } => {
-            if !wanted || c.mentions[i].cancelled || options.len() == 0 {
+        .Asked { summary, options, question_seq, allow_free_text } => {
+            if !wanted || c.mentions[i].cancelled || (options.len() == 0 && !allow_free_text) {
                 out.push(.Answer { turn_id: c.mentions[i].turn.id.clone(), option_id: .None, question_seq })
                 return
             }
             c.mentions[i].parts.push(.Question { prompt: clip_question(summary), options: option_labels(options) })
             post_reply(mut c.mentions[i], mut out)
             c.mentions[i].options = options
+            c.mentions[i].waiting_question = true
+            c.mentions[i].allow_free_text = allow_free_text
             c.mentions[i].question_seq = question_seq
         },
         .Ended { outcome, checkpoint, .. } => {
@@ -400,5 +417,7 @@ priv fn stop_mentions(mut c: Coordinator, mut out: Vec<Action>) {
 priv fn cancel_mention(mut w: MentionWork, mut out: Vec<Action>) {
     w.cancelled = true
     w.options = []
+    w.waiting_question = false
+    w.allow_free_text = false
     if w.started { out.push(.Cancel { turn_id: w.turn.id.clone() }) }
 }

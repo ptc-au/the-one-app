@@ -40,7 +40,13 @@ priv fn folder_for(config: RunnerConfig, turn: Turn, lock: WorktreeLock) -> str
     needs { std.sys.Process, std.sys.Env, std.sys.Fs }
     fails { core.harness.HarnessError }
 {
-    if turn.workdir_override is .Some(dir) { return dir.clone() }
+    if turn.workdir_override is .Some(dir) {
+        let present = std.sys.Fs.exists(dir) catch { std.sys.IoError { .. } => false }
+        if present { return dir.clone() }
+        if turn.worktree.is_none() {
+            fail core.harness.HarnessError.Git("the saved worktree folder is no longer on this device")
+        }
+    }
     let .Some(branch) = turn.worktree else { return config.workdir.clone() }
     if config.data_dir.is_empty() { fail core.harness.HarnessError.Git("this runner has no data folder to keep worktrees in") }
     let wt = worktree_of(config, turn.thread_id)

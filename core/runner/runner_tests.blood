@@ -1047,7 +1047,7 @@ test "prior_transcript_briefing redacts secrets, excludes current turn, and boun
             seq: i,
         })
     }
-    // Current turn's message and reply must be excluded.
+    // Current turn's message and later queued messages must be excluded.
     msgs.push(core.domain.Message {
         id: core.domain.MessageId.new("m-cur"),
         thread_id: plan(),
@@ -1057,13 +1057,27 @@ test "prior_transcript_briefing redacts secrets, excludes current turn, and boun
         parts: [],
         seq: 25,
     })
+    msgs.push(core.domain.Message {
+        id: core.domain.MessageId.new("m-later"),
+        thread_id: plan(),
+        author_id: .None,
+        role: "user",
+        content: "Later queued prompt",
+        parts: [],
+        seq: 26,
+    })
     let handoff = prior_transcript_briefing(msgs.view_of(), core.domain.MessageId.new("m-cur"))
     assert handoff.starts_with("<prior_conversation>\n") && handoff.ends_with("\n</prior_conversation>")
-    assert !handoff.contains("Current prompt")
+    assert !handoff.contains("Current prompt") && !handoff.contains("Later queued prompt")
     // Only last 20 messages (m-5..m-24) are kept; m-1..m-4 are dropped.
     assert !handoff.contains("Message #1\n") && !handoff.contains("Message #4\n")
     assert handoff.contains("Message #5") && handoff.contains("Message #24")
     assert !handoff.contains("sk-1234567890abcdef") && handoff.contains("[REDACTED]")
+
+    // On a retry turn (`retry-26-s-1`), the retried user prompt (seq 25) AND later messages (seq >= 26) are excluded.
+    let retry_handoff = prior_transcript_briefing(msgs.view_of(), core.domain.MessageId.new("retry-26-s-1"))
+    assert !retry_handoff.contains("Current prompt") && !retry_handoff.contains("Later queued prompt")
+    assert retry_handoff.contains("Message #24")
 
     // Byte cap: very long history is bounded to <= MAX_HANDOFF_BYTES + wrapper overhead.
     let huge = "x".repeat(5_000)

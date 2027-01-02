@@ -208,3 +208,22 @@ test "what was chosen for an AI Agent's model reaches its driver" {
     let given = driver_config(RunnerConfig { base_url: "http://x", token: "", device_id: core.domain.DeviceId.new(LAPTOP), workdir: "/work" }, turn)
     assert given.model_options == config.model_options && given.effort == .Some("xhigh") && given.agent_thing_id == .Some("campus")
 }
+
+test "channel mentions deliver free-text answers and keep 0-option free-text questions open" {
+    let w = World.with_agent(campus())?
+    let .Some(turn) = only_start(w.post("m-1", "", "@Campus plan this")?) else { assert false }
+    let q_opts: Vec<core.harness.PermissionOption> = [
+        core.harness.PermissionOption { id: "Postgres", name: "Postgres", kind: core.harness.FREE_TEXT_OPTION_KIND },
+    ]
+    let asked = w.hear(turn.thread_id, .Asked { summary: "Which DB?", options: q_opts, question_seq: 1, allow_free_text: true })
+    assert asked.len() == 1 && asked[0] is .Post(.PostChannelMessage { .. })
+    // Free-text reply (with or without @handle) delivers verbatim answer instead of being ignored.
+    let ans = w.post("m-2", "m-1", "@Campus Use DuckDB")?
+    assert ans == [Action.Answer { turn_id: turn.id.clone(), option_id: .Some("Use DuckDB"), question_seq: 1 }]
+
+    // 0-option free-text question stays open and accepts a plain channel reply.
+    let asked2 = w.hear(turn.thread_id, .Asked { summary: "Any notes?", options: [], question_seq: 2, allow_free_text: true })
+    assert asked2.len() == 1 && asked2[0] is .Post(.PostChannelMessage { .. })
+    let ans2 = w.post("m-3", "m-1", "Keep it fast")?
+    assert ans2 == [Action.Answer { turn_id: turn.id.clone(), option_id: .Some("Keep it fast"), question_seq: 2 }]
+}

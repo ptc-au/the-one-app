@@ -43,7 +43,8 @@ for line in sys.stdin:
                     "questions": [
                         {
                             "header": "Database",
-                            "question": "Which database should we use?",
+                            "question": "  Which database should we use?  ",
+                            "multiSelect": True,
                             "options": [
                                 {"label": "Postgres", "description": "Relational SQL"},
                                 {"label": "SQLite", "description": "Embedded file"},
@@ -274,7 +275,7 @@ test "Claude AskUserQuestion asks each question with free-text enabled and retur
         assert ending(done) == .TurnCompleted
         assert texts(done) == ["Working.", "Got answers."]
         assert seen_summaries.len() == 2
-        assert seen_summaries[0].contains("Database: Which database should we use?")
+        assert seen_summaries[0].contains("Database: Which database should we use? (you may pick multiple)")
         assert seen_summaries[0].contains("Postgres: Relational SQL")
         assert seen_summaries[1].contains("Notes: Any extra constraints?")
         assert !seen_kinds.is_empty() && seen_kinds.all({ k => k == FREE_TEXT_OPTION_KIND })
@@ -285,7 +286,8 @@ test "Claude AskUserQuestion asks each question with free-text enabled and retur
         assert json_str(updated, "extra_field") == .Some("keep-me")
         assert json_list(updated, "questions").len() == 2
         let answers = json_at(updated, "answers")
-        assert json_str(answers, "Which database should we use?") == .Some("Postgres")
+        // Raw untrimmed question string is preserved as the answer key.
+        assert json_str(answers, "  Which database should we use?  ") == .Some("Postgres")
         assert json_str(answers, "Any extra constraints?") == .Some("Must handle \"quotes\" & UTF-8")
 
         // Cancelling a question returns a clean deny control_response without hanging.

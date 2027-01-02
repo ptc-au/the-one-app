@@ -23,6 +23,9 @@ pub struct AcpThreadConfig {
     pub model_options: Map<str, str> = Map.new(),
     pub extra_env: Vec<(str, str)>,
     pub resume_driver_id: Option<str> = .None,
+    /// When true, a missing resume session fails with a lost-session error instead of silently starting fresh
+    /// without prior conversation history (so the runner can attach a transcript handoff and retry once).
+    pub fail_on_missing_session: bool = false,
     pub shutdown_timeout_ns: u64 = DEFAULT_SHUTDOWN_TIMEOUT_NS,
     pub cancel_grace_ns: u64 = DEFAULT_CANCEL_GRACE_NS,
     /// How long the agent may take until it has the prompt. The turn itself has no limit.
@@ -1315,7 +1318,10 @@ priv fn open_session(
                 }
                 return .Ok(session_info(sid, options))
             },
-            .Some((_, .Some(err))) => if !is_missing_session(err) { return .Err(acp_rpc_error_message("session/load failed", err)) },
+            .Some((_, .Some(err))) => {
+                if !is_missing_session(err) { return .Err(acp_rpc_error_message("session/load failed", err)) }
+                if config.fail_on_missing_session { return .Err("resume_target_not_found: ${acp_rpc_error_message("session/load failed", err)}") }
+            },
         }
     }
     let new_id = jsonrpc.Id.int(next_id)

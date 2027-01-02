@@ -347,7 +347,11 @@ priv fn open_codex_thread(mut server: CodexServer, config: AcpThreadConfig, give
     if filled_text(config.resume_driver_id) is .Some(earlier) {
         match server.call("thread/resume", codex_thread_params(config, .Some(earlier.clone())), give_up)? {
             .Ok(_) => return earlier,
-            .Err(why) => if !why.contains("no rollout found") { fail HarnessError.Protocol(classify_auth_error("Codex", why)) },
+            .Err(why) => {
+                if config.fail_on_missing_session || !why.contains("no rollout found") {
+                    fail HarnessError.Protocol(classify_auth_error("Codex", why))
+                }
+            },
         }
     }
     match server.call("thread/start", codex_thread_params(config, .None), give_up)? {

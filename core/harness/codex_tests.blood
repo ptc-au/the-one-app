@@ -123,6 +123,7 @@ for line in sys.stdin:
                     "id": "custom_note",
                     "header": "Notes",
                     "question": "Any custom note?",
+                    "isSecret": True,
                     "options": [],
                 },
             ])
@@ -491,6 +492,7 @@ test "Codex item/tool/requestUserInput asks each question with free-text enabled
         assert seen_summaries[0].contains("Fixture: Strict schemas or UI flexibility?")
         assert seen_summaries[0].contains("Strict schemas: Tightly validated")
         assert seen_summaries[1].contains("Notes: Any custom note?")
+        assert seen_summaries[1].contains("(Note: answer will be visible in chat)")
         assert !seen_kinds.is_empty() && seen_kinds.all({ k => k == FREE_TEXT_OPTION_KIND })
         let ans = noted(dir, "user_input_answer")
         let answers = json_at(json_at(ans, "result"), "answers")
@@ -509,5 +511,13 @@ test "Codex item/tool/requestUserInput asks each question with free-text enabled
         assert ending(cancelled) == .TurnCompleted
         let empty_answers = json_at(json_at(noted(dir2, "user_input_answer"), "result"), "answers")
         assert std.json.encode(empty_answers) == "{}"
+
+        // With fail_on_missing_session: true, Codex fails with no rollout found instead of silently starting fresh.
+        let temp3 = std.test.TempDir.with_prefix("one-codex-lost")?
+        defer temp3.close_quiet()
+        let dir3 = temp3.path().clone()
+        let lost_cfg = AcpThreadConfig { resume_driver_id: .Some("t-gone"), fail_on_missing_session: true, ..codex_config(dir3) }
+        let lost_done = run_acp_prompt(mock_codex(dir3)?, lost_cfg, "work")?
+        assert ending(lost_done) is .TurnFailed { reason } && reason.lower().contains("no rollout found")
     }
 }

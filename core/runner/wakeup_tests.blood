@@ -290,4 +290,13 @@ test "consecutive sibling wakeups coalesce into one turn while human prompts sta
     assert w.settle(w.from("quoter", ended(.Completed)))?.is_empty()
     let delivered = w.settle(w.report(ended(.Completed)))?
     assert delivered.len() == 1 && delivered[0].text.contains("All fixed now.")
+
+    // A blocked child question with 0 options omits the "Options:" line.
+    let _ = w.settle(w.say("m-4", "user", "Free text kid")?)?
+    delegate(mut w, "freetext")?
+    let asked_ft = w.from("freetext", .Asked { summary: "What name?", options: [], question_seq: 1, allow_free_text: true })
+    let has_blocked_without_opts = asked_ft.any({ a =>
+        a is .Post(.AppendMessage { content, .. }) && content.contains("What name?") && !content.contains("Options:")
+    })
+    assert has_blocked_without_opts
 }
