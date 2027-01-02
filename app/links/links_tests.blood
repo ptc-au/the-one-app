@@ -264,3 +264,70 @@ test "what an old connection still says can't touch the one that replaced it" {
     let _ = hear(mut model, .Down { network: acme.clone(), conn_id: 2, why: .None })
     assert model.state.network(acme) is .Some(net) && !net.connected
 }
+
+/// The real clock, with a wall clock that a test can set.
+priv layer SetWall(ahead_ms: std.sync.Shared<std.sync.Atomic<i64>>): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: std.sys.Clock.wall().ns + ahead_ms.with({ a => a.load(.Acquire) }) * 1_000_000 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { std.sys.Clock.zone_offset(t)? }
+    fn sleep(d: std.time.Duration) { std.sys.Clock.sleep(d) }
+}
+
+priv fn set_wall(ahead: std.sync.Shared<std.sync.Atomic<i64>>, ms: i64) { ahead.with { a => a.store(ms, .Release) } }
+
+test "only a wall clock that jumps ahead as far as a server may stay silent counts as sleep" {
+    let ahead = std.sync.Shared.new_atomic<i64>(0)
+    defer std.sync.Shared.release_atomic(move ahead)
+    provide { std.sys.Clock.Live } { provide { SetWall(ahead) } {
+        let watch = SleepWatch.new()
+        assert !watch.slept()
+        set_wall(ahead, 40_000)
+        assert !watch.slept()
+        // Set back an hour, and on from there.
+        set_wall(ahead, -3_600_000)
+        assert !watch.slept()
+        set_wall(ahead, -3_590_000)
+        assert !watch.slept()
+        set_wall(ahead, -3_539_000)
+        assert watch.slept()
+        assert !watch.slept()
+    } }
+}
+
+test "a computer that slept connects again at once, and one whose clock is set back doesn't" {
+    let ahead = std.sync.Shared.new_atomic<i64>(0)
+    defer std.sync.Shared.release_atomic(move ahead)
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, tls.Disabled, http.LiteralLookup, Quiet,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        defer std.sys.Net.close_quiet(move listener)
+        let tries = std.sync.Atomic.new<u64>(0)
+        let asks = std.sync.Channel.unbounded<Ask>()
+        defer std.sync.Channel.release(move asks)
+        let news = std.sync.Channel.unbounded<Said>()
+        defer std.sync.Channel.release(move news)
+        let said = news.sink()
+        defer std.sync.Sink.release(move said)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let server = fork { run_fake(listener, .Stay, tries) }
+            let worker = fork { provide { SetWall(ahead) } { keep_session(port, "good", asks, said) } }
+            defer {
+                asks.close()
+                std.tasks.Task.cancel(move worker)
+                std.tasks.Task.cancel(move server)
+            }
+            assert news.recv()? is .Up { .. }
+            // The worker has to have looked at the clock before it is set.
+            assert news.recv_timeout(300_000_000) is .Err(_)
+            set_wall(ahead, -3_600_000)
+            assert news.recv_timeout(300_000_000) is .Err(_)
+            set_wall(ahead, -3_540_000)
+            assert news.recv_timeout(5_000_000_000) is .Ok(.Down { why: .None, .. })
+            assert news.recv_timeout(5_000_000_000) is .Ok(.Up { .. })
+            assert tries.load(.Acquire) == 2
+        }
+    }
+}

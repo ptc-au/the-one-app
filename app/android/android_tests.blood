@@ -959,3 +959,231 @@ test "a cache that can't be read, backed up or brought up to date is never writt
         assert std.sys.Fs.read("$dir/networks.db")? == other && backups_in(dir)?.is_empty()
     }
 }
+
+/// What `native/host_stubs.c` has for tests: owners that run until they are stopped, and how often each wrote a file.
+shareable extern service TestPhone {
+    fn open() -> u64 = "one_android_test_open"
+    fn set_hub(owner: u64, hub: u64) = "one_android_test_set_hub"
+    fn stop(owner: u64) = "one_android_test_stop"
+    fn writes(owner: u64) -> u64 = "one_android_test_writes"
+}
+
+/// The real clock, with a wall clock that a test can set.
+priv layer PhoneClock(ahead_ms: std.sync.Shared<std.sync.Atomic<i64>>): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: std.sys.Clock.wall().ns + ahead_ms.with({ a => a.load(.Acquire) }) * 1_000_000 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { std.sys.Clock.zone_offset(t)? }
+    fn sleep(d: std.time.Duration) { std.sys.Clock.sleep(d) }
+}
+
+priv fn pause(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms)) }
+
+priv fn set_wall(ahead: std.sync.Shared<std.sync.Atomic<i64>>, ms: i64) { ahead.with { a => a.store(ms, .Release) } }
+
+/// Waits until the owner wrote the cache `want` times, for five seconds at most.
+priv fn wrote_times(owner: u64, want: u64) -> bool needs { TestPhone, std.sys.Clock } {
+    for _ in 0..500 {
+        if TestPhone.writes(owner) >= want { break }
+        pause(10)
+    }
+    TestPhone.writes(owner) == want
+}
+
+/// Waits until `count` is `want`, for five seconds at most.
+priv fn reaches(count: std.sync.Atomic<u64>, want: u64) -> bool needs { std.sys.Clock } {
+    for _ in 0..500 {
+        if count.load(.Acquire) >= want { break }
+        pause(10)
+    }
+    count.load(.Acquire) == want
+}
+
+test "the cache is written at once for what a person did, and at most every two seconds for what the server said" {
+    let timer = FlushTimer {}
+    assert !timer.is_due(0)
+    timer.changed(false)
+    assert timer.is_due(0)
+    timer = FlushTimer { flushed_ns: .Some(5) }
+    timer.changed(false)
+    assert !timer.is_due(FLUSH_NS) && timer.is_due(5 + FLUSH_NS)
+    timer.changed(true)
+    assert timer.is_due(6)
+
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, Bridge, TestPhone, sql.sqlite.Memory } {
+        let temp = std.test.TempDir.with_prefix("one-android-flush")?
+        defer temp.close_quiet()
+        let db = "${temp.path()}/networks.db"
+        let owner = TestPhone.open()
+        let net = app.ui.sample_app(.Dark, .Phone)?.state.networks[0].clone()
+        let cmds = std.sync.Channel.unbounded<NetCmd>()
+        defer std.sync.Channel.release(move cmds)
+        scope {
+            let worker = fork { let _ = try run_worker_db(owner, db, "", cmds) }
+            defer {
+                TestPhone.stop(owner)
+                std.tasks.Task.cancel(move worker)
+            }
+            // Joining is written at once, and so is joining again with another token.
+            let _ = cmds.send(.SaveNetwork(net.clone()))
+            assert wrote_times(owner, 1)
+            net.invite_token = "another"
+            let _ = cmds.send(.SaveNetwork(net.clone()))
+            assert wrote_times(owner, 2)
+            // A thread that streams isn't.
+            for _ in 0..20 {
+                let _ = cmds.send(.SaveNetwork(net.clone()))
+                pause(20)
+            }
+            assert TestPhone.writes(owner) == 2
+            // Once the app is left, what waits is written, and then there is nothing more to write.
+            let _ = cmds.send(.Flush)
+            assert wrote_times(owner, 3)
+            let _ = cmds.send(.Flush)
+            pause(100)
+            assert TestPhone.writes(owner) == 3
+            // By itself, it is written after two seconds.
+            let _ = cmds.send(.SaveNetwork(net.clone()))
+            assert wrote_times(owner, 4)
+            let _ = cmds.send(.SaveNetwork(net.clone()))
+            pause(100)
+            assert TestPhone.writes(owner) == 4
+            TestPhone.stop(owner)
+            assert wrote_times(owner, 5)
+        }
+    }
+}
+
+/// Takes every WebSocket and says nothing on it. Counts them.
+priv fn run_silent_server(listener: std.os.Fd, tries: std.sync.Atomic<u64>) needs { std.sys.Net } {
+    let open = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with(move open) { move fd => std.sys.Net.close_quiet(move fd) }
+    while (try std.sys.Net.accept(listener)) is .Ok(fd) {
+        let got = std.bytes.Bytes.new()
+        while !std.text.from_utf8_lossy(got.view_of()).contains("\r\n\r\n") {
+            if !((try std.sys.Net.recv(fd, mut got)) is .Ok(n) && n > 0) { break }
+        }
+        let key = ""
+        for line in std.text.from_utf8_lossy(got.view_of()).split("\r\n") {
+            if line.lower().starts_with("sec-websocket-key:") { key = line["sec-websocket-key:".len()..line.len()].trim().clone() }
+        }
+        let accept = http.websocket_accept_key(key)
+        let hello = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n"
+        let _ = try std.sys.Net.send(fd, std.bytes.of_str(hello))
+        let _ = tries.fetch_add(1, .AcqRel)
+        open.push_linear(move fd)
+    }
+}
+
+test "a phone connects again at once when it is asked to, and when it slept" {
+    let ahead = std.sync.Shared.new_atomic<i64>(0)
+    defer std.sync.Shared.release_atomic(move ahead)
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.os.Libc, Bridge, TestPhone, tls.Disabled, http.LiteralLookup,
+    } {
+        let owner = TestPhone.open()
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        defer std.sys.Net.close_quiet(move listener)
+        let tries = std.sync.Atomic.new<u64>(0)
+        let asks = std.sync.Channel.unbounded<Ask>()
+        defer std.sync.Channel.release(move asks)
+        let url = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        scope {
+            let server = fork { run_silent_server(listener, tries) }
+            let worker = fork { provide { PhoneClock(ahead) } { run_net_link(owner, url, "", core.client.NetworkId.new(url), asks) } }
+            defer {
+                asks.close()
+                std.tasks.Task.cancel(move worker)
+                std.tasks.Task.cancel(move server)
+            }
+            assert reaches(tries, 1)
+            pause(200)
+            let _ = asks.send(.Reconnect)
+            assert reaches(tries, 2)
+            pause(200)
+            set_wall(ahead, -3_600_000)
+            pause(200)
+            assert tries.load(.Acquire) == 2
+            set_wall(ahead, -3_540_000)
+            assert reaches(tries, 3)
+        }
+    }
+}
+
+test "what is asked between two tries says whether to connect now" {
+    let asks = std.sync.Channel.unbounded<Ask>()
+    defer std.sync.Channel.release(move asks)
+    let (token, unsent): (str, Vec<str>) = ("old", [])
+    assert take_offline(asks, mut token, mut unsent) == .Nothing
+    let _ = asks.send(.Reconnect)
+    assert take_offline(asks, mut token, mut unsent) == .Reconnect && token == "old"
+    let _ = asks.send(.Rejoined { token: "new" })
+    let _ = asks.send(.Reconnect)
+    assert take_offline(asks, mut token, mut unsent) == .Rejoined && token == "new"
+}
+
+priv fn step(mut host: AndroidHost, kind: u32) needs { ui.WindowHost, ui.AndroidViewHost, Bridge, std.sys.Clock } {
+    let _ = step_event(mut host, 0, kind, 0, 0, 0, host.surface.inner.window.now_ns + 50_000_000, true, b"")
+}
+
+/// What a server says when an AI Agent wrote `lines` lines in a thread.
+priv fn wrote(model: app.ui.App, thread: str, lines: u64) -> Said {
+    let net = model.state.networks[0]
+    let id = core.domain.ThreadId.new(thread)
+    let n = net.messages_of(id).len() + 1
+    let text = "A line of its own.\n\n".repeat(lines)
+    let event = core.domain.Event.MessageAppended {
+        id: core.domain.MessageId.new("$thread-new-$n"), thread_id: id, author_id: .None, role: "assistant",
+        content: text, parts: [.Text { text: text.clone() }], seq: n, created_at_ms: 8_700_000,
+    }
+    .Heard { network: net.id.clone(), conn_id: 1, msg: .EventBatch { events: [core.domain.SequencedEvent { seq: net.sync.last_seq + 1, event }] } }
+}
+
+test "leaving the app writes the cache, coming back connects again, and tall new messages keep a thread at the bottom" {
+    let ahead = std.sync.Shared.new_atomic<i64>(0)
+    defer std.sync.Shared.release_atomic(move ahead)
+    provide { ui.WindowHost, ui.AndroidViewHost, std.sys.Host, Bridge, TestPhone } { provide { PhoneClock(ahead) } {
+        let hub = one_android_configure(1, b"", b"", b"ada", false, b"ada-phone", false, true)
+        defer one_android_drop_hub(hub)
+        let owner = TestPhone.open()
+        TestPhone.set_hub(owner, hub)
+        let cmds: Vec<NetCmd> = []
+        let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+        let model = app.ui.sample_app(.Dark, .Phone)?
+        model.lock_phone = true
+        let host = AndroidHost { owner, surface: ui.android.Surface.new<app.ui.Msg>(4096u64, .Dark), state: AndroidModel { app: move model }, demo: true }
+        render_android_frame(mut host, 390.0, 760.0, 0.0)
+
+        // A window has the focus from the start, and gets it back after the notifications were pulled down.
+        step(mut host, ui.engine.EV_FOCUS)
+        step(mut host, ui.engine.EV_BLUR)
+        set_wall(ahead, 1_000)
+        step(mut host, ui.engine.EV_FOCUS)
+        with_hub_blocking(owner) { h => if h.cmds_rx is .Some(rx) { let _ = rx.drain(mut cmds) } }
+        assert cmds.len() == 1 && cmds[0] is .Flush
+        step(mut host, ui.engine.EV_BLUR)
+        set_wall(ahead, 5_000)
+        step(mut host, ui.engine.EV_FOCUS)
+        with_hub_blocking(owner) { h => if h.cmds_rx is .Some(rx) { let _ = rx.drain(mut cmds) } }
+        assert cmds.len() == 3 && cmds[1] is .Flush && cmds[2] is .Reconnect
+
+        host.state.app.update(.Show(.Thread { network: acme.clone(), id: core.domain.ThreadId.new("s1") }))
+        tell(owner, .Up { network: acme, conn_id: 1 })
+        tell(owner, wrote(host.state.app, "s1", 40))
+        for _ in 0..3 { step(mut host, ui.engine.EV_TICK) }
+        let log = android_base_id(host.state).child("root").child("window").child("page").child("thread").child("messages")
+        let .Some(first) = host.surface.inner.window.scroll_range_of(log) else { assert false; return }
+        assert first.most > 400.0 && host.surface.inner.window.scroll_of(log) == first.most
+
+        tell(owner, wrote(host.state.app, "s1", 10))
+        for _ in 0..2 { step(mut host, ui.engine.EV_TICK) }
+        let .Some(second) = host.surface.inner.window.scroll_range_of(log) else { assert false; return }
+        assert second.most >= first.most + 200.0 && host.surface.inner.window.scroll_of(log) == second.most
+
+        let up = second.most - 100.0
+        assert host.surface.inner.window.set_host_scroll(log, up, .Settled, host.surface.inner.window.now_ns)
+        tell(owner, wrote(host.state.app, "s1", 10))
+        for _ in 0..2 { step(mut host, ui.engine.EV_TICK) }
+        let .Some(third) = host.surface.inner.window.scroll_range_of(log) else { assert false; return }
+        assert third.most >= second.most + 200.0 && host.surface.inner.window.scroll_of(log) == up
+    } }
+}

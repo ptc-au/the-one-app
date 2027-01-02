@@ -1101,3 +1101,82 @@ test "two threads with worktrees keep a terminal each, inside their own folder" 
         }
     }
 }
+
+test "tall new messages keep both panes at the bottom, and leave someone who scrolled up where they are" {
+    provide { ui.WindowHost, std.sys.Host } {
+        let window = ui.Window.open(1280.0, 800.0, "the One App", .Dark, .Headless { scale: .Retina2x })
+        defer window.close()
+        load_fonts(mut window)?
+        let model = app.ui.sample_app(.Dark, .Desktop)?
+        let acme = on(app.ui.ACME_URL)
+        let thread = core.domain.ThreadId.new("s1")
+        let channel = model.state.networks[0].channel_messages.keys()[0].clone()
+        model.update(.Resized { w: 1280.0, h: 800.0 })
+        model.update(.Show(.Thread { network: acme.clone(), id: thread.clone() }))
+        model.update(.OpenSplit(.Channel { network: acme.clone(), id: channel.clone() }))
+        let _ = app.links.hear(mut model, .Up { network: acme.clone(), conn_id: 1 })
+        let panes = ui.Id.root().child("root").child("window").child("body").child("page").child("panes")
+        let main_log = panes.child("main").child("thread").child("messages")
+        let side_log = panes.child("side").child("side-body").child("channel").child("messages")
+        let scene = ui.Scene.open<app.ui.Msg>(4096, 1280.0, 800.0)
+        defer scene.close()
+
+        let bottoms: Vec<(f32, f32)> = []
+        for round in 0..3 {
+            // In the last round the person looks at something further up in the thread.
+            if round == 2 { assert scene.set_host_scroll(main_log, bottoms[1].0 - 100.0, .Settled, 0) }
+            let net = model.state.networks[0]
+            let text = "A line of its own.\n\n".repeat(if round == 0 { 60 } else { 10 })
+            let seq = net.sync.last_seq
+            let in_thread = net.messages_of(thread).len() + 1
+            let in_channel = (net.channel_messages.get_cloned(channel) ?? []).len() + 1
+            let news = app.links.Said.Heard { network: acme.clone(), conn_id: 1, msg: .EventBatch { events: [
+                core.domain.SequencedEvent { seq: seq + 1, event: .MessageAppended {
+                    id: core.domain.MessageId.new("tall-$round"), thread_id: thread.clone(), author_id: .None, role: "assistant",
+                    content: text.clone(), parts: [.Text { text: text.clone() }], seq: in_thread, created_at_ms: 8_700_000,
+                } },
+                core.domain.SequencedEvent { seq: seq + 2, event: .ChannelMessagePosted {
+                    id: core.domain.ChannelMessageId.new("tall-$round"), channel_id: channel.clone(), parent_id: .None, author_id: .Some(core.domain.PersonId.new("ben")),
+                    agent_thing_id: .None, content: text.clone(), parts: [], seq: in_channel, created_at_ms: 8_700_000,
+                } },
+            ] } }
+            let _ = app.links.hear(mut model, news)
+            let _ = app.links.follow_scroll(mut model, mut scene)
+            assert model.take_scroll_request().is_none()
+            for _ in 0..2 { step_desktop_frame(mut scene, model, mut window) }
+            let (.Some(main), .Some(side)) = (scene.scroll_range_of(main_log), scene.scroll_range_of(side_log)) else { assert false; return }
+            if round > 0 { assert main.most >= bottoms[round - 1].0 + 200.0 && side.most >= bottoms[round - 1].1 + 200.0 }
+            assert main.most > 400.0 && side.most > 400.0
+            assert scene.scroll_of(main_log) == (if round == 2 { bottoms[1].0 - 100.0 } else { main.most })
+            assert scene.scroll_of(side_log) == side.most
+            bottoms.push((main.most, side.most))
+        }
+    }
+}
+
+test "a clipboard that is too much for a terminal isn't handed on, and the terminal says so" {
+    assert paste(1, "ls") is .Input { term_id: 1, data: "ls" }
+    assert paste(1, "x".repeat(MAX_TERM_QUEUE)) is .Input { .. }
+    assert paste(1, "x".repeat(MAX_TERM_QUEUE + 1)) is .PasteTooBig { term_id: 1 }
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, pty.PtySys, NoWake } {
+        let temp = std.test.TempDir.with_prefix("one-term-paste")?
+        defer temp.close_quiet()
+        let env = use_shell(temp.path(), "exec sleep 60")?
+        let asks = std.sync.Channel.unbounded<TermAsk>()
+        defer std.sync.Channel.release(move asks)
+        let evs = std.sync.Channel.unbounded<CodingEvent>()
+        defer std.sync.Channel.release(move evs)
+        provide { std.sys.Env.Fixed(env) } {
+            scope {
+                let worker = fork { term_loop(asks, evs) }
+                defer {
+                    asks.close()
+                    finish_task(move worker, TERM_QUIT_WAIT_MS)
+                }
+                let _ = asks.send(open_term(1, temp.path()))
+                let _ = asks.send(paste(1, "x".repeat(MAX_TERM_QUEUE + 1)))
+                assert wait_for_term_text(evs, 1u64, "Too much to paste at once")
+            }
+        }
+    }
+}

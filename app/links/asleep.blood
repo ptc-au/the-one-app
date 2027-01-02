@@ -1,0 +1,21 @@
+namespace app.links
+
+/// Notices that the device was asleep. `std.sys.Clock.now` stands still meanwhile on most systems, so a connection that died
+/// then would look fine for as long as `SILENT_NS`. The wall clock goes on.
+@derive(Copy)
+pub struct SleepWatch { priv seen_ms: i64 }
+
+pub fn SleepWatch.new() -> SleepWatch needs { std.sys.Clock } { SleepWatch { seen_ms: wall_ms() } }
+
+/// Whether the wall clock went on for longer than a server may stay silent since the last call. Call it often. A clock that
+/// is set back counts as nothing.
+pub fn SleepWatch.slept(mut w: SleepWatch) -> bool needs { std.sys.Clock } {
+    let now = wall_ms()
+    let gone = now - w.seen_ms
+    w.seen_ms = now
+    gone >= SILENT_MS
+}
+
+priv const SILENT_MS: i64 = SILENT_NS.to_i64() / 1_000_000
+
+priv fn wall_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }

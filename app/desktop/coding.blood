@@ -30,6 +30,8 @@ priv enum TermAsk {
         cols: u16,
     },
     Input { term_id: u64, data: str },
+    /// Something was pasted that no terminal would take.
+    PasteTooBig { term_id: u64 },
     Resize { term_id: u64, rows: u16, cols: u16 },
     Close { term_id: u64 },
 }
@@ -74,6 +76,7 @@ priv enum CodingEvent {
 
 priv enum TermCmd {
     Input(str),
+    PasteTooBig,
     Resize { rows: u16, cols: u16 },
     Close,
 }
@@ -257,6 +260,7 @@ priv fn term_loop(asks: std.sync.Channel<TermAsk>, out: std.sync.Channel<CodingE
                     })
                 },
                 .Input { term_id, data } => send_term_cmd_by_id(terms.view_linear(), term_id, .Input(data.clone())),
+                .PasteTooBig { term_id } => send_term_cmd_by_id(terms.view_linear(), term_id, .PasteTooBig),
                 .Resize { term_id, rows, cols } => send_term_cmd_by_id(terms.view_linear(), term_id, .Resize { rows, cols }),
                 .Close { term_id } => { terms = remove_term_by_id(move terms, term_id) },
             }
@@ -825,6 +829,13 @@ priv fn set_pty_nonblocking(p: pty.Pty) needs { std.os.Libc } {
     }
 }
 
+priv const PASTE_REFUSED: [u8] = b"\r\n[Too much to paste at once. Nothing was pasted]\r\n"
+
+/// What to tell a terminal about pasted text. A whole book on the clipboard isn't handed on, only that it was too much.
+priv fn paste(term_id: u64, move text: str) -> TermAsk {
+    if text.len() > MAX_TERM_QUEUE { .PasteTooBig { term_id } } else { .Input { term_id, data: text } }
+}
+
 /// Queues bytes for the shell after the `off` that it has. Queues none of them when that would be too many.
 priv fn enqueue_bytes(mut q: Vec<u8>, off: u64, bytes: [u8]) -> bool {
     if q.len() - off + bytes.len() > MAX_TERM_QUEUE { return false }
@@ -941,9 +952,13 @@ priv fn run_terminal_worker(starts: std.sync.Channel<TermStart>, out: std.sync.C
             match cmd {
                 .Input(data) => {
                     if !enqueue_bytes(mut out_q, out_off, std.bytes.of_str(data).view_of()) {
-                        term.feed(std.bytes.of_str("\r\n[Too much to paste at once. Nothing was pasted]\r\n").view_of())
+                        term.feed(PASTE_REFUSED)
                         dirty = true
                     }
+                },
+                .PasteTooBig => {
+                    term.feed(PASTE_REFUSED)
+                    dirty = true
                 },
                 .Resize { rows: r, cols: c } => {
                     p.resize(pty.WinSize.new(r, c)) catch {

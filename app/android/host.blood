@@ -42,6 +42,8 @@ priv struct AndroidHost {
     person_explicit: bool = false,
     device: str = "",
     demo: bool = false,
+    /// When the window lost the focus, on the wall clock, which goes on while the phone sleeps.
+    left_ms: Option<i64> = .None,
 }
 
 priv fn make_id_seed() -> str needs { std.sys.Clock, std.sys.Random } {
@@ -179,7 +181,7 @@ priv fn send_cmd(owner: u64, move cmd: NetCmd) needs { Bridge } {
     }
 }
 
-priv fn drain_worker(mut host: AndroidHost, handle: u64) -> bool needs { Bridge, ui.WindowHost } {
+priv fn drain_worker(mut host: AndroidHost, handle: u64, now_ns: u64) -> bool needs { Bridge, ui.WindowHost } {
     let heard: Vec<Said> = []
     with_hub_blocking(host.owner) { h =>
         let _ = h.said_rx.drain(mut heard)
@@ -188,10 +190,28 @@ priv fn drain_worker(mut host: AndroidHost, handle: u64) -> bool needs { Bridge,
     Vec.drain_with(move heard) { move news =>
         apply_news(mut host, move news)
     }
+    // Before an event is routed, which may already lay out the new messages.
+    let _ = app.links.follow_scroll(mut host.state.app, mut host.surface.inner.window, android_base_id(host.state), now_ns)
     ensure_network_workers(mut host)
     carry_out_effects(mut host, handle)
     host.surface.inner.window.invalidate()
     true
+}
+
+/// How long the app has to be away before it connects again. Pulling down the notifications takes the focus too.
+priv const AWAY_MS: i64 = 3_000
+
+/// The window lost the focus. `BloodView` says the same when a touch is cut short, so this only notes the time. Android may
+/// stop the app from here on without another word.
+priv fn left(mut host: AndroidHost, now_ms: i64) needs { Bridge } {
+    host.left_ms = .Some(now_ms)
+    send_cmd(host.owner, .Flush)
+}
+
+/// Whether the connections should be made again, now that the window has the focus back.
+priv fn came_back(mut host: AndroidHost, now_ms: i64) -> bool {
+    let .Some(left_ms) = host.left_ms.take() else { return false }
+    now_ms - left_ms >= AWAY_MS
 }
 
 priv fn remove_fetching(mut fetching: Vec<(core.client.NetworkId, core.domain.ThreadId)>, network: core.client.NetworkId, thread: core.domain.ThreadId) {
@@ -647,14 +667,17 @@ priv fn step_event(
         .Err(_) => 0i64,
     }
     host.state.app.set_clock(wall.ns / 1_000_000i64, tz_min)
-    let _ = drain_worker(mut host, handle)
+    let _ = drain_worker(mut host, handle, now_ns)
+    let wall_ms = wall.ns / 1_000_000i64
+    if kind == ui.engine.EV_BLUR { left(mut host, wall_ms) }
+    if kind == ui.engine.EV_FOCUS && came_back(mut host, wall_ms) { send_cmd(host.owner, .Reconnect) }
 
     host.surface.inner.window.prefer(if reduce_motion { .Reduced } else { .Full })
     let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
 
     if kind == ui.android.EV_EXTERNAL {
         if a == EV_WAKE {
-            let _ = drain_worker(mut host, handle)
+            let _ = drain_worker(mut host, handle, now_ns)
         }
     } else if kind == ui.android.EV_EDGES {
         let _ = apply_android_edges(mut host, text)
@@ -716,10 +739,8 @@ priv fn step_event(
 
     ensure_network_workers(mut host)
     carry_out_effects(mut host, handle)
-
-    if host.state.app.take_scroll_request(android_base_id(host.state)) is .Some((scroll_id, force)) {
-        let _ = app.ui.apply_scroll_request(mut host.surface.inner.window, scroll_id, force, now_ns)
-    }
+    app.links.trim_logs(mut host.state.app)
+    let _ = app.links.follow_scroll(mut host.state.app, mut host.surface.inner.window, android_base_id(host.state), now_ns)
 
     if kind == ui.engine.EV_TICK {
         host.surface.frame_with(host.state, handle, draw_android)

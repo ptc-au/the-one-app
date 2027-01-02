@@ -10,6 +10,9 @@ pub fn NetworkId.new(raw: str) -> NetworkId { NetworkId { raw: raw.clone() } }
 
 pub fn NetworkId.as_str(id: NetworkId) -> view str { id.raw }
 
+/// How many threads' logs a connected network keeps in memory, and how many channels' logs.
+pub const MAX_CACHED_LOGS: u64 = 32
+
 /// Everything this device knows about one joined network. Networks share none of it.
 pub struct JoinedNetwork {
     pub id: NetworkId,
@@ -38,6 +41,9 @@ pub struct JoinedNetwork {
     priv reacted_channels: Set<core.domain.ChannelId>,
     // Logs that may have missed messages, until the server's copy replaces them.
     priv stale: Set<core.domain.ThreadId>,
+    // What was open lately, the latest last.
+    priv recent_threads: Vec<core.domain.ThreadId>,
+    priv recent_channels: Vec<core.domain.ChannelId>,
     // What `last_error` says while messages couldn't be fetched.
     priv fetch_error: Option<str>,
 }
@@ -69,6 +75,8 @@ pub fn JoinedNetwork.new(
         stale_channels: Set.new(),
         reacted_channels: Set.new(),
         stale: Set.new(),
+        recent_threads: [],
+        recent_channels: [],
         fetch_error: .None,
     }
 }
@@ -177,6 +185,73 @@ pub fn JoinedNetwork.messages_in(net: JoinedNetwork, events: [core.domain.Sequen
         }
     }
     out
+}
+
+/// Keeps at most `MAX_CACHED_LOGS` logs of threads and as many of channels: those that were open last. The rest count as
+/// not loaded, so opening one fetches it again. What is open now always stays, and so do the threads that need someone,
+/// which the inbox shows. Without a connection nothing is dropped, because nothing could be fetched again.
+///
+/// Call it after the effects were carried out, as `SaveLog` saves the log that is here.
+pub fn JoinedNetwork.evict_inactive_logs(mut net: JoinedNetwork, open_threads: Vec<core.domain.ThreadId>, open_channels: Vec<core.domain.ChannelId>) {
+    note_recent(mut net.recent_threads, open_threads)
+    note_recent(mut net.recent_channels, open_channels)
+    if !net.connected { return }
+    if net.messages.len() > MAX_CACHED_LOGS {
+        let idle: Vec<(u64, i64, core.domain.ThreadId)> = []
+        for id in net.messages.keys() {
+            if open_threads.contains(id) { continue }
+            if net.snapshot().threads.get_view(id) is .Some(thread) && thread.status is .NeedsYou { .. } { continue }
+            let latest: i64 = match net.messages.get_view(id) {
+                .Some(log) if log.len() > 0 => log[log.len() - 1].created_at_ms,
+                _ => 0,
+            }
+            idle.push((recency(net.recent_threads, id), latest, id.clone()))
+        }
+        for id in oldest(move idle, net.messages.len() - MAX_CACHED_LOGS) {
+            let _ = net.messages.remove(id)
+            let _ = net.stale.remove(id)
+        }
+    }
+    if net.channel_messages.len() > MAX_CACHED_LOGS {
+        let idle: Vec<(u64, i64, core.domain.ChannelId)> = []
+        for id in net.channel_messages.keys() {
+            if open_channels.contains(id) { continue }
+            let latest: i64 = match net.channel_messages.get_view(id) {
+                .Some(log) if log.len() > 0 => log[log.len() - 1].created_at_ms,
+                _ => 0,
+            }
+            idle.push((recency(net.recent_channels, id), latest, id.clone()))
+        }
+        for id in oldest(move idle, net.channel_messages.len() - MAX_CACHED_LOGS) {
+            let _ = net.channel_messages.remove(id)
+            let _ = net.stale_channels.remove(id)
+        }
+    }
+}
+
+priv fn note_recent<K: std.Eq + std.Clone>(mut recent: Vec<K>, open: [K]) {
+    for id in open {
+        if recent.len() > 0 && recent[recent.len() - 1] == id { continue }
+        recent.retain { one => one != id }
+        recent.push(id.clone())
+    }
+    if recent.len() > MAX_CACHED_LOGS {
+        recent = [recent[i].clone() for i in recent.len() - MAX_CACHED_LOGS..recent.len()]
+    }
+}
+
+/// Higher for what was open later, and 0 for what wasn't open lately.
+priv fn recency<K: std.Eq>(recent: [K], id: K) -> u64 {
+    for i in 0..recent.len() {
+        if recent[i] == id { return i + 1 }
+    }
+    0
+}
+
+/// The `n` that were open longest ago. Among those that weren't open lately, the ones with the oldest messages go first.
+priv fn oldest<K: std.Clone>(move idle: Vec<(u64, i64, K)>, n: u64) -> Vec<K> {
+    idle.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    [idle[i].2.clone() for i in 0..std.num.min(n, idle.len())]
 }
 
 /// Drops the messages of threads and channels that this person can't see any more.

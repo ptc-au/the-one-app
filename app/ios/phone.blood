@@ -89,13 +89,14 @@ pub fn Phone.event(mut phone: Phone, handle: u64, ev: ui.engine.HostEvent, text:
     }
     phone.model.set_clock(wall.ns / 1_000_000i64, tz_min)
     phone.listen()
+    // Before `route`, which may already lay out the new messages.
+    let _ = app.links.follow_scroll(mut phone.model, mut phone.surface.window, ui.Id.root(), ev.t_ns)
     phone.route(ev, text)
     phone.carry_out(handle)
+    app.links.trim_logs(mut phone.model)
     // Every event, as the keyboard's copy of a field's text follows the frame.
     let waiting = phone.waiting
-    if phone.model.take_scroll_request() is .Some((scroll_id, force)) {
-        let _ = app.ui.apply_scroll_request(mut phone.surface.window, scroll_id, force, ev.t_ns)
-    }
+    let _ = app.links.follow_scroll(mut phone.model, mut phone.surface.window, ui.Id.root(), ev.t_ns)
     if phone.model.take_reveal_scroll(phone.surface.window.focused()) is .Some((scroll_id, target_id)) {
         let _ = app.ui.apply_reveal_scroll(mut phone.surface.window, scroll_id, target_id, ev.t_ns)
     }
@@ -143,12 +144,13 @@ priv fn Phone.listen(mut phone: Phone) needs { std.os.Libc } {
     }
 }
 
-/// Adds the networks from the cache to those joined since the app started, and goes to them unless someone is joining.
+/// Adds the networks from the cache to those joined since the app started, and goes to them unless someone is joining or has to read
+/// why that didn't work.
 priv fn restore(mut model: app.ui.App, move networks: Vec<core.client.JoinedNetwork>) {
     for net in networks {
         if model.state.index_of(net.id).is_none() { model.state.networks.push(net.clone()) }
     }
-    if model.state.networks.len() > 0 && model.state.view == .JoinNetwork && !model.join.busy { model.update(.Show(.Home)) }
+    if model.state.networks.len() > 0 && model.state.view == .JoinNetwork && !model.join.busy && model.join.error.is_none() { model.update(.Show(.Home)) }
 }
 
 priv fn Phone.route(mut phone: Phone, ev: ui.engine.HostEvent, text: [u8]) {

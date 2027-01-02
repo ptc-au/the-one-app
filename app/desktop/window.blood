@@ -144,13 +144,7 @@ priv fn run(args: Args, dir: str, workdir: str)
                 }
                 sync_titlebar(mut runner, mut model)
                 sync_clock(mut model)
-                if model.take_scroll_request() is .Some((scroll_id, force)) {
-                    if runner.find_slot(.Main) is .Some(slot_ix) && runner.take_slot(slot_ix) is .Some(slot) {
-                        let moved = app.ui.apply_scroll_request(mut slot.session.scene, scroll_id, force, 0u64)
-                        runner.restore_slot(slot_ix, move slot)
-                        if moved { runner.invalidate(.Main) }
-                    }
-                }
+                follow_scroll(mut runner, mut model)
                 if runner.find_slot(.Main) is .Some(slot_ix) && runner.take_slot(slot_ix) is .Some(slot) {
                     app.ui.sync_sidebar_scroll(mut model, slot.session.scene)
                     let focused = slot.session.scene.focused()
@@ -166,6 +160,8 @@ priv fn run(args: Args, dir: str, workdir: str)
                 for news in heard {
                     if app.links.hear(mut model, news) is .Some((network, next)) { ask(workers.view_linear(), network, next) }
                 }
+                // Again before the next frame, which has the new messages in it.
+                follow_scroll(mut runner, mut model)
                 let cevs: Vec<CodingEvent> = []
                 if coding_events.drain(mut cevs) > 0 { runner.invalidate(.Main) }
                 let coalesced = coalesce_coding_events(move cevs)
@@ -195,6 +191,7 @@ priv fn run(args: Args, dir: str, workdir: str)
                 workers = move next_workers
                 runners = move next_runners
                 cache_res?
+                app.links.trim_logs(mut model)
             }
         }
     }
@@ -260,6 +257,15 @@ priv fn dress(mut runner: ui.app.Runner<Win, app.ui.Msg>, mut model: app.ui.App)
     model.art = art?
     sync_titlebar(mut runner, mut model)
     runner.invalidate(.Main)
+}
+
+priv fn follow_scroll(mut runner: ui.app.Runner<Win, app.ui.Msg>, mut model: app.ui.App) {
+    let .Some(slot_ix) = runner.find_slot(.Main) else { return }
+    if runner.take_slot(slot_ix) is .Some(slot) {
+        let moved = app.links.follow_scroll(mut model, mut slot.session.scene)
+        runner.restore_slot(slot_ix, move slot)
+        if moved { runner.invalidate(.Main) }
+    }
 }
 
 /// Keeps `model.bars` aligned with the window's titlebar clearance (e.g. macOS traffic lights).
@@ -472,9 +478,7 @@ priv fn carry_out(
             .TerminalPaste { term_id, .. } => {
                 let pasted: Option<str> = .None
                 let _ = runner.with_window(.Main) { w => pasted = w.clipboard_read() }
-                if pasted is .Some(text) && !text.is_empty() {
-                    let _ = term_asks.send(.Input { term_id, data: text })
-                }
+                if pasted is .Some(text) && !text.is_empty() { let _ = term_asks.send(paste(term_id, move text)) }
             },
             .CopyText { text } => {
                 let _ = runner.with_window(.Main) { w => let _ = w.clipboard_write(text) }

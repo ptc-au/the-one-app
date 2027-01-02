@@ -1,0 +1,35 @@
+namespace app.links
+
+/// Scrolls the open threads and channels down where the app asked for that. Call it right after the app took in news, while
+/// `scene` still has the layout from before: someone counts as at the bottom by what they could see then, however tall the
+/// new message is.
+pub fn follow_scroll<M>(mut model: app.ui.App, mut scene: ui.Scene<M>, base: ui.Id = ui.Id.root(), now_ns: u64 = 0) -> bool {
+    let moved = false
+    // The main page and the one beside it can each ask.
+    for _ in 0..4 {
+        let .Some((id, force)) = model.take_scroll_request(base) else { break }
+        // Without a new layout to come, the offset would be cut to the old height at once.
+        scene.invalidate()
+        if app.ui.apply_scroll_request(mut scene, id, force, now_ns) { moved = true }
+    }
+    moved
+}
+
+/// Drops messages from memory that nobody looked at lately. Call it after the app's effects were carried out.
+pub fn trim_logs(mut model: app.ui.App) {
+    let pages: Vec<core.client.ActiveView> = [model.state.view.clone()]
+    if model.split is .Some(side) { pages.push(side.clone()) }
+    for i in 0..model.state.networks.len() {
+        let threads: Vec<core.domain.ThreadId> = []
+        let channels: Vec<core.domain.ChannelId> = []
+        for page in pages {
+            if page.network() != .Some(model.state.networks[i].id.clone()) { continue }
+            match page {
+                .Thread { id, .. } => threads.push(id.clone()),
+                .Channel { id, .. } | .ChannelThread { channel_id: id, .. } => channels.push(id.clone()),
+                _ => {},
+            }
+        }
+        model.state.networks[i].evict_inactive_logs(threads, channels)
+    }
+}

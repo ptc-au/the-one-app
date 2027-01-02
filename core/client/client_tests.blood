@@ -899,3 +899,69 @@ test "client cache SQLite DB files and WAL/SHM sidecars are created and tightene
         assert (try prepare_private_cache_db(link_db)) is .Err(_) && !std.sys.Fs.exists(target)?
     }
 }
+
+test "test_parse_invite_preserves_question_mark_in_token" {
+    assert parse_invite("https://one.example.com/join?token=ab?cd&as=ada", .None)? == Invite {
+        base_url: "https://one.example.com", token: "ab?cd", as_person: .Some(person("ada")),
+    }
+    assert parse_invite("one://join?token=a?b?c", .Some("https://one.example.com"))?.token == "a?b?c"
+    assert parse_invite("https://one.example.com/join?", .None)? == Invite { base_url: "https://one.example.com", token: "" }
+}
+
+priv fn said_in(seq: u64, thread: str, n: u64, at_ms: i64) -> core.domain.SequencedEvent {
+    core.domain.SequencedEvent {
+        seq,
+        event: .MessageAppended {
+            id: core.domain.MessageId.new("$thread-$n"), thread_id: chat(thread), author_id: .None, role: "user",
+            content: "$n", parts: [], seq: n, created_at_ms: at_ms,
+        },
+    }
+}
+
+test "a connected network keeps the logs that were open last, and always those on screen or in the inbox" {
+    let net = furnished()?
+    commit(mut net, [open_chat("t-0", "design"), open_chat("t-1", "design"), asks("t-1")])?
+    // Later ones have later messages.
+    for i in 0..40 {
+        let seq = net.sync.last_seq + 1
+        let _ = net.receive(.EventBatch { events: [said_in(seq, "t-$i", 1, 1_000 + i.to_i64())] })
+    }
+    let general = core.domain.ChannelId.new("c-0")
+    for i in 0..40 {
+        let id = core.domain.ChannelId.new("c-$i")
+        net.set_channel_messages(id, [core.domain.ChannelMessage {
+            id: core.domain.ChannelMessageId.new("cm-$i"), channel_id: id.clone(), parent_id: .None, author_id: .None, agent_thing_id: .None,
+            content: "hi", parts: [], reactions: [], seq: 1, created_at_ms: 1_000 + i.to_i64(),
+        }])
+    }
+
+    // Nothing could be fetched again without a connection.
+    net.evict_inactive_logs([chat("t-2")], [general.clone()])
+    assert net.messages.len() == 40 && net.channel_messages.len() == 40
+
+    net.connected = true
+    net.evict_inactive_logs([chat("t-0")], [general.clone()])
+    assert net.messages.len() == MAX_CACHED_LOGS && net.channel_messages.len() == MAX_CACHED_LOGS
+    // On screen, in the inbox, open a moment ago, and the latest.
+    for kept in ["t-0", "t-1", "t-2", "t-39"] { assert !net.needs_messages(chat(kept)) }
+    for dropped in ["t-3", "t-10"] { assert net.needs_messages(chat(dropped)) && net.messages_of(chat(dropped)).is_empty() }
+    assert !net.needs_channel_messages(general) && net.needs_channel_messages(core.domain.ChannelId.new("c-1"))
+
+    // What comes in for a dropped log doesn't start a new one with a hole, and the server's copy brings it back.
+    let next = net.sync.last_seq + 1
+    let _ = net.receive(.EventBatch { events: [said_in(next, "t-3", 2, 9_000)] })
+    assert net.needs_messages(chat("t-3"))
+    let copy: Vec<core.domain.Message> = [core.domain.Message {
+        id: core.domain.MessageId.new("t-3-1"), thread_id: chat("t-3"), author_id: .None, role: "user", content: "1", parts: [], seq: 1, created_at_ms: 1,
+    }]
+    net.set_messages(chat("t-3"), copy)
+    net.evict_inactive_logs([chat("t-3")], [])
+    assert !net.needs_messages(chat("t-3")) && net.messages.len() == MAX_CACHED_LOGS
+    // It was open last, so others go before it, old as its message is.
+    for i in 50..60 {
+        let seq = net.sync.last_seq + 1
+        let _ = net.receive(.EventBatch { events: [said_in(seq, "t-$i", 1, 20_000)] })
+        net.evict_inactive_logs([], [])
+    }
+    assert !net.needs_messages(chat("t-3")) && net.messages.len() == MAX_CACHED_LOGS
+}

@@ -27,9 +27,11 @@ pub fn BadInvite.describe(bad: BadInvite) -> str {
 pub fn parse_invite(text: str, default_server: Option<str>) -> Invite fails { BadInvite } {
     let link = text.trim().split("#")[0].clone()
     if link.is_empty() { fail BadInvite.Empty }
-    let parts = link.split("?")
-    let address = trim_slashes(parts[0])
-    let query = if parts.len() > 1 { parts[1].clone() } else { "" }
+    // Only the first `?` starts the query. Another one is part of a value.
+    let (address, query) = match try link.find("?") {
+        .Ok(at) => (trim_slashes(link[0..at]), link[at + 1..link.len()].clone()),
+        .Err(_) => (trim_slashes(link), ""),
+    }
     let token = query_value(query, "token")? ?? ""
     let as_person: Option<core.domain.PersonId> = match id_value(query, "as")? { .Some(id) => .Some(core.domain.PersonId.new(id)), .None => .None }
     let workspace: Option<core.domain.WorkspaceId> = match id_value(query, "workspace")? { .Some(id) => .Some(core.domain.WorkspaceId.new(id)), .None => .None }

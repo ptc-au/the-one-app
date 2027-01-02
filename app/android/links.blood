@@ -6,6 +6,10 @@ priv enum NetCmd {
     /// Keeps a network connected from now on, or connects it again with the token it was joined with now.
     Connect { base_url: str, token: str, network: core.client.NetworkId },
     Send { network: core.client.NetworkId, msg: core.wire.ClientMsg },
+    /// Connects every network again at once, as its connection may have died while the app was away.
+    Reconnect,
+    /// Writes the cache now, as the app may be stopped while it is away.
+    Flush,
     Fetch { network: core.client.NetworkId, base_url: str, token: str, person: core.domain.PersonId, thread: core.domain.ThreadId },
     FetchChannel { network: core.client.NetworkId, base_url: str, token: str, person: core.domain.PersonId, channel: core.domain.ChannelId },
     SaveNetwork(core.client.JoinedNetwork),
@@ -69,6 +73,8 @@ priv enum Said {
 priv enum Ask {
     Send(core.wire.ClientMsg),
     Rejoined { token: str },
+    /// Drop the connection, which may have died while the app was away, and make a new one at once.
+    Reconnect,
 }
 
 /// Detached Bionic pthread job (each runs independently so slow HTTP never stalls WS or UI).
@@ -394,7 +400,7 @@ priv fn run_net_link(
         let token_refused = false
         match try core.client.connect_ws(base_url, token) {
             .Ok(link) => {
-                if take_offline(asks, mut token, mut unsent) {
+                if take_offline(asks, mut token, mut unsent) == .Rejoined {
                     // This connection was made with the token from before.
                     link.close()
                     continue
@@ -424,7 +430,8 @@ priv fn run_net_link(
         // Only joining again brings a token that the server takes.
         let until = if token_refused { std.u64.MAX } else { backoff.next_at() }
         while !Bridge.is_stopped(owner) && !asks.is_closed() && std.sys.Clock.now() < until {
-            if take_offline(asks, mut token, mut unsent) {
+            let wish = take_offline(asks, mut token, mut unsent)
+            if wish == .Rejoined || (wish == .Reconnect && !token_refused) {
                 backoff.reset()
                 break
             }
@@ -433,24 +440,29 @@ priv fn run_net_link(
     }
 }
 
+/// What was asked about the connection while there was none.
+@derive(Copy, Eq)
+priv enum Wish { Nothing, Reconnect, Rejoined }
+
 /// Takes in what was asked without a connection. A command is kept to be refused later, because the app took its text
-/// back when the connection ended. Says whether the network was joined again.
-priv fn take_offline(asks: std.sync.Channel<Ask>, mut token: str, mut unsent: Vec<str>) -> bool {
+/// back when the connection ended.
+priv fn take_offline(asks: std.sync.Channel<Ask>, mut token: str, mut unsent: Vec<str>) -> Wish {
     let old: Vec<Ask> = []
     let _ = asks.drain(mut old)
-    let rejoined = false
+    let wish = Wish.Nothing
     for ask in old {
         match ask {
             .Rejoined { token: new } => {
                 token = new.clone()
-                rejoined = true
+                wish = .Rejoined
             },
+            .Reconnect => if wish == .Nothing { wish = .Reconnect },
             .Send(.Command { req_id, .. }) => unsent.push(req_id.clone()),
             // The app subscribes and tells where it is again once it is connected.
             .Send(_) => {},
         }
     }
-    rejoined
+    wish
 }
 
 priv fn talk_ws(
@@ -466,6 +478,7 @@ priv fn talk_ws(
 {
     let heard_ns = std.sys.Clock.now()
     let pinged_ns = heard_ns
+    let asleep = app.links.SleepWatch.new()
     while !Bridge.is_stopped(owner) {
         loop {
             match asks.try_recv() {
@@ -474,6 +487,7 @@ priv fn talk_ws(
                     token = new.clone()
                     return
                 },
+                .Ok(.Reconnect) => return,
                 .Err(.Empty) => break,
                 .Err(.Closed) => return,
             }
@@ -485,6 +499,8 @@ priv fn talk_ws(
             backoff.reset()
             tell(owner, .Heard { network: network.clone(), conn_id, msg: msg.clone() })
         }
+        // The server most likely gave this connection up, and nothing here would say so.
+        if asleep.slept() { return }
         if now > heard_ns + SILENT_NS { fail core.client.LinkError.Closed }
         if now > pinged_ns + PING_NS {
             pinged_ns = now
@@ -508,15 +524,48 @@ priv fn read_file_bytes(path: str) -> Vec<u8> needs { Bridge } {
     buf
 }
 
-priv fn flush_db_bytes(owner: u64, path: str) needs { sql.sqlite.Sqlite, Bridge } {
-    if path.is_empty() { return }
+/// The longest that what the server said waits to be written. Each write is of the whole cache.
+priv const FLUSH_NS: u64 = 2_000_000_000
+
+/// When to write the cache. What a person did is written at once, and the rest together every `FLUSH_NS`.
+@derive(Copy)
+priv struct FlushTimer {
+    dirty: bool = false,
+    urgent: bool = false,
+    flushed_ns: Option<u64> = .None,
+}
+
+fn FlushTimer.is_due(t: FlushTimer, now: u64) -> bool {
+    if !t.dirty { return false }
+    if t.urgent { return true }
+    match t.flushed_ns { .Some(at) => now >= at + FLUSH_NS, .None => true }
+}
+
+/// Notes that the cache was saved to. `urgent` is for what a person did.
+fn FlushTimer.changed(mut t: FlushTimer, urgent: bool) {
+    t.dirty = true
+    if urgent { t.urgent = true }
+}
+
+/// Writes the cache, and tries again later when that fails.
+priv fn FlushTimer.flush(mut t: FlushTimer, owner: u64, path: str) needs { sql.sqlite.Sqlite, std.sys.Clock, Bridge } {
+    t.dirty = !flush_db_bytes(owner, path)
+    t.urgent = false
+    t.flushed_ns = .Some(std.sys.Clock.now())
+}
+
+priv fn flush_db_bytes(owner: u64, path: str) -> bool needs { sql.sqlite.Sqlite, Bridge } {
+    if path.is_empty() { return true }
     match try sql.sqlite.Sqlite.export_bytes() {
         .Ok(bytes) => {
-            if !Bridge.write_file_atomic(owner, std.bytes.of_str(path).view_of(), bytes.view_of()) {
-                log_warn("failed to persist networks.db atomically")
-            }
+            let written = Bridge.write_file_atomic(owner, std.bytes.of_str(path).view_of(), bytes.view_of())
+            if !written { log_warn("failed to persist networks.db atomically") }
+            written
         },
-        .Err(e) => log_warn("sqlite export_bytes failed: $e"),
+        .Err(e) => {
+            log_warn("sqlite export_bytes failed: $e")
+            false
+        },
     }
 }
 
@@ -623,7 +672,7 @@ priv fn run_worker_in_memory(owner: u64, db_path: str, ca_path: str, cmds: std.s
 
 /// Fails before it takes the first command when the cache can't be brought up to date.
 priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Channel<NetCmd>)
-    needs { sql.Db, sql.sqlite.Sqlite, Bridge } fails { sql.Error }
+    needs { sql.Db, sql.sqlite.Sqlite, std.sys.Clock, Bridge } fails { sql.Error }
 {
     core.client.migrate_cache() catch { core.client.CacheError.Sql(e) => fail e }
     if (try core.client.load_theme()) is .Ok(.Some(mode)) { tell(owner, .RestoredTheme(mode)) }
@@ -632,8 +681,11 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
         .Ok(.None) => {},
         .Err(e) => log_warn("load_provider_prefs failed: $e"),
     }
+    // The networks that are saved, and how each was joined. One that isn't here yet was joined just now.
+    let joined: Map<core.client.NetworkId, (str, core.domain.PersonId)> = Map.new()
     if (try core.client.load_networks()) is .Ok(saved) && !saved.is_empty() {
         for net in saved {
+            joined.insert(net.id.clone(), (net.invite_token.clone(), net.person_id.clone()))
             if (try core.client.load_pinned_threads(net.id)) is .Ok(pins) && !pins.is_empty() {
                 tell(owner, .RestoredPinned { network: net.id.clone(), threads: move pins })
             }
@@ -648,8 +700,8 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
         std.sync.Sink.release(move sink)
     }
 
+    let timer = FlushTimer {}
     while !Bridge.is_stopped(owner) {
-        let dirty = false
         let got_any = false
         loop {
             match cmds.try_recv() {
@@ -713,67 +765,80 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
                         let _ = sinks[i].sink.send(.Send(msg.clone()))
                     }
                 },
+                .Ok(.Reconnect) => {
+                    got_any = true
+                    for i in 0..sinks.len() { let _ = sinks[i].sink.send(.Reconnect) }
+                },
+                .Ok(.Flush) => {
+                    got_any = true
+                    if timer.dirty { timer.urgent = true }
+                },
                 .Ok(.SaveNetwork(net)) => {
                     got_any = true
+                    let how = (net.invite_token.clone(), net.person_id.clone())
                     match try core.client.save_network(net) {
-                        .Ok(_) => { dirty = true },
+                        .Ok(_) => {
+                            timer.changed(joined.get_cloned(net.id) != .Some(how.clone()))
+                            joined.insert(net.id.clone(), how)
+                        },
                         .Err(e) => log_warn("save_network failed: $e"),
                     }
                 },
                 .Ok(.SaveMessages { network, messages }) => {
                     got_any = true
                     match try core.client.save_messages(network, messages) {
-                        .Ok(_) => { dirty = true },
+                        .Ok(_) => timer.changed(false),
                         .Err(e) => log_warn("save_messages failed: $e"),
                     }
                 },
                 .Ok(.SaveLog { network, thread }) => {
                     got_any = true
                     match try core.client.save_log(network, thread) {
-                        .Ok(_) => { dirty = true },
+                        .Ok(_) => timer.changed(false),
                         .Err(e) => log_warn("save_log failed: $e"),
                     }
                 },
                 .Ok(.SaveChannelMessages { network, messages }) => {
                     got_any = true
                     match try core.client.save_channel_messages(network, messages) {
-                        .Ok(_) => { dirty = true },
+                        .Ok(_) => timer.changed(false),
                         .Err(e) => log_warn("save_channel_messages failed: $e"),
                     }
                 },
                 .Ok(.SaveChannelLog { network, channel }) => {
                     got_any = true
                     match try core.client.save_channel_log(network, channel) {
-                        .Ok(_) => { dirty = true },
+                        .Ok(_) => timer.changed(false),
                         .Err(e) => log_warn("save_channel_log failed: $e"),
                     }
                 },
                 .Ok(.SaveChannelRead { network, channel }) => {
                     got_any = true
                     match try core.client.save_channel_read(network, channel) {
-                        .Ok(_) => { dirty = true },
+                        .Ok(_) => timer.changed(false),
                         .Err(e) => log_warn("save_channel_read failed: $e"),
                     }
                 },
                 .Ok(.ForgetNetwork(network)) => {
                     got_any = true
                     sinks = remove_sink(move sinks, network)
+                    let _ = joined.remove(network)
                     match try core.client.forget_network(network) {
-                        .Ok(_) => { dirty = true },
+                        .Ok(_) => timer.changed(true),
                         .Err(e) => log_warn("forget_network failed: $e"),
                     }
                 },
                 .Ok(.SaveTheme(mode)) => {
                     got_any = true
                     match try core.client.save_theme(mode) {
-                        .Ok(_) => { dirty = true },
+                        .Ok(_) => timer.changed(true),
                         .Err(e) => log_warn("save_theme failed: $e"),
                     }
                 },
                 .Ok(.SaveProviderPrefs(prefs)) => {
                     got_any = true
                     match try core.client.save_provider_prefs(prefs) {
-                        .Ok(_) => { dirty = true },
+                        .Ok(_) => timer.changed(true),
                         .Err(e) => log_warn("save_provider_prefs failed: $e"),
                     }
                 },
@@ -816,19 +881,21 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
                         try core.client.unpin_thread(network, thread_id)
                     }
                     match res {
-                        .Ok(_) => { dirty = true },
+                        .Ok(_) => timer.changed(true),
                         .Err(e) => log_warn("set_thread_pin failed: $e"),
                     }
                 },
                 .Err(.Empty) => break,
-                .Err(.Closed) => return,
+                .Err(.Closed) => {
+                    if timer.dirty { timer.flush(owner, db_path) }
+                    return
+                },
             }
         }
-        if dirty {
-            flush_db_bytes(owner, db_path)
-        }
+        if timer.is_due(std.sys.Clock.now()) { timer.flush(owner, db_path) }
         if !got_any {
             Bridge.wait_cmd(owner, 50u32)
         }
     }
+    if timer.dirty { timer.flush(owner, db_path) }
 }

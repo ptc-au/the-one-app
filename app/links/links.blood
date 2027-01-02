@@ -319,6 +319,7 @@ priv fn Session.talk(mut s: Session, mut link: core.client.Link, asks: std.sync.
 {
     let heard_ns = std.sys.Clock.now()
     let pinged_ns = heard_ns
+    let asleep = SleepWatch.new()
     loop {
         loop {
             match asks.try_recv() {
@@ -342,6 +343,8 @@ priv fn Session.talk(mut s: Session, mut link: core.client.Link, asks: std.sync.
             s.backoff.reset()
             tell(said, .Heard { network: s.network.clone(), conn_id: s.conn_id, msg: msg.clone() })
         }
+        // The server most likely gave this connection up, and nothing here would say so.
+        if asleep.slept() { return true }
         if now > heard_ns + SILENT_NS { fail core.client.LinkError.Closed }
         if now > pinged_ns + PING_NS {
             pinged_ns = now

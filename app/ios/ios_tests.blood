@@ -521,3 +521,56 @@ test "the iPhone's cache is private without starting a program, one left readabl
         assert (std.sys.Fs.lstat("$dir/theirs")?.mode & 511u16) == 420u16
     }
 }
+
+test "test_ios_restore_preserves_join_error_on_bad_invite" {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc } {
+        let (phone, desk) = open("https://one.example.com/join?token=%ZZ")?
+        defer { phone.close(); close_desk(move desk) }
+        assert !phone.model.join.busy && phone.model.join.error.is_some()
+        let why = phone.model.join.error.clone()
+        sample(mut phone)?
+        assert phone.model.state.view == .JoinNetwork && phone.model.join.error == why && phone.model.state.networks.len() == 2
+    }
+}
+
+/// What a server says when an AI Agent wrote `lines` lines in a thread.
+priv fn wrote(model: app.ui.App, thread: str, lines: u64) -> app.links.Said {
+    let net = model.state.networks[0]
+    let id = core.domain.ThreadId.new(thread)
+    let n = net.messages_of(id).len() + 1
+    let text = "A line of its own.\n\n".repeat(lines)
+    let event = core.domain.Event.MessageAppended {
+        id: core.domain.MessageId.new("$thread-new-$n"), thread_id: id, author_id: .None, role: "assistant",
+        content: text, parts: [.Text { text: text.clone() }], seq: n, created_at_ms: 8_700_000,
+    }
+    .Heard { network: net.id.clone(), conn_id: 1, msg: .EventBatch { events: [core.domain.SequencedEvent { seq: net.sync.last_seq + 1, event }] } }
+}
+
+test "a tall new message keeps the thread at the bottom, and leaves someone who scrolled up where they are" {
+    provide { ui.WindowHost, std.sys.Host, std.os.Libc } {
+        let (phone, desk) = open()?
+        defer { phone.close(); close_desk(move desk) }
+        sample(mut phone)?
+        let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+        let _ = desk.said.send(.Up { network: acme.clone(), conn_id: 1 })
+        phone.model.update(.Show(.Thread { network: acme, id: core.domain.ThreadId.new("s1") }))
+        let _ = desk.said.send(wrote(phone.model, "s1", 40))
+        for _ in 0..3 { let _ = phone.send(ui.engine.EV_TICK, 0.0, 0.0) }
+        let log = ui.Id.root().child("root").child("window").child("page").child("thread").child("messages")
+        let .Some(first) = phone.surface.window.scroll_range_of(log) else { assert false; return }
+        assert first.most > 400.0 && phone.surface.window.scroll_of(log) == first.most
+
+        let _ = desk.said.send(wrote(phone.model, "s1", 10))
+        let _ = phone.send(ui.engine.EV_TICK, 0.0, 0.0)
+        let .Some(second) = phone.surface.window.scroll_range_of(log) else { assert false; return }
+        assert second.most >= first.most + 200.0 && phone.surface.window.scroll_of(log) == second.most
+
+        let up = second.most - 100.0
+        assert phone.surface.window.set_host_scroll(log, up, .Settled, phone.surface.window.now_ns)
+        let _ = phone.send(ui.engine.EV_TICK, 0.0, 0.0)
+        let _ = desk.said.send(wrote(phone.model, "s1", 10))
+        for _ in 0..2 { let _ = phone.send(ui.engine.EV_TICK, 0.0, 0.0) }
+        let .Some(third) = phone.surface.window.scroll_range_of(log) else { assert false; return }
+        assert third.most >= second.most + 200.0 && phone.surface.window.scroll_of(log) == up
+    }
+}
