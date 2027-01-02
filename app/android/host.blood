@@ -206,9 +206,8 @@ priv const AWAY_MS: i64 = 3_000
 /// stop the app from here on without another word.
 priv fn left(mut host: AndroidHost, now_ms: i64) needs { Bridge, ui.WindowHost } {
     host.left_ms = .Some(now_ms)
-    if host.state.app.flush_drafts() {
-        carry_out_effects(mut host, 0u64)
-    }
+    let _ = host.state.app.flush_drafts()
+    carry_out_effects(mut host, 0u64)
     send_cmd(host.owner, .Flush)
 }
 

@@ -1314,3 +1314,48 @@ test "android flushes unsent drafts on blur, restores from cache, deletes on cle
         assert core.client.load_drafts(acme)?.is_empty()
     }
 }
+
+test "android step_event blur after debounce delay still sends SaveDraft before Flush" {
+    let ahead = std.sync.Shared.new(std.sync.Atomic.new(0i64))
+    defer std.sync.Shared.release(move ahead)
+    provide { ui.WindowHost, ui.AndroidViewHost, std.sys.Host, Bridge, TestPhone } { provide { PhoneClock(ahead) } {
+        let owner = TestPhone.open()
+        let hub = one_android_configure(owner, b"", b"", b"ada", false, b"ada-phone", false, true)
+        defer one_android_drop_hub(hub)
+        TestPhone.set_hub(owner, hub)
+
+        let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+        let page = core.client.ActiveView.Thread { network: acme.clone(), id: core.domain.ThreadId.new("s1") }
+        let model = app.ui.sample_app(.Dark, .Phone)?
+        model.lock_phone = true
+        let host = AndroidHost {
+            owner,
+            surface: ui.android.Surface.new<app.ui.Msg>(4096u64, .Dark),
+            state: AndroidModel { app: move model },
+            demo: true,
+        }
+        host.state.app.update(.Show(page.clone()))
+        let _ = host.state.app.take_effects()
+
+        // Stamp the clock via a tick, then type a draft.
+        step(mut host, ui.engine.EV_TICK)
+        host.state.app.update(.ThreadDraft { page: page.clone(), text: "delayed blur draft" })
+        assert host.state.app.has_dirty_drafts()
+
+        // Advance wall clock >= 600ms so step_event's set_clock flushes SaveDraft into effects BEFORE left().
+        set_wall(ahead, 1_000i64)
+        step(mut host, ui.engine.EV_BLUR)
+
+        let cmds: Vec<NetCmd> = []
+        with_hub_blocking(owner) { h => if h.cmds_rx is .Some(rx) { let _ = rx.drain(mut cmds) } }
+        let save_ix: Option<u64> = .None
+        let flush_ix: Option<u64> = .None
+        for i in 0u64..cmds.len() {
+            if cmds[i] is .SaveDraft { network, body, .. } && network == acme && body == "delayed blur draft" {
+                save_ix = .Some(i)
+            }
+            if cmds[i] is .Flush { flush_ix = .Some(i) }
+        }
+        assert save_ix is .Some(si) && flush_ix is .Some(fi) && si < fi
+    } }
+}

@@ -518,6 +518,7 @@ pub struct App {
     pub drafts: Map<str, str>,
     priv draft_docs: Map<str, BodyDoc>,
     priv dirty_drafts: Map<str, (core.client.NetworkId, str)> = Map.new(),
+    priv touched_drafts: Set<str> = Set.new(),
     priv dirty_drafts_at_ms: i64 = 0i64,
     pub harness: str,
     /// The model to run the next thread with, if chosen.
@@ -1105,13 +1106,17 @@ priv fn App.apply_select_text(mut app: App, key: str, change: ui.EditorChange) {
 priv const MAX_DRAFT_DOCS: u64 = 16u64
 pub const DRAFT_DEBOUNCE_MS: i64 = 600i64
 
+priv fn draft_key_matches_network(key: str, network: core.client.NetworkId) -> bool {
+    let needle_comma = "network: $network,"
+    let needle_space = "network: $network "
+    key.contains(needle_comma) || key.contains(needle_space)
+}
+
 priv fn App.draft_network_for_key(app: App, key: str) -> Option<core.client.NetworkId> {
     if key == draft_of(app.state.view) { return app.state.view.network() }
     if app.split is .Some(side) && key == draft_of(side) { return side.network() }
     for net in app.state.networks {
-        let needle_comma = "network: ${net.id},"
-        let needle_space = "network: ${net.id} "
-        if key.contains(needle_comma) || key.contains(needle_space) {
+        if draft_key_matches_network(key, net.id) {
             return .Some(net.id.clone())
         }
     }
@@ -1120,6 +1125,7 @@ priv fn App.draft_network_for_key(app: App, key: str) -> Option<core.client.Netw
 
 priv fn App.mark_draft_dirty(mut app: App, key: str, text: str) {
     if app.draft_network_for_key(key) is .Some(nid) {
+        app.touched_drafts.insert(key.clone())
         app.dirty_drafts.insert(key.clone(), (nid, text.clone()))
         app.dirty_drafts_at_ms = app.now_ms
     }
@@ -1145,9 +1151,9 @@ pub fn App.flush_drafts(mut app: App) -> bool {
     for key in keys {
         if app.dirty_drafts.remove(key) is .Some((network, body)) {
             flushed = true
-            if body.trim().is_empty() {
+            if body.trim().is_empty() || body.len() > core.client.MAX_DRAFT_BYTES {
                 app.effects.push(.DeleteDraft { network, scope_key: key.clone() })
-            } else if body.len() <= core.client.MAX_DRAFT_BYTES {
+            } else {
                 app.effects.push(.SaveDraft { network, scope_key: key.clone(), body, updated_at_ms: app.now_ms })
             }
         }
@@ -1156,11 +1162,11 @@ pub fn App.flush_drafts(mut app: App) -> bool {
     flushed
 }
 
-/// Restores persisted unsent composer drafts for a network without overwriting any draft already typed in this session.
+/// Restores persisted unsent composer drafts for `network` without overwriting any draft already typed, cleared, or sent in this session.
 pub fn App.restore_drafts(mut app: App, network: core.client.NetworkId, drafts: Map<str, str>) {
-    let _ = network
     for key in drafts.keys() {
-        if app.drafts.contains(key) || app.dirty_drafts.contains(key) { continue }
+        if !draft_key_matches_network(key, network) { continue }
+        if app.drafts.contains(key) || app.dirty_drafts.contains(key) || app.touched_drafts.contains(key) { continue }
         if drafts.get_cloned(key) is .Some(body) {
             if body.trim().is_empty() || body.len() > core.client.MAX_DRAFT_BYTES { continue }
             app.drafts.insert(key.clone(), body.clone())
@@ -1208,6 +1214,8 @@ fn App.clear_drafts_for_network(mut app: App, network: core.client.NetworkId) {
             let _ = app.dirty_drafts.remove(k)
         }
     }
+    let touched_keys: Vec<str> = [k.clone() for k in app.touched_drafts.items_view() if draft_key_matches_network(k, network)]
+    for k in touched_keys { let _ = app.touched_drafts.remove(k) }
     if app.dirty_drafts.is_empty() { app.dirty_drafts_at_ms = 0i64 }
 }
 

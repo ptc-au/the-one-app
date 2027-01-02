@@ -921,7 +921,7 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
                 .Ok(.DeleteDraft { network, scope_key }) => {
                     got_any = true
                     match try core.client.delete_draft(network, scope_key) {
-                        .Ok(_) => timer.changed(false),
+                        .Ok(_) => timer.changed(true),
                         .Err(e) => log_warn("delete_draft failed: $e"),
                     }
                 },

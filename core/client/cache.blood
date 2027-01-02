@@ -152,6 +152,9 @@ priv struct SavedChannelReadRow { network_id: str, channel_id: str, last_read_se
 priv struct SavedPinRow { network_id: str, thread_id: str, pinned_at_ms: i64 }
 
 @derive(sql.Row)
+priv struct SavedDraftRow { network_id: str, scope_key: str, body: str, updated_at_ms: i64 }
+
+@derive(sql.Row)
 priv struct TableRow { name: str }
 
 @derive(sql.Row)
@@ -213,9 +216,9 @@ pub fn migrate_cache() needs { sql.Db } fails { CacheError } {
         },
         .Err(e) => fail CacheError.Sql(e),
     }
+    ensure_drafts_table()?
     let set_aside = sql"SELECT COUNT(*) FROM sqlite_master WHERE name = '_one_recovery_networks'".scalar<i64>() catch { e => fail CacheError.Sql(e) }
     if set_aside > 0i64 { sql.tx_write { mut tx => restore_cache(mut tx)? } catch { e => fail CacheError.Sql(e) } }
-    ensure_drafts_table()?
 }
 
 priv fn ensure_drafts_table() needs { sql.Db } fails { CacheError } {
@@ -258,6 +261,9 @@ priv fn set_aside_cache(mut tx: sql.Tx) needs { sql.Db } fails { sql.Error } {
         let _ = tx.exec(sql"""
             CREATE TABLE _one_recovery_pinned_threads (network_id TEXT NOT NULL, thread_id TEXT NOT NULL, pinned_at_ms BIGINT NOT NULL)
         """)?
+        let _ = tx.exec(sql"""
+            CREATE TABLE _one_recovery_drafts (network_id TEXT NOT NULL, scope_key TEXT NOT NULL, body TEXT NOT NULL, updated_at_ms INTEGER NOT NULL)
+        """)?
         // Rows are decoded before they are copied, so a damaged table fails here, with nothing dropped.
         if tables.contains("networks") {
             let _ = tx.query_as<SavedNetworkRow>(sql"""
@@ -281,6 +287,10 @@ priv fn set_aside_cache(mut tx: sql.Tx) needs { sql.Db } fails { sql.Error } {
         if tables.contains("pinned_threads") {
             let _ = tx.query_as<SavedPinRow>(sql"SELECT network_id, thread_id, pinned_at_ms FROM pinned_threads")?
             let _ = tx.exec(sql"INSERT INTO _one_recovery_pinned_threads SELECT network_id, thread_id, pinned_at_ms FROM pinned_threads")?
+        }
+        if tables.contains("drafts") {
+            let _ = tx.query_as<SavedDraftRow>(sql"SELECT network_id, scope_key, body, updated_at_ms FROM drafts")?
+            let _ = tx.exec(sql"INSERT INTO _one_recovery_drafts SELECT network_id, scope_key, body, updated_at_ms FROM drafts")?
         }
     }
     for table in tables {
@@ -309,6 +319,15 @@ priv fn restore_cache(mut tx: sql.Tx) needs { sql.Db } fails { sql.Error } {
         INSERT INTO pinned_threads (network_id, thread_id, pinned_at_ms)
         SELECT network_id, thread_id, pinned_at_ms FROM _one_recovery_pinned_threads
     """)?
+    let tables = user_tables(tx)?
+    if tables.contains("_one_recovery_drafts") {
+        let _ = tx.exec(sql"""
+            INSERT INTO drafts (network_id, scope_key, body, updated_at_ms)
+            SELECT network_id, scope_key, body, updated_at_ms FROM _one_recovery_drafts
+            WHERE network_id IN (SELECT network_id FROM networks)
+        """)?
+        let _ = tx.exec(sql"DROP TABLE _one_recovery_drafts")?
+    }
     for table in ["networks", "prefs", "channel_reads", "pinned_threads"] {
         let _ = tx.exec(sql"DROP TABLE ${sql.ident("_one_recovery_$table")}")?
     }
@@ -535,9 +554,12 @@ pub fn save_draft(network: NetworkId, scope_key: str, body: str, updated_at_ms: 
         delete_draft(network, scope_key)?
         return true
     }
-    if body.len() > MAX_DRAFT_BYTES { return false }
+    if body.len() > MAX_DRAFT_BYTES {
+        delete_draft(network, scope_key)?
+        return false
+    }
     let net = network.as_str().to_owned()
-    let keep = MAX_DRAFTS_PER_NETWORK.to_i64()
+    let keep_others = (MAX_DRAFTS_PER_NETWORK - 1u64).to_i64()
     sql.tx_write { mut tx =>
         let _ = tx.exec(sql"""
             INSERT INTO drafts (network_id, scope_key, body, updated_at_ms)
@@ -549,11 +571,13 @@ pub fn save_draft(network: NetworkId, scope_key: str, body: str, updated_at_ms: 
         let _ = tx.exec(sql"""
             DELETE FROM drafts
             WHERE network_id = ${net}
+              AND scope_key <> ${scope_key}
               AND scope_key NOT IN (
                   SELECT scope_key FROM drafts
                   WHERE network_id = ${net}
+                    AND scope_key <> ${scope_key}
                   ORDER BY updated_at_ms DESC, scope_key DESC
-                  LIMIT ${keep}
+                  LIMIT ${keep_others}
               )
         """)?
     } catch { e => fail CacheError.Sql(e) }

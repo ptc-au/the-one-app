@@ -1058,3 +1058,56 @@ test "migrate_cache adds drafts table additively to an existing v10 cache withou
         assert load_drafts(NetworkId.new("https://a.example"))?.get_cloned("scope-x") == .Some("still works")
     }
 }
+
+test "cache rebuild preserves unsent drafts alongside pins, and handles old caches without drafts table" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate_cache()?
+        let net = sample("https://a.example", "Acme", "ada")?
+        let id = net.id.clone()
+        save_network(net)?
+        pin_thread(id, core.domain.ThreadId.new("t-pin"), 1_000i64)?
+        assert save_draft(id, "scope-keep", "survives rebuild", 2_000i64)?
+
+        // Corrupt migration checksum to trigger set_aside_cache -> restore_cache rebuild.
+        let _ = sql"UPDATE schema_migrations SET checksum = 'mismatch' WHERE version = 1".exec()?
+        migrate_cache()?
+
+        assert load_pinned_threads(id)? == [core.domain.ThreadId.new("t-pin")]
+        assert load_drafts(id)?.get_cloned("scope-keep") == .Some("survives rebuild")
+
+        // Old cache without drafts table also rebuilds cleanly and creates drafts table.
+        let _ = sql"DROP TABLE drafts".exec()?
+        let _ = sql"UPDATE schema_migrations SET checksum = 'mismatch2' WHERE version = 1".exec()?
+        migrate_cache()?
+        assert load_pinned_threads(id)? == [core.domain.ThreadId.new("t-pin")]
+        assert load_drafts(id)?.is_empty()
+        assert save_draft(id, "scope-after", "works after rebuild", 3_000i64)?
+        assert load_drafts(id)?.get_cloned("scope-after") == .Some("works after rebuild")
+    }
+}
+
+test "oversized save_draft deletes stale row and LRU prune never drops the draft just saved" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        migrate_cache()?
+        let net = sample("https://a.example", "Acme", "ada")?
+        let id = net.id.clone()
+        save_network(net)?
+
+        // Oversized draft replaces a previously saved draft by deleting the stale row.
+        assert save_draft(id, "scope-stale", "old 10kb draft", 1_000i64)?
+        assert load_drafts(id)?.get_cloned("scope-stale") == .Some("old 10kb draft")
+        let too_big = "x".repeat(MAX_DRAFT_BYTES + 1u64)
+        assert !save_draft(id, "scope-stale", too_big, 2_000i64)?
+        assert load_drafts(id)?.is_empty()
+
+        // Fill MAX_DRAFTS_PER_NETWORK drafts with high timestamps, then save a draft with a smaller
+        // scope_key AND backward timestamp: the draft just saved must never be pruned!
+        for i in 0u64..MAX_DRAFTS_PER_NETWORK {
+            assert save_draft(id, "z-old-$i", "body-$i", 50_000i64)?
+        }
+        assert save_draft(id, "a-just-saved", "fresh text", 1_000i64)?
+        let loaded = load_drafts(id)?
+        assert loaded.len() == MAX_DRAFTS_PER_NETWORK
+        assert loaded.get_cloned("a-just-saved") == .Some("fresh text")
+    }
+}

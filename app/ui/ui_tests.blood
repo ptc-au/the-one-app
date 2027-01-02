@@ -5973,4 +5973,33 @@ test "unsent composer drafts debounce, flush on blur/send/clear, restore, and cl
     let forget_effs = fresh.take_effects()
     assert forget_effs.any(|e| e is .ForgetNetwork { network } && network == acme)
     assert !forget_effs.any(|e| e is .SaveDraft { network, .. } && network == acme)
+
+    // Oversized edit (> MAX_DRAFT_BYTES) emits DeleteDraft to evict any stale saved draft.
+    let over_app = sample_app(.Dark, .Desktop)?
+    over_app.set_clock(2_000i64)
+    over_app.update(.Show(thread_page.clone()))
+    let _ = over_app.take_effects()
+    over_app.update(.ThreadDraft { page: thread_page.clone(), text: "x".repeat(core.client.MAX_DRAFT_BYTES + 1u64) })
+    assert over_app.flush_drafts()
+    let over_effs = over_app.take_effects()
+    assert over_effs.any(|e| e is .DeleteDraft { network, scope_key } && network == acme && scope_key == draft_of(thread_page))
+
+    // Restore race: a draft cleared/sent and flushed before async restore arrives is never resurrected.
+    let race_app = sample_app(.Dark, .Desktop)?
+    race_app.set_clock(3_000i64)
+    race_app.update(.Show(thread_page.clone()))
+    race_app.update(.ThreadDraft { page: thread_page.clone(), text: "typed before restore" })
+    race_app.update(.ThreadSend(thread_page.clone()))
+    assert !race_app.has_dirty_drafts()
+    assert race_app.drafts.get_cloned(draft_of(thread_page)).is_none()
+    let stale_saved: Map<str, str> = Map.new()
+    stale_saved.insert(draft_of(thread_page), "stale cached draft")
+    race_app.restore_drafts(acme, stale_saved)
+    assert race_app.drafts.get_cloned(draft_of(thread_page)).is_none()
+
+    // Cross-network guard: restore_drafts ignores keys that do not match the given network.
+    let other_net = core.client.NetworkId.new("https://other.example")
+    let cross_app = sample_app(.Dark, .Desktop)?
+    cross_app.restore_drafts(other_net, stale_saved)
+    assert cross_app.drafts.get_cloned(draft_of(thread_page)).is_none()
 }
