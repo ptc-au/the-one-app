@@ -81,7 +81,6 @@ priv fn show_all_updates(mut hub: Hub, only: Option<u64>) needs { sql.Db } fails
 }
 
 priv fn may_see_device(p: Peer, snap: core.domain.Snapshot, id: core.domain.DeviceId) -> bool {
-    if p.device_id == .Some(id.clone()) { return true }
     p.person_id is .Some(person) && snap.devices.get_view(id) is .Some(device)
         && core.domain.can_read(core.domain.effective_workspace_role(snap, person, device.workspace_id))
 }

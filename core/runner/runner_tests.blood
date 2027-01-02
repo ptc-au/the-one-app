@@ -646,7 +646,7 @@ priv fn run_twice(url: str, dir: str)
             second?
             expect_lost_turn(mut net, mut link)?
             wait_online(mut net, mut link, true)?
-            let until = std.sys.Clock.now() + WAIT_MS * 1_000_000
+            let until = std.sys.Clock.now() + 2_000_000_000
             while !first.is_finished() && std.sys.Clock.now() < until { let _ = shell("sleep 0.05", "", "")? }
             assert first.is_finished()
             expect_no_agents(dir)?
@@ -821,7 +821,16 @@ priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, dir: str)
         .Apart => two_networks(url, other_url, dir)?,
         .Shared => shared_workdir(url, other_url, dir)?,
         .CutOff => cut_off(url, dir)?,
-        .Twice => run_twice(url, dir)?,
+        .Twice => {
+            // A program and a server that never answer must not hold up the runner that is replaced.
+            install(dir)?
+            let silent = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {}) catch { _ => fail LiveFailed { why: "no port" } }
+            defer std.sys.Net.close_quiet(move silent)
+            let port = std.sys.Net.local_port(silent) catch { _ => fail LiveFailed { why: "no port" } }
+            let env = try { std.sys.Env.snapshot().set("HOME", dir)?.set(RELEASES_URL, "http://127.0.0.1:$port/")? }
+                catch { _ => fail LiveFailed { why: "the environment can't be set" } }
+            provide { std.sys.Env.Fixed(env) } { run_twice(url, dir)? }
+        },
         .Scheduled => run_on_schedule(url, dir)?,
         .Updated => {
             install(dir)?

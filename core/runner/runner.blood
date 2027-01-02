@@ -136,13 +136,11 @@ priv fn serve_network(config: RunnerConfig, stopping: std.sync.Atomic<bool>)
         let update_task = fork {
             provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), UpdateDriver.Live } { updater.run() }
         }
-        defer {
-            updater.close()
-            update_task.join_ok()
-        }
+        // Everything else in this scope has ended by then, so this only cuts off a download that nobody waits for.
+        defer std.tasks.Task.cancel(move update_task)
         let probe_task = fork {
             let providers = provide { LocalHttp.Live, http.LiteralLookup, http.TlsNone } {
-                core.harness.probe_local_providers(config.workdir, { => stopping.load(.Acquire) })
+                core.harness.probe_local_providers(config.workdir, { => stopping.load(.Acquire) || updater.has_quit() })
             }
             let _ = probed.send(move providers)
         }
@@ -150,6 +148,7 @@ priv fn serve_network(config: RunnerConfig, stopping: std.sync.Atomic<bool>)
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         defer {
             chores.close()
+            updater.close()
             // A runner that was cut off never got to stop its turns, and the workers are waited for next.
             signals.cancel_all()
             Vec.drain_with(move workers) { move worker => worker.join_ok() }
@@ -343,14 +342,10 @@ priv fn Desk.look_after_updates(mut d: Desk, mut link: core.client.Link, updater
     needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
     fails { core.client.LinkError }
 {
-    while updater.news.try_recv() is .Ok(news) {
-        d.updates.heard(news, std.time.wall_ns() / 1_000_000)
-        if d.updates.unsent() is .Some(report) { link.send(.ReportDeviceUpdate { report })? }
-    }
-    if d.stopping_since.is_some() { return }
+    let (now_ns, now_ms) = (std.sys.Clock.now(), std.time.wall_ns() / 1_000_000)
     // Whoever starts a turn is this thread, so none can begin between the count and the start of an update.
-    if d.updates.step(d.coordinator.running(), std.sys.Clock.now()) is .Some(task) { updater.start(task) }
-    if d.updates.unsent() is .Some(report) { link.send(.ReportDeviceUpdate { report })? }
+    let report = d.updates.advance(updater, d.coordinator.running(), d.stopping_since.is_some(), now_ns, now_ms)
+    if report is .Some(news) { link.send(.ReportDeviceUpdate { report: news })? }
 }
 
 priv fn Desk.observe_missed(mut d: Desk, chores: std.sync.Channel<Chore>, signals: Signals) {

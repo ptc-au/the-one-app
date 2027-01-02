@@ -89,6 +89,21 @@ test "a runner checks at the start, updates when it is asked to, and is up to da
     }
 }
 
+test "an update that was asked for during a check never looks like it is over in between" {
+    provide { UpdateDriver.Fake(programs()) } {
+        for (running, next) in [(0u64, core.domain.DeviceUpdateState.Checking), (1u64, .WaitingForTurns { count: 1 })] {
+            let (u, updater) = (Updates.new(laptop(), true), Updater.new())
+            defer updater.release()
+            assert u.advance(updater, running, false, 1, 1i64) is .Some(report) && report.state == .Checking
+            u.told(order(true))
+            assert u.advance(updater, running, false, 2, 2i64).is_none()
+            updater.do_one(updater.tasks.recv()?)
+            assert u.advance(updater, running, false, 3, 3i64) is .Some(report) && report.state == next && report.checked_at_ms == 3
+            assert u.advance(updater, running, false, 4, 4i64).is_none()
+        }
+    }
+}
+
 test "an update waits for the turns that are going on, but not forever" {
     provide { UpdateDriver.Fake(programs()) } {
         let (u, updater) = (Updates.new(laptop(), true), Updater.new())

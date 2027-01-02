@@ -65,7 +65,7 @@ pub layer UpdateDriver.Live: UpdateDriver
     needs { http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Process }
 {
     fn check(give_up: || -> bool) -> Vec<core.domain.ComponentVersion> {
-        let released = released_versions()
+        let released: Map<str, str> = if give_up() { Map.new() } else { released_versions() }
         let out = [component(core.domain.APP_COMPONENT_ID, "the One App", core.domain.APP_VERSION, released.get_cloned(core.domain.APP_COMPONENT_ID))]
         for cli in known_clis() {
             if give_up() { break }
@@ -74,6 +74,7 @@ pub layer UpdateDriver.Live: UpdateDriver
             // One that doesn't work shows up among the device's providers, with the reason.
             let .Ok(text) = printed else { continue }
             let .Some(current) = find_version(text) else { continue }
+            if give_up() { break }
             let latest = released.get_cloned(cli.id)
             if latest.is_none() && fetch_json<LatestVersion>(cli.latest_url) is .Some(found) { latest = .Some(found.version.clone()) }
             out.push(component(cli.id, cli.name, current, latest))

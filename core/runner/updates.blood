@@ -96,6 +96,14 @@ priv fn Updates.settle(mut u: Updates, components: Vec<core.domain.ComponentVers
     }
 }
 
+/// Takes in what the updater did, starts what is due unless the runner is stopping, and returns what to tell the server.
+/// That comes last, so that an update which waited for a check never looks like it is over in between.
+pub fn Updates.advance(mut u: Updates, updater: Updater, running: u64, stopping: bool, now_ns: u64, now_ms: i64) -> Option<core.domain.DeviceUpdateReport> {
+    while updater.news.try_recv() is .Ok(news) { u.heard(news, now_ms) }
+    if !stopping && u.step(running, now_ns) is .Some(task) { updater.start(task) }
+    u.unsent()
+}
+
 /// What the server doesn't know yet. It counts as sent from now on.
 pub fn Updates.unsent(mut u: Updates) -> Option<core.domain.DeviceUpdateReport> {
     if u.sent == .Some(u.report.clone()) { return .None }

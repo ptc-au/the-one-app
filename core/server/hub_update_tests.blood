@@ -122,6 +122,21 @@ test "versions reach those who may see the device, also late, and go when its ru
     }
 }
 
+test "saying to be on a device doesn't show its versions to someone who may not see it" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        move_in()?
+        let hub = Hub.open()?
+        let den = join_runner(mut hub, "den", "one")
+        let early = [join_app(mut hub, person, "den") for person in ["vic", "out", "nobody"]]
+        tell(mut hub, den, .ReportDeviceUpdate { report: report("den", .Idle, 1i64) })
+        let late = [join_app(mut hub, person, "den") for person in ["vic", "out", "nobody"]]
+        tell(mut hub, den, .ReportDeviceUpdate { report: report("den", .UpToDate, 2i64) })
+        for apps in [early, late] { for app in apps { assert updates_in(told(mut hub, app)?).is_empty() } }
+        let owner = join_app(mut hub, "ada", "den")
+        assert updates_in(told(mut hub, owner)?) == [.DeviceUpdateStatus { report: report("den", .UpToDate, 2i64) }]
+    }
+}
+
 test "only someone who takes part in a device's workspace can update it or check it" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         move_in()?
