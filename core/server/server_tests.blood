@@ -169,7 +169,7 @@ priv fn use_rest(port: u16) needs { http.Client, std.sys.Clock } fails { http.Cl
     assert rest_command(base, join_as("p-alice"))?.status == 200
     let made = rest_command(base, new_workspace("ws-1"))?
     assert made.status == 200
-    assert made.json<core.wire.ServerMsg>()? is core.wire.ServerMsg.CommandOk { seq, events, .. } && seq == 4 && events.len() == 1
+    assert made.json<core.wire.ServerMsg>()? is core.wire.ServerMsg.CommandOk { seq, events, .. } && seq == 6 && events.len() == 1
 
     let again = rest_command(base, new_workspace("ws-1"))?
     assert again.status == 409
@@ -213,7 +213,7 @@ priv fn use_rest(port: u16) needs { http.Client, std.sys.Clock } fails { http.Cl
     })?
 
     let things = read_as("$base/api/workspaces/ws-1/things")?.json<Vec<core.domain.Thing>>()?
-    assert [t.id.clone() for t in things] == [core.domain.ThingId.for_device(dev), thing]
+    assert [t.id.clone() for t in things] == [thing]
     assert read_as("$base/api/workspaces/none/things")?.status == 404
     let messages = read_as("$base/api/threads/s-1/messages")?.json<Vec<core.domain.Message>>()?
     assert messages.len() == 1 && messages[0].content == "Hello"
@@ -232,8 +232,8 @@ priv fn use_rest(port: u16) needs { http.Client, std.sys.Clock } fails { http.Cl
     assert rest.header("X-Has-More") == .Some("false") && rest.json<Vec<core.domain.Message>>()?.len() == 0
     for bad in ["after_seq=x", "limit=-1"] { assert read_as("$base/api/threads/s-1/messages?$bad")?.status == 400 }
 
-    let events = read_as("$base/api/events?after=6")?.json<Vec<core.domain.SequencedEvent>>()?
-    assert [e.seq for e in events] == [7u64, 8]
+    let events = read_as("$base/api/events?after=8")?.json<Vec<core.domain.SequencedEvent>>()?
+    assert [e.seq for e in events] == [9u64, 10]
     assert read_as("$base/api/events?after=x")?.status == 400
     assert http.Client.get("$base/ws")?.status == 426
     assert http.Client.get("$base/mcp")?.status == 405
@@ -244,7 +244,7 @@ priv fn use_rest(port: u16) needs { http.Client, std.sys.Clock } fails { http.Cl
     for e in read_as("$base/api/events")?.json<Vec<core.domain.SequencedEvent>>()? {
         core.domain.apply_event(mut replayed, e.event)
     }
-    assert body.seq == 8 && body.snapshot == replayed
+    assert body.seq == 10 && body.snapshot == replayed
 
     // POST /mcp exposes the injected MCP tool surface over HTTP.
     let mcp_req = """
@@ -354,19 +354,19 @@ priv fn use_live_sync(port: u16)
     assert a.sync.presence[0].person_id == .Some(core.domain.PersonId.new("ana"))
     a.send(core.wire.ClientMsg.Command { req_id: "r3", cmd: new_workspace("ws-3") })?
     a.send(core.wire.ClientMsg.Command { req_id: "r4", cmd: core.domain.Command.RenameWorkspace { id: core.domain.WorkspaceId.new("ws-1"), name: "Renamed" } })?
-    a.reach(11)?
+    a.reach(15)?
 
     cached.disconnected()
     let back = dial(port, move cached)?
     defer back.hang_up()
     back.subscribe("ben")?
-    assert back.next()? is core.wire.ServerMsg.EventBatch { events } && [e.seq for e in events] == [10u64, 11]
+    assert back.next()? is core.wire.ServerMsg.EventBatch { events } && [e.seq for e in events] == [14u64, 15]
     assert back.sync.action() == core.wire.SyncAction.Ready
 
     let (seq, truth) = core.store.load_snapshot_at_head()?
-    assert seq == 11
+    assert seq == 15
     assert a.sync.last_seq == seq && a.sync.snapshot == truth
-    assert back.sync.last_seq == seq && back.sync.snapshot == truth
+    assert back.sync.last_seq == seq && back.sync.snapshot == core.domain.visible_to(truth, core.domain.PersonId.new("ben"))
     assert core.store.pending_outbox(10)?.len() == 0
 }
 
@@ -387,7 +387,7 @@ priv fn meet_and_leave(mut a: TestClient, port: u16) -> core.wire.ClientSync
     // B hears A's command live. A gets the event before its own CommandOk.
     a.send(core.wire.ClientMsg.Command { req_id: "r1", cmd: new_workspace("ws-1") })?
     assert a.next()? is core.wire.ServerMsg.EventBatch { .. }
-    assert a.next()? is core.wire.ServerMsg.CommandOk { req_id, seq, .. } && req_id == "r1" && seq == 7
+    assert a.next()? is core.wire.ServerMsg.CommandOk { req_id, seq, .. } && req_id == "r1" && seq == 11
     assert b.next()? is core.wire.ServerMsg.EventBatch { events } && events.len() == 1
 
     a.send(core.wire.ClientMsg.Command { req_id: "r2", cmd: new_workspace("ws-1") })?
@@ -400,8 +400,8 @@ priv fn meet_and_leave(mut a: TestClient, port: u16) -> core.wire.ClientSync
 
     // Commands posted over REST reach WebSocket clients too.
     assert rest_command("http://127.0.0.1:$port", new_workspace("ws-2"), "ana")?.status == 200
-    a.reach(8)?
-    b.reach(8)?
+    a.reach(12)?
+    b.reach(12)?
 
     // Writes posted via POST /mcp also wake the hub and reach live WebSocket subscribers.
     let mcp_write = """
@@ -409,8 +409,8 @@ priv fn meet_and_leave(mut a: TestClient, port: u16) -> core.wire.ClientSync
         """
     let as_ana = http.RequestOptions { headers: [("X-Actor-Id", "ana")] }
     assert http.Client.post("http://127.0.0.1:$port/mcp", http.ClientBody.Text(mcp_write), as_ana)?.status == 200
-    a.reach(9)?
-    b.reach(9)?
+    a.reach(13)?
+    b.reach(13)?
 
     // Presence follows B around.
     b.send(core.wire.ClientMsg.Presence { workspace_id: .Some(core.domain.WorkspaceId.new("ws-1")), thread_id: .None })?
@@ -800,7 +800,7 @@ priv fn use_guarded(port: u16)
     // Only the WebSocket takes the token from the address, where logs can see it.
     assert status_of(http.ClientRequest.get("$base/api/snapshot?token=secret"), "", "")? == 401
     for origin in [EVIL, "null", "http://127.0.0.1"] { assert status_of(command.clone(), "secret", origin)? == 403 }
-    assert core.store.head_seq()? == 3
+    assert core.store.head_seq()? == 5
     assert status_of(command, "secret", own)? == 200
 
     for query in ["", "?token=", "?token=wrong"] { assert ws_status(port, query, [])? == 401 }
@@ -849,7 +849,7 @@ priv fn use_rebound(port: u16)
     }
     assert ws_status(port, "", [], "evil.example")? == 403
     assert ws_status(port, "", [("Origin", site.clone())], "evil.example")? == 403
-    assert core.store.head_seq()? == 3
+    assert core.store.head_seq()? == 5
     for name in ["localhost", "LOCALHOST", "127.0.0.1"] {
         assert status_of(http.ClientRequest.get("http://$name:$port/api/snapshot"), "", "")? == 200
         assert ws_status(port, "", [("Origin", "http://$name:$port")], name)? == 101

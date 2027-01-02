@@ -6,6 +6,8 @@ pub struct Sight {
     /// Whether the network knows them. Only then do they see its people and groups.
     pub is_known: bool,
     pub workspaces: Set<WorkspaceId>,
+    /// Where they are an Admin, which is what it takes to see a private channel.
+    pub admin_workspaces: Set<WorkspaceId>,
     /// Shared on their own, wherever they are.
     pub things: Set<ThingId>,
     /// Given to a runner's device, wherever they are.
@@ -15,14 +17,22 @@ pub struct Sight {
 }
 
 pub fn sight_of_nobody() -> Sight {
-    Sight { is_known: false, workspaces: Set.new(), things: Set.new(), threads: Set.new(), outlines: Set.new() }
+    Sight {
+        is_known: false, workspaces: Set.new(), admin_workspaces: Set.new(), things: Set.new(), threads: Set.new(), outlines: Set.new(),
+    }
 }
 
 pub fn sight_of_person(snap: Snapshot, person: PersonId) -> Sight {
     if !is_active(snap, person) { return sight_of_nobody() }
     let out = Sight { is_known: true, ..sight_of_nobody() }
     for id in snap.workspaces.keys_view() {
-        if can_read(effective_workspace_role(snap, person, id)) { let _ = out.workspaces.insert(id.clone()) }
+        let role = effective_workspace_role(snap, person, id)
+        if can_read(role) { let _ = out.workspaces.insert(id.clone()) }
+        if can_manage(role) { let _ = out.admin_workspaces.insert(id.clone()) }
+    }
+    // Wherever it is, people can find their own device and take it back.
+    for device in snap.devices.values_view() {
+        if device.owner_id == .Some(person.clone()) { let _ = out.things.insert(device.thing_id.clone()) }
     }
     for grant in snap.grants {
         if grant.target is .Thing(id) && can_read(effective_thing_role(snap, person, id)) { let _ = out.things.insert(id.clone()) }
@@ -31,7 +41,8 @@ pub fn sight_of_person(snap: Snapshot, person: PersonId) -> Sight {
 }
 
 /// A runner sees what its device's owner sees, the device's workspace with what is openly below it, and the threads that
-/// the device was given. Sharing a device with someone doesn't show their private workspaces to it.
+/// the device was given. Sharing a device with someone doesn't show their private workspaces to it. Only its owner's roles let
+/// it see private channels.
 ///
 /// It also needs to know who may use the device, which roles in the workspaces above decide, and which AI Agents and other
 /// devices reach down to its workspace from there.
@@ -86,7 +97,8 @@ pub fn Sight.has_thread(s: Sight, snap: Snapshot, id: ThreadId) -> bool {
 }
 
 pub fn Sight.has_channel(s: Sight, snap: Snapshot, id: ChannelId) -> bool {
-    snap.channels.get_view(id) is .Some(channel) && s.workspaces.contains(channel.workspace_id)
+    let .Some(channel) = snap.channels.get_view(id) else { return false }
+    if channel.private { s.admin_workspaces.contains(channel.workspace_id) } else { s.workspaces.contains(channel.workspace_id) }
 }
 
 pub fn Sight.has_device(s: Sight, snap: Snapshot, id: DeviceId) -> bool {
@@ -130,7 +142,7 @@ pub fn visible_in(snap: Snapshot, sight: Sight) -> Snapshot {
         if sight.has_thread(snap, thread.id) { out.threads.insert(thread.id.clone(), thread.clone()) }
     }
     for channel in snap.channels.values_view() {
-        if sight.workspaces.contains(channel.workspace_id) { out.channels.insert(channel.id.clone(), channel.clone()) }
+        if sight.has_channel(snap, channel.id) { out.channels.insert(channel.id.clone(), channel.clone()) }
     }
     for (target, minute) in snap.schedule_fires.entries() {
         if sight.has_schedule(snap, target) { out.schedule_fires.insert(target.clone(), minute) }
@@ -185,5 +197,5 @@ pub fn visible_events(snap: Snapshot, sight: Sight, events: [SequencedEvent], ha
 pub fn changes_sight(event: Event) -> bool {
     event is .RoleGrantSet { .. } | .GroupMemberAdded { .. } | .GroupMemberRemoved { .. } | .WorkspaceMoved { .. }
         | .WorkspacePrivacyChanged { .. } | .ThingMoved { .. } | .ThreadMoved { .. } | .DeviceEnrolled { .. } | .DeviceRemoved { .. }
-        | .PersonRemoved { .. }
+        | .PersonRemoved { .. } | .ChannelUpdated { .. }
 }

@@ -359,3 +359,16 @@ test "a channel mention with over 512 tool steps flushes early and posts the fin
     assert tool_calls == 600u64
     assert posted[posted.len() - 1] is .PostChannelMessage { content, .. } && content == "All 600 steps done."
 }
+
+test "a computer that can't hear a private channel isn't the one to answer there" {
+    let w = World.with_agent(core.domain.AgentConfig { device_id: .None, ..campus() })?
+    let hush = core.domain.ChannelId.new("hush")
+    for cmd in [
+        core.domain.Command.SetRoleGrant { target: .Workspace(den()), subject: .Person(ada()), role: .Admin },
+        .CreateChannel { id: hush.clone(), workspace_id: den(), name: "hush", topic: "", private: true },
+        shared_box("b-den", .None, den()), .SetDeviceOnline { id: core.domain.DeviceId.new("b-den"), online: true },
+    ] { let _ = w.run(cmd.clone())? }
+    let config = core.domain.AgentConfig { device_id: .None, ..campus() }
+    assert device_for(w.snapshot, den(), config, .Some(ada()), .Some(general())) == .Some(core.domain.DeviceId.new("b-den"))
+    assert device_for(w.snapshot, den(), config, .Some(ada()), .Some(hush)) == .Some(core.domain.DeviceId.new("desktop"))
+}

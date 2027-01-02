@@ -26,8 +26,9 @@ pub fn is_device_usable(
     require_device_access(snap, device_id, actor, thread_ws)
 }
 
-/// Whether `actor` may use the device: they take part in the workspace that it is in. What nobody asked for, such as a
-/// schedule of an AI Agent, runs on the devices of its own workspace and the ones above it. The device may be offline.
+/// Whether `actor` may use the device: it is theirs, or they take part in the workspace that it is in. An Admin who only
+/// reaches that workspace from above a private one may manage the device, but runs nothing on it. What nobody asked for, such
+/// as a schedule of an AI Agent, runs on the devices of its own workspace and the ones above it. The device may be offline.
 pub fn require_device_access(
     snap: Snapshot,
     device_id: DeviceId,
@@ -38,21 +39,15 @@ pub fn require_device_access(
         return .Err(DomainError.DeviceNotFound { id: device_id.clone() })
     }
     let has_access = match actor {
-        .Some(person) => can_participate(effective_workspace_role(snap, person, dev.workspace_id)),
+        .Some(person) => (dev.owner_id == .Some(person.clone()) && is_active(snap, person))
+            || (can_participate(effective_workspace_role(snap, person, dev.workspace_id)) && !is_inherited_admin_only(snap, person, dev.workspace_id)),
         .None => workspace_ancestors(snap, thread_ws).contains(dev.workspace_id),
     }
     if has_access && !is_effectively_archived(snap, dev.workspace_id) { return .Ok(()) }
     .Err(DomainError.DeviceNotAccessible { id: device_id.clone(), workspace_id: thread_ws.clone() })
 }
 
-/// Whether a device comes up when `actor` doesn't name one. An Admin may use the devices in everyone's private workspaces,
-/// but only ends up on them by asking.
-pub fn is_device_offered(snap: Snapshot, device: Device, actor: Option<PersonId>) -> bool {
-    let .Some(person) = actor else { return true }
-    device.owner_id == .Some(person.clone()) || !is_inherited_admin_only(snap, person, device.workspace_id)
-}
-
-/// Returns all online, harness-capable devices offered to `actor` in `thread_ws`,
+/// Returns all online, harness-capable devices that `actor` may use in `thread_ws`,
 /// sorted deterministically by `DeviceId`.
 pub fn usable_devices(
     snap: Snapshot,
@@ -61,7 +56,7 @@ pub fn usable_devices(
 ) -> Vec<Device> {
     let out: Vec<Device> = []
     for dev in snap.devices.values_view() {
-        if is_device_offered(snap, dev, actor) && is_device_usable(snap, dev.id, actor, thread_ws) is .Ok(()) { out.push(dev.clone()) }
+        if is_device_usable(snap, dev.id, actor, thread_ws) is .Ok(()) { out.push(dev.clone()) }
     }
     out.sort_by { (a: Device, b: Device) -> std.Ordering => a.id.cmp(b.id) }
     out

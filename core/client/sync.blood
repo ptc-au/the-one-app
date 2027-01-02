@@ -53,7 +53,7 @@ pub struct Newcomer {
     pub email: str,
     pub device_name: str,
     pub platform: core.domain.DevicePlatform,
-    /// Where the device goes. Without one, it goes in the network's root workspace.
+    /// Where the device goes. Without one, it goes in the person's own private workspace.
     pub workspace: Option<core.domain.WorkspaceId> = .None,
 }
 

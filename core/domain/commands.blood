@@ -137,6 +137,7 @@ pub enum Command {
     UnarchiveThing { id: ThingId },
 
     /// What an install asks for when it joins: makes the person if the network doesn't know them, and enrolls their device.
+    /// Without a `workspace_id` the device goes in the person's own private workspace.
     Join {
         person_id: PersonId,
         name: str,

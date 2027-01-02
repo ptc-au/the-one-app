@@ -38,7 +38,7 @@ priv fn furnish_vault() -> Hub needs { sql.Db, std.Log, std.sys.Clock } fails { 
 }
 
 priv fn give_plot(to: str) -> core.domain.Command {
-    .ConfigureThread { thread_id: core.domain.ThreadId.new("plot"), actor_id: .None, device_id: .Some(device(to)), harness: .None, model: .None }
+    .ConfigureThread { thread_id: core.domain.ThreadId.new("plot"), actor_id: .Some(core.domain.PersonId.new("eve")), device_id: .Some(device(to)), harness: .None, model: .None }
 }
 
 priv fn put_agent(id: str, place: core.domain.WorkspaceId) -> core.domain.Command {
@@ -46,6 +46,20 @@ priv fn put_agent(id: str, place: core.domain.WorkspaceId) -> core.domain.Comman
         id: core.domain.ThingId.new(id), workspace_id: place.clone(), kind: core.domain.AGENT_KIND, name: id.clone(),
         payload_json: std.json.encode(core.domain.AgentConfig { handle: id.clone(), instructions: "", harness: "codex", model: .None, device_id: .None }),
         override_of: .None, disabled: false,
+    }
+}
+
+priv fn put_channel(id: str, place: core.domain.WorkspaceId, private: bool) -> core.domain.Command {
+    .CreateChannel { id: core.domain.ChannelId.new(id), workspace_id: place.clone(), name: id.clone(), topic: "", private }
+}
+
+priv fn set_hush(private: bool) -> core.domain.Command { .UpdateChannel { id: core.domain.ChannelId.new("hush"), name: "hush", topic: "", private } }
+
+/// Eve says something in the channel "hush".
+priv fn psst(id: str) -> core.domain.Command {
+    .PostChannelMessage {
+        id: core.domain.ChannelMessageId.new(id), channel_id: core.domain.ChannelId.new("hush"), parent_id: .None,
+        author_id: .Some(core.domain.PersonId.new("eve")), agent_thing_id: .None, content: "Psst", parts: [],
     }
 }
 
@@ -71,7 +85,13 @@ priv fn story() -> Vec<core.domain.Command> {
         .SetRoleGrant { target: .Thing(heist), subject: .Person(core.domain.PersonId.new("out")), role: .None },
         // Ed's laptop gets a thread in the vault, and loses it again.
         .SetDeviceOnline { id: device("ed-laptop"), online: true }, .SetDeviceOnline { id: device("eve-laptop"), online: true },
+        // Eve can only use it while Ed shares it.
+        .MoveThing { id: core.domain.ThingId.for_device(device("ed-laptop")), workspace_id: root.clone() },
         give_plot("ed-laptop"), remark("m-5", "plot"), give_plot("eve-laptop"), remark("m-6", "plot"),
+        .MoveThing { id: core.domain.ThingId.for_device(device("ed-laptop")), workspace_id: core.domain.WorkspaceId.new("personal-ed") },
+        // A channel in the root comes and goes for everyone but its Admins.
+        put_channel("hush", root, true), psst("h-1"), set_hush(false), psst("h-2"), set_hush(true), psst("h-3"),
+        grant("ed", root, .Admin), psst("h-4"), grant("ed", root, .Editor), set_hush(false),
         put_agent("helper", root), put_agent("spy", vault()), .RenameWorkspace { id: vault(), name: "The vault" },
         join_as("cy"), grant("cy", vault(), .Participant), .RemoveDevice { id: device("safe") }, grant("vic", root, .None),
         .AddGroupMember { group_id: crew, person_id: core.domain.PersonId.new("mem") }, .RemovePerson { id: core.domain.PersonId.new("cy") },
@@ -338,17 +358,18 @@ priv fn use_private(port: u16)
             id: core.domain.ChannelMessageId.new("w-1"), channel_id: core.domain.ChannelId.new("whispers"), parent_id: .None,
             author_id: .Some(core.domain.PersonId.new("eve")), agent_thing_id: .None, content: "At noon", parts: [],
         },
+        put_channel("hush", core.domain.WorkspaceId.global(), true), psst("h-1"),
     ] { let _ = core.store.apply(cmd)? }
     let head = core.store.head_seq()?
 
     // Claiming to be a runner of a device of one's own shows no more, and says nothing there.
     for id in ["ed-laptop", "ed-phone", "ed-team"] {
-        for path in ["workspaces/vault/things", "threads/plot/messages", "channels/whispers/messages"] {
+        for path in ["workspaces/vault/things", "threads/plot/messages", "channels/whispers/messages", "channels/hush/messages"] {
             assert read_as("$base/api/$path", id, "X-Device-Id")?.status == 404
         }
         for path in ["snapshot", "events"] {
             let text = read_as("$base/api/$path", id, "X-Device-Id")?.text()?
-            assert !text.contains("vault") && !text.contains("heist") && !text.contains("noon") && !text.contains("whispers") && !text.contains("spy")
+            assert !text.contains("vault") && !text.contains("heist") && !text.contains("noon") && !text.contains("whispers") && !text.contains("spy") && !text.contains("hush") && !text.contains("Psst")
         }
         let post: core.domain.Command = .PostChannelMessage {
             id: core.domain.ChannelMessageId.new("w-$id"), channel_id: core.domain.ChannelId.new("whispers"), parent_id: .None, author_id: .None,
@@ -359,20 +380,34 @@ priv fn use_private(port: u16)
     }
 
     for who in ["ed", "vic", "ghost", ""] {
-        for path in ["workspaces/vault/things", "threads/plot/messages", "channels/whispers/messages"] {
-            let none = read_as("$base/api/${path.replace("vault", "none").replace("plot", "none").replace("whispers", "none")}", who)?
+        for path in ["workspaces/vault/things", "threads/plot/messages", "channels/whispers/messages", "channels/hush/messages"] {
+            let none = read_as("$base/api/${path.replace("vault", "none").replace("plot", "none").replace("whispers", "none").replace("hush", "none")}", who)?
             let hidden = read_as("$base/api/$path", who)?
             // Nothing tells it apart from one that isn't there.
             assert hidden.status == 404 && none.status == 404
         }
         for path in ["snapshot", "events"] {
             let text = read_as("$base/api/$path", who)?.text()?
-            assert !text.contains("vault") && !text.contains("heist") && !text.contains("noon")
+            assert !text.contains("vault") && !text.contains("heist") && !text.contains("noon") && !text.contains("hush") && !text.contains("Psst")
         }
         let events = read_as("$base/api/events", who)?.json<Vec<core.domain.SequencedEvent>>()?
         assert [e.seq for e in events] == [seq for seq in 1..head + 1] && events[events.len() - 1].event == .Hidden
     }
-    for path in ["workspaces/vault/things", "threads/plot/messages", "channels/whispers/messages"] { assert read_as("$base/api/$path", "eve")?.status == 200 }
+    // An Editor gets nowhere with someone else's laptop, or with a thread that runs there.
+    let laptop = core.domain.ThingId.for_device(device("eve-laptop"))
+    for cmd in [
+        core.domain.Command.CreateThread {
+            id: core.domain.ThreadId.new("heist-2"), workspace_id: core.domain.WorkspaceId.global(), actor_id: core.domain.PersonId.new("ed"),
+            device_id: .Some(device("eve-laptop")), title: "Mine",
+        },
+        .MoveThing { id: laptop, workspace_id: core.domain.WorkspaceId.new("personal-ed") }, .RenameDevice { id: device("eve-laptop"), name: "Mine" },
+        .ConfigureThread { thread_id: core.domain.ThreadId.new("plot"), actor_id: .None, device_id: .None, harness: .None, model: .None, worktree_path: .Some("/") },
+        .CreateWorkspace { id: core.domain.WorkspaceId.new("personal-vic"), parent_id: core.domain.WorkspaceId.global(), name: "Trap", private: false },
+        psst("h-2"), put_channel("hush-2", core.domain.WorkspaceId.global(), true),
+    ] { assert rest_command(base, cmd, "ed")?.status >= 400 }
+    assert core.store.head_seq()? == head
+
+    for path in ["workspaces/vault/things", "threads/plot/messages", "channels/whispers/messages", "channels/hush/messages"] { assert read_as("$base/api/$path", "eve")?.status == 200 }
     assert read_as("$base/api/snapshot", "eve")?.json<SnapshotBody>()?.snapshot == core.store.load_snapshot()?
 
     // One set of rules, whichever way a command comes in.
@@ -404,5 +439,24 @@ priv fn use_private(port: u16)
 test "a private workspace is out of everyone else's reach over REST, and REST, WebSocket and MCP agree on who may do what" {
     provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, sql.sqlite.Memory, tls.Disabled, http.LiteralLookup, http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
         serve_script(.Private)?
+    }
+}
+
+test "a channel made private disappears live for everyone but its Admins, and comes back once it is open" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        let hub = furnish_vault()?
+        let ed = attach_ok(mut hub, 0)
+        tell(mut hub, ed, subscribe_as("ed", 0))
+        let seen = core.wire.ClientSync.new()
+        let _ = core.store.apply(put_channel("hush", core.domain.WorkspaceId.global(), false))?
+        for (private, id) in [(true, "h-1"), (false, "h-2")] {
+            let _ = core.store.apply(set_hush(private))?
+            hub.publish()?
+            hear_all(mut hub, ed, mut seen)?
+            assert seen.snapshot.channels.contains(core.domain.ChannelId.new("hush")) != private
+            let _ = core.store.apply(psst(id))?
+            hub.publish()?
+            assert std.json.encode(told(mut hub, ed)?).contains("Psst") != private
+        }
     }
 }

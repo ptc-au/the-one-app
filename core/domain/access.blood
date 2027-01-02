@@ -57,7 +57,10 @@ priv fn require_on_thread(snap: Snapshot, who: PersonId, id: ThreadId) -> Result
 priv fn require_on_channel(snap: Snapshot, who: PersonId, id: ChannelId, needed: Role) -> Result<(), DomainError> {
     let missing = DomainError.ChannelNotFound { id: id.clone() }
     let .Some(channel) = snap.channels.get_view(id) else { return .Err(missing) }
-    require_role(effective_workspace_role(snap, who, channel.workspace_id), needed, channel.workspace_id, missing)
+    let role = effective_workspace_role(snap, who, channel.workspace_id)
+    // Only an Admin learns that a private channel is there.
+    if channel.private && !can_manage(role) { return .Err(missing) }
+    require_role(role, needed, channel.workspace_id, missing)
 }
 
 /// The device's owner may always, and others with the role `needed` where it is.
@@ -68,19 +71,83 @@ priv fn require_on_device(snap: Snapshot, who: PersonId, id: DeviceId, needed: R
     require_role(effective_workspace_role(snap, who, device.workspace_id), needed, device.workspace_id, missing)
 }
 
-/// Whether what moves between these workspaces leaves a private one, which shows it to more people.
-priv fn leaves_private(snap: Snapshot, from: WorkspaceId, to: WorkspaceId) -> bool {
-    let after = workspace_ancestors(snap, to)
-    for above in workspace_ancestors(snap, from) {
-        if snap.workspaces.get_view(above) is .Some(ws) && ws.private && !after.contains(above) { return true }
+priv fn is_private(snap: Snapshot, id: WorkspaceId) -> bool { snap.workspaces.get_view(id) is .Some(ws) && ws.private }
+
+/// What is in a private workspace gets to other people only through an Admin of that workspace itself. That is when it leaves
+/// it, and also when it stays below it but comes into another private one or to where someone has a higher role, who could
+/// then share it. Being an Admin of a workspace inside is not enough, because every Editor is one of those that they make.
+priv fn require_private_move_admin(snap: Snapshot, who: PersonId, from: WorkspaceId, to: WorkspaceId) -> Result<(), DomainError> {
+    let (left, entered) = (workspace_ancestors(snap, from), workspace_ancestors(snap, to))
+    let around = [id.clone() for id in left if is_private(snap, id)]
+    if around.is_empty() { return .Ok(()) }
+    let changes_hands = entered.any { id => is_private(snap, id) && !left.contains(id) } || gives_someone_more(snap, from, to)
+    for id in around {
+        if changes_hands || !entered.contains(id) { require_in_workspace(snap, who, id, .Admin)? }
+    }
+    .Ok(())
+}
+
+priv fn gives_someone_more(snap: Snapshot, from: WorkspaceId, to: WorkspaceId) -> bool {
+    for person in snap.people.values_view() {
+        if effective_workspace_role(snap, person.id, to).rank() > effective_workspace_role(snap, person.id, from).rank() { return true }
     }
     false
 }
 
+/// An Admin of the network reaches into everyone's private workspaces, but doesn't open them to get onto the devices that
+/// other people keep there.
+priv fn require_devices_stay_personal(snap: Snapshot, who: PersonId, id: WorkspaceId) -> Result<(), DomainError> {
+    for device in snap.devices.values_view() {
+        if is_openly_within(snap, device.workspace_id, id) { require_may_share(snap, who, device)? }
+    }
+    .Ok(())
+}
+
+priv fn require_may_share(snap: Snapshot, who: PersonId, device: Device) -> Result<(), DomainError> {
+    let is_someone_elses = device.owner_id is .Some(owner) && owner != who
+    if is_someone_elses && is_inherited_admin_only(snap, who, device.workspace_id) {
+        return forbidden("Only its owner can share a device that is in their private workspace")
+    }
+    .Ok(())
+}
+
+priv fn device_for_thing(snap: Snapshot, id: ThingId) -> Option<Device> {
+    for device in snap.devices.values_view() {
+        if device.thing_id == id { return .Some(device.clone()) }
+    }
+    .None
+}
+
+/// Someone's own device goes wherever they take part. Others need to be an Admin where it is, because whoever moves a device
+/// decides who runs things on it.
+priv fn require_to_move_thing(snap: Snapshot, who: PersonId, id: ThingId, to: WorkspaceId) -> Result<(), DomainError> {
+    let missing = DomainError.ThingNotFound { id: id.clone() }
+    let .Some(thing) = snap.things.get_view(id) else { return .Err(missing) }
+    let role = effective_workspace_role(snap, who, thing.workspace_id)
+    if device_for_thing(snap, id) is .Some(device) && device.owner_id is .Some(owner) {
+        if owner == who { return require_in_workspace(snap, who, to, .Participant) }
+        require_role(role, .Admin, thing.workspace_id, missing)?
+        require_may_share(snap, who, device)?
+    }
+    require_role(role, .Editor, thing.workspace_id, missing)?
+    require_in_workspace(snap, who, to, .Editor)?
+    require_private_move_admin(snap, who, thing.workspace_id, to)
+}
+
+/// Whether somewhere in the workspace there is a private workspace, a private channel or someone else's device that `who`
+/// isn't an Admin of. Whoever runs the place that it moves to would get to all of them.
+priv fn holds_what_is_not_theirs(snap: Snapshot, who: PersonId, id: WorkspaceId) -> bool {
+    let places: Vec<WorkspaceId> = [ws.id.clone() for ws in snap.workspaces.values_view() if ws.private]
+    for channel in snap.channels.values_view() { if channel.private { places.push(channel.workspace_id.clone()) } }
+    for device in snap.devices.values_view() {
+        if device.owner_id is .Some(owner) && owner != who { places.push(device.workspace_id.clone()) }
+    }
+    places.any { place => workspace_ancestors(snap, place).contains(id) && !can_manage(effective_workspace_role(snap, who, place)) }
+}
+
 /// Archiving or moving a private workspace takes more than editing it.
 priv fn require_to_rearrange(snap: Snapshot, who: PersonId, id: WorkspaceId) -> Result<(), DomainError> {
-    let is_private = snap.workspaces.get_view(id) is .Some(ws) && ws.private
-    require_in_workspace(snap, who, id, if is_private { .Admin } else { .Editor })
+    require_in_workspace(snap, who, id, if is_private(snap, id) { .Admin } else { .Editor })
 }
 
 priv fn require_self(who: PersonId, named: PersonId) -> Result<(), DomainError> {
@@ -107,22 +174,32 @@ priv fn check_person(snap: Snapshot, cmd: Command, who: PersonId, is_agent: bool
         .Join { person_id, .. } => require_self(who, person_id),
         .CreatePerson { .. } | .RemovePerson { .. } | .CreateGroup { .. } | .AddGroupMember { .. } | .RemoveGroupMember { .. } =>
             require_network_admin(snap, who),
-        .SetRoleGrant { target, .. } => match target {
-            .Workspace(id) => require_in_workspace(snap, who, id, .Admin),
+        .SetRoleGrant { target, role, .. } => match target {
+            .Workspace(id) => {
+                require_in_workspace(snap, who, id, .Admin)?
+                if role == .None { .Ok(()) } else { require_devices_stay_personal(snap, who, id) }
+            },
             .Thing(id) => require_on_thing(snap, who, id, .Admin),
         },
 
-        .CreateWorkspace { parent_id, .. } => require_in_workspace(snap, who, parent_id, .Editor),
+        .CreateWorkspace { id, parent_id, .. } => {
+            if id.as_str().starts_with(PERSONAL_PREFIX) { return forbidden("Workspace IDs that start with $PERSONAL_PREFIX are for people's own") }
+            require_in_workspace(snap, who, parent_id, .Editor)
+        },
         .RenameWorkspace { id, .. } => require_in_workspace(snap, who, id, .Editor),
         .MoveWorkspace { id, new_parent_id } => {
             require_to_rearrange(snap, who, id)?
             require_in_workspace(snap, who, new_parent_id, .Editor)?
-            if snap.workspaces.get_view(id) is .Some(ws) && ws.parent_id is .Some(parent) && leaves_private(snap, parent, new_parent_id) {
-                require_in_workspace(snap, who, id, .Admin)?
-            }
-            .Ok(())
+            if holds_what_is_not_theirs(snap, who, id) { require_in_workspace(snap, who, id, .Admin)? }
+            let .Some(ws) = snap.workspaces.get_view(id) else { return .Err(DomainError.WorkspaceNotFound { id: id.clone() }) }
+            if ws.parent_id is .Some(parent) { require_private_move_admin(snap, who, parent, new_parent_id)? }
+            // A private one stays closed wherever it goes.
+            if ws.private { .Ok(()) } else { require_devices_stay_personal(snap, who, id) }
         },
-        .SetWorkspacePrivate { id, .. } => require_in_workspace(snap, who, id, .Admin),
+        .SetWorkspacePrivate { id, private } => {
+            require_in_workspace(snap, who, id, .Admin)?
+            if private { .Ok(()) } else { require_devices_stay_personal(snap, who, id) }
+        },
         .ArchiveWorkspace { id } | .UnarchiveWorkspace { id } => require_to_rearrange(snap, who, id),
 
         .CreateThing { workspace_id, override_of, .. } => {
@@ -130,20 +207,16 @@ priv fn check_person(snap: Snapshot, cmd: Command, who: PersonId, is_agent: bool
             if override_of is .Some(base) { require_on_thing(snap, who, base, .Viewer) } else { .Ok(()) }
         },
         .UpdateThing { id, .. } | .ArchiveThing { id } | .UnarchiveThing { id } => require_on_thing(snap, who, id, .Editor),
-        .MoveThing { id, workspace_id } => {
-            let missing = DomainError.ThingNotFound { id: id.clone() }
-            let .Some(thing) = snap.things.get_view(id) else { return .Err(missing) }
-            require_editor(snap, who, thing.workspace_id, missing)?
-            require_in_workspace(snap, who, workspace_id, .Editor)?
-            if leaves_private(snap, thing.workspace_id, workspace_id) { require_in_workspace(snap, who, thing.workspace_id, .Admin)? }
-            .Ok(())
-        },
+        .MoveThing { id, workspace_id } => require_to_move_thing(snap, who, id, workspace_id),
 
         .EnrollDevice { owner_id, workspace_id, .. } => {
             let needed: Role = if owner_id == .Some(who.clone()) { .Participant } else { .Admin }
             require_in_workspace(snap, who, workspace_id ?? WorkspaceId.global(), needed)
         },
-        .RenameDevice { id, .. } => require_on_device(snap, who, id, .Editor),
+        .RenameDevice { id, .. } => {
+            let has_owner = snap.devices.get_view(id) is .Some(device) && device.owner_id.is_some()
+            require_on_device(snap, who, id, if has_owner { .Admin } else { .Editor })
+        },
         .RemoveDevice { id } => require_on_device(snap, who, id, .Admin),
 
         .CreateThread { workspace_id, actor_id, schedule_cron, .. } => {
@@ -164,10 +237,8 @@ priv fn check_person(snap: Snapshot, cmd: Command, who: PersonId, is_agent: bool
         .MoveThread { id, workspace_id } => {
             require_on_thread(snap, who, id)?
             require_in_workspace(snap, who, workspace_id, .Participant)?
-            if snap.threads.get_view(id) is .Some(thread) && leaves_private(snap, thread.workspace_id, workspace_id) {
-                require_in_workspace(snap, who, thread.workspace_id, .Admin)?
-            }
-            .Ok(())
+            let .Some(thread) = snap.threads.get_view(id) else { return .Err(DomainError.ThreadNotFound { id: id.clone() }) }
+            require_private_move_admin(snap, who, thread.workspace_id, workspace_id)
         },
         // Delegating marks the new thread busy before its device gets to it.
         .SetThreadStatus { thread_id, .. } => {
@@ -180,8 +251,9 @@ priv fn check_person(snap: Snapshot, cmd: Command, who: PersonId, is_agent: bool
         },
         .SetDeviceOnline { .. } | .FireSchedule { .. } | .SetThreadDriverSession { .. } => forbidden("Only a device's runner can do this"),
 
-        .CreateChannel { workspace_id, .. } => require_in_workspace(snap, who, workspace_id, .Editor),
-        .UpdateChannel { id, .. } | .ArchiveChannel { id } | .UnarchiveChannel { id } => require_on_channel(snap, who, id, .Editor),
+        .CreateChannel { workspace_id, private, .. } => require_in_workspace(snap, who, workspace_id, if private { .Admin } else { .Editor }),
+        .UpdateChannel { id, private, .. } => require_on_channel(snap, who, id, if private { .Admin } else { .Editor }),
+        .ArchiveChannel { id } | .UnarchiveChannel { id } => require_on_channel(snap, who, id, .Editor),
         .PostChannelMessage { channel_id, author_id, agent_thing_id, .. } => {
             require_author(who, author_id)?
             require_on_channel(snap, who, channel_id, .Participant)?
@@ -237,8 +309,7 @@ priv fn check_runner(snap: Snapshot, cmd: Command, device: DeviceId) -> Result<(
         },
         .PostChannelMessage { channel_id, author_id, agent_thing_id, .. } => {
             if author_id.is_some() || agent_thing_id.is_none() { return forbidden("A runner can only post as an AI Agent") }
-            let .Some(channel) = snap.channels.get_view(channel_id) else { return .Err(DomainError.ChannelNotFound { id: channel_id.clone() }) }
-            if sight_of_runner(snap, device).workspaces.contains(channel.workspace_id) { .Ok(()) } else { .Err(.ChannelNotFound { id: channel_id.clone() }) }
+            if sight_of_runner(snap, device).has_channel(snap, channel_id) { .Ok(()) } else { .Err(.ChannelNotFound { id: channel_id.clone() }) }
         },
         .Join { .. } | .CreatePerson { .. } | .RemovePerson { .. } | .CreateGroup { .. } | .AddGroupMember { .. } | .RemoveGroupMember { .. }
         | .SetRoleGrant { .. } | .CreateWorkspace { .. } | .RenameWorkspace { .. } | .MoveWorkspace { .. } | .SetWorkspacePrivate { .. }

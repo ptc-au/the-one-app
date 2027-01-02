@@ -259,7 +259,7 @@ pub fn builtin_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
         ),
         mcp.Tool.new(
             "thing_move",
-            "Move a Thing to another workspace. Moving the Thing of a device moves the device. Needs the role Editor or Admin in both workspaces.",
+            "Move a Thing to another workspace. Moving the Thing of a device moves the device. Needs the role Editor or Admin in both workspaces, and Admin to move someone else's device or to take something out of a private workspace.",
             schema<ThingMoveArgs>()?,
         ),
         mcp.Tool.new(
@@ -289,7 +289,7 @@ pub fn builtin_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
         ),
         mcp.Tool.new(
             "thread_move",
-            "Move a thread to another workspace, with the threads it delegated. Needs the role Participant or higher in both workspaces.",
+            "Move a thread to another workspace, with the threads it delegated. Needs the role Participant or higher in both workspaces, and Admin to take it out of a private one.",
             schema<ThreadMoveArgs>()?,
         ),
         mcp.Tool.new(
@@ -314,7 +314,7 @@ pub fn builtin_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
         ),
         mcp.Tool.new(
             "channel_create",
-            "Create a channel in a workspace.",
+            "Create a channel in a workspace. Only the workspace's Admins see a private one, and it takes one to create it.",
             schema<ChannelCreateArgs>()?,
         ),
         mcp.Tool.new(
@@ -419,19 +419,6 @@ priv fn require_thread(
         .None => .None,
     }
     require_role(role, needed, .ThreadNotFound { id: id.clone() })?
-}
-
-priv fn require_channel(
-    snap: core.domain.Snapshot,
-    actor: core.domain.PersonId,
-    id: core.domain.ChannelId,
-    needed: core.domain.Role,
-) fails { Refused } {
-    let role: core.domain.Role = match snap.channels.get_view(id) {
-        .Some(channel) => core.domain.effective_workspace_role(snap, actor, channel.workspace_id),
-        .None => .None,
-    }
-    require_role(role, needed, .ChannelNotFound { id: id.clone() })?
 }
 
 priv fn resolve_opt(explicit: Option<str>, fallback: Option<str>) -> Option<str> {
@@ -864,7 +851,8 @@ pub fn dispatch_tool(
         let snap = core.store.load_snapshot() catch { e => return err_store(e) }
         require_workspace(snap, actor, ws_id, .Viewer) catch { e => return mcp.Tool.Result.error(e.why) }
         if core.domain.is_effectively_archived(snap, ws_id) { return ok_json(ChannelsListReply { channels: [] }) }
-        let channels = [c.clone() for c in snap.channels.values_view() if c.workspace_id == ws_id && !c.archived]
+        let sight = core.domain.sight_of_person(snap, actor)
+        let channels = [c.clone() for c in snap.channels.values_view() if c.workspace_id == ws_id && !c.archived && sight.has_channel(snap, c.id)]
         channels.sort_by { a, b => a.id.cmp(b.id) }
         return ok_json(ChannelsListReply { channels })
     }

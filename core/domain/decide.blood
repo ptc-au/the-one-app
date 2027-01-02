@@ -877,9 +877,12 @@ pub fn decide_with_message_context(
             if actor_id is .Some(pid) && !is_active(snap, pid) {
                 return .Err(DomainError.PersonNotFound { id: pid.clone() })
             }
+            let asker = if actor_id.is_some() { actor_id.clone() } else { actor.person() }
             if device_id is .Some(did) {
-                let asker = if actor_id.is_some() { actor_id.clone() } else { actor.person() }
                 is_device_usable(snap, did, asker, ws_id)?
+            } else if asker.is_some() && thread.device_id is .Some(did) {
+                // The folder and the agent's settings decide what happens on the device that the thread stays on.
+                require_device_access(snap, did, asker, ws_id)?
             }
             let (final_effort, final_opts): (Option<str>, Option<Map<str, str>>) = match model_options {
                 .Some(raw_opts) => {

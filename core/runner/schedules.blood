@@ -52,7 +52,7 @@ fn Coordinator.fire_due_with_local(
             let .Ok(workspace) = core.domain.schedule_workspace(snapshot, agent, schedule) else { continue }
             // Nobody asked for this run, so the server only gives it to a device of this workspace or one above it.
             if core.domain.require_device_access(snapshot, c.device_id, .None, workspace) is .Err(_) { continue }
-            if device_for(snapshot, workspace, config, .None) != .Some(c.device_id.clone()) { continue }
+            if device_for(snapshot, workspace, config, .None, schedule.channel_id) != .Some(c.device_id.clone()) { continue }
             let running = c.mentions.find_index { w => w.schedule == .Some(target.clone()) }
             if running.is_some() { continue }
             if schedule.channel_id.is_none() && agent_thread_busy(snapshot, agent.id) { continue }

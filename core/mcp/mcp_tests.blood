@@ -681,3 +681,33 @@ test "a 40-call burst of thread_delegate enforces the 16-active-child fanout cap
         }
     }
 }
+
+test "a private channel is out of reach over MCP for everyone but an Admin" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish()?
+        let office = core.domain.WorkspaceId.new("office")
+        let _ = core.store.apply(.CreatePerson { id: core.domain.PersonId.new("ann"), name: "Ann", email: "ann@example.com" })?
+        grant(office, "ann", .Admin)?
+        let (here, make) = ("{\"workspace_id\":\"office\"}", "{\"id\":\"hush\",\"workspace_id\":\"office\",\"name\":\"hush\",\"private\":true}")
+        assert call("ed", "channel_create", make) is .Err(why) && why.contains("Admin")
+        assert call("ann", "channel_create", make) is .Ok(_)
+        assert ids("ann", "channels_list", here, "channels") == ["hush"] && call("ann", "channel_post", post_in("hush", "m-1", "")) is .Ok(_)
+        for who in ["ed", "pat", "vic"] {
+            assert ids(who, "channels_list", here, "channels") == []
+            assert call(who, "channel_post", post_in("hush", "m-2", "")) is .Err(why) && why.contains("Channel hush doesn't exist")
+        }
+    }
+}
+
+test "an agent doesn't change the folder of a thread on a device that its person can't use" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish()?
+        let home = core.domain.WorkspaceId.new("home")
+        let _ = core.store.apply(.CreateWorkspace { id: home.clone(), parent_id: core.domain.WorkspaceId.global(), name: "Home", private: true })?
+        grant(home, "ed", .Admin)?
+        assert call("ed", "thing_move", "{\"id\":\"device-ed-pc\",\"workspace_id\":\"home\"}") is .Ok(_)
+        let change = "{\"thread_id\":\"plan\",\"worktree_path\":\"/home/ed/.ssh\"}"
+        assert call("pat", "thread_configure", change) is .Err(_) && call("ed", "thread_configure", change) is .Ok(_)
+        assert ids("pat", "devices_list", "{\"workspace_id\":\"office\"}", "devices") == []
+    }
+}

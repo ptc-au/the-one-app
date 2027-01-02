@@ -60,7 +60,23 @@ priv fn admit(snap: Snapshot, id: PersonId, name: str, email: str) -> Result<Vec
     ])
 }
 
-/// A person the network knows keeps the roles they have, so joining again never gives back one that was taken away.
+/// Only `join` makes workspaces with these IDs, so nobody can have one waiting for somebody else's device.
+priv const PERSONAL_PREFIX: str = "personal-"
+
+/// A person's own private workspace, and what makes it when it isn't there yet.
+priv fn personal_workspace(snap: Snapshot, person: PersonId) -> Result<(WorkspaceId, Vec<Event>), DomainError> {
+    let id = WorkspaceId.new("$PERSONAL_PREFIX${person.as_str()}")
+    if snap.workspaces.contains(id) { return .Ok((id, [])) }
+    let root = WorkspaceId.global()
+    require_participant(snap, person, root, .WorkspaceNotFound { id: root.clone() })?
+    .Ok((id.clone(), [
+        Event.WorkspaceCreated { id: id.clone(), parent_id: root.clone(), name: "Private", private: true },
+        Event.RoleGrantSet { target: .Workspace(id), subject: .Person(person.clone()), role: .Admin },
+    ]))
+}
+
+/// A person the network knows keeps the roles they have, so joining again never gives back one that was taken away. Without a
+/// `workspace_id` the device goes in their own private workspace, where nobody else can run anything on it.
 priv fn join(
     snap: Snapshot,
     person_id: PersonId,
@@ -83,7 +99,15 @@ priv fn join(
     let events: Vec<Event> = if snap.people.contains(person_id) { [] } else { admit(snap, person_id, name, email)? }
     let after = snap.clone()
     apply_events(mut after, events)
-    let ws_id = workspace_id.clone() ?? WorkspaceId.global()
+    let ws_id = match workspace_id {
+        .Some(id) => id.clone(),
+        .None => {
+            let (id, made) = personal_workspace(after, person_id)?
+            apply_events(mut after, made)
+            events.append_move(made)
+            id
+        },
+    }
     require_participant(after, person_id, ws_id, .WorkspaceNotFound { id: ws_id.clone() })?
     let Decision { events: enrolled, effects } =
         enroll(after, device_id, .Some(person_id.clone()), .Some(ws_id), .None, device_name, platform, capabilities, iroh_endpoint_id)?

@@ -138,7 +138,7 @@ test "only an Admin takes a Thing or an AI Thread out of a private workspace, an
         .SetDeviceOnline { id: DeviceId.new("box"), online: true },
         .CreateThread { id: ThreadId.new("plans"), workspace_id: WorkspaceId.new("home"), actor_id: PersonId.new("ada"), device_id: .Some(DeviceId.new("box")), title: "Plans" },
     ] { decide_and_apply(mut snap, cmd)? }
-    let (home, shed) = (WorkspaceId.new("home"), WorkspaceId.new("shed"))
+    let home = WorkspaceId.new("home")
     let moves: Vec<fn(str) -> Command> = [{ to => diary_to(to) }, { to => plans_to(to) }]
     for move_to in moves {
         assert as_person(snap, "ben", move_to("team")) == .Err(.AdminRequired { workspace_id: home.clone() })
@@ -146,7 +146,7 @@ test "only an Admin takes a Thing or an AI Thread out of a private workspace, an
         let inside = snap.clone()
         decide_and_apply(mut inside, move_to("shed"))?
         // The workspace around it is private, if not its own.
-        assert as_person(inside, "ben", move_to("team")) == .Err(.AdminRequired { workspace_id: shed.clone() })
+        assert as_person(inside, "ben", move_to("team")) == .Err(.AdminRequired { workspace_id: home.clone() })
         assert as_person(inside, "ben", move_to("home")) is .Ok(_)
     }
 }

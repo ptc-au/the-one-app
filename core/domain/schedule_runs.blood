@@ -111,6 +111,12 @@ priv fn fire_agent(
     }
     // Nobody asks for a scheduled run, so the device has to be in reach of the workspace itself.
     require_device_access(snap, device_id, .None, workspace_id)?
+    // Whoever edits an agent out here doesn't get onto someone's device by scheduling it into a channel next to it.
+    if snap.devices.get_view(device_id) is .Some(device) && device.owner_id.is_some()
+        && !is_openly_within(snap, device.workspace_id, agent.workspace_id)
+        && !workspace_ancestors(snap, agent.workspace_id).contains(device.workspace_id) {
+        return .Err(.DeviceNotAccessible { id: device_id.clone(), workspace_id })
+    }
     let prompt = schedule.prompt.trim().clone()
     require_non_empty(prompt, "prompt")?
     let target = ScheduleTarget.Agent { thing_id: id.clone(), schedule_id: schedule_id.clone() }

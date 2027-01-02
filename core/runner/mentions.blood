@@ -69,7 +69,7 @@ priv fn hear_in_channel(
     if channel.archived || answer_agent(mut c, snapshot, said, mut out) { return }
     for (agent, config) in core.domain.find_mentioned_agents(snapshot, channel.workspace_id, said.text) {
         if !config.mention_trigger { continue }
-        let .Some(device) = device_for(snapshot, channel.workspace_id, config, said.author_id) else { continue }
+        let .Some(device) = device_for(snapshot, channel.workspace_id, config, said.author_id, .Some(channel.id.clone())) else { continue }
         if device != c.device_id { continue }
         let work = mention_work(snapshot, channel, agent, config, said)
         // Another device took it while this one was away.
@@ -92,14 +92,16 @@ priv fn device_for(
     workspace: core.domain.WorkspaceId,
     config: core.domain.AgentConfig,
     actor: Option<core.domain.PersonId>,
+    channel: Option<core.domain.ChannelId> = .None,
 ) -> Option<core.domain.DeviceId> {
     if config.device_id is .Some(id) { return .Some(id.clone()) }
     let found: Vec<(u64, core.domain.DeviceId)> = []
     for device in snapshot.devices.values_view() {
         if !device.capabilities.run_harness { continue }
-        if !core.domain.is_device_offered(snapshot, device, actor) { continue }
         if core.domain.require_device_access(snapshot, device.id, actor, workspace) is .Err(_) { continue }
-        if !core.domain.sight_of_runner(snapshot, device.id).workspaces.contains(workspace) { continue }
+        let sight = core.domain.sight_of_runner(snapshot, device.id)
+        if !sight.workspaces.contains(workspace) { continue }
+        if channel is .Some(id) && !sight.has_channel(snapshot, id) { continue }
         let elsewhere = core.domain.require_device_access(snapshot, device.id, .None, workspace) is .Err(_)
         if elsewhere && device.owner_id != actor { continue }
         let rank: u64 = (if device.online { 0 } else { 2 }) + (if elsewhere { 1 } else { 0 })

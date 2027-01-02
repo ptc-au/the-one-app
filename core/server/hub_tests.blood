@@ -79,7 +79,7 @@ test "publish sends commits from elsewhere once, in order, and settles the outbo
         let msgs = told(mut hub, a)?
         assert msgs.len() == 1
         let _ = sync.receive(msgs[0])
-        assert sync.last_seq == 5 && sync.snapshot == core.store.load_snapshot()?
+        assert sync.last_seq == 7 && sync.snapshot == core.store.load_snapshot()?
         assert core.store.pending_outbox(10)?.len() == 0
         assert told(mut hub, idle)?.len() == 0
     }
@@ -217,7 +217,7 @@ test "commands sent together stop once the server closes or drops the client" {
         wire.push_bytes(http.ws_encode_frame(true, http.WS_OPCODE_BINARY, "x", .Some([1u8, 2, 3, 4])).view_of())
         wire.push_bytes(text_frame(second).view_of())
         hub.receive(c, wire.view_of(), 0)
-        assert core.store.head_seq()? == 4
+        assert core.store.head_seq()? == 6
 
         // The first reply overflows the backlog, so the command behind it never runs.
         let d = attach_ok(mut hub, 0)
@@ -227,7 +227,7 @@ test "commands sent together stop once the server closes or drops the client" {
         more.push_bytes(text_frame(second).view_of())
         hub.receive(d, more.view_of(), 0)
         assert hub.is_finished(d)
-        assert core.store.head_seq()? == 4
+        assert core.store.head_seq()? == 6
 
         // A failed first command closes the connection with one error, not two.
         let e = attach_ok(mut hub, 0)
@@ -537,7 +537,7 @@ test "unreadable event row falls back to snapshot and never stalls subsequent li
         tell(mut hub, client, subscribe_as("eve", 0))
         let sync = core.wire.ClientSync.new()
         for m in told(mut hub, client)? { let _ = sync.receive(m) }
-        assert sync.last_seq == 3
+        assert sync.last_seq == 5
 
         // Commit a valid event first.
         let r1 = core.store.apply(add_person("ada"))?

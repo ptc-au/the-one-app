@@ -88,7 +88,7 @@ priv fn rules(me: PersonId) -> Vec<(Role, Command)> {
         (.Admin, .RemoveGroupMember { group_id: GroupId.new("crew"), person_id: who("vic") }),
         (.Admin, .SetRoleGrant { target: .Workspace(team.clone()), subject: .Person(who("none")), role: .Viewer }),
         (.Participant, device_of("new", me.as_str().to_owned())),
-        (.Editor, .RenameDevice { id: DeviceId.new("spare"), name: "S" }),
+        (.Admin, .RenameDevice { id: DeviceId.new("spare"), name: "S" }),
         (.Admin, .RemoveDevice { id: DeviceId.new("spare") }),
         (.Participant, thread_by("new", me.as_str().to_owned())),
         (.Participant, .ConfigureThread { thread_id: ThreadId.new("failed"), actor_id: .Some(me.clone()), device_id: .None, harness: .Some("codex"), model: .None }),
@@ -246,7 +246,7 @@ test "the first to join runs the network, later ones edit, and joining again giv
     let root = WorkspaceId.global()
     for (person, role) in [("ann", Role.Admin), ("ben", Role.Editor)] {
         let .Ok(done) = as_self(snap, person, "$person-mac") else { assert false }
-        assert done.events.len() == 3
+        assert done.events.len() == 5
         apply_events(mut snap, done.events)
         assert effective_workspace_role(snap, who(person), root) == role
         assert snap.devices.get(DeviceId.new("$person-mac"))?.owner_id == .Some(who(person)) && snap.things.contains(ThingId.for_device(DeviceId.new("$person-mac")))
@@ -261,7 +261,9 @@ test "the first to join runs the network, later ones edit, and joining again giv
     assert phone.events.len() == 1 && phone.events[0] is .DeviceEnrolled { .. }
     for role in [Role.Viewer, Role.None] {
         decide_and_apply(mut snap, network_role("ben", role))?
-        assert as_self(snap, "ben", "ben-phone").is_err()
+        // Their own private workspace is still theirs.
+        assert as_self(snap, "ben", "ben-phone").is_ok()
+        assert run_as(snap, .Person(who("ben")), join_of("ben", "ben-phone", .Some(root.clone()))).is_err()
         assert as_self(snap, "ben", "ben-mac") is .Ok(same) && same.events.is_empty()
     }
     decide_and_apply(mut snap, .RemovePerson { id: who("ben") })?
