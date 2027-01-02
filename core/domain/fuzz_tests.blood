@@ -1,0 +1,520 @@
+namespace core.domain
+
+// Random people, agents and runners send thousands of commands. Every seed always tells the same story, so a failure names
+// the seed and step to look at, and a seed that once found a bug stays in the list.
+
+priv const CHAOS_SEEDS: [u64; 12] = [1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233]
+priv const STEPS: u64 = 150
+
+/// A xorshift64 generator of our own, so that no toolchain update changes what a seed does.
+@derive(Copy)
+priv struct Dice { state: u64 }
+
+priv fn Dice.seeded(seed: u64) -> Dice { Dice { state: seed ^ 0x9E3779B97F4A7C15 } }
+
+priv fn Dice.roll(mut d: Dice, sides: u64) -> u64 {
+    d.state = d.state ^ (d.state << 13)
+    d.state = d.state ^ (d.state >> 7)
+    d.state = d.state ^ (d.state << 17)
+    d.state % sides
+}
+
+priv fn Dice.chance(mut d: Dice, percent: u64) -> bool { d.roll(100) < percent }
+
+priv fn Dice.pick(mut d: Dice, from_these: [str]) -> str { from_these[d.roll(from_these.len())].clone() }
+
+/// Names that commands pick from. They are few, so that commands keep meeting each other's work.
+priv const PEOPLE: [str; 8] = ["ann", "eve", "ed", "pat", "vic", "mal", "gone", "ghost"]
+priv const PLACES: [str; 15] = [
+    "global", "team", "plans", "den", "personal-ann", "personal-eve", "personal-ed", "w-0", "w-1", "w-2", "w-3", "w-4", "w-5", "w-6", "w-7",
+]
+priv const THINGS: [str; 18] = [
+    "canary", "base", "helper", "t-0", "t-1", "t-2", "t-3", "t-4", "t-5", "t-6", "t-7", "t-8", "t-9",
+    "device-eve-laptop", "device-ed-laptop", "device-mal-laptop", "device-box", "device-d-0",
+]
+priv const DEVICES: [str; 10] = ["ann-laptop", "eve-laptop", "ed-laptop", "mal-laptop", "box", "pat-phone", "d-0", "d-1", "d-2", "d-3"]
+priv const THREADS: [str; 8] = ["s-0", "s-1", "s-2", "s-3", "s-4", "s-5", "s-6", "s-7"]
+priv const CHANNELS: [str; 6] = ["c-0", "c-1", "c-2", "c-3", "c-4", "c-5"]
+priv const GROUPS: [str; 2] = ["crew", "g-1"]
+priv const ROLES: [Role; 5] = [.None, .Viewer, .Participant, .Editor, .Admin]
+
+priv fn Dice.place(mut d: Dice) -> WorkspaceId { WorkspaceId.new(d.pick(PLACES)) }
+priv fn Dice.thing(mut d: Dice) -> ThingId { ThingId.new(d.pick(THINGS)) }
+priv fn Dice.device(mut d: Dice) -> DeviceId { DeviceId.new(d.pick(DEVICES)) }
+priv fn Dice.thread(mut d: Dice) -> ThreadId { ThreadId.new(d.pick(THREADS)) }
+priv fn Dice.channel(mut d: Dice) -> ChannelId { ChannelId.new(d.pick(CHANNELS)) }
+priv fn Dice.group(mut d: Dice) -> GroupId { GroupId.new(d.pick(GROUPS)) }
+priv fn Dice.person(mut d: Dice) -> PersonId { who(d.pick(PEOPLE)) }
+
+/// `value` most of the time.
+priv fn Dice.maybe<T>(mut d: Dice, percent: u64, move value: T) -> Option<T> { if d.chance(percent) { .Some(value) } else { .None } }
+
+priv fn hourly_agent(channel_id: Option<ChannelId>) -> str {
+    std.json.encode(AgentConfig {
+        handle: "helper", instructions: "", harness: "codex",
+        schedules: [AgentSchedule { id: "on", cron_label: "Every hour", prompt: "Sum up", channel_id: channel_id.clone(), enabled: true }],
+    })
+}
+
+/// Eve's private "plans" hold the secret "canary", and Ed edits them. Ed has a private "den", and Mal has no role anywhere.
+priv fn fuzz_world() -> Snapshot fails { DomainError } {
+    let snap = Snapshot.empty()
+    for name in ["ann", "eve", "ed"] { act(mut snap, name, join_of(name, "$name-laptop"))? }
+    for (name, role) in [("pat", Role.Participant), ("vic", .Viewer), ("mal", .None), ("gone", .Editor)] {
+        decide_and_apply(mut snap, .CreatePerson { id: who(name), name: name.clone(), email: "$name@example.com" })?
+        if role != .None { decide_and_apply(mut snap, network_role(name, role))? }
+    }
+    for cmd in [
+        Command.RemovePerson { id: who("gone") }, make_ws("team", "global"), box_in("box", .None, in_team()), box_in("mal-laptop", .Some("mal"), WorkspaceId.global()),
+        .EnrollDevice {
+            id: DeviceId.new("pat-phone"), owner_id: .Some(who("pat")), workspace_id: .None, thing_id: .None, name: "Phone", platform: .IOS,
+            capabilities: DeviceCapabilities.mobile(), iroh_endpoint_id: "ep-pat-phone",
+        },
+        make_thing("base", "global", .None), 
+        .CreateThing { id: ThingId.new("helper"), workspace_id: in_team(), kind: AGENT_KIND, name: "Helper", payload_json: hourly_agent(.None), override_of: .None, disabled: false },
+        .CreateGroup { id: GroupId.new("crew"), name: "Crew" },
+    ] { decide_and_apply(mut snap, cmd)? }
+    for cmd in [
+        Command.CreateWorkspace { id: WorkspaceId.new("plans"), parent_id: WorkspaceId.global(), name: "Plans", private: true }, share(WorkspaceId.new("plans"), "ed", .Editor),
+        .CreateThing { id: ThingId.new("canary"), workspace_id: WorkspaceId.new("plans"), kind: SECRET_KIND, name: "Canary", payload_json: "{}", override_of: .None, disabled: false },
+    ] { act(mut snap, "eve", cmd)? }
+    act(mut snap, "ed", .CreateWorkspace { id: WorkspaceId.new("den"), parent_id: WorkspaceId.global(), name: "Den", private: true })?
+    for id in ["ann-laptop", "eve-laptop", "ed-laptop", "mal-laptop", "box"] { decide_and_apply(mut snap, .SetDeviceOnline { id: DeviceId.new(id), online: true })? }
+    snap
+}
+
+priv fn Dice.enrolled(mut d: Dice, id: DeviceId) -> (DevicePlatform, DeviceCapabilities, str) {
+    let platform: DevicePlatform = if d.chance(25) { .Android } else { .Linux }
+    (platform, platform.default_capabilities(), "ep-${id.as_str()}")
+}
+
+/// Any command that a person can think of. Mostly in their own name, and now and then in someone else's.
+priv fn Dice.command_of(mut d: Dice, name: str, step: u64) -> Command {
+    let me = if d.chance(95) { who(name) } else { d.person() }
+    match d.roll(46) {
+        0 => {
+            let id = d.device()
+            let (platform, capabilities, iroh_endpoint_id) = d.enrolled(id)
+            .Join {
+                person_id: me.clone(), name: name.clone(), email: "$name@example.com", device_id: id.clone(), device_name: id.as_str().to_owned(),
+                platform, capabilities, iroh_endpoint_id, workspace_id: d.maybe(50, d.place()),
+            }
+        },
+        1 | 2 | 3 => .CreateWorkspace { id: d.place(), parent_id: d.place(), name: "Made by $name", private: d.chance(40) },
+        4 | 5 | 6 => .MoveWorkspace { id: d.place(), new_parent_id: d.place() },
+        7 => .SetWorkspacePrivate { id: d.place(), private: d.chance(50) },
+        8 => .ArchiveWorkspace { id: d.place() },
+        9 | 10 => .UnarchiveWorkspace { id: d.place() },
+        11 | 12 => {
+            let (id, place, kind) = (d.thing(), d.place(), d.pick(["doc", "doc", SECRET_KIND, AGENT_KIND]))
+            let payload_json = if kind == AGENT_KIND { hourly_agent(d.maybe(50, d.channel())) } else { "{}" }
+            .CreateThing { id, workspace_id: place, kind, name: "Made by $name", payload_json, override_of: d.maybe(50, d.thing()), disabled: d.chance(20) }
+        },
+        13 => .UpdateThing { id: d.thing(), name: "Edited by $name", payload_json: "{}", disabled: d.maybe(30, d.chance(50)) },
+        14 | 15 | 16 | 17 => .MoveThing { id: d.thing(), workspace_id: d.place() },
+        18 => .ArchiveThing { id: d.thing() },
+        19 => .UnarchiveThing { id: d.thing() },
+        20 | 21 | 22 => {
+            let target: GrantTarget = if d.chance(75) { .Workspace(d.place()) } else { .Thing(d.thing()) }
+            let subject: GrantSubject = if d.chance(75) { .Person(d.person()) } else { .Group(d.group()) }
+            .SetRoleGrant { target, subject, role: ROLES[d.roll(ROLES.len())] }
+        },
+        23 => .CreateGroup { id: d.group(), name: "Made by $name" },
+        24 => .AddGroupMember { group_id: d.group(), person_id: d.person() },
+        25 => .RemoveGroupMember { group_id: d.group(), person_id: d.person() },
+        26 | 27 => {
+            let id = d.device()
+            let (platform, capabilities, iroh_endpoint_id) = d.enrolled(id)
+            .EnrollDevice {
+                id: id.clone(), owner_id: if d.chance(70) { .Some(if d.chance(50) { me.clone() } else { d.person() }) } else { .None },
+                workspace_id: d.maybe(90, d.place()), thing_id: .None, name: id.as_str().to_owned(), platform, capabilities, iroh_endpoint_id,
+            }
+        },
+        28 => .RenameDevice { id: d.device(), name: "Renamed by $name" },
+        29 => match d.roll(8) {
+            0 => .RemovePerson { id: d.person() },
+            1 => .CreatePerson { id: d.person(), name: "Made by $name", email: "new@example.com" },
+            _ => .RemoveDevice { id: d.device() },
+        },
+        30 => .CreateChannel { id: d.channel(), workspace_id: d.place(), name: "room", topic: "", private: d.chance(50) },
+        31 => .UpdateChannel { id: d.channel(), name: "renamed", topic: "By $name", private: d.chance(50) },
+        32 => if d.chance(50) { .ArchiveChannel { id: d.channel() } } else { .UnarchiveChannel { id: d.channel() } },
+        33 => .PostChannelMessage {
+            id: ChannelMessageId.new("p-$step"), channel_id: d.channel(), parent_id: .None, author_id: .Some(me.clone()), agent_thing_id: d.maybe(20, d.thing()),
+            content: "Hi from $name", parts: [],
+        },
+        34 | 35 => .CreateThread {
+            id: d.thread(), workspace_id: d.place(), actor_id: me.clone(), device_id: d.maybe(80, d.device()), title: "Chat of $name",
+            parent_thread_id: d.maybe(25, d.thread()), schedule_cron: d.maybe(20, "Every hour"),
+        },
+        36 => .ConfigureThread { thread_id: d.thread(), actor_id: d.maybe(70, me.clone()), device_id: d.maybe(60, d.device()), harness: d.maybe(40, "codex"), model: .None },
+        37 => .MoveThread { id: d.thread(), workspace_id: d.place() },
+        38 | 41 => .SetThreadStatus { thread_id: d.thread(), status: if d.chance(60) { .Working } else { .Failed { reason: "No" } } },
+        42 => .CancelThread { thread_id: d.thread() },
+        43 | 44 => .RetryThread { thread_id: d.thread() },
+        39 => if d.chance(50) { .ArchiveThread { id: d.thread() } } else { .UnarchiveThread { id: d.thread() } },
+        40 => .AppendMessage { id: MessageId.new("m-$step"), thread_id: d.thread(), author_id: .Some(me.clone()), role: "user", content: "Hi from $name", parts: [] },
+        _ => match d.roll(4) {
+            0 => .AddThingComment { id: ThingCommentId.new("n-${d.roll(6)}"), thing_id: d.thing(), actor_id: me.clone(), body: "Hm" },
+            1 => .ResolveThingComment { comment_id: ThingCommentId.new("n-${d.roll(6)}"), actor_id: me.clone(), resolved: d.chance(50) },
+            2 => .RenameWorkspace { id: d.place(), name: "Renamed by $name" },
+            _ => .SetThreadSchedule { thread_id: d.thread(), cron: d.maybe(70, "Every hour") },
+        },
+    }
+}
+
+/// What a runner says, mostly about itself. It may also try what only people do.
+priv fn Dice.command_of_runner(mut d: Dice, id: DeviceId, step: u64) -> Command {
+    match d.roll(30) {
+        0 => .SetDeviceOnline { id: if d.chance(80) { id.clone() } else { d.device() }, online: d.chance(70), keep_threads: d.chance(50) },
+        1 | 2 | 3 | 4 | 5 | 6 => .SetThreadStatus { thread_id: d.thread(), status: match d.roll(4) { 0 => .Idle, 1 => .Failed { reason: "No" }, 2 => .NeedsYou { summary: "Well?" }, _ => .Working } },
+        7 | 8 => .SetThreadDriverSession { thread_id: d.thread(), session: d.maybe(80, DriverSession { device_id: id.clone(), harness: "codex", id: "x-$step" }) },
+        9 | 10 => .ConfigureThread { thread_id: d.thread(), actor_id: .None, device_id: .None, harness: .None, model: .None, worktree_path: .Some("/work") },
+        11 | 12 | 13 => .AppendMessage {
+            id: MessageId.new("m-$step"), thread_id: d.thread(), author_id: .None, role: if d.chance(80) { "assistant" } else { "user" }, content: "Done", parts: [],
+        },
+        14 | 15 | 16 | 17 | 18 => .PostChannelMessage {
+            id: ChannelMessageId.new("p-$step"), channel_id: d.channel(), parent_id: .None, author_id: .None, agent_thing_id: .Some(d.thing()), content: "Done", parts: [],
+        },
+        19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 => .FireSchedule {
+            target: if d.chance(50) { .Thread { thread_id: d.thread() } } else { .Agent { thing_id: d.thing(), schedule_id: "on" } },
+            window_minute: (step / 8).to_i64(), device_id: id.clone(),
+        },
+        _ => d.command_of("${id.as_str()}", step),
+    }
+}
+
+priv fn Dice.decide_as(mut d: Dice, snap: Snapshot, actor: Actor, cmd: Command, step: u64) -> Result<Decision, DomainError> {
+    let context = MessageContext { message_exists: false, next_seq: step + 1, parent: .TopLevel }
+    let prompt = Message { id: MessageId.new("m"), thread_id: ThreadId.new("s-0"), author_id: .Some(d.person()), role: "user", content: "Go", parts: [], seq: 1 }
+    decide_with_message_context(snap, cmd, .Some(context), step.to_i64() * 1_000, .Some(prompt), actor)
+}
+
+/// The role in a workspace, worked out from the top down instead of the way `resolve_workspace_role` does it. Only an Admin
+/// gets through a private workspace from above.
+priv fn role_from_above(snap: Snapshot, person: PersonId, id: WorkspaceId) -> Role {
+    let .Some(ws) = snap.workspaces.get_view(id) else { return .None }
+    let inherited: Role = match ws.parent_id { .Some(parent) => role_from_above(snap, person, parent), .None => .None }
+    let best: Role = if ws.private && inherited != .Admin { .None } else { inherited }
+    for grant in snap.grants {
+        let is_theirs = match grant.subject {
+            .Person(one) => one == person,
+            .Group(group) => snap.groups.get_view(group) is .Some(g) && g.member_ids.contains(person),
+        }
+        if is_theirs && grant.target == .Workspace(id.clone()) { best = Role.max(best, grant.role) }
+    }
+    best
+}
+
+/// What someone may see, as plain rules over the grants, to hold `Sight` against.
+priv struct Rights { is_known: bool, roles: Map<WorkspaceId, Role>, things: Set<ThingId>, open: Set<WorkspaceId>, above: Set<WorkspaceId>, runs: Set<ThreadId>, outlines: Set<WorkspaceId> }
+
+priv fn Rights.role(r: Rights, id: WorkspaceId) -> Role { r.roles.get_cloned(id) ?? .None }
+
+priv fn Rights.reads(r: Rights, id: WorkspaceId) -> bool { can_read(r.role(id)) || r.open.contains(id) }
+
+priv fn rights_of_person(snap: Snapshot, person: PersonId) -> Rights {
+    let out = Rights { is_known: false, roles: Map.new(), things: Set.new(), open: Set.new(), above: Set.new(), runs: Set.new(), outlines: Set.new() }
+    if !(snap.people.get_view(person) is .Some(known) && known.active) { return out }
+    out.is_known = true
+    for id in snap.workspaces.keys_view() { out.roles.insert(id.clone(), role_from_above(snap, person, id)) }
+    for device in snap.devices.values_view() { if device.owner_id == .Some(person.clone()) { out.things.insert(device.thing_id.clone()) } }
+    for grant in snap.grants {
+        let .Thing(id) = grant.target else { continue }
+        let is_theirs = match grant.subject {
+            .Person(one) => one == person,
+            .Group(group) => snap.groups.get_view(group) is .Some(g) && g.member_ids.contains(person),
+        }
+        if is_theirs { out.things.insert(id.clone()) }
+    }
+    out
+}
+
+priv fn rights_of_runner(snap: Snapshot, id: DeviceId) -> Rights {
+    let out = rights_of_person(snap, who(""))
+    let .Some(device) = snap.devices.get_view(id) else { return out }
+    if !device.capabilities.run_harness { return out }
+    if device.owner_id is .Some(owner) { out = rights_of_person(snap, owner) }
+    out.is_known = true
+    out.open.insert(device.workspace_id.clone())
+    // Goes down a level at a time, and stops at what is private.
+    for _ in 0..snap.workspaces.len() {
+        for ws in snap.workspaces.values_view() {
+            if !ws.private && ws.parent_id is .Some(parent) && out.open.contains(parent) { out.open.insert(ws.id.clone()) }
+        }
+    }
+    for ws in ancestry(snap, device.workspace_id) { out.above.insert(ws.clone()) }
+    for ws in out.above.items_view() { out.outlines.insert(ws.clone()) }
+    for thread in snap.threads.values_view() {
+        if thread.device_id != .Some(id.clone()) { continue }
+        out.runs.insert(thread.id.clone())
+        for ws in ancestry(snap, thread.workspace_id) { out.outlines.insert(ws.clone()) }
+    }
+    out
+}
+
+priv fn ancestry(snap: Snapshot, id: WorkspaceId) -> Vec<WorkspaceId> {
+    let out: Vec<WorkspaceId> = []
+    let next: Option<WorkspaceId> = .Some(id.clone())
+    while next is .Some(at) && snap.workspaces.get_view(at) is .Some(ws) && !out.contains(at) {
+        out.push(at.clone())
+        next = ws.parent_id.clone()
+    }
+    out
+}
+
+/// Every part of `shown` that `rights` don't cover, and every part that they do and that is missing. Nothing when it is right.
+priv fn wrong_view(snap: Snapshot, rights: Rights, shown: Snapshot) -> Option<str> {
+    for ws in snap.workspaces.values_view() {
+        let may = ws.id.is_global() || rights.reads(ws.id) || rights.outlines.contains(ws.id)
+        if may != shown.workspaces.contains(ws.id) { return .Some("workspace ${ws.id}") }
+    }
+    for thing in snap.things.values_view() {
+        let reaches_down = rights.above.contains(thing.workspace_id) && (thing.kind == AGENT_KIND || is_device_thing(snap, thing.id))
+        let may = rights.reads(thing.workspace_id) || rights.things.contains(thing.id) || reaches_down
+        if may != shown.things.contains(thing.id) { return .Some("thing ${thing.id}") }
+    }
+    for device in snap.devices.values_view() {
+        if shown.things.contains(device.thing_id) != shown.devices.contains(device.id) { return .Some("device ${device.id}") }
+    }
+    for thread in snap.threads.values_view() {
+        if (rights.reads(thread.workspace_id) || rights.runs.contains(thread.id)) != shown.threads.contains(thread.id) { return .Some("thread ${thread.id}") }
+    }
+    for channel in snap.channels.values_view() {
+        let may = if channel.private { rights.role(channel.workspace_id) == .Admin } else { rights.reads(channel.workspace_id) }
+        if may != shown.channels.contains(channel.id) { return .Some("channel ${channel.id}") }
+    }
+    for comment in snap.thing_comments.values_view() {
+        if shown.things.contains(comment.thing_id) != shown.thing_comments.contains(comment.id) { return .Some("comment ${comment.id}") }
+    }
+    for target in snap.schedule_fires.keys_view() {
+        let may = match target { .Thread { thread_id } => shown.threads.contains(thread_id), .Agent { thing_id, .. } => shown.things.contains(thing_id) }
+        if may != shown.schedule_fires.contains(target) { return .Some("schedule $target") }
+    }
+    for grant in snap.grants {
+        let may = match grant.target {
+            .Workspace(id) => rights.reads(id) || rights.outlines.contains(id),
+            .Thing(id) => shown.things.contains(id),
+        }
+        if may != shown.grants.contains(grant) { return .Some("grant $grant") }
+    }
+    if rights.is_known != (shown.people.len() > 0) || (!rights.is_known && shown.groups.len() > 0) { return .Some("people") }
+    .None
+}
+
+/// Whether an event that was let through is about something in `shown`, which is all that they may see after it.
+priv fn is_covered(shown: Snapshot, event: Event, had: Set<DeviceId>) -> bool {
+    match event {
+        .Hidden => true,
+        .WorkspaceCreated { id, .. } | .WorkspaceRenamed { id, .. } | .WorkspaceMoved { id, .. } | .WorkspacePrivacyChanged { id, .. } | .WorkspaceArchived { id }
+        | .WorkspaceUnarchived { id } | .RoleGrantSet { target: .Workspace(id), .. } => shown.workspaces.contains(id),
+        .ThingCreated { id, .. } | .ThingUpdated { id, .. } | .ThingMoved { id, .. } | .ThingArchived { id } | .ThingUnarchived { id } | .RoleGrantSet { target: .Thing(id), .. }
+        | .ThingCommentAdded { thing_id: id, .. } | .ScheduleFired { target: .Agent { thing_id: id, .. }, .. } => shown.things.contains(id),
+        .PersonCreated { .. } | .PersonRemoved { .. } | .GroupCreated { .. } | .GroupMemberAdded { .. } | .GroupMemberRemoved { .. } => shown.people.len() > 0,
+        .DeviceEnrolled { id, .. } | .DeviceRenamed { id, .. } | .DeviceOnlineChanged { id, .. } => shown.devices.contains(id),
+        .DeviceRemoved { id } => had.contains(id),
+        .ThreadCreated { id, .. } | .ThreadMoved { id, .. } | .ThreadArchived { id, .. } | .ThreadUnarchived { id, .. } | .ThreadConfigured { thread_id: id, .. }
+        | .ThreadScheduleSet { thread_id: id, .. } | .ThreadStatusChanged { thread_id: id, .. } | .ThreadCancelRequested { thread_id: id } | .ThreadRetried { thread_id: id, .. }
+        | .ThreadDriverSessionSet { thread_id: id, .. } | .MessageAppended { thread_id: id, .. } | .ScheduleFired { target: .Thread { thread_id: id }, .. } => shown.threads.contains(id),
+        .ChannelCreated { id, .. } | .ChannelUpdated { id, .. } | .ChannelArchived { id, .. } | .ChannelUnarchived { id, .. } | .ChannelMessagePosted { channel_id: id, .. }
+        | .ReactionToggled { channel_id: id, .. } => shown.channels.contains(id),
+        .ThingCommentResolved { id, .. } => shown.thing_comments.contains(id),
+    }
+}
+
+/// What in the state can't be, whoever did what.
+priv fn broken_structure(snap: Snapshot) -> Option<str> {
+    if !has_global_admin(snap) { return .Some("the network has no Admin left") }
+    if !workspace_tree_is_acyclic(snap) { return .Some("the workspaces aren't one tree") }
+    for id in snap.workspaces.keys_view() {
+        let chain = workspace_ancestors(snap, id)
+        if chain != ancestry(snap, id) || chain.get_cloned(chain.len() - 1) != .Some(WorkspaceId.global()) { return .Some("the way up from $id is wrong") }
+    }
+    for device in snap.devices.values_view() {
+        let .Some(thing) = snap.things.get_view(device.thing_id) else { return .Some("${device.id} has no Thing") }
+        if thing.kind != "device" || thing.archived || thing.workspace_id != device.workspace_id || thing.name != device.name { return .Some("${device.id} and its Thing differ") }
+        if device.owner_id is .Some(owner) && !is_active(snap, owner) { return .Some("${device.id} outlives its owner") }
+    }
+    for thing in snap.things.values_view() {
+        if !snap.workspaces.contains(thing.workspace_id) { return .Some("${thing.id} is nowhere") }
+        if thing.kind == "device" && !is_device_thing(snap, thing.id) { return .Some("${thing.id} has no device") }
+    }
+    for thread in snap.threads.values_view() {
+        if !snap.workspaces.contains(thread.workspace_id) { return .Some("${thread.id} is nowhere") }
+        if thread.device_id is .Some(id) && !snap.devices.contains(id) { return .Some("${thread.id} is on the missing device $id") }
+    }
+    for channel in snap.channels.values_view() { if !snap.workspaces.contains(channel.workspace_id) { return .Some("${channel.id} is nowhere") } }
+    for comment in snap.thing_comments.values_view() {
+        if !(snap.things.get_view(comment.thing_id) is .Some(thing) && thing.workspace_id == comment.workspace_id) { return .Some("${comment.id} isn't where its Thing is") }
+    }
+    for grant in snap.grants {
+        let has_target = match grant.target { .Workspace(id) => snap.workspaces.contains(id), .Thing(id) => snap.things.contains(id) }
+        let has_subject = match grant.subject { .Person(id) => is_active(snap, id), .Group(id) => snap.groups.contains(id) }
+        if !has_target || !has_subject || grant.role == .None { return .Some("$grant is for nothing or nobody") }
+    }
+    for group in snap.groups.values_view() { for id in group.member_ids { if !is_active(snap, id) { return .Some("$id is gone and still in ${group.id}") } } }
+    broken_override(snap)
+}
+
+/// An override that is in use sits strictly below everything in use that it replaces, and below the Thing at the root.
+priv fn broken_override(snap: Snapshot) -> Option<str> {
+    for thing in snap.things.values_view() {
+        if thing.archived || thing.override_of.is_none() || is_effectively_archived(snap, thing.workspace_id) { continue }
+        let above = ancestry(snap, thing.workspace_id)
+        let next = thing.override_of.clone()
+        let hops: u64 = 0
+        while next is .Some(id) {
+            let .Some(base) = snap.things.get_view(id) else { return .Some("${thing.id} overrides the missing $id") }
+            let counts = !base.archived || base.override_of.is_none()
+            if counts && (base.workspace_id == thing.workspace_id || !above.contains(base.workspace_id)) { return .Some("${thing.id} isn't below $id, which it overrides") }
+            hops += 1
+            if hops > snap.things.len() { return .Some("${thing.id} overrides itself") }
+            next = base.override_of.clone()
+        }
+    }
+    .None
+}
+
+/// A client that follows the network the way the hub serves it.
+priv struct Follower { actor: Actor, sight: Sight, replica: Snapshot }
+
+priv fn rights_of(snap: Snapshot, actor: Actor) -> Rights {
+    match actor { .Runner(id) => rights_of_runner(snap, id), _ => rights_of_person(snap, actor.person() ?? who("")) }
+}
+
+/// Takes what the client gets of `events`, and says what is wrong with it. `plain` counts the updates that came without a new snapshot.
+priv fn Follower.follow(mut f: Follower, before: Snapshot, snap: Snapshot, events: [SequencedEvent], mut plain: u64) -> Option<str> {
+    let had = f.sight.devices(before)
+    let sight = sight_of(snap, f.actor)
+    let shown = visible_events(snap, sight, events, had)
+    let truth = visible_in(snap, sight)
+    if wrong_view(snap, rights_of(snap, f.actor), truth) is .Some(what) { return .Some("${f.actor} sees too much or too little: $what") }
+    if [e.seq for e in shown] != [e.seq for e in events] { return .Some("${f.actor} gets a gap") }
+    for e in shown { if !is_covered(truth, e.event, had) { return .Some("${f.actor} hears of ${e.event}") } }
+    if sight != f.sight || events.any({ e => changes_sight(e.event) }) {
+        f.replica = truth.clone()
+    } else {
+        for e in shown { apply_event(mut f.replica, e.event) }
+        plain += 1
+    }
+    f.sight = sight
+    if f.replica == truth { .None } else { .Some("${f.actor} has another state than the server") }
+}
+
+priv fn everyone() -> Vec<Actor> {
+    let out: Vec<Actor> = [.Person(who(name)) for name in PEOPLE]
+    for id in DEVICES { out.push(.Runner(DeviceId.new(id))) }
+    out
+}
+
+/// How often in a row everyone may be refused.
+priv const MAX_TRIES: u64 = 400
+
+/// Lets random people, agents and runners try things until the network takes one.
+priv fn next_accepted(mut dice: Dice, snap: Snapshot, step: u64) -> Option<(Actor, Command, Decision)> {
+    for _ in 0..MAX_TRIES {
+        let (actor, cmd): (Actor, Command) = if dice.chance(25) {
+            let id = dice.device()
+            (.Runner(id.clone()), dice.command_of_runner(id, step))
+        } else {
+            let name = dice.pick(PEOPLE)
+            (if dice.chance(25) { .Agent(who(name)) } else { .Person(who(name)) }, dice.command_of(name, step))
+        }
+        if dice.decide_as(snap, actor, cmd, step) is .Ok(done) && done.events.len() > 0 { return .Some((actor, cmd, done.clone())) }
+    }
+    .None
+}
+
+/// Runs one story, and says what went wrong in it. Counts the commands that were taken, and the updates that came without a new snapshot.
+priv fn chaos_story(seed: u64, mut taken: Map<str, u64>, mut plain: u64) -> Option<str> fails { DomainError } {
+    let dice = Dice.seeded(seed)
+    let snap = fuzz_world()?
+    let followers = [Follower { actor: actor.clone(), sight: sight_of(snap, actor), replica: visible_in(snap, sight_of(snap, actor)) } for actor in everyone()]
+    for step in 0..STEPS {
+        // Now and then so much was archived or removed that nobody can go on.
+        let .Some((actor, cmd, done)) = next_accepted(mut dice, snap, step) else { break }
+        let before = snap.clone()
+        apply_events(mut snap, done.events)
+        let kind = variant_name(cmd)
+        taken.insert(kind.clone(), (taken.get_cloned(kind) ?? 0) + 1)
+        let wrong = broken_structure(snap)
+        let events = [SequencedEvent { seq: i, event: done.events[i].clone() } for i in 0..done.events.len()]
+        for f in mut followers { if wrong.is_none() { wrong = f.follow(before, snap, events, mut plain) } }
+        if wrong is .Some(what) { return .Some("seed $seed, step $step, $actor: $cmd\n$what") }
+    }
+    .None
+}
+
+test "whatever anyone tries, the network stays whole, and everyone sees just what they may and keeps up with it" {
+    let taken: Map<str, u64> = Map.new()
+    let plain: u64 = 0
+    for seed in CHAOS_SEEDS { assert chaos_story(seed, mut taken, mut plain)? == .None }
+    // Without these, a generator that only gets refusals would pass.
+    let total: u64 = 0
+    for kind in taken.keys_view() { total += taken.get_cloned(kind) ?? 0 }
+    assert taken.len() >= 39 && total > 1_500 && plain > 10_000
+}
+
+/// Whether Mal, or a device of theirs, gets to the secret in Eve's private plans.
+priv fn mal_sees_canary(snap: Snapshot) -> bool {
+    let canary = ThingId.new("canary")
+    if visible_to(snap, who("mal")).things.contains(canary) { return true }
+    for device in snap.devices.values_view() {
+        if device.owner_id == .Some(who("mal")) && visible_in(snap, sight_of_runner(snap, device.id)).things.contains(canary) { return true }
+    }
+    false
+}
+
+/// What everyone but Eve may do with her secret.
+priv fn holds_on_canary(snap: Snapshot) -> Vec<Role> fails { std.NotFound } {
+    let canary = ThingId.new("canary")
+    let place = snap.things.get(canary)?.workspace_id
+    let out = [effective_thing_role(snap, who(name), canary) for name in PEOPLE if name != "eve" && name != "ann"]
+    for name in ["ed", "pat"] { out.push(effective_workspace_role(snap, who(name), place)) }
+    out
+}
+
+/// What is an Admin's right, even if it ends the experiment: giving others Eve's secret or keeping it from them, and taking Eve
+/// or her laptop out.
+priv fn is_admins_call(before: Snapshot, after: Snapshot) -> bool fails { std.NotFound } {
+    if !is_active(after, who("eve")) || !after.devices.contains(laptop_of("eve")) || mal_sees_canary(after) { return true }
+    if holds_on_canary(before)? != holds_on_canary(after)? { return true }
+    is_effectively_archived(after, home_of("eve")) || is_effectively_archived(after, after.things.get(ThingId.new("canary"))?.workspace_id)
+}
+
+/// The first six found bugs. In 4 and 501 Ann moved Eve's home into Ed's den, where Ed could take her laptop out. In 30 and 4630
+/// Ed put a device of Mal's into the plans, and in 804 and 4006 the secret into a workspace that Mal's device could read.
+priv const CANARY_SEEDS: [u64; 12] = [4, 501, 30, 4630, 804, 4006, 1, 2, 3, 5, 8, 13]
+
+/// Runs one story, and says what went wrong in it.
+priv fn canary_story(seed: u64) -> Option<str> fails { DomainError, std.NotFound } {
+    let dice = Dice.seeded(seed)
+    let snap = fuzz_world()?
+    // In some stories Eve lets Ann look, or a group that Ann can join.
+    if seed % 2 == 0 { act(mut snap, "eve", share(home_of("eve"), "ann", .Viewer))? }
+    if seed % 4 == 1 { act(mut snap, "eve", .SetRoleGrant { target: .Workspace(home_of("eve")), subject: .Group(GroupId.new("crew")), role: .Viewer })? }
+    let taken: u64 = 0
+    for step in 0..STEPS * 40 {
+        if taken == STEPS { break }
+        let name = dice.pick(["ann", "ed", "ed", "ed", "mal"])
+        let cmd = dice.command_of(name, step)
+        let .Ok(done) = dice.decide_as(snap, if dice.chance(25) { .Agent(who(name)) } else { .Person(who(name)) }, cmd, step) else { continue }
+        let after = snap.clone()
+        apply_events(mut after, done.events)
+        let at = "seed $seed, step $step, $name: $cmd\n"
+        for other in PEOPLE {
+            if other == "eve" || !is_active(after, who(other)) { continue }
+            if require_device_access(after, laptop_of("eve"), .Some(who(other)), WorkspaceId.global()).is_ok() { return .Some("$at$other gets onto Eve's laptop") }
+        }
+        if name == "ann" && is_admins_call(snap, after)? { continue }
+        if mal_sees_canary(after) { return .Some("${at}Mal gets to Eve's secret") }
+        if name != "ann" && after.devices.get_view(laptop_of("eve")) != snap.devices.get_view(laptop_of("eve")) { return .Some("${at}it changes Eve's laptop") }
+        snap = after
+        taken += 1
+    }
+    if taken == STEPS { .None } else { .Some("seed $seed: only $taken commands were taken") }
+}
+
+test "nobody gets to Eve's secret or onto her laptop, whatever Ed, Mal and an Admin from above try" {
+    for seed in CANARY_SEEDS { assert canary_story(seed)? == .None }
+}

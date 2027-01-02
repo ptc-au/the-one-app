@@ -100,9 +100,19 @@ priv fn require_to_take(snap: Snapshot, who: PersonId, from: WorkspaceId, to: Wo
 
 priv fn gives_someone_more(snap: Snapshot, from: WorkspaceId, to: WorkspaceId) -> bool {
     for person in snap.people.values_view() {
-        if effective_workspace_role(snap, person.id, to).rank() > effective_workspace_role(snap, person.id, from).rank() { return true }
+        if reach_of(snap, person.id, to).rank() > reach_of(snap, person.id, from).rank() { return true }
     }
     false
+}
+
+/// Someone's role in a workspace, or what they get to without one: the runner of their device reads all that is openly around it.
+priv fn reach_of(snap: Snapshot, person: PersonId, id: WorkspaceId) -> Role {
+    let role = effective_workspace_role(snap, person, id)
+    if can_read(role) { return role }
+    for device in snap.devices.values_view() {
+        if device.owner_id == .Some(person.clone()) && device.capabilities.run_harness && is_openly_within(snap, id, device.workspace_id) { return .Viewer }
+    }
+    role
 }
 
 /// Whether someone is an Admin there only by reaching into a private workspace, whatever lower role they were given in it.
@@ -110,11 +120,18 @@ priv fn is_admin_from_above(snap: Snapshot, who: PersonId, id: WorkspaceId) -> b
     can_manage(effective_workspace_role(snap, who, id)) && !can_manage(local_workspace_role(snap, who, id))
 }
 
-/// An Admin of the network reaches into everyone's private workspaces, but doesn't open them to get onto the devices that
-/// other people keep there. Nor do they open a personal workspace that is empty, because its person's next device goes there.
-priv fn require_devices_stay_personal(snap: Snapshot, who: PersonId, id: WorkspaceId) -> Result<(), DomainError> {
+/// An Admin from above neither opens a personal workspace nor moves it or what is in it, also when it is empty, because its
+/// person's next device goes there. Moving it would share it with the Admins of wherever it goes.
+priv fn require_stays_personal(snap: Snapshot, who: PersonId, id: WorkspaceId) -> Result<(), DomainError> {
     let is_personal = workspace_ancestors(snap, id).any { above => above.as_str().starts_with(PERSONAL_PREFIX) }
     if is_personal && is_admin_from_above(snap, who, id) { return forbidden("Only the person whose private workspace this is can share it") }
+    .Ok(())
+}
+
+/// An Admin of the network reaches into everyone's private workspaces, but doesn't open them to get onto the devices that
+/// other people keep there.
+priv fn require_devices_stay_personal(snap: Snapshot, who: PersonId, id: WorkspaceId) -> Result<(), DomainError> {
+    require_stays_personal(snap, who, id)?
     for device in snap.devices.values_view() {
         if is_openly_within(snap, device.workspace_id, id) { require_may_share(snap, who, device)? }
     }
@@ -146,6 +163,8 @@ priv fn require_to_move_thing(snap: Snapshot, who: PersonId, id: ThingId, to: Wo
         if owner == who { return require_in_workspace(snap, who, to, .Participant) }
         require_role(role, .Admin, thing.workspace_id, missing)?
         require_may_share(snap, who, device)?
+        // Its runner would show its owner what is there, so this takes what enrolling it there does.
+        if !can_read(reach_of(snap, owner, to)) { require_in_workspace(snap, who, to, .Admin)? }
     }
     require_role(role, .Editor, thing.workspace_id, missing)?
     require_in_workspace(snap, who, to, .Editor)?
@@ -215,8 +234,8 @@ priv fn check_person(snap: Snapshot, cmd: Command, who: PersonId, is_agent: bool
                 if changes_hands(snap, parent, new_parent_id) { require_in_workspace(snap, who, id, .Admin)? }
             }
             if holds_what_is_not_theirs(snap, who, id) { require_in_workspace(snap, who, id, .Admin)? }
-            // A private one stays closed wherever it goes.
-            if ws.private { .Ok(()) } else { require_devices_stay_personal(snap, who, id) }
+            // A private one stays closed wherever it goes, but for the Admins there.
+            if ws.private { require_stays_personal(snap, who, id) } else { require_devices_stay_personal(snap, who, id) }
         },
         .SetWorkspacePrivate { id, private } => {
             require_in_workspace(snap, who, id, .Admin)?

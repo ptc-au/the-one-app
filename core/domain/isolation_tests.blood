@@ -422,3 +422,41 @@ test "an Editor can't take a shared Thing or thread into their own workspace, an
     act(mut snap, "eve", send_laptop("eve", home_of("eve")))?
     assert snap.devices.get(laptop_of("eve"))?.workspace_id == home_of("eve")
 }
+
+test "an Admin from above can't hand someone's personal workspace, or what is in it, to others by moving it" {
+    let snap = neighbours()?
+    let (home, den, diary) = (home_of("eve"), WorkspaceId.new("den"), WorkspaceId.new("diary"))
+    act(mut snap, "ed", .CreateWorkspace { id: den.clone(), parent_id: WorkspaceId.global(), name: "Den", private: true })?
+    act(mut snap, "eve", .CreateWorkspace { id: diary.clone(), parent_id: home.clone(), name: "Diary", private: true })?
+    // Ed runs the den, and would get to take Eve's laptop out.
+    for id in [home.clone(), diary] {
+        for to in [den.clone(), in_team()] { assert refused(snap, "ann", .MoveWorkspace { id: id.clone(), new_parent_id: to.clone() }) is .Some(.Forbidden { .. }) }
+        assert refused(snap, "eve", .MoveWorkspace { id: id.clone(), new_parent_id: in_team() }).is_none()
+    }
+    // Ann still tidies up after people.
+    assert refused(snap, "ann", .ArchiveWorkspace { id: home }).is_none()
+}
+
+test "an Editor can't let an outsider read a private workspace through the outsider's device" {
+    let snap = with_plans()?
+    let (plans, den, nook) = (WorkspaceId.new("plans"), WorkspaceId.new("den"), WorkspaceId.new("nook"))
+    act(mut snap, "ed", .CreateWorkspace { id: den.clone(), parent_id: WorkspaceId.global(), name: "Den", private: true })?
+    act(mut snap, "ed", box_in("spy", .Some("mal"), den))?
+    let needs_admin = Option.Some(DomainError.AdminRequired { workspace_id: plans.clone() })
+    let plant: Command = .MoveThing { id: ThingId.for_device(DeviceId.new("spy")), workspace_id: plans.clone() }
+    assert refused(snap, "ed", box_in("bug", .Some("mal"), plans)) == needs_admin
+    assert refused(snap, "ed", plant) == needs_admin
+    act(mut snap, "eve", share(plans, "ed", .Admin))?
+    assert refused(snap, "ed", plant).is_none()
+    act(mut snap, "eve", share(plans, "ed", .Editor))?
+
+    // Nor from a private workspace of Ed's that is in there already.
+    act(mut snap, "ed", .MoveWorkspace { id: den.clone(), new_parent_id: plans.clone() })?
+    assert refused(snap, "ed", plant) == needs_admin
+
+    // And nothing goes to where the device is, also once Ed has no higher role there than in the plans.
+    act(mut snap, "ed", .SetWorkspacePrivate { id: den.clone(), private: false })?
+    act(mut snap, "ed", make_ws("nook", "den"))?
+    act(mut snap, "ed", share(den, "ed", .None))?
+    for to in [den, nook] { for cmd in takes(to) { assert refused(snap, "ed", cmd) == needs_admin && refused(snap, "eve", cmd).is_none() } }
+}

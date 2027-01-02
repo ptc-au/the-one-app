@@ -1,0 +1,255 @@
+namespace core.store
+
+// Random people change the network through the store, with lost answers that are asked for again. Every seed always tells the
+// same story, on SQLite and on Postgres.
+
+priv const STEPS: u64 = 200
+
+/// A xorshift64 generator of our own, so that no toolchain update changes what a seed does.
+@derive(Copy)
+priv struct Dice { state: u64 }
+
+priv fn Dice.roll(mut d: Dice, sides: u64) -> u64 {
+    d.state = d.state ^ (d.state << 13)
+    d.state = d.state ^ (d.state >> 7)
+    d.state = d.state ^ (d.state << 17)
+    d.state % sides
+}
+
+priv fn Dice.chance(mut d: Dice, percent: u64) -> bool { d.roll(100) < percent }
+
+priv fn Dice.pick(mut d: Dice, from_these: [str]) -> str { from_these[d.roll(from_these.len())].clone() }
+
+priv fn Dice.place(mut d: Dice) -> core.domain.WorkspaceId {
+    core.domain.WorkspaceId.new(d.pick(["global", "personal-ann", "personal-eve", "personal-ed", "w-0", "w-1", "w-2", "w-3", "w-4", "w-5"]))
+}
+
+priv fn Dice.thing(mut d: Dice) -> core.domain.ThingId {
+    core.domain.ThingId.new(d.pick(["t-0", "t-1", "t-2", "t-3", "t-4", "t-5", "k-0", "k-1", "k-2", "device-eve-laptop", "device-ed-laptop", "device-d-0", "device-d-1"]))
+}
+
+priv fn Dice.device(mut d: Dice) -> core.domain.DeviceId { core.domain.DeviceId.new(d.pick(["ann-laptop", "eve-laptop", "ed-laptop", "d-0", "d-1", "d-2"])) }
+
+priv fn Dice.person(mut d: Dice) -> core.domain.PersonId { core.domain.PersonId.new(d.pick(["ann", "eve", "ed", "pat", "p-B", "p-a"])) }
+
+priv fn Dice.numbered(mut d: Dice, kind: str, count: u64) -> str { "$kind-${d.roll(count)}" }
+
+priv fn Dice.maybe<T>(mut d: Dice, percent: u64, move value: T) -> Option<T> { if d.chance(percent) { .Some(value) } else { .None } }
+
+/// Any command that a person can think of, in their own name.
+priv fn Dice.command_of(mut d: Dice, me: core.domain.PersonId, step: u64) -> core.domain.Command {
+    let thread = core.domain.ThreadId.new(d.numbered("s", 5))
+    let channel = core.domain.ChannelId.new(d.numbered("c", 4))
+    let group = core.domain.GroupId.new(d.numbered("g", 2))
+    match d.roll(34) {
+        0 | 1 => .CreateWorkspace { id: d.place(), parent_id: d.place(), name: "Workspace $step", private: d.chance(40) },
+        2 | 3 => .MoveWorkspace { id: d.place(), new_parent_id: d.place() },
+        4 => .SetWorkspacePrivate { id: d.place(), private: d.chance(50) },
+        5 => .ArchiveWorkspace { id: d.place() },
+        6 | 7 => .UnarchiveWorkspace { id: d.place() },
+        8 | 9 | 10 => {
+            let id = d.thing()
+            let kind = if id.as_str().starts_with("k-") { core.domain.SECRET_KIND } else { "doc" }
+            .CreateThing { id, workspace_id: d.place(), kind, name: "Thing $step", payload_json: "{}", override_of: d.maybe(40, d.thing()), disabled: d.chance(20) }
+        },
+        11 => .UpdateThing { id: d.thing(), name: "Renamed $step", payload_json: "{\"v\":$step}", disabled: d.maybe(50, d.chance(50)) },
+        12 | 13 => .MoveThing { id: d.thing(), workspace_id: d.place() },
+        14 => if d.chance(50) { .ArchiveThing { id: d.thing() } } else { .UnarchiveThing { id: d.thing() } },
+        15 | 16 | 17 => .SetRoleGrant {
+            target: if d.chance(80) { .Workspace(d.place()) } else { .Thing(d.thing()) },
+            subject: if d.chance(75) { .Person(d.person()) } else { .Group(group) },
+            role: [core.domain.Role.None, .None, .Viewer, .Participant, .Editor, .Admin][d.roll(6)],
+        },
+        18 => match d.roll(5) {
+            0 => .CreatePerson { id: d.person(), name: "Person $step", email: "p$step@example.com" },
+            1 => .RemovePerson { id: d.person() },
+            2 | 3 => .AddGroupMember { group_id: group, person_id: d.person() },
+            _ => .RemoveGroupMember { group_id: group, person_id: d.person() },
+        },
+        19 => .CreateGroup { id: group, name: "Group $step" },
+        20 | 21 => {
+            let id = d.device()
+            .Join {
+                person_id: me.clone(), name: me.as_str().to_owned(), email: "${me.as_str()}@example.com", device_id: id.clone(), device_name: "Device $step", platform: .Linux,
+                capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "ep-${id.as_str()}", workspace_id: d.maybe(50, d.place()),
+            }
+        },
+        22 => match d.roll(4) {
+            0 => .RemoveDevice { id: d.device() },
+            1 => .RenameDevice { id: d.device(), name: "Renamed $step" },
+            _ => .AddThingComment { id: core.domain.ThingCommentId.new(d.numbered("n", 6)), thing_id: d.thing(), actor_id: me.clone(), body: "Comment $step" },
+        },
+        23 => .CreateChannel { id: channel, workspace_id: d.place(), name: "room", topic: "", private: d.chance(50) },
+        24 => match d.roll(4) {
+            0 => .ArchiveChannel { id: channel },
+            1 => .UnarchiveChannel { id: channel },
+            _ => .UpdateChannel { id: channel, name: "room $step", topic: "", private: d.chance(50) },
+        },
+        25 | 26 => .PostChannelMessage {
+            id: core.domain.ChannelMessageId.new("p-$step"), channel_id: channel, parent_id: .None, author_id: .Some(me.clone()), agent_thing_id: .None, content: "Post $step", parts: [],
+        },
+        27 => .ToggleReaction { channel_id: channel, message_id: core.domain.ChannelMessageId.new("p-${d.roll(step + 1)}"), emoji: "👍", person_id: me.clone() },
+        28 | 29 => .CreateThread {
+            id: thread.clone(), workspace_id: d.place(), actor_id: me.clone(), device_id: d.maybe(70, d.device()), title: "Chat $step",
+            parent_thread_id: d.maybe(25, core.domain.ThreadId.new(d.numbered("s", 5))), effort: d.maybe(30, "high"),
+        },
+        30 => .ConfigureThread {
+            thread_id: thread.clone(), actor_id: .Some(me.clone()), device_id: d.maybe(50, d.device()), harness: d.maybe(50, d.pick(["codex", "claude-code"])), model: d.maybe(50, "model-$step"),
+            effort: d.maybe(30, "low"), worktree_path: d.maybe(30, "/work/$step"),
+        },
+        31 => .AppendMessage { id: core.domain.MessageId.new("m-$step"), thread_id: thread, author_id: .Some(me.clone()), role: "user", content: "Message $step", parts: [] },
+        32 => .MoveThread { id: thread, workspace_id: d.place() },
+        _ => match d.roll(4) {
+            0 => .CancelThread { thread_id: thread },
+            1 => .ArchiveThread { id: thread },
+            2 => .UnarchiveThread { id: thread },
+            _ => .SetThreadSchedule { thread_id: thread, cron: d.maybe(70, "Every hour") },
+        },
+    }
+}
+
+/// What only the server does, so that the stories don't end with everyone offline.
+priv fn Dice.command_of_server(mut d: Dice) -> core.domain.Command {
+    if d.chance(60) { return .SetDeviceOnline { id: d.device(), online: d.chance(80), keep_threads: d.chance(50) } }
+    .SetThreadStatus { thread_id: core.domain.ThreadId.new(d.numbered("s", 5)), status: if d.chance(70) { .Working } else { .Failed { reason: "No" } } }
+}
+
+priv fn reads_place(snap: core.domain.Snapshot, me: core.domain.PersonId, id: core.domain.WorkspaceId) -> bool { core.domain.can_read(core.domain.effective_workspace_role(snap, me, id)) }
+
+/// Whether an event that `actor` is shown again is about something that they may read now.
+priv fn may_still_read(snap: core.domain.Snapshot, actor: core.domain.Actor, event: core.domain.Event) -> bool {
+    let .Some(me) = actor.person() else { return event is .Hidden }
+    match event {
+        .Hidden => true,
+        .WorkspaceCreated { id, .. } | .WorkspaceMoved { id, .. } | .WorkspacePrivacyChanged { id, .. } | .WorkspaceArchived { id } | .WorkspaceUnarchived { id }
+        | .RoleGrantSet { target: .Workspace(id), .. } => reads_place(snap, me, id),
+        .ThingCreated { id, .. } | .ThingUpdated { id, .. } | .ThingMoved { id, .. } | .ThingArchived { id } | .ThingUnarchived { id } | .RoleGrantSet { target: .Thing(id), .. }
+        | .ThingCommentAdded { thing_id: id, .. } | .DeviceEnrolled { thing_id: id, .. } => {
+            let is_own = snap.devices.values_view().to_vec().any { one => one.thing_id == id && one.owner_id == .Some(me.clone()) }
+            is_own || core.domain.can_read(core.domain.effective_thing_role(snap, me, id))
+        },
+        .ThreadCreated { id, .. } | .ThreadConfigured { thread_id: id, .. } | .ThreadScheduleSet { thread_id: id, .. } | .ThreadStatusChanged { thread_id: id, .. }
+        | .ThreadCancelRequested { thread_id: id } | .MessageAppended { thread_id: id, .. } | .ThreadMoved { id, .. } | .ThreadArchived { id, .. }
+        | .ThreadUnarchived { id, .. } => snap.threads.get_view(id) is .Some(thread) && reads_place(snap, me, thread.workspace_id),
+        .ChannelCreated { id, .. } | .ChannelUpdated { id, .. } | .ChannelArchived { id, .. } | .ChannelUnarchived { id, .. } | .ChannelMessagePosted { channel_id: id, .. }
+        | .ReactionToggled { channel_id: id, .. } => {
+            let .Some(channel) = snap.channels.get_view(id) else { return false }
+            if channel.private { core.domain.effective_workspace_role(snap, me, channel.workspace_id) == .Admin } else { reads_place(snap, me, channel.workspace_id) }
+        },
+        _ => core.domain.is_active(snap, me),
+    }
+}
+
+priv struct Asked { actor: core.domain.Actor, cmd: core.domain.Command, req_id: str, answer: ApplyResult }
+
+/// Asks for an old answer again. It is the same one and nothing happens, and whoever may no longer read what it is about is
+/// shown nothing of it. Returns how many of its events were held back.
+priv fn ask_again(asked: Asked, now_ms: i64) -> u64 needs { sql.Db, std.Log } fails { StoreError } {
+    let (head, before) = load_snapshot_at_head()?
+    let again = apply_at(asked.cmd, now_ms, asked.actor, .Some(asked.req_id.clone()))?
+    assert again.seq == asked.answer.seq && again.events == asked.answer.events && again.effects.is_empty()
+    let (head_after, snap) = load_snapshot_at_head()?
+    assert head_after == head && snap == before
+    let sight = core.domain.sight_of(snap, asked.actor)
+    let shown = core.domain.visible_events(snap, sight, again.events, sight.devices(snap))
+    for item in shown { assert may_still_read(snap, asked.actor, item.event) }
+    let hidden: u64 = 0
+    for item in shown { if item.event is .Hidden { hidden += 1 } }
+    hidden
+}
+
+/// Someone writes, reads or deletes a secret. Only an Editor gets to it, and nobody finds its value in the log or the state.
+priv fn use_a_secret(mut d: Dice, mut values: Map<core.domain.ThingId, str>, step: u64, now_ms: i64) needs { sql.Db, std.Log } fails { StoreError } {
+    let (who, id) = (d.person(), core.domain.ThingId.new(d.numbered("k", 3)))
+    let before = load_snapshot()?
+    let may = before.things.get_view(id) is .Some(thing) && core.domain.can_write(core.domain.effective_workspace_role(before, who, thing.workspace_id))
+    let value = "sk-hunter-$step-0123456789"
+    let done: Result<ApplyResult, StoreError> = if d.chance(75) { try set_secret_at(who, id, value, .None, d.maybe(50, "Note $step"), now_ms) } else { try delete_secret(who, id) }
+    match done {
+        .Ok(result) => {
+            assert may && !std.json.encode(result.events).contains("sk-hunter")
+            if result.events[0].event is .ThingUpdated { payload_json, .. } && payload_json.contains("masked_tail") { values.insert(id.clone(), value) } else { let _ = values.remove(id) }
+        },
+        .Err(.Domain(_)) => {},
+        .Err(e) => fail e,
+    }
+    match try read_secret(who, id) {
+        .Ok(read) => assert may && values.get_cloned(id) == .Some(read.clone()),
+        .Err(.Domain(_)) => {},
+        .Err(e) => fail e,
+    }
+}
+
+/// Runs the story of `seed`, and returns what the network looks like after it.
+priv fn store_story(seed: u64) -> core.domain.Snapshot needs { sql.Db, std.Log } fails { StoreError, sql.Error } {
+    migrate()?
+    let d = Dice { state: seed ^ 0x9E3779B97F4A7C15 }
+    for name in ["ann", "eve", "ed"] {
+        let _ = apply_at(.Join {
+            person_id: core.domain.PersonId.new(name), name: name.clone(), email: "$name@example.com", device_id: core.domain.DeviceId.new("$name-laptop"), device_name: "Laptop",
+            platform: .Linux, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "ep-$name-laptop", workspace_id: .None,
+        }, 1)?
+    }
+    let asked: Vec<Asked> = []
+    let values: Map<core.domain.ThingId, str> = Map.new()
+    let (taken, held_back): (u64, u64) = (0, 0)
+    for step in 0..STEPS * 20 {
+        if taken == STEPS { break }
+        // Now and then the clock goes back.
+        let now_ms = 1_000_000 + step.to_i64() * 1_000 - (if d.chance(10) { 30_000 } else { 0 })
+        if d.chance(4) { use_a_secret(mut d, mut values, step, now_ms)? }
+        if asked.len() > 0 && d.chance(10) { held_back += ask_again(asked[d.roll(asked.len())], now_ms)? }
+        let me = d.person()
+        let (actor, cmd): (core.domain.Actor, core.domain.Command) = if d.chance(15) { (.Server, d.command_of_server()) } else {
+            (if d.chance(25) { .Agent(me.clone()) } else { .Person(me.clone()) }, d.command_of(me, step))
+        }
+        let req_id = d.maybe(50, "r-$step")
+        match try apply_at(cmd, now_ms, actor, req_id) {
+            .Ok(answer) => {
+                if answer.events.is_empty() { continue }
+                taken += 1
+                if req_id is .Some(rid) { asked.push(Asked { actor: actor.clone(), cmd: cmd.clone(), req_id: rid.clone(), answer: answer.clone() }) }
+                if taken % 10 == 0 { assert replayed()? == load_snapshot()? }
+            },
+            .Err(.Domain(_)) => {},
+            .Err(e) => fail e,
+        }
+    }
+    for one in asked { held_back += ask_again(one, 5_000_000)? }
+    let snap = load_snapshot()?
+    assert replayed()? == snap
+    for item in events_since(0)? { assert !std.json.encode(item.event).contains("sk-hunter") }
+    // Otherwise the story had too little in it to say anything.
+    assert taken == STEPS && asked.len() > 50 && held_back > 10
+    snap
+}
+
+test "whatever people do and ask for again, the tables hold what the log says and old answers show nothing new" {
+    for seed in [1u64, 2, 3] {
+        provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } { let _ = store_story(seed)? }
+    }
+}
+
+@tag("pg")
+test "the same story on Postgres ends the same way as on SQLite" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, crypto.Unaudited, tls.Disabled } {
+        let .Some(url) = std.sys.Env.var("ONE_PG_URL") else {
+            std.test.fail_msg("ONE_PG_URL must be set to run @tag(\"pg\") tests")
+            return
+        }
+        let admin = sql.pg.Pool.open_url(url)?
+        defer sql.pg.Pool.close(move admin)
+        let name = "one_store_story"
+        provide { sql.pg.Pooled(admin) } {
+            let _ = sql.exec("DROP DATABASE IF EXISTS $name WITH (FORCE)", [])?
+            let _ = sql.exec("CREATE DATABASE $name", [])?
+        }
+        {
+            let pool = sql.pg.Pool.open_url(replace_pg_db_name(url, name))?
+            defer sql.pg.Pool.close(move pool)
+            let on_sqlite = provide { sql.sqlite.Memory } { store_story(1)? }
+            provide { sql.pg.Pooled(pool) } { assert store_story(1)? == on_sqlite }
+        }
+        provide { sql.pg.Pooled(admin) } { let _ = sql.exec("DROP DATABASE IF EXISTS $name WITH (FORCE)", [])? }
+    }
+}

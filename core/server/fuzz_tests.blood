@@ -1,0 +1,211 @@
+namespace core.server
+
+// Four connections follow a network in which random things happen: rights come and go, rows get damaged and connections drop.
+
+priv const STEPS: u64 = 100
+// In the names of what only Eve may ever see.
+priv const WHISPER: str = "whisper-"
+
+/// A xorshift64 generator of our own, so that no toolchain update changes what a seed does.
+@derive(Copy)
+priv struct Dice { state: u64 }
+
+priv fn Dice.roll(mut d: Dice, sides: u64) -> u64 {
+    d.state = d.state ^ (d.state << 13)
+    d.state = d.state ^ (d.state >> 7)
+    d.state = d.state ^ (d.state << 17)
+    d.state % sides
+}
+
+priv fn Dice.chance(mut d: Dice, percent: u64) -> bool { d.roll(100) < percent }
+
+priv fn Dice.pick(mut d: Dice, from_these: [str]) -> str { from_these[d.roll(from_these.len())].clone() }
+
+/// Never Eve's vault, whose things stay hers.
+priv fn Dice.place(mut d: Dice) -> core.domain.WorkspaceId { core.domain.WorkspaceId.new(d.pick(["global", "team", "lab", "den", "attic", "w-0", "w-1"])) }
+
+priv fn Dice.thing(mut d: Dice) -> core.domain.ThingId { core.domain.ThingId.new(d.pick(["n-0", "n-1", "n-2", "n-3", "a-0", "a-1", "device-rig", "device-ed-laptop"])) }
+
+/// Eve stays the only Admin of everything, so the vault is closed to all others.
+priv fn Dice.role_in(mut d: Dice, place: core.domain.WorkspaceId) -> core.domain.Role {
+    [core.domain.Role.None, .Viewer, .Participant, .Editor, .Admin][d.roll(if place.is_global() { 4 } else { 5 })]
+}
+
+priv fn Dice.command(mut d: Dice, me: core.domain.PersonId, step: u64) -> core.domain.Command {
+    let thread = core.domain.ThreadId.new(d.pick(["s-0", "s-1", "s-2"]))
+    let channel = core.domain.ChannelId.new(d.pick(["c-0", "c-1", "c-2"]))
+    let crew = core.domain.GroupId.new("crew")
+    let person = d.pick(["ed", "vic", "ray"])
+    match d.roll(30) {
+        0 | 1 => .CreateWorkspace { id: core.domain.WorkspaceId.new(d.pick(["w-0", "w-1"])), parent_id: d.place(), name: "Workspace $step", private: d.chance(50) },
+        2 | 3 => .MoveWorkspace { id: d.place(), new_parent_id: d.place() },
+        4 => .SetWorkspacePrivate { id: d.place(), private: d.chance(50) },
+        5 => if d.chance(40) { .ArchiveWorkspace { id: d.place() } } else { .UnarchiveWorkspace { id: d.place() } },
+        6 | 7 | 8 | 9 => {
+            let place = d.place()
+            grant(person, place, d.role_in(place))
+        },
+        10 => {
+            let place = d.place()
+            .SetRoleGrant { target: .Workspace(place.clone()), subject: .Group(crew), role: d.role_in(place) }
+        },
+        11 => if d.chance(60) { .AddGroupMember { group_id: crew, person_id: core.domain.PersonId.new(person) } } else { .RemoveGroupMember { group_id: crew, person_id: core.domain.PersonId.new(person) } },
+        12 | 13 => put_note(d.pick(["n-0", "n-1", "n-2", "n-3"]), d.place()),
+        14 => put_agent(d.pick(["a-0", "a-1"]), d.place()),
+        15 => .UpdateThing { id: d.thing(), name: "Renamed $step", payload_json: "{}", disabled: .None },
+        16 | 17 => .MoveThing { id: d.thing(), workspace_id: d.place() },
+        18 => .SetRoleGrant { target: .Thing(d.thing()), subject: .Person(core.domain.PersonId.new(person)), role: d.role_in(core.domain.WorkspaceId.global()) },
+        19 => put_channel(d.pick(["c-0", "c-1", "c-2"]), d.place(), d.chance(50)),
+        20 => .UpdateChannel { id: channel, name: "Room $step", topic: "", private: d.chance(50) },
+        21 | 22 => .PostChannelMessage {
+            id: core.domain.ChannelMessageId.new("p-$step"), channel_id: channel, parent_id: .None, author_id: .Some(me.clone()), agent_thing_id: .None, content: "Post $step", parts: [],
+        },
+        23 | 24 => .CreateThread {
+            id: thread, workspace_id: d.place(), actor_id: me.clone(), device_id: if d.chance(70) { .Some(device(d.pick(["rig", "eve-laptop"]))) } else { .None }, title: "Chat $step",
+        },
+        25 => .ConfigureThread { thread_id: thread, actor_id: .Some(me.clone()), device_id: .Some(device(d.pick(["rig", "eve-laptop"]))), harness: .None, model: .None },
+        26 => .MoveThread { id: thread, workspace_id: d.place() },
+        27 => .AppendMessage { id: core.domain.MessageId.new("m-$step"), thread_id: thread, author_id: .Some(me.clone()), role: "user", content: "Message $step", parts: [] },
+        28 => if d.chance(50) { .RemoveDevice { id: device("rig") } } else { .RenameDevice { id: device("rig"), name: "Rig $step" } },
+        _ => enroll("rig", "ray", d.place()),
+    }
+}
+
+/// Something that Eve does in the vault.
+priv fn Dice.whisper(mut d: Dice, step: u64) -> core.domain.Command {
+    match d.roll(3) {
+        0 => put_note("$WHISPER$step", vault()),
+        1 => put_channel("$WHISPER$step", vault(), d.chance(50)),
+        _ => remark("$WHISPER$step", "plot"),
+    }
+}
+
+priv fn Hub.is_cut_off(hub: Hub, client: u64) -> bool { hub.peers.any { p => p.client_id == client && p.ws.is_closing() } }
+
+/// A connection, and the copy of the network that it keeps.
+priv struct Fan {
+    actor: core.domain.Actor,
+    client: u64,
+    sync: core.wire.ClientSync,
+    shown: u64,
+    hidden: u64,
+    snapshots: u64,
+}
+
+priv fn Fan.connect(mut f: Fan, mut hub: Hub) needs { sql.Db, std.Log, std.sys.Clock } {
+    f.sync.disconnected()
+    f.client = attach_ok(mut hub, 0)
+    let (after_seq, epoch) = (f.sync.last_seq, f.sync.epoch.clone())
+    tell(mut hub, f.client, match f.actor {
+        .Runner(id) => .Subscribe { after_seq, person_id: .None, device_id: .Some(id.clone()), epoch, runner_id: .Some("one") },
+        who => .Subscribe { after_seq, person_id: who.person(), device_id: .None, epoch },
+    })
+}
+
+/// Takes in what the connection got since the network was `before`. It misses no event, and gets none that it may not see.
+priv fn Fan.hear(mut f: Fan, mut hub: Hub, before: core.domain.Snapshot) needs { sql.Db } fails { core.store.StoreError, std.Malformed, std.json.Bad } {
+    let snap = core.store.load_snapshot()?
+    let sight = core.domain.sight_of(snap, f.actor)
+    let had = core.domain.sight_of(before, f.actor).devices(before)
+    let is_eve = f.actor.person() == .Some(core.domain.PersonId.new("eve"))
+    for msg in told(mut hub, f.client)? {
+        assert is_eve || !std.json.encode(msg).contains(WHISPER)
+        match msg {
+            .Snapshot { snapshot, .. } => {
+                assert snapshot == core.domain.visible_in(snap, sight)
+                f.snapshots += 1
+            },
+            .EventBatch { events } => {
+                let next = f.sync.last_seq + 1
+                for item in events {
+                    assert item.seq == next
+                    next += 1
+                    if item.event is .Hidden { f.hidden += 1 } else { f.shown += 1 }
+                }
+                assert core.domain.visible_events(snap, sight, events, had) == events
+            },
+            // The events of an answer came before it.
+            .CommandOk { seq, .. } => assert seq <= f.sync.last_seq,
+            .ProtocolError { .. } => assert false,
+            _ => {},
+        }
+        let _ = f.sync.receive(msg)
+    }
+    if hub.is_cut_off(f.client) { return }
+    assert f.sync.action() == .Ready && f.sync.last_seq == core.store.head_seq()?
+    assert f.sync.snapshot == core.domain.visible_in(snap, sight)
+}
+
+priv fn live_story(seed: u64) needs { sql.Db, std.Log, std.sys.Clock } fails { sql.Error, core.store.StoreError, std.Malformed, std.json.Bad } {
+    let d = Dice { state: seed ^ 0x9E3779B97F4A7C15 }
+    let hub = open_for_eve()?
+    let root = core.domain.WorkspaceId.global()
+    for cmd in [
+        join_as("ed"), add_person("vic"), add_person("ray"), grant("ed", root, .Editor), grant("vic", root, .Viewer), grant("ray", root, .Participant),
+        new_workspace("team"), .CreateWorkspace { id: core.domain.WorkspaceId.new("lab"), parent_id: core.domain.WorkspaceId.new("team"), name: "Lab", private: false },
+        .CreateWorkspace { id: core.domain.WorkspaceId.new("den"), parent_id: root.clone(), name: "Den", private: true },
+        .CreateWorkspace { id: core.domain.WorkspaceId.new("attic"), parent_id: core.domain.WorkspaceId.new("team"), name: "Attic", private: true },
+        .CreateWorkspace { id: vault(), parent_id: root, name: "${WHISPER}vault", private: true }, .CreateGroup { id: core.domain.GroupId.new("crew"), name: "Crew" },
+        enroll("rig", "ray", core.domain.WorkspaceId.new("team")), .SetDeviceOnline { id: device("eve-laptop"), online: true },
+        .CreateThread { id: core.domain.ThreadId.new("plot"), workspace_id: vault(), actor_id: core.domain.PersonId.new("eve"), device_id: .Some(device("eve-laptop")), title: "Plot" },
+    ] { let _ = core.store.apply(cmd)? }
+    hub.publish()?
+    let actors: Vec<core.domain.Actor> = [.Person(core.domain.PersonId.new("eve")), .Person(core.domain.PersonId.new("ed")), .Person(core.domain.PersonId.new("vic")), .Runner(device("rig"))]
+    let fans = [Fan { actor: actor.clone(), client: 0, sync: core.wire.ClientSync.new(), shown: 0, hidden: 0, snapshots: 0 } for actor in actors]
+    for f in mut fans { f.connect(mut hub) }
+    let now = core.store.load_snapshot()?
+    for f in mut fans { f.hear(mut hub, now)? }
+
+    let (taken, damaged, returned): (u64, u64, u64) = (0, 0, 0)
+    for step in 0..STEPS * 20 {
+        if taken >= STEPS { break }
+        let before = hub.snapshot.clone()
+        let head = core.store.head_seq()?
+        // Ray has no app open, so only what the others do comes through a connection.
+        let me = core.domain.PersonId.new(d.pick(["eve", "eve", "eve", "ed", "ed", "vic", "ray"]))
+        let cmd = if d.chance(8) { d.whisper(step) } else { d.command(me, step) }
+        let is_whisper = std.json.encode(cmd).contains(WHISPER)
+        let actor: core.domain.Actor = .Person(if is_whisper { core.domain.PersonId.new("eve") } else { me })
+        if fans.find_index({ f => f.actor == actor }) is .Some(at) && d.chance(50) {
+            tell(mut hub, fans[at].client, .Command { req_id: "r-$step", cmd })
+        } else {
+            match try core.store.apply(cmd, actor) {
+                .Ok(_) | .Err(core.store.StoreError.Domain(_)) => {},
+                .Err(e) => fail e,
+            }
+        }
+        if core.store.head_seq()? == head { continue }
+        taken += 1
+        // Sometimes the newest row is damaged, and sometimes more happens before the hub gets to it.
+        if hub.seq < core.store.head_seq()? {
+            if d.chance(25) {
+                lose_last_event(d.chance(50))?
+                damaged += 1
+            }
+            if d.chance(40) { let _ = core.store.apply(d.whisper(step + STEPS * 100), .Person(core.domain.PersonId.new("eve")))? }
+        }
+        hub.publish()?
+        for f in mut fans { f.hear(mut hub, before)? }
+
+        // Connections drop, and the runner's ends with its device. They come back to where they were.
+        for f in mut fans {
+            if !hub.is_cut_off(f.client) && !d.chance(4) { continue }
+            returned += 1
+            let was = hub.snapshot.clone()
+            hub.detach(f.client)
+            f.connect(mut hub)
+            f.hear(mut hub, was)?
+        }
+        let now = hub.snapshot.clone()
+        for f in mut fans { f.hear(mut hub, now)? }
+    }
+    // Otherwise the story had too little in it to say anything.
+    assert taken == STEPS && damaged > 3 && returned > 5
+    for f in fans { assert f.shown > 10 && f.snapshots > 5 && (f.hidden > 30 || f.actor.person() == .Some(core.domain.PersonId.new("eve"))) }
+}
+
+test "whatever happens, every connection misses nothing, gets nothing it may not see, and has just what it may" {
+    for seed in [1u64, 2, 3, 4] {
+        provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } { live_story(seed)? }
+    }
+}
