@@ -236,19 +236,21 @@ priv fn rights_of_runner(snap: Snapshot, id: DeviceId) -> Rights {
     if !device.capabilities.run_harness { return out }
     if device.owner_id is .Some(owner) { out = rights_of_person(snap, owner) }
     out.is_known = true
-    out.open.insert(device.workspace_id.clone())
+    let around = ancestry(snap, device.workspace_id)
+    if device.owner_id.is_none() { out.open.insert(device.workspace_id.clone()) }
     // Goes down a level at a time, and stops at what is private.
     for _ in 0..snap.workspaces.len() {
         for ws in snap.workspaces.values_view() {
             if !ws.private && ws.parent_id is .Some(parent) && out.open.contains(parent) { out.open.insert(ws.id.clone()) }
         }
     }
-    for ws in ancestry(snap, device.workspace_id) { out.above.insert(ws.clone()) }
+    if out.reads(device.workspace_id) { for ws in around { out.above.insert(ws.clone()) } }
     for ws in out.above.items_view() { out.outlines.insert(ws.clone()) }
     for thread in snap.threads.values_view() {
         if thread.device_id != .Some(id.clone()) { continue }
         out.runs.insert(thread.id.clone())
         for ws in ancestry(snap, thread.workspace_id) { out.outlines.insert(ws.clone()) }
+        for ws in around { out.outlines.insert(ws.clone()) }
     }
     out
 }
@@ -342,6 +344,9 @@ priv fn broken_structure(snap: Snapshot) -> Option<str> {
     for thread in snap.threads.values_view() {
         if !snap.workspaces.contains(thread.workspace_id) { return .Some("${thread.id} is nowhere") }
         if thread.device_id is .Some(id) && !snap.devices.contains(id) { return .Some("${thread.id} is on the missing device $id") }
+        if thread.parent_thread_id is .Some(id) && !(snap.threads.get_view(id) is .Some(parent) && parent.workspace_id == thread.workspace_id) {
+            return .Some("${thread.id} isn't where the thread that delegated it is")
+        }
     }
     for channel in snap.channels.values_view() { if !snap.workspaces.contains(channel.workspace_id) { return .Some("${channel.id} is nowhere") } }
     for comment in snap.thing_comments.values_view() {

@@ -68,8 +68,8 @@ test "an Admin from above can't open someone's private workspace to get onto the
         share(home, "ann", .Admin), share(shed, "ann", .Participant), Command.SetWorkspacePrivate { id: home.clone(), private: false },
         .MoveWorkspace { id: shed.clone(), new_parent_id: root.clone() }, send_laptop("eve", root), send_laptop("eve", home_of("ann")),
     ] { assert refused(snap, "ann", cmd) is .Some(.Forbidden { .. }) }
-    // Taking a role away gets nobody in.
-    assert refused(snap, "ann", share(home, "ed", .None)).is_none()
+    // Nor locks Eve out of it.
+    for place in [home.clone(), shed.clone()] { assert refused(snap, "ann", share(place, "eve", .None)) is .Some(.Forbidden { .. }) }
 
     // With nothing in it, it still waits for Eve's next device. Another private workspace without a device is Ann's to open.
     act(mut snap, "eve", send_laptop("eve", root))?
@@ -174,6 +174,9 @@ test "an Editor can't carry a private workspace out through a private one that t
         assert refused(snap, "ed", .MoveWorkspace { id: trap.clone(), new_parent_id: place.clone() }) == .Some(.AdminRequired { workspace_id: plans.clone() })
     }
     act(mut snap, "ed", share(trap, "mal", .Viewer))?
+    // Ed runs the trap, so a device goes in only once Ed lets Eve in.
+    assert refused(snap, "eve", take(ThingId.for_device(DeviceId.new("plans-box")), trap)) is .Some(.Forbidden { .. })
+    act(mut snap, "ed", share(trap, "eve", .Editor))?
     for cmd in takes(trap) { assert refused(snap, "eve", cmd).is_none() }
     for cmd in takes(WorkspaceId.global()) { assert refused(snap, "ed", cmd) is .Some(.AdminRequired { .. }) && refused(snap, "eve", cmd).is_none() }
 
@@ -401,6 +404,8 @@ test "an Editor can't take a shared Thing or thread into their own workspace, an
     decide_and_apply(mut snap, box_in("box", .None, team))?
     act(mut snap, "ann", share(open, "ed", .Admin))?
     act(mut snap, "ed", .CreateWorkspace { id: den.clone(), parent_id: root.clone(), name: "Den", private: true })?
+    // A device goes into the den only for who was let in.
+    act(mut snap, "ed", share(den, "ann", .Editor))?
     for to in [den.clone(), open] {
         let shared = snap.clone()
         act(mut shared, "ed", share(to, "mal", .Viewer))?
@@ -437,6 +442,13 @@ test "an Admin from above can't hand someone's personal workspace, or what is in
     assert refused(snap, "ann", .ArchiveWorkspace { id: home }).is_none()
 }
 
+/// Whether the device's runner gets anything that `with_plans` put in "plans".
+priv fn shows_plans(snap: Snapshot, device: DeviceId) -> bool {
+    let shown = visible_in(snap, sight_of_runner(snap, device))
+    ["doc", "key", "device-plans-box"].any { id => shown.things.contains(ThingId.new(id)) } || shown.threads.contains(ThreadId.new("talk"))
+        || ["plans", "drafts"].any { id => shown.workspaces.contains(WorkspaceId.new(id)) }
+}
+
 test "an Editor can't let an outsider read a private workspace through the outsider's device" {
     let snap = with_plans()?
     let (plans, den, nook) = (WorkspaceId.new("plans"), WorkspaceId.new("den"), WorkspaceId.new("nook"))
@@ -454,9 +466,137 @@ test "an Editor can't let an outsider read a private workspace through the outsi
     act(mut snap, "ed", .MoveWorkspace { id: den.clone(), new_parent_id: plans.clone() })?
     assert refused(snap, "ed", plant) == needs_admin
 
-    // And nothing goes to where the device is, also once Ed has no higher role there than in the plans.
+    // And the device doesn't show what goes to where it is, once Ed has no higher role there than in the plans.
     act(mut snap, "ed", .SetWorkspacePrivate { id: den.clone(), private: false })?
     act(mut snap, "ed", make_ws("nook", "den"))?
     act(mut snap, "ed", share(den, "ed", .None))?
-    for to in [den, nook] { for cmd in takes(to) { assert refused(snap, "ed", cmd) == needs_admin && refused(snap, "eve", cmd).is_none() } }
+    for to in [den.clone(), nook.clone()] {
+        for cmd in takes(to) { act(mut snap, "ed", cmd)? }
+        assert !shows_plans(snap, DeviceId.new("spy"))
+        for id in [den.clone(), nook.clone()] { assert !visible_in(snap, sight_of_runner(snap, DeviceId.new("spy"))).workspaces.contains(id) }
+    }
+}
+
+test "an Admin from above can't hand over a laptop by moving the private workspace that it is in" {
+    let snap = with_plans()?
+    let (plans, den) = (WorkspaceId.new("plans"), WorkspaceId.new("den"))
+    act(mut snap, "ed", .CreateWorkspace { id: den.clone(), parent_id: WorkspaceId.global(), name: "Den", private: true })?
+    let move_it: Command = .MoveWorkspace { id: plans.clone(), new_parent_id: den }
+    assert refused(snap, "ann", move_it).is_none()
+    act(mut snap, "eve", send_laptop("eve", plans))?
+    assert refused(snap, "ann", move_it) is .Some(.Forbidden { .. })
+    assert refused(snap, "eve", .MoveWorkspace { id: plans, new_parent_id: in_team() }).is_none()
+}
+
+test "someone's own laptop shows them nothing of a private workspace once they lose their role in it" {
+    let snap = with_plans()?
+    let plans = WorkspaceId.new("plans")
+    let spy = laptop_of("mal")
+    act(mut snap, "eve", share(plans, "mal", .Participant))?
+    act(mut snap, "mal", send_laptop("mal", plans))?
+    for name in ["eve", "mal"] { decide_and_apply(mut snap, .SetDeviceOnline { id: laptop_of(name), online: true })? }
+    assert shows_plans(snap, spy)
+
+    act(mut snap, "eve", share(plans, "mal", .None))?
+    assert !shows_plans(snap, spy)
+    let sight = sight_of_runner(snap, spy)
+    assert sight.workspaces == sight_of_person(snap, who("mal")).workspaces && !sight.has_device(snap, laptop_of("eve"))
+    assert sight.has_device(snap, spy)
+
+    // Eve may still run something on it. It then knows that she may, and shows that thread and nothing else of the plans.
+    act(mut snap, "eve", run_on("errand", "eve", spy, in_team()))?
+    let given = visible_in(snap, sight_of_runner(snap, spy))
+    assert given.threads.contains(ThreadId.new("errand")) && require_device_access(given, spy, .Some(who("eve")), in_team()) == .Ok(())
+    assert !given.things.contains(ThingId.new("key")) && !given.threads.contains(ThreadId.new("talk"))
+}
+
+test "an Admin from above moves a workspace with someone's private one in it only to where nobody new gets into that" {
+    let snap = with_plans()?
+    let (plans, den, hall) = (WorkspaceId.new("plans"), WorkspaceId.new("den"), WorkspaceId.new("hall"))
+    act(mut snap, "ed", .CreateWorkspace { id: den.clone(), parent_id: WorkspaceId.global(), name: "Den", private: true })?
+    act(mut snap, "ann", make_ws("hall", "global"))?
+    let (to_den, to_hall) = (Command.MoveWorkspace { id: in_team(), new_parent_id: den }, Command.MoveWorkspace { id: in_team(), new_parent_id: hall.clone() })
+
+    let with_laptop = snap.clone()
+    act(mut with_laptop, "eve", send_laptop("eve", plans))?
+    act(mut with_laptop, "eve", .MoveWorkspace { id: plans, new_parent_id: in_team() })?
+    // Eve's personal workspace waits for her next device, so it counts without one.
+    let with_home = snap.clone()
+    act(mut with_home, "eve", send_laptop("eve", WorkspaceId.global()))?
+    act(mut with_home, "eve", .MoveWorkspace { id: home_of("eve"), new_parent_id: in_team() })?
+    for made in [with_laptop, with_home] {
+        let one = made.clone()
+        assert refused(one, "ann", to_den) is .Some(.Forbidden { .. }) && refused(one, "ann", to_hall).is_none()
+        // Someone who only reads the hall doesn't get into what is private below it, and its Admin does.
+        act(mut one, "ann", share(hall, "mal", .Viewer))?
+        assert refused(one, "ann", to_hall).is_none()
+        act(mut one, "ann", share(hall, "mal", .Admin))?
+        assert refused(one, "ann", to_hall) is .Some(.Forbidden { .. })
+    }
+    // With nothing of anyone's in it, Ann moves it anywhere.
+    assert refused(snap, "ann", to_den).is_none()
+}
+
+test "only who may use a thread's device has it run on a schedule, and any Editor stops that" {
+    let snap = neighbours()?
+    let chat = ThreadId.new("chat")
+    act(mut snap, "eve", run_on("chat", "eve", laptop_of("eve"), in_team()))?
+    let set: Command = .SetThreadSchedule { thread_id: chat.clone(), cron: .Some("* * * * *") }
+    for name in ["ed", "ann"] { assert refused(snap, name, set) is .Some(.DeviceNotAccessible { .. }) }
+    act(mut snap, "eve", set)?
+    for cron in [Option<str>.Some("* * * * *"), .None] { assert refused(snap, "ed", .SetThreadSchedule { thread_id: chat.clone(), cron: cron.clone(), paused: true }).is_none() }
+    act(mut snap, "ed", .SetThreadSchedule { thread_id: chat, cron: .Some("* * * * *"), paused: true })?
+    assert refused(snap, "ed", set) is .Some(.DeviceNotAccessible { .. }) && refused(snap, "eve", set).is_none()
+    act(mut snap, "eve", send_laptop("eve", in_team()))?
+    assert refused(snap, "ed", set).is_none()
+}
+
+test "a delegated thread isn't moved away while its parent is archived, and never comes out of a private workspace with it" {
+    let snap = neighbours()?
+    let (par, kid, other) = (ThreadId.new("par"), ThreadId.new("kid"), WorkspaceId.new("other"))
+    act(mut snap, "ann", make_ws("other", "global"))?
+    act(mut snap, "ann", share(in_team(), "eve", .Admin))?
+    act(mut snap, "eve", run_on("par", "eve", laptop_of("eve"), in_team()))?
+    act(mut snap, "eve", .CreateThread {
+        id: kid.clone(), workspace_id: in_team(), actor_id: who("eve"), device_id: .Some(laptop_of("eve")), title: "Kid", parent_thread_id: .Some(par.clone()),
+    })?
+    act(mut snap, "eve", .ArchiveThread { id: par.clone() })?
+    assert refused(snap, "eve", .MoveThread { id: kid.clone(), workspace_id: home_of("eve") }) == .Some(.DelegatedThreadStays { id: kid.clone() })
+    act(mut snap, "eve", .UnarchiveThread { id: par.clone() })?
+    let move_it: Command = .MoveThread { id: par, workspace_id: other }
+    assert refused(snap, "ed", move_it).is_none()
+
+    // As networks may have it from before.
+    apply_event(mut snap, .ThreadMoved { id: kid.clone(), workspace_id: home_of("eve"), at_ms: 0 })
+    assert refused(snap, "ed", move_it) == .Some(.ThreadNotFound { id: kid }) && refused(snap, "eve", move_it).is_none()
+}
+
+test "an Admin from above puts no device into someone's private workspace" {
+    let snap = with_plans()?
+    let plans = WorkspaceId.new("plans")
+    decide_and_apply(mut snap, box_in("shared", .None, WorkspaceId.global()))?
+    let send_shared: Command = .MoveThing { id: ThingId.for_device(DeviceId.new("shared")), workspace_id: plans.clone() }
+    for place in [home_of("eve"), plans.clone()] {
+        for cmd in [join_of("ann", "trap", .Some(place.clone())), box_in("trap", .Some("ann"), place), box_in("trap", .None, place), send_laptop("ann", place)] {
+            assert refused(snap, "ann", cmd) is .Some(.Forbidden { .. })
+        }
+    }
+    assert refused(snap, "ann", send_shared) is .Some(.Forbidden { .. })
+    for cmd in [join_of("eve", "desk", .Some(plans.clone())), box_in("desk", .Some("eve"), plans), box_in("desk", .None, plans)] {
+        assert refused(snap, "eve", cmd).is_none()
+    }
+    // With a role in it, Ann brings a device of their own.
+    act(mut snap, "eve", share(plans, "ann", .Participant))?
+    for cmd in [join_of("ann", "desk", .Some(plans.clone())), box_in("desk", .Some("ann"), plans), send_laptop("ann", plans)] { assert refused(snap, "ann", cmd).is_none() }
+    assert refused(snap, "ann", box_in("desk", .None, plans)) is .Some(.Forbidden { .. })
+}
+
+test "an Admin from above can't lock people out of a private workspace with their device in it" {
+    let snap = with_plans()?
+    let plans = WorkspaceId.new("plans")
+    let drop_ed = share(plans, "ed", .None)
+    assert refused(snap, "ann", share(home_of("eve"), "eve", .None)) is .Some(.Forbidden { .. }) && refused(snap, "ann", drop_ed).is_none()
+    act(mut snap, "eve", send_laptop("eve", plans))?
+    for cmd in [drop_ed.clone(), share(plans, "eve", .None)] { assert refused(snap, "ann", cmd) is .Some(.Forbidden { .. }) }
+    assert refused(snap, "eve", drop_ed).is_none()
 }

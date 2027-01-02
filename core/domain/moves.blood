@@ -44,9 +44,8 @@ priv fn move_thread(
     require_active_workspace(snap, thread.workspace_id)?
     require_active_workspace(snap, workspace_id)?
     if thread.workspace_id == workspace_id { return .Ok(decision_new([], [])) }
-    if thread.parent_thread_id is .Some(pid) && snap.threads.get_view(pid) is .Some(parent) && !parent.archived {
-        return .Err(DomainError.DelegatedThreadStays { id: id.clone() })
-    }
+    // Also while its parent is archived, or that one would bring it along from wherever it is once it is back.
+    if thread.parent_thread_id.is_some() { return .Err(DomainError.DelegatedThreadStays { id: id.clone() }) }
     let events = [Event.ThreadMoved { id: one.clone(), workspace_id: workspace_id.clone(), at_ms: now_ms } for one in with_delegated(snap, id)]
     .Ok(moved(events, thread.workspace_id, workspace_id))
 }

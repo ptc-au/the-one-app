@@ -948,6 +948,10 @@ pub fn decide_with_message_context(
             if thread.archived { return .Err(DomainError.ThreadArchived { id: thread_id.clone() }) }
             require_active_workspace(snap, thread.workspace_id)?
             require_schedule(cron)?
+            // Each run repeats the prompt on the device. Stopping the runs takes no more than being an Editor.
+            if cron.is_some() && !paused && thread.device_id is .Some(did) && actor.person() is .Some(asker) {
+                require_device_access(snap, did, .Some(asker), thread.workspace_id)?
+            }
             .Ok(decision_new([
                 Event.ThreadScheduleSet { thread_id: thread_id.clone(), cron: cron.clone(), paused: paused && cron.is_some(), at_ms: now_ms },
             ], [OutboxEffect.NotifyWorkspaceChanged { workspace_id: thread.workspace_id.clone() }]))

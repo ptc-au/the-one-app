@@ -40,9 +40,9 @@ pub fn sight_of_person(snap: Snapshot, person: PersonId) -> Sight {
     out
 }
 
-/// A runner sees what its device's owner sees, the device's workspace with what is openly below it, and the threads that
-/// the device was given. Sharing a device with someone doesn't show their private workspaces to it. Only its owner's roles let
-/// it see private channels.
+/// A runner sees what its device's owner sees, and the threads that the device was given. Without an owner it sees the
+/// device's workspace with what is openly below it instead. So a device that stays in a workspace which its owner may no
+/// longer read shows them nothing of it. Only its owner's roles let it see private channels.
 ///
 /// It also needs to know who may use the device, which roles in the workspaces above decide, and which AI Agents and other
 /// devices reach down to its workspace from there.
@@ -51,10 +51,13 @@ pub fn sight_of_runner(snap: Snapshot, id: DeviceId) -> Sight {
     if !device.capabilities.run_harness { return sight_of_nobody() }
     let owners = if device.owner_id is .Some(owner) { sight_of_person(snap, owner) } else { sight_of_nobody() }
     let out = Sight { is_known: true, ..owners }
-    for ws in snap.workspaces.keys_view() {
-        if is_openly_within(snap, ws, device.workspace_id) { let _ = out.workspaces.insert(ws.clone()) }
+    if device.owner_id.is_none() {
+        for ws in snap.workspaces.keys_view() {
+            if is_openly_within(snap, ws, device.workspace_id) { let _ = out.workspaces.insert(ws.clone()) }
+        }
     }
-    let above = workspace_ancestors(snap, device.workspace_id)
+    let around = workspace_ancestors(snap, device.workspace_id)
+    let above = if out.workspaces.contains(device.workspace_id) { around.clone() } else { [] }
     for ws in above { let _ = out.outlines.insert(ws.clone()) }
     for thing in snap.things.values_view() {
         if thing.kind == AGENT_KIND && above.contains(thing.workspace_id) { let _ = out.things.insert(thing.id.clone()) }
@@ -66,6 +69,8 @@ pub fn sight_of_runner(snap: Snapshot, id: DeviceId) -> Sight {
         if thread.device_id != .Some(id.clone()) { continue }
         let _ = out.threads.insert(thread.id.clone())
         for ws in workspace_ancestors(snap, thread.workspace_id) { let _ = out.outlines.insert(ws.clone()) }
+        // Who asks in the thread may use the device by their role around it, also when its owner has none there.
+        for ws in around { let _ = out.outlines.insert(ws.clone()) }
     }
     out
 }

@@ -37,6 +37,14 @@ priv fn require_in_workspace(snap: Snapshot, who: PersonId, ws_id: WorkspaceId, 
     require_role(effective_workspace_role(snap, who, ws_id), needed, ws_id, .WorkspaceNotFound { id: ws_id.clone() })
 }
 
+/// For what goes into a workspace to run things there. An Admin who only reaches into a private workspace from above doesn't
+/// put a device in it, because what its people ask for would then run on a machine of that Admin's.
+priv fn require_given_role(snap: Snapshot, who: PersonId, ws_id: WorkspaceId, needed: Role) -> Result<(), DomainError> {
+    require_in_workspace(snap, who, ws_id, needed)?
+    if local_workspace_role(snap, who, ws_id).rank() >= needed.rank() { return .Ok(()) }
+    forbidden("Only someone with a role in this private workspace can put a device in it")
+}
+
 priv fn require_network_admin(snap: Snapshot, who: PersonId) -> Result<(), DomainError> {
     let root = WorkspaceId.global()
     require_role(effective_workspace_role(snap, who, root), .Admin, root, .AdminRequired { workspace_id: root.clone() })
@@ -100,19 +108,9 @@ priv fn require_to_take(snap: Snapshot, who: PersonId, from: WorkspaceId, to: Wo
 
 priv fn gives_someone_more(snap: Snapshot, from: WorkspaceId, to: WorkspaceId) -> bool {
     for person in snap.people.values_view() {
-        if reach_of(snap, person.id, to).rank() > reach_of(snap, person.id, from).rank() { return true }
+        if effective_workspace_role(snap, person.id, to).rank() > effective_workspace_role(snap, person.id, from).rank() { return true }
     }
     false
-}
-
-/// Someone's role in a workspace, or what they get to without one: the runner of their device reads all that is openly around it.
-priv fn reach_of(snap: Snapshot, person: PersonId, id: WorkspaceId) -> Role {
-    let role = effective_workspace_role(snap, person, id)
-    if can_read(role) { return role }
-    for device in snap.devices.values_view() {
-        if device.owner_id == .Some(person.clone()) && device.capabilities.run_harness && is_openly_within(snap, id, device.workspace_id) { return .Viewer }
-    }
-    role
 }
 
 /// Whether someone is an Admin there only by reaching into a private workspace, whatever lower role they were given in it.
@@ -120,18 +118,12 @@ priv fn is_admin_from_above(snap: Snapshot, who: PersonId, id: WorkspaceId) -> b
     can_manage(effective_workspace_role(snap, who, id)) && !can_manage(local_workspace_role(snap, who, id))
 }
 
-/// An Admin from above neither opens a personal workspace nor moves it or what is in it, also when it is empty, because its
-/// person's next device goes there. Moving it would share it with the Admins of wherever it goes.
-priv fn require_stays_personal(snap: Snapshot, who: PersonId, id: WorkspaceId) -> Result<(), DomainError> {
+/// An Admin of the network reaches into everyone's private workspaces, but neither opens nor moves them to get onto the
+/// devices that other people keep there, or to let the Admins of wherever they go do that. A personal workspace stays as it is
+/// also when it is empty, because its person's next device goes there.
+priv fn require_devices_stay_personal(snap: Snapshot, who: PersonId, id: WorkspaceId) -> Result<(), DomainError> {
     let is_personal = workspace_ancestors(snap, id).any { above => above.as_str().starts_with(PERSONAL_PREFIX) }
     if is_personal && is_admin_from_above(snap, who, id) { return forbidden("Only the person whose private workspace this is can share it") }
-    .Ok(())
-}
-
-/// An Admin of the network reaches into everyone's private workspaces, but doesn't open them to get onto the devices that
-/// other people keep there.
-priv fn require_devices_stay_personal(snap: Snapshot, who: PersonId, id: WorkspaceId) -> Result<(), DomainError> {
-    require_stays_personal(snap, who, id)?
     for device in snap.devices.values_view() {
         if is_openly_within(snap, device.workspace_id, id) { require_may_share(snap, who, device)? }
     }
@@ -142,6 +134,28 @@ priv fn require_may_share(snap: Snapshot, who: PersonId, device: Device) -> Resu
     let is_someone_elses = device.owner_id is .Some(owner) && owner != who
     if is_someone_elses && is_admin_from_above(snap, who, device.workspace_id) {
         return forbidden("Only its owner can share a device that is in their private workspace")
+    }
+    .Ok(())
+}
+
+/// Nobody new gets a higher role on a device that its person keeps in a private workspace somewhere in the one that moves, nor
+/// in a personal workspace there. Where nobody does, an Admin still moves all of it.
+priv fn require_nobody_gets_in(snap: Snapshot, who: PersonId, id: WorkspaceId, to: WorkspaceId) -> Result<(), DomainError> {
+    // `decide` refuses a move into itself.
+    if workspace_ancestors(snap, to).contains(id) { return .Ok(()) }
+    let places = [ws.id.clone() for ws in snap.workspaces.values_view() if ws.id.as_str().starts_with(PERSONAL_PREFIX)]
+    for device in snap.devices.values_view() {
+        if device.owner_id is .Some(owner) && owner != who { places.push(device.workspace_id.clone()) }
+    }
+    let after = snap.clone()
+    apply_event(mut after, .WorkspaceMoved { id: id.clone(), new_parent_id: to.clone() })
+    for place in places {
+        if !workspace_ancestors(snap, place).contains(id) || !is_admin_from_above(snap, who, place) { continue }
+        for person in snap.people.values_view() {
+            if effective_workspace_role(after, person.id, place).rank() > effective_workspace_role(snap, person.id, place).rank() {
+                return forbidden("This would let someone else into a private workspace with a person's device in it")
+            }
+        }
     }
     .Ok(())
 }
@@ -159,12 +173,15 @@ priv fn require_to_move_thing(snap: Snapshot, who: PersonId, id: ThingId, to: Wo
     let missing = DomainError.ThingNotFound { id: id.clone() }
     let .Some(thing) = snap.things.get_view(id) else { return .Err(missing) }
     let role = effective_workspace_role(snap, who, thing.workspace_id)
-    if device_for_thing(snap, id) is .Some(device) && device.owner_id is .Some(owner) {
-        if owner == who { return require_in_workspace(snap, who, to, .Participant) }
-        require_role(role, .Admin, thing.workspace_id, missing)?
-        require_may_share(snap, who, device)?
-        // Its runner would show its owner what is there, so this takes what enrolling it there does.
-        if !can_read(reach_of(snap, owner, to)) { require_in_workspace(snap, who, to, .Admin)? }
+    if device_for_thing(snap, id) is .Some(device) {
+        if device.owner_id == .Some(who.clone()) { return require_given_role(snap, who, to, .Participant) }
+        if device.owner_id is .Some(owner) {
+            require_role(role, .Admin, thing.workspace_id, missing)?
+            require_may_share(snap, who, device)?
+            // Threads there could then run on it, which shows them to its owner. So this takes what enrolling it there does.
+            if !can_read(effective_workspace_role(snap, owner, to)) { require_in_workspace(snap, who, to, .Admin)? }
+        }
+        require_given_role(snap, who, to, .Editor)?
     }
     require_role(role, .Editor, thing.workspace_id, missing)?
     require_in_workspace(snap, who, to, .Editor)?
@@ -211,10 +228,11 @@ priv fn check_person(snap: Snapshot, cmd: Command, who: PersonId, is_agent: bool
         .Join { person_id, .. } => require_self(who, person_id),
         .CreatePerson { .. } | .RemovePerson { .. } | .CreateGroup { .. } | .AddGroupMember { .. } | .RemoveGroupMember { .. } =>
             require_network_admin(snap, who),
-        .SetRoleGrant { target, role, .. } => match target {
+        .SetRoleGrant { target, .. } => match target {
             .Workspace(id) => {
                 require_in_workspace(snap, who, id, .Admin)?
-                if role == .None { .Ok(()) } else { require_devices_stay_personal(snap, who, id) }
+                // Also to take a role away, which could lock people out of their own workspace.
+                require_devices_stay_personal(snap, who, id)
             },
             .Thing(id) => require_on_thing(snap, who, id, .Admin),
         },
@@ -234,8 +252,9 @@ priv fn check_person(snap: Snapshot, cmd: Command, who: PersonId, is_agent: bool
                 if changes_hands(snap, parent, new_parent_id) { require_in_workspace(snap, who, id, .Admin)? }
             }
             if holds_what_is_not_theirs(snap, who, id) { require_in_workspace(snap, who, id, .Admin)? }
-            // A private one stays closed wherever it goes, but for the Admins there.
-            if ws.private { require_stays_personal(snap, who, id) } else { require_devices_stay_personal(snap, who, id) }
+            // Also a private one, because the Admins of wherever it goes get into it.
+            require_devices_stay_personal(snap, who, id)?
+            require_nobody_gets_in(snap, who, id, new_parent_id)
         },
         .SetWorkspacePrivate { id, private } => {
             require_in_workspace(snap, who, id, .Admin)?
@@ -252,7 +271,7 @@ priv fn check_person(snap: Snapshot, cmd: Command, who: PersonId, is_agent: bool
 
         .EnrollDevice { owner_id, workspace_id, .. } => {
             let needed: Role = if owner_id == .Some(who.clone()) { .Participant } else { .Admin }
-            require_in_workspace(snap, who, workspace_id ?? WorkspaceId.global(), needed)
+            require_given_role(snap, who, workspace_id ?? WorkspaceId.global(), needed)
         },
         .RenameDevice { id, .. } => {
             let has_owner = snap.devices.get_view(id) is .Some(device) && device.owner_id.is_some()
@@ -278,8 +297,12 @@ priv fn check_person(snap: Snapshot, cmd: Command, who: PersonId, is_agent: bool
         .MoveThread { id, workspace_id } => {
             require_on_thread(snap, who, id)?
             require_in_workspace(snap, who, workspace_id, .Participant)?
-            let .Some(thread) = snap.threads.get_view(id) else { return .Err(DomainError.ThreadNotFound { id: id.clone() }) }
-            require_to_take(snap, who, thread.workspace_id, workspace_id)
+            // The threads that it delegated go along.
+            for one in with_delegated(snap, id) {
+                require_on_thread(snap, who, one)?
+                if snap.threads.get_view(one) is .Some(thread) { require_to_take(snap, who, thread.workspace_id, workspace_id)? }
+            }
+            .Ok(())
         },
         // Delegating marks the new thread busy before its device gets to it.
         .SetThreadStatus { thread_id, .. } => {

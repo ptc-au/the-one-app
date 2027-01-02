@@ -109,7 +109,7 @@ priv fn join(
             id
         },
     }
-    require_participant(after, person_id, ws_id, .WorkspaceNotFound { id: ws_id.clone() })?
+    require_given_role(after, person_id, ws_id, .Participant)?
     let Decision { events: enrolled, effects } =
         enroll(after, device_id, .Some(person_id.clone()), .Some(ws_id), .None, device_name, platform, capabilities, iroh_endpoint_id)?
     events.append_move(enrolled)
