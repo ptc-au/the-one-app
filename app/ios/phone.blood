@@ -304,7 +304,7 @@ priv fn Phone.carry_out(mut phone: Phone, handle: u64) needs { ui.WindowHost } {
             .CopyText { text } => {
                 if handle != 0u64 { let _ = ui.engine.host_clipboard_write(handle, text) }
             },
-            .LoadFiles { .. } | .ReadFile { .. } | .LoadChanges { .. }
+            .LoadFiles { .. } | .ReadFile { .. } | .LoadChanges(_) | .RunGit { .. }
             | .TerminalOpen { .. } | .TerminalInput { .. } | .TerminalResize { .. } | .TerminalClose { .. } | .TerminalPaste { .. } => {},
         }
     }

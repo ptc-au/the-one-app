@@ -480,7 +480,7 @@ priv fn carry_out_effects(mut host: AndroidHost, handle: u64) needs { Bridge, ui
             .CopyText { text } => {
                 if handle != 0u64 { let _ = ui.engine.host_clipboard_write(handle, text) }
             },
-            .LoadFiles { .. } | .ReadFile { .. } | .LoadChanges { .. }
+            .LoadFiles { .. } | .ReadFile { .. } | .LoadChanges(_) | .RunGit { .. }
             | .TerminalOpen { .. } | .TerminalInput { .. } | .TerminalResize { .. } | .TerminalClose { .. } | .TerminalPaste { .. } => {},
         }
     }

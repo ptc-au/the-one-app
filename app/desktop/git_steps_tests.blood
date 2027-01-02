@@ -1,0 +1,91 @@
+namespace app.desktop
+
+priv fn sh(script: str, dir: str) -> str needs { std.sys.Process } fails { BadStart } {
+    let cmd = std.sys.command("sh")
+    for arg in ["-ec", script.clone(), "sh", dir.clone()] { std.sys.arg(mut cmd, arg) }
+    let done = std.sys.Process.run(cmd) catch { _ => fail BadStart { why: "this didn't work: $script" } }
+    done.stdout.trim().clone()
+}
+
+priv const REPO: str = """
+git init -q --bare -b main $$1/remote.git
+git init -q -b main $$1/repo
+cd $$1/repo
+git config user.name Bo
+git config user.email bo@example.com
+echo one > a.txt
+git add .
+git commit -q -m start
+git remote add origin $$1/remote.git
+"""
+
+/// Runs one step through the worker, and returns how it ended and the files that are still changed after it.
+priv fn step_in(dir: str, step: app.ui.GitStep) -> (Result<str, str>, u64) needs { std.sys.Fs, std.sys.Process, std.sys.Env, app.links.Wake } {
+    let asks = std.sync.Channel.unbounded<GitAsk>()
+    defer std.sync.Channel.release(move asks)
+    let events = std.sync.Channel.unbounded<CodingEvent>()
+    defer std.sync.Channel.release(move events)
+    let sink = events.sink()
+    defer std.sync.Sink.release(move sink)
+    let key = app.ui.WorkspaceKey { network: core.client.NetworkId.new("n"), workspace: core.domain.WorkspaceId.global() }
+    let _ = asks.send(GitAsk { key: key.clone(), step: step.clone(), workdir: "$dir/repo" })
+    asks.close()
+    git_steps_loop(asks, sink)
+    let ended: Result<str, str> = .Err("no answer")
+    let left: u64 = 99
+    while events.try_recv() is .Ok(event) {
+        match event {
+            .GitEnded { key: at, result } if at == key => ended = result.clone(),
+            .Changes { key: at, result: .Ok(files), .. } if at == key => left = files.len(),
+            _ => {},
+        }
+    }
+    (ended, left)
+}
+
+priv layer NoWake(): app.links.Wake { fn wake() {} }
+
+test "Commit makes one real commit with exactly the message, and Push takes it to the remote" {
+    provide { std.sys.Host, NoWake } {
+        let temp = std.test.TempDir.with_prefix("one-git")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let _ = sh(REPO, dir)?
+        let messages = ["-m --amend \"quoted\" 'it''s' `id`", "# Not a comment\n\nA body, with a second line.\nAnd a third."]
+        for message in messages {
+            let _ = sh(r"cd $1/repo && echo more >> a.txt && mkdir -p sub && echo new >> sub/b.txt", dir)?
+            let (ended, left) = step_in(dir, .Commit { message: message.clone() })
+            assert ended == .Ok("Committed ${sh(r"git -C $1/repo rev-parse --short HEAD", dir)?}") && left == 0
+            // The whole message, so nobody is credited who didn't write it.
+            assert sh(r"git -C $1/repo log -1 --format=%B", dir)? == message
+        }
+        assert sh(r"git -C $1/repo rev-list --count HEAD", dir)? == "3"
+        assert step_in(dir, .Commit { message: "Empty" }).0 is .Err(why) && why.contains("nothing to commit")
+
+        // The first push sets the upstream, and the next one uses it.
+        for _ in 0..2 {
+            assert step_in(dir, .Push) == (.Ok("Pushed to origin/main"), 0)
+            assert sh(r"git -C $1/remote.git rev-parse main", dir)? == sh(r"git -C $1/repo rev-parse HEAD", dir)?
+            let _ = sh(r"cd $1/repo && echo again >> a.txt && git commit -q -a -m again", dir)?
+        }
+    }
+}
+
+test "a commit or push that Git refuses gives Git's reason" {
+    provide { std.sys.Host, NoWake } {
+        let temp = std.test.TempDir.with_prefix("one-git")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let _ = sh(REPO, dir)?
+        let _ = sh(r"cd $1/repo && git push -q -u origin HEAD && git clone -q $1/remote.git $1/other && cd $1/other && git -c user.name=Cy -c user.email=cy@example.com commit -q --allow-empty -m theirs && git push -q", dir)?
+        let _ = sh(r"cd $1/repo && git commit -q --allow-empty -m ours", dir)?
+        assert step_in(dir, .Push).0 is .Err(why) && why.starts_with("! [rejected]")
+        let _ = sh(r"cd $1/repo && git remote remove origin", dir)?
+        assert step_in(dir, .Push).0 is .Err(why) && why.starts_with("fatal: 'origin' does not appear")
+
+        let hook = "#!/bin/sh\necho 'Lint found 2 problems' >&2\nexit 1\n"
+        std.sys.Fs.write("$dir/repo/.git/hooks/pre-commit", std.bytes.of_str(hook))?
+        let _ = sh(r"chmod +x $1/repo/.git/hooks/pre-commit && echo more >> $1/repo/a.txt", dir)?
+        assert step_in(dir, .Commit { message: "Fix" }) == (.Err("Lint found 2 problems"), 1)
+    }
+}

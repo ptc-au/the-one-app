@@ -290,6 +290,9 @@ priv fn settle_if_busy(mut events: Vec<Event>, thread: Thread, now_ms: i64) {
     }
 }
 
+/// Why a thread failed whose device left in the middle of its turn.
+pub const OFFLINE_REASON: str = "Device went offline"
+
 priv fn fail_busy_threads(mut events: Vec<Event>, snap: Snapshot, device: DeviceId, now_ms: i64) {
     let ids: Vec<ThreadId> = []
     for t in snap.threads.values_view() {
@@ -299,7 +302,7 @@ priv fn fail_busy_threads(mut events: Vec<Event>, snap: Snapshot, device: Device
     ids.sort()
     for id in ids {
         events.push(Event.ThreadStatusChanged {
-            thread_id: id.clone(), status: ThreadStatus.Failed { reason: "Device went offline" }, at_ms: now_ms,
+            thread_id: id.clone(), status: ThreadStatus.Failed { reason: OFFLINE_REASON }, at_ms: now_ms,
         })
     }
 }
@@ -864,6 +867,7 @@ pub fn decide_with_message_context(
                 (harness.clone(), "harness"), (model.clone(), "model"), (role.clone(), "role"), (branch.clone(), "branch"),
                 (worktree_path.clone(), "worktree_path"),
             ])?
+            require_branch(branch)?
             if parent_thread_id is .Some(parent) { require_parent(snap, parent, workspace_id)? }
             match device_id {
                 .Some(did) => {
@@ -939,6 +943,7 @@ pub fn decide_with_message_context(
             require_names_if_given([
                 (harness.clone(), "harness"), (model.clone(), "model"), (branch.clone(), "branch"), (worktree_path.clone(), "worktree_path"),
             ])?
+            require_branch(branch)?
             let events: Vec<Event> = [
                 Event.ThreadConfigured {
                     thread_id: thread_id.clone(),

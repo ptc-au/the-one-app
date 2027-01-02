@@ -1,0 +1,32 @@
+namespace core.runner_cli
+
+priv fn saved(url: str, token: str, device: str) -> core.client.JoinedNetwork {
+    let info = core.store.NetworkInfo { name: "Home", icon: "", iroh_relay_url: "" }
+    core.client.JoinedNetwork.new(url, token, info, core.domain.PersonId.new("ada"), core.domain.DeviceId.new(device))
+}
+
+test "the runner finds the networks that the app has joined, also while the app is open" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let temp = std.test.TempDir.with_prefix("one-app-data")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let base = core.runner.RunnerConfig { base_url: "", token: "", device_id: core.domain.DeviceId.new(""), workdir: "/work", data_dir: dir.clone() }
+        // Looking doesn't make the file, which is the app's to make.
+        assert (try joined_networks(base)) is .Err(NoNetworks { .. }) && !std.sys.Fs.exists("$dir/networks.db")?
+        provide { sql.sqlite.Open("$dir/networks.db", .{}) } {
+            core.client.migrate_cache()?
+            assert joined_networks(base)?.len() == 0
+            core.client.save_network(saved("https://one.example.com", "t", "laptop"))?
+            core.client.save_network(saved("http://127.0.0.1:8080", "", "box"))?
+            let found = joined_networks(base)?
+            assert [c.base_url.clone() for c in found] == ["https://one.example.com", "http://127.0.0.1:8080"]
+            assert [c.token.clone() for c in found] == ["t", ""] && [c.device_id.as_str().to_owned() for c in found] == ["laptop", "box"]
+            assert found[0].workdir == "/work" && found[0].data_dir == dir
+            // The app still writes, and the next look sees it.
+            core.client.forget_network(core.client.NetworkId.new("https://one.example.com"))?
+            assert [c.base_url.clone() for c in joined_networks(base)?] == ["http://127.0.0.1:8080"]
+        }
+        std.sys.Fs.write("$dir/networks.db", b"not a database")?
+        assert (try joined_networks(base)) is .Err(NoNetworks { .. })
+    }
+}

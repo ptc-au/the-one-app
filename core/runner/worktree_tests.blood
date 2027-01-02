@@ -1,0 +1,109 @@
+namespace core.runner
+
+/// Starts a thread that the plan delegated, in a worktree of its own.
+priv fn delegate_to(mut net: core.client.JoinedNetwork, name: str, prompt: str) needs { http.Client } fails { LiveFailed } {
+    send(mut net, .CreateThread {
+        id: kid(name), workspace_id: core.domain.WorkspaceId.global(), actor_id: net.person_id.clone(), device_id: .Some(laptop()),
+        title: "Task $name", parent_thread_id: .Some(plan()), branch: .Some("fix/$name"),
+    })?
+    tell_kid(mut net, name, "$name-1", prompt)?
+}
+
+priv fn tell_kid(mut net: core.client.JoinedNetwork, name: str, id: str, text: str) needs { http.Client } fails { LiveFailed } {
+    send(mut net, .AppendMessage {
+        id: core.domain.MessageId.new(id), thread_id: kid(name), author_id: .Some(net.person_id.clone()), role: "user", content: text.clone(), parts: [],
+    })?
+}
+
+/// What the plan was told, once it was told `count` times and has answered each.
+priv fn told(mut net: core.client.JoinedNetwork, mut link: core.client.Link, count: u64) -> Vec<str>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { LiveFailed }
+{
+    while true {
+        let news = [m.clone() for m in net.messages_of(plan()) if m.role == "user" && is_wakeup(m.id)]
+        let answered = [m.id.clone() for m in news if answers(net, m.id.as_str()).len() > 0]
+        if answered.len() >= count && status(net) == .Idle { return [m.content.clone() for m in news] }
+        hear(mut net, mut link, "$count wakeups")?
+    }
+    []
+}
+
+// The state of the main checkout, the number of worktrees, and the lines that each kid's branch folder has.
+priv const MAIN: str = r"cd $1/work && git status --porcelain && git symbolic-ref --short HEAD && git log --oneline | wc -l && ls"
+priv const MADE: str = r"cat $1/data/one-worktrees/*/$2/made.txt | wc -l"
+priv const BRANCH: str = r"git -C $1/data/one-worktrees/*/$2 symbolic-ref --short HEAD"
+priv const GONE: str = r"n=0; while ls -d $1/data/one-worktrees/*/$2 >/dev/null 2>&1 && [ $n -lt 100 ]; do n=$((n + 1)); sleep 0.05; done; ls $1/data/one-worktrees/*; git -C $1/work branch --list 'fix/*' | wc -l"
+
+/// Threads that work in worktrees of their own, and the parent that hears of each.
+priv fn delegate_work(mut net: core.client.JoinedNetwork, mut link: core.client.Link, dir: str)
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, tls.Tls }
+    fails { LiveFailed }
+{
+    let before = shell(MAIN, dir, "")?
+    delegate_to(mut net, "kid", "build parser")?
+    let first = told(mut net, mut link, 1)?
+    assert first.len() == 1 && first[0].contains("status: completed") && first[0].contains("worktree_branch: fix/kid") && first[0].contains("Built parser")
+    assert first.len() == 1 && first[0].contains("status: completed") && first[0].contains("worktree_branch: fix/kid") && first[0].contains("Built parser")
+    assert shell(BRANCH, dir, "kid")? == "fix/kid" && shell(MADE, dir, "kid")? == "1"
+
+    // The next turn goes on in the same place.
+    tell_kid(mut net, "kid", "kid-2", "build lexer")?
+    assert told(mut net, mut link, 2)?[1].contains("Built lexer") && shell(MADE, dir, "kid")? == "2"
+    assert net.snapshot().threads.get_view(kid("kid")) is .Some(t) && t.has_worktree()
+
+    // Two that run at once stay out of each other's way, and the parent hears of both.
+    for name in ["left", "right"] { delegate_to(mut net, name, "build $name")? }
+    let all = told(mut net, mut link, 4)?
+    assert all.len() == 4
+    for name in ["left", "right"] {
+        assert [text.clone() for text in all if text.contains("Built $name") && text.contains("fix/$name")].len() == 1
+        assert shell(MADE, dir, name)? == "1"
+    }
+
+    delegate_to(mut net, "broken", "flaky thing")?
+    let last = told(mut net, mut link, 5)?[4].clone()
+    assert last.contains("status: failed") && last.contains("out of cheese")
+
+    // The main checkout is as it was, and an archived thread's worktree goes while its branch stays.
+    assert shell(MAIN, dir, "")? == before
+    for name in ["kid", "left", "right", "broken"] { send(mut net, .ArchiveThread { id: kid(name) })? }
+    for name in ["kid", "left", "right", "broken"] { let _ = shell(GONE, dir, name)? }
+    assert shell(GONE, dir, "kid")? == "4"
+    assert shell(MAIN, dir, "")? == before
+}
+
+test "live delegated threads work in worktrees of their own, and wake their parent" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        play(.Delegate)?
+    }
+}
+
+test "a turn that can't have its worktree doesn't run in the main checkout" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim } {
+        let temp = std.test.TempDir.with_prefix("one-runner")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        furnish(dir)?
+        let signals = Signals.new()
+        defer signals.release()
+        let reports = std.sync.Channel.unbounded<(core.domain.ThreadId, Report)>()
+        defer std.sync.Channel.release(move reports)
+        let stopping = std.sync.Atomic.new<bool>(false)
+        let ready = RunnerConfig { data_dir: "$dir/data", ..config_for("http://127.0.0.1:1", dir) }
+        let turn = Turn { id: core.domain.MessageId.new("m1"), thread_id: plan(), actor_id: .None, text: "build it", harness: .None, model: .None, worktree: .Some("fix") }
+        let cases: Vec<(RunnerConfig, str, str)> = [
+            (RunnerConfig { data_dir: "", ..ready.clone() }, "fix", "no data folder"),
+            (RunnerConfig { workdir: "$dir/notes", ..ready.clone() }, "fix", "isn't in a Git repository"),
+            (ready.clone(), "--upload-pack=touch", "can't be the name of a branch"),
+        ]
+        for (config, branch, why) in cases {
+            let ended = run_in_folder(config, Turn { worktree: .Some(branch.clone()), ..turn.clone() }, signals, reports, stopping)
+            assert ended is .Ended { outcome: .Failed { reason }, .. } && reason.starts_with("Couldn't make the thread's worktree") && reason.contains(why)
+        }
+        assert shell(r"ls $1/notes $1/work", dir, "")?.contains("made.txt") == false
+    }
+}

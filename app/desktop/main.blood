@@ -21,10 +21,8 @@ priv struct BadStart { why: str }
 
 priv fn data_dir(args: Args) -> str needs { std.sys.Env } fails { BadStart } {
     if args.data is .Some(dir) { return dir.clone() }
-    if std.sys.Env.var_non_empty("XDG_DATA_HOME") is .Some(dir) { return "$dir/the-one-app" }
-    if std.sys.Env.var_non_empty("LOCALAPPDATA") is .Some(dir) { return "$dir/the-one-app" }
-    let .Some(home) = std.sys.Env.var_non_empty("HOME") else { fail BadStart { why: "--data is needed, because HOME isn't set" } }
-    "$home/.local/share/the-one-app"
+    let .Some(dir) = core.runner.app_data_dir() else { fail BadStart { why: "--data is needed, because HOME isn't set" } }
+    dir
 }
 
 pub fn main() -> u8 {

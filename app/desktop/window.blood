@@ -38,7 +38,7 @@ priv fn run(args: Args, dir: str, workdir: str)
     defer std.sync.Channel.close_drain(move lines) { move line => app.links.drop_line(move line) }
     let joins = std.sync.Channel.new<app.links.JoinAsk>(8)
     defer std.sync.Channel.release(move joins)
-    let jobs = std.sync.Channel.unbounded<std.sync.Shared<Job>>()
+    let jobs = std.sync.Channel.unbounded<std.sync.Shared<core.runner.Job>>()
     defer std.sync.Channel.close_drain(move jobs) { move job => std.sync.Shared.release(move job) }
     let said = std.sync.Channel.unbounded<app.links.Said>()
     defer std.sync.Channel.release(move said)
@@ -52,6 +52,10 @@ priv fn run(args: Args, dir: str, workdir: str)
     defer std.sync.Channel.release(move files_git_asks)
     let files_git_sink = files_git_asks.sink()
     defer std.sync.Sink.release(move files_git_sink)
+    let git_asks = std.sync.Channel.unbounded<GitAsk>()
+    defer std.sync.Channel.release(move git_asks)
+    let git_sink = git_asks.sink()
+    defer std.sync.Sink.release(move git_sink)
     let term_asks = std.sync.Channel.unbounded<TermAsk>()
     defer std.sync.Channel.release(move term_asks)
     let term_ask_sink = term_asks.sink()
@@ -60,11 +64,14 @@ priv fn run(args: Args, dir: str, workdir: str)
         scope {
             let joiner = fork { app.links.join_loop(joins, mouth) }
             let fg_worker = fork { files_git_loop(files_git_asks, coding_sink) }
+            let git_worker = fork { git_steps_loop(git_asks, coding_sink) }
             let term_worker = fork { term_loop(term_asks, coding_sink) }
             let workers = Vec.new_linear<Worker>()
             defer {
                 files_git_asks.close()
                 std.tasks.Task.cancel(move fg_worker)
+                git_asks.close()
+                std.tasks.Task.cancel(move git_worker)
                 term_asks.close()
                 std.tasks.Task.cancel(move term_worker)
                 joins.close()
@@ -76,9 +83,9 @@ priv fn run(args: Args, dir: str, workdir: str)
                     std.tasks.Task.cancel(move task)
                 }
             }
-            let runners = Vec.new_linear<LocalRunner>()
+            let runners = Vec.new_linear<core.runner.LocalRunner>()
             // Runs before the workers are cancelled, which would cut the runners off too.
-            defer stop_runners(move runners, CLOSE_MS)
+            defer core.runner.stop_runners(move runners, CLOSE_MS)
             let runner = ui.app.Runner.open<Win, app.ui.Msg>()
             defer runner.close()
             let ready = false
@@ -148,13 +155,14 @@ priv fn run(args: Args, dir: str, workdir: str)
                 if !args.no_runner {
                     for i in 0..model.state.networks.len() {
                         let net = model.state.networks[i]
-                        if has_runner(runners.view_linear(), net) { continue }
-                        let job = post_job(jobs, net, workdir)
-                        let task = fork { run_job(jobs) }
-                        runners.push_linear(LocalRunner { job, task })
+                        let config = runner_config(net, workdir, dir)
+                        if core.runner.has_runner(runners.view_linear(), config) { continue }
+                        let job = core.runner.post_job(jobs, config)
+                        let task = fork { core.runner.run_job(jobs) }
+                        runners.push_linear(core.runner.LocalRunner.new(move job, move task))
                     }
                 }
-                let (next_workers, next_runners, cache_res) = carry_out(mut runner, mut model, move workers, move runners, joins, files_git_sink, term_ask_sink, workdir, who, explicit_person)
+                let (next_workers, next_runners, cache_res) = carry_out(mut runner, mut model, move workers, move runners, joins, files_git_sink, git_sink, term_ask_sink, dir, workdir, who, explicit_person)
                 workers = move next_workers
                 runners = move next_runners
                 cache_res?
@@ -275,19 +283,29 @@ priv fn stop_worker_for_network(move workers: Vec<Worker>, network: core.client.
     kept
 }
 
+/// The folder whose changes are meant. A thread's worktree is looked for where the runner keeps it, and never where the
+/// network says that it is.
+priv fn changes_dir(model: app.ui.App, key: app.ui.WorkspaceKey, dir: str, workdir: str) -> str {
+    let .Some(thread) = key.worktree else { return workdir.clone() }
+    let .Some(net) = model.state.network(key.network) else { return workdir.clone() }
+    core.runner.thread_worktree(dir, net.base_url, thread).path()
+}
+
 /// Does what the app asked for: the workers talk to the servers, and the cache is written here.
 priv fn carry_out(
     mut runner: ui.app.Runner<Win, app.ui.Msg>,
     mut model: app.ui.App,
     move workers: Vec<Worker>,
-    move runners: Vec<LocalRunner>,
+    move runners: Vec<core.runner.LocalRunner>,
     joins: std.sync.Channel<app.links.JoinAsk>,
     files_git_asks: std.sync.Sink<FilesGitAsk>,
+    git_asks: std.sync.Sink<GitAsk>,
     term_asks: std.sync.Sink<TermAsk>,
+    dir: str,
     workdir: str,
     who: Identity,
     explicit_person: bool,
-) -> (Vec<Worker>, Vec<LocalRunner>, Result<(), core.client.CacheError>)
+) -> (Vec<Worker>, Vec<core.runner.LocalRunner>, Result<(), core.client.CacheError>)
     needs { ui.WindowHost, sql.Db, std.tasks.Tasks, std.sys.Clock }
 {
     let changed: Vec<core.client.NetworkId> = []
@@ -341,7 +359,8 @@ priv fn carry_out(
             },
             .ForgetNetwork { network } => {
                 workers = stop_worker_for_network(move workers, network)
-                runners = stop_runner_for_network(move runners, network, 500i64)
+                let others = [n.base_url.clone() for n in model.state.networks if n.id != network]
+                runners = core.runner.keep_runners(move runners, others, 500i64)
                 if err.is_ok() { err = try core.client.forget_network(network) }
             },
             .SaveTheme { mode } => {
@@ -395,12 +414,11 @@ priv fn carry_out(
                     path: path.clone(),
                 })
             },
-            .LoadChanges { network, workspace } => {
-                let _ = files_git_asks.send(.LoadChanges {
-                    network: network.clone(),
-                    workspace: workspace.clone(),
-                    workdir: workdir.clone(),
-                })
+            .LoadChanges(key) => {
+                let _ = files_git_asks.send(.LoadChanges { key: key.clone(), workdir: changes_dir(model, key, dir, workdir) })
+            },
+            .RunGit { key, step } => {
+                let _ = git_asks.send(GitAsk { key: key.clone(), step: step.clone(), workdir: changes_dir(model, key, dir, workdir) })
             },
             .TerminalOpen { network, workspace, term_id, rows, cols } => {
                 let _ = term_asks.send(.Open {

@@ -1,0 +1,95 @@
+namespace app.ui
+
+priv fn edited(path: str) -> ChangedFile { ChangedFile { path: path.clone(), status: "M", added: 1, removed: 0, hunks: [] } }
+
+/// The Changes tab of a workspace, with one file changed.
+priv fn changes_screen(key: WorkspaceKey) -> Screen fails { core.domain.DomainError } {
+    let s = screen(.Dark, .Desktop)?
+    s.app.local_coding = true
+    s.app.update(.Open(.Tool { network: key.network.clone(), workspace: key.workspace.clone(), thread: key.worktree.clone(), tool: .Changes }))
+    s.app.changes_loaded(key.network, key.workspace, "main", false, .Ok([edited("a.txt")]), key.worktree)
+    let _ = s.app.take_effects()
+    s.redraw()
+    s
+}
+
+/// The Git steps that the app asked for.
+priv fn steps(mut s: Screen) -> Vec<(WorkspaceKey, GitStep)> {
+    let out: Vec<(WorkspaceKey, GitStep)> = []
+    for e in s.app.take_effects() { if e is .RunGit { key, step } { out.push((key.clone(), step.clone())) } }
+    out
+}
+
+priv fn state_of(s: Screen, key: WorkspaceKey) -> ChangesState { s.app.coding.changes.get_cloned(key) ?? ChangesState.new() }
+
+test "Commit needs a message, runs once, and leaves the field empty when it worked" {
+    let key = WorkspaceKey { network: acme_id(), workspace: ws("mobile") }
+    let s = changes_screen(key)?
+    defer s.scene.close()
+    let _ = s.click("Commit")
+    s.app.update(.CommitMessage { key: key.clone(), text: "  \n" })
+    s.app.update(.Commit(key.clone()))
+    assert steps(mut s).len() == 0
+
+    assert s.type_in("Commit message", "-fix \"quotes\"")
+    s.redraw()
+    assert s.click("Commit")
+    assert steps(mut s) == [(key.clone(), GitStep.Commit { message: "-fix \"quotes\"" })]
+    s.redraw()
+    assert s.says("Committing...")
+    // Nothing else starts while it runs.
+    s.app.update(.Commit(key.clone()))
+    s.app.update(.Push(key.clone()))
+    assert steps(mut s).len() == 0
+
+    s.app.git_step_ended(key, .Ok("Committed 1a2b3c4"))
+    s.app.changes_loaded(acme_id(), ws("mobile"), "main", false, .Ok([]))
+    s.redraw()
+    assert state_of(s, key).message == "" && s.says("Committed 1a2b3c4") && s.says("Working tree is clean")
+    // There is nothing to commit now, but there is something to push.
+    s.app.update(.CommitMessage { key: key.clone(), text: "More" })
+    s.app.update(.Commit(key.clone()))
+    assert steps(mut s).len() == 0
+    s.redraw()
+    assert s.click("Push")
+    assert steps(mut s) == [(key.clone(), GitStep.Push)]
+    s.redraw()
+    assert s.says("Pushing...") && !s.says("Committed 1a2b3c4")
+}
+
+test "a step that fails says why in Git's words, and keeps what was typed" {
+    let key = WorkspaceKey { network: acme_id(), workspace: ws("mobile") }
+    let s = changes_screen(key)?
+    defer s.scene.close()
+    s.app.update(.CommitMessage { key: key.clone(), text: "Fix it" })
+    s.app.update(.Commit(key.clone()))
+    s.app.git_step_ended(key, .Err("fatal: unable to auto-detect email address"))
+    s.redraw()
+    assert s.says("fatal: unable to auto-detect email address") && state_of(s, key).message == "Fix it" && state_of(s, key).doing.is_none()
+
+    // A message for the next commit, typed while this one ran, isn't lost.
+    s.app.update(.Commit(key.clone()))
+    s.app.update(.CommitMessage { key: key.clone(), text: "Then this" })
+    s.app.git_step_ended(key, .Ok("Committed 1a2b3c4"))
+    assert state_of(s, key).message == "Then this" && state_of(s, key).problem.is_none()
+}
+
+test "a thread with a worktree on this computer has changes of its own, and others share the workspace's" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.local_coding = true
+    let id = chat("s3")
+    let device = s.app.state.networks[0].device_id.clone()
+    let .Some(t) = s.app.state.networks[0].snapshot().threads.get_cloned(id) else { assert false }
+    let here = WorkspaceKey { network: acme_id(), workspace: ws("mobile") }
+    for (path, on, wanted) in [
+        ("/data/one-worktrees/0/s3", device.clone(), WorkspaceKey { worktree: .Some(id.clone()), ..here.clone() }),
+        ("/data/one-worktrees/0/s3", core.domain.DeviceId.new("elsewhere"), here.clone()),
+        ("/w/fix", device.clone(), here.clone()),
+    ] {
+        let moved = core.domain.Thread { branch: .Some("fix"), worktree_path: .Some(path.clone()), device_id: .Some(on.clone()), ..t.clone() }
+        s.app.state.networks[0].sync.snapshot.threads.insert(id.clone(), moved)
+        assert changes_key(s.app, acme_id(), ws("mobile"), .Some(id.clone())) == wanted
+    }
+    assert changes_key(s.app, acme_id(), ws("mobile"), .None) == here
+}

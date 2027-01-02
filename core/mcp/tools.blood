@@ -108,6 +108,7 @@ priv struct ThreadDelegateArgs {
     device_id: Option<str> = .None,
     branch: Option<str> = .None,
     worktree_path: Option<str> = .None,
+    isolation: Option<str> = .None,
 }
 
 @derive(std.Json, std.JsonSchema)
@@ -287,7 +288,7 @@ pub fn builtin_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
         ),
         mcp.Tool.new(
             "thread_delegate",
-            "Give a task to another agent in a new child thread of this one, and start it. Read what it answers with thread_get. Harness, model, effort and device default to the parent thread's.",
+            "Give a task to another agent in a new child thread of this one, and start it. Read what it answers with thread_get. You get a message here when it completes, fails or waits for a person, so don't poll. Harness, model, effort and device default to the parent thread's. isolation \"worktree\" gives it a Git worktree of its own, on a new branch called `branch` or on one that gets a name, so that it can change files while others do.",
             schema<ThreadDelegateArgs>()?,
         ),
         mcp.Tool.new(
@@ -467,12 +468,20 @@ priv fn delegate(args: ThreadDelegateArgs, ctx: McpContext) -> mcp.Tool.Result n
         .Some(id) => .Some(core.domain.DeviceId.new(id)),
         .None => device_for_child(snap, actor, parent),
     }
+    let is_isolated = args.isolation == .Some("worktree")
+    if args.isolation is .Some(kind) && !is_isolated { return mcp.Tool.Result.error("isolation must be \"worktree\", not \"$kind\"") }
+    if is_isolated && args.worktree_path.is_some() { return mcp.Tool.Result.error("The device chooses the folder of an isolated worktree, so leave worktree_path out") }
+    if is_isolated && device_id is .Some(did) && snap.devices.get_view(did) is .Some(device) && !device.capabilities.worktrees {
+        return mcp.Tool.Result.error("${device.name} can't make worktrees")
+    }
     let harness = resolve_opt(args.harness, parent.harness)
     // One agent's model means nothing to another.
     let model = if harness == parent.harness { resolve_opt(args.model, parent.model) } else { args.model.clone() }
     let made_at = std.sys.Clock.wall().ns
     let digest = std.crypto.sha256(std.bytes.of_str("$parent_str\n$made_at\n${args.title}\n${args.prompt}"))
-    let id = "delegated-${std.enc.hex_32(digest)}"
+    let hash = std.enc.hex_32(digest)
+    let id = "delegated-$hash"
+    let branch = if is_isolated { resolve_opt(args.branch, .Some("one/thread-${hash[0..12]}")) } else { args.branch.clone() }
     let thread_id = core.domain.ThreadId.new(id)
     let done = core.store.apply_all([
         core.domain.Command.CreateThread {
@@ -486,7 +495,7 @@ priv fn delegate(args: ThreadDelegateArgs, ctx: McpContext) -> mcp.Tool.Result n
             effort: resolve_opt(args.effort, parent.effort),
             parent_thread_id: .Some(parent_id),
             role: args.role.clone(),
-            branch: args.branch.clone(),
+            branch,
             worktree_path: args.worktree_path.clone(),
         },
         core.domain.Command.AppendMessage {

@@ -169,7 +169,7 @@ test "Coding tabs emit desktop-only effects when local_coding is enabled and enc
     s.app.update(.Open(cpage))
     let ceff = s.app.take_effects()
     let asked_changes = false
-    for e in ceff { if e is .LoadChanges { .. } { asked_changes = true } }
+    for e in ceff { if e is .LoadChanges(_) { asked_changes = true } }
     assert asked_changes
     s.app.changes_loaded(acme_id(), ws("mobile"), "main", false, .Ok([]))
     s.redraw()

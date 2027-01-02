@@ -418,6 +418,14 @@ pub fn unpin_thread(network: NetworkId, thread: core.domain.ThreadId) needs { sq
     """.exec() catch { e => fail CacheError.Sql(e) }
 }
 
+/// How to reach a joined network, without anything that was kept of it.
+@derive(Eq, Show, sql.Row)
+pub struct NetworkAddress { pub base_url: str, pub invite_token: str, pub device_id: str }
+
+pub fn load_network_addresses() -> Vec<NetworkAddress> needs { sql.Db } fails { CacheError } {
+    sql"SELECT base_url, invite_token, device_id FROM networks ORDER BY position".query_as<NetworkAddress>() catch { e => fail CacheError.Sql(e) }
+}
+
 /// Every joined network as it was last seen, offline and in the order they were joined. One whose
 /// snapshot can't be read starts empty, and gets it again from its server.
 pub fn load_networks() -> Vec<JoinedNetwork> needs { sql.Db } fails { CacheError } {

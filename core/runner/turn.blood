@@ -4,10 +4,10 @@ namespace core.runner
 priv const DEFAULT_HARNESS: str = "claude-code"
 priv const MAX_REASON_BYTES: u64 = 500
 
-/// Runs one turn after the other until `turns` closes.
+/// Does one chore after the other until `chores` closes.
 priv fn work(
     config: RunnerConfig,
-    turns: std.sync.Channel<Turn>,
+    chores: std.sync.Channel<Chore>,
     signals: Signals,
     reports: std.sync.Channel<(core.domain.ThreadId, Report)>,
     stopping: std.sync.Atomic<bool>,
@@ -18,15 +18,43 @@ priv fn work(
     }
 {
     loop {
-        let turn = turns.recv() catch { std.sync.ChannelClosed {} => return }
-        let ended = match try with_thread(config, turn) {
-            .Ok(ready) => run_turn(config, ready, signals, reports, stopping),
-            .Err(e) => Report.Ended { outcome: .Failed { reason: "Couldn't load the thread. ${e.describe()}" }, checkpoint: .None },
+        match chores.recv() catch { std.sync.ChannelClosed {} => return } {
+            .Tidy(thread) => {
+                tidy(config, thread)
+                let _ = reports.send((thread.clone(), .Tidied))
+            },
+            .Run(turn) => {
+                let ended = match try with_thread(config, turn) {
+                    .Ok(ready) => run_in_folder(config, ready, signals, reports, stopping),
+                    .Err(e) => not_run("Couldn't load the thread. ${e.describe()}"),
+                }
+                signals.close(turn.id)
+                tell(reports, turn, ended)
+            },
         }
-        signals.close(turn.id)
-        tell(reports, turn, ended)
     }
 }
+
+priv fn not_run(why: str) -> Report { .Ended { outcome: .Failed { reason: clip(why, MAX_REASON_BYTES) }, checkpoint: .None } }
+
+/// Runs the turn where its thread works.
+priv fn run_in_folder(
+    config: RunnerConfig,
+    turn: Turn,
+    signals: Signals,
+    reports: std.sync.Channel<(core.domain.ThreadId, Report)>,
+    stopping: std.sync.Atomic<bool>,
+) -> Report
+    needs {
+        std.Log, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
+    }
+{
+    let folder = folder_for(config, turn) catch { e => return not_run("Couldn't make the thread's worktree: ${reason_of(e)}") }
+    if turn.worktree.is_some() { tell(reports, turn, .Placed { worktree_path: worktree_of(config, turn.thread_id).path() }) }
+    run_turn(RunnerConfig { workdir: folder, ..config.clone() }, turn, signals, reports, stopping)
+}
+
+priv fn reason_of(e: core.harness.HarnessError) -> str { if e is .Git(why) { why.clone() } else { "$e" } }
 
 /// The turn with everything its agent has to know in the prompt. A mention gets what was said in its thread so far.
 priv fn with_thread(config: RunnerConfig, turn: Turn) -> Turn

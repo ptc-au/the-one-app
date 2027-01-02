@@ -1,0 +1,92 @@
+namespace core.harness
+
+/// The name of the checkpoint that keeps what wasn't committed when a worktree was removed.
+priv const ARCHIVED: str = "archived"
+
+/// Whose worktree it is. `root` is a folder for worktrees only, and `space` keeps networks with the same thread IDs apart.
+@derive(Eq, Show)
+pub struct ThreadWorktree {
+    pub root: str,
+    pub space: str,
+    pub thread_id: str,
+}
+
+/// Where the thread's worktree is, or would be.
+pub fn ThreadWorktree.path(w: ThreadWorktree) -> str { "${w.root}/${w.inner_path()}" }
+
+priv fn ThreadWorktree.inner_path(w: ThreadWorktree) -> str { "${w.space_dir()}/${safe_ref_token(w.thread_id)}" }
+
+priv fn ThreadWorktree.space_dir(w: ThreadWorktree) -> str {
+    let hash = std.enc.hex_32(std.crypto.sha256(w.space))
+    hash[0..16].clone()
+}
+
+priv fn ThreadWorktree.archived_spec(w: ThreadWorktree) -> CheckpointSpec {
+    CheckpointSpec { thread_id: w.thread_id.clone(), turn_id: ARCHIVED, label: ARCHIVED, space: .Some(w.space.clone()) }
+}
+
+/// Makes the thread's worktree of the repository that `repo_dir` is in, on a new branch from its HEAD, or on the branch
+/// when it is there already. The next turns get the same worktree. Returns the folder in it that matches `repo_dir`.
+pub fn open_thread_worktree(w: ThreadWorktree, repo_dir: str, branch: str) -> str
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs }
+    fails { HarnessError }
+{
+    if !core.domain.is_safe_branch(branch) { fail HarnessError.Git("\"$branch\" can't be the name of a branch") }
+    if !is_git_worktree(repo_dir) { fail HarnessError.Git("$repo_dir isn't in a Git repository") }
+    std.sys.Fs.make_dir_all("${w.root}/${w.space_dir()}") catch { e => fail HarnessError.Git("couldn't make a folder for it: $e") }
+    let path = "${resolved(w.root)?}/${w.inner_path()}"
+    let repo = common_dir(repo_dir)?
+    if (try std.sys.Fs.stat(path)) is .Ok(_) {
+        if !is_worktree_root(path) || common_dir(path)? != repo { fail HarnessError.Git("$path is there already, and isn't a worktree of $repo_dir") }
+    } else {
+        // Git still knows a worktree whose folder was deleted by hand, and would refuse to make it again.
+        if git_run(repo_dir, ["worktree", "list", "--porcelain"])?.split("\n").contains("worktree $path") {
+            let _ = git_run(repo_dir, ["worktree", "remove", "--force", "--", path.clone()])?
+        }
+        add_worktree(w, repo_dir, path, branch)?
+    }
+    // Empty at the top of the repository, and otherwise with a slash at its end.
+    let prefix = git_run(repo_dir, ["rev-parse", "--show-prefix"])?.trim().clone()
+    if prefix.is_empty() { return path }
+    let inner = "$path/${prefix[0..prefix.len() - 1]}"
+    if (try std.sys.Fs.stat(inner)) is .Ok(found) && found.kind == .Dir { inner } else { path }
+}
+
+priv fn add_worktree(w: ThreadWorktree, repo_dir: str, path: str, branch: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { HarnessError } {
+    if (try git_run(repo_dir, ["show-ref", "--verify", "--quiet", "refs/heads/$branch"])) is .Err(_) {
+        let _ = git_run(repo_dir, ["worktree", "add", "-b", branch.clone(), "--", path.clone(), "HEAD"])?
+        return
+    }
+    let _ = git_run(repo_dir, ["worktree", "add", "--", path.clone(), branch.clone()])?
+    // A restored thread gets back what it hadn't committed, unless its branch went on without it.
+    let saved = checkpoint_ref(w.archived_spec())
+    if (try git_run(path, ["rev-parse", "--verify", "$saved^"])) is .Ok(base) && base == git_run(path, ["rev-parse", "HEAD"])? {
+        restore_checkpoint(path, saved)?
+    }
+}
+
+/// Removes the thread's worktree, when it has one. Its branch stays, and so does what wasn't committed, as a checkpoint.
+pub fn remove_thread_worktree(w: ThreadWorktree) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { HarnessError } {
+    let path = w.path()
+    if (try std.sys.Fs.stat(path)) is .Err(_) { return }
+    // A link in the way could lead to a folder that isn't ours to remove.
+    let full = "${resolved(w.root)?}/${w.inner_path()}"
+    if resolved(path)? != full || !is_worktree_root(full) { fail HarnessError.Git("$path isn't a worktree of its own") }
+    let _ = capture_checkpoint(full, w.archived_spec())?
+    let _ = git_run(common_dir(full)?, ["worktree", "remove", "--force", "--force", "--", full])?
+}
+
+priv fn resolved(path: str) -> str needs { std.sys.Fs } fails { HarnessError } {
+    std.sys.Fs.resolve(path) catch { e => fail HarnessError.Git("couldn't find $path: $e") }
+}
+
+/// Whether `path` is the top of a linked worktree. The main checkout of a repository has its Git folder inside it.
+priv fn is_worktree_root(path: str) -> bool needs { std.sys.Process } {
+    (try git_run(path, ["rev-parse", "--show-toplevel"])) is .Ok(top) && top.trim() == path
+        && (try common_dir(path)) is .Ok(common) && common != "$path/.git"
+}
+
+/// The Git folder that all worktrees of a repository share.
+priv fn common_dir(dir: str) -> str needs { std.sys.Process } fails { HarnessError } {
+    git_run(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim().clone()
+}

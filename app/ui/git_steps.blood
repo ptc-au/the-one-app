@@ -1,0 +1,74 @@
+namespace app.ui
+
+/// What the Changes tab can have Git do.
+@derive(Eq, Show)
+pub enum GitStep { Commit { message: str }, Push }
+
+fn App.write_commit_message(mut app: App, key: WorkspaceKey, text: str) {
+    let st = app.coding.changes.get_cloned(key) ?? ChangesState.new()
+    st.message = text.clone()
+    app.coding.changes.insert(key.clone(), st)
+}
+
+fn App.commit_changes(mut app: App, key: WorkspaceKey) {
+    let st = app.coding.changes.get_cloned(key) ?? ChangesState.new()
+    if can_commit(st) { app.run_git(key, .Commit { message: st.message.trim().clone() }) }
+}
+
+fn App.push_changes(mut app: App, key: WorkspaceKey) { app.run_git(key, .Push) }
+
+priv fn App.run_git(mut app: App, key: WorkspaceKey, step: GitStep) {
+    let st = app.coding.changes.get_cloned(key) ?? ChangesState.new()
+    if !app.local_coding || st.doing.is_some() { return }
+    app.focus_tool_pane(key, .Changes)
+    st.doing = .Some(step.clone())
+    st.done = .None
+    st.problem = .None
+    app.coding.changes.insert(key.clone(), st)
+    app.effects.push(.RunGit { key: key.clone(), step: step.clone() })
+}
+
+/// Takes in how a step ended: what it did, or Git's own words on why it didn't.
+pub fn App.git_step_ended(mut app: App, key: WorkspaceKey, move result: Result<str, str>) {
+    let st = app.coding.changes.get_cloned(key) ?? ChangesState.new()
+    match result {
+        .Ok(what) => {
+            // What was typed since then is for the next commit.
+            if st.doing is .Some(.Commit { message }) && st.message.trim() == message { st.message = "" }
+            st.done = .Some(what.clone())
+        },
+        .Err(why) => { st.problem = .Some(why.clone()) },
+    }
+    st.doing = .None
+    app.coding.changes.insert(key.clone(), st)
+}
+
+priv fn can_commit(st: ChangesState) -> bool { st.doing.is_none() && st.files.len() > 0 && !st.message.trim().is_empty() }
+
+priv fn draw_git_steps(mut v: ui.View<Msg>, p: Palette, key: WorkspaceKey, st: ChangesState) {
+    v.col("git", ui.Box { gap: 8.0, style: v.style(ui.Style { bg: .Some(p.sidebar) }), pad: ui.Insets.xy(16.0, 8.0) }) { mut v =>
+        v.row("row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let for_text = key.clone()
+            v.col("message", ui.Box { w: .Fill }) { mut v =>
+                typed(mut v, p, "text", "Commit message", st.message, FieldLook { h: 32.0, size: TEXT_SM }) { move text => .CommitMessage { key: for_text.clone(), text } }
+            }
+            step_button(mut v, p, "commit", if st.doing is .Some(.Commit { .. }) { "Committing..." } else { "Commit" }, .Solid, can_commit(st), .Commit(key.clone()))
+            step_button(mut v, p, "push", if st.doing == .Some(.Push) { "Pushing..." } else { "Push" }, .Outline, st.doing.is_none(), .Push(key.clone()))
+        }
+        problem(mut v, p, st.problem)
+        if st.done is .Some(what) { say(mut v, "done", what, TEXT_SM, REGULAR, p.success) }
+    }
+    rule(mut v, "r-git", p.border)
+}
+
+/// A button that only looks like one while it can't be used.
+priv fn step_button(mut v: ui.View<Msg>, p: Palette, key: str, label: str, look: ButtonLook, can: bool, move msg: Msg) {
+    if can {
+        text_button(mut v, p, key, label, look, msg)
+        return
+    }
+    let style = v.style(ui.Style { border: .Some(p.border), border_w: 1.0, radius: 6.0 })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, style, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        say(mut v, "text", label, TEXT_SM, MEDIUM, p.muted_foreground.with_alpha(0.5))
+    }
+}

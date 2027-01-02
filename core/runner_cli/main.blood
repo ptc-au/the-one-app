@@ -3,13 +3,15 @@ namespace core.runner_cli
 @derive(Eq, Show, cli.Command)
 @cli.Command(
     about: "Run the One App's threads on this computer",
-    after_help: "To serve several networks, repeat --server, with a --device for each in the same order.",
+    after_help: "To serve several networks, repeat --server, with a --device for each in the same order. To serve all that the app has joined, now and later, use --from-app-data.",
 )
 pub struct RunnerArgs {
     @cli.Command(value_name: "URL", help: "invite link of a network this computer is enrolled in") pub server: Vec<str>,
     @cli.Command(value_name: "ID", help: "what that network calls this computer") pub device: Vec<str>,
     @cli.Command(default: ".", value_name: "DIR", help: "where the agents work") pub workdir: str,
     @cli.Command(value_name: "ID=COMMAND", help: "start an agent with a command of your own, such as claude-code=/opt/acp/claude") pub driver_override: Vec<str>,
+    @cli.Command(value_name: "DIR", help: "serve every network that the app with this data folder has joined") pub from_app_data: Option<str>,
+    @cli.Command(value_name: "DIR", help: "where the runner keeps files of its own (default: the app's data folder)") pub data: Option<str>,
 }
 
 /// How often the process looks whether its networks are done.
@@ -42,13 +44,22 @@ priv fn start(args: RunnerArgs)
 {
     let workdir = std.sys.Fs.resolve(args.workdir)?
     if std.sys.Fs.stat(workdir)?.kind != .Dir { fail BadArgs { why: "--workdir $workdir isn't a folder" } }
-    let configs = configs_from(args, workdir)?
+    let data_dir: str = match args.from_app_data { .Some(dir) => dir.clone(), .None => args.data.clone() ?? core.runner.app_data_dir() ?? "" }
+    let configs = if args.from_app_data.is_some() { [] } else { configs_from(args, workdir, data_dir)? }
+    let drivers = drivers_from(args)?
+    if args.from_app_data.is_some() && (args.server.len() > 0 || args.device.len() > 0 || args.data.is_some()) {
+        fail BadArgs { why: "--from-app-data already says which networks to serve and where" }
+    }
     std.sys.Process.ignore_sigpipe()
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer { let _ = try signals.close() }
     let stopping = std.sync.Atomic.new<bool>(false)
     // Workers on other threads can't read the live environment.
     provide { http.DnsLookup, tls.Unaudited, std.sys.Env.Fixed(std.sys.Env.snapshot()) } {
+        if args.from_app_data is .Some(_) {
+            serve_app(core.runner.RunnerConfig { base_url: "", token: "", device_id: core.domain.DeviceId.new(""), workdir, drivers, data_dir: data_dir.clone() }, signals)?
+            return
+        }
         scope {
             let networks = fork { core.runner.run_networks(configs, stopping) }
             // Once newer runners took every device over, nothing is left to run.
@@ -61,11 +72,10 @@ priv fn start(args: RunnerArgs)
 }
 
 /// Reads the arguments into one config for each network.
-pub fn configs_from(args: RunnerArgs, workdir: str) -> Vec<core.runner.RunnerConfig> fails { BadArgs } {
+pub fn configs_from(args: RunnerArgs, workdir: str, data_dir: str) -> Vec<core.runner.RunnerConfig> fails { BadArgs } {
     if args.server.len() == 0 { fail BadArgs { why: "say which network to serve with --server" } }
     if args.server.len() != args.device.len() { fail BadArgs { why: "each --server needs a --device" } }
-    let drivers: Vec<core.harness.DriverSpec> = []
-    for text in args.driver_override { drivers.push(parse_driver(text)?) }
+    let drivers = drivers_from(args)?
     let out: Vec<core.runner.RunnerConfig> = []
     for i in 0..args.server.len() {
         let invite = core.client.parse_invite(args.server[i], .None) catch {
@@ -81,8 +91,15 @@ pub fn configs_from(args: RunnerArgs, workdir: str) -> Vec<core.runner.RunnerCon
             device_id: core.domain.DeviceId.new(args.device[i].trim()),
             workdir: workdir.clone(),
             drivers: drivers.clone(),
+            data_dir: data_dir.clone(),
         })
     }
+    out
+}
+
+priv fn drivers_from(args: RunnerArgs) -> Vec<core.harness.DriverSpec> fails { BadArgs } {
+    let out: Vec<core.harness.DriverSpec> = []
+    for text in args.driver_override { out.push(parse_driver(text)?) }
     out
 }
 

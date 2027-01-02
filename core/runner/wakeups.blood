@@ -1,0 +1,99 @@
+namespace core.runner
+
+priv const WAKEUP: str = "wakeup-"
+// Enough to go on with. The parent reads the rest with thread_get.
+priv const MAX_RESULT_BYTES: u64 = 4_096
+priv const MAX_TITLE_BYTES: u64 = 200
+
+priv const RESTARTED_REASON: str = "The computer restarted before this was finished"
+priv const STOPPED_REASON: str = "The runner stopped before this was finished"
+
+/// How a delegated thread's turn came to a halt.
+priv enum News {
+    Completed,
+    Failed { reason: str },
+    Blocked { question: str, options: Vec<str> },
+}
+
+/// Whether a message is one that `wake_parent` wrote, and not a person's own words.
+priv fn is_wakeup(id: core.domain.MessageId) -> bool { id.as_str().starts_with(WAKEUP) }
+
+/// Tells the thread that delegated this one what came of it, which starts a turn there. `moment` names what happened, so
+/// that the server takes it once.
+fn Coordinator.wake_parent(
+    c: Coordinator,
+    snapshot: core.domain.Snapshot,
+    child: core.domain.Thread,
+    moment: str,
+    actor: Option<core.domain.PersonId>,
+    news: News,
+    last_words: str,
+    mut out: Vec<Action>,
+) {
+    let .Some(parent) = c.parent_to_wake(snapshot, child) else { return }
+    let digest = std.crypto.sha256(std.bytes.of_str("${child.id.as_str()}\n$moment"))
+    out.push(.Post(.AppendMessage {
+        id: core.domain.MessageId.new("$WAKEUP${std.enc.hex_32(digest)}"),
+        thread_id: parent,
+        author_id: actor.clone(),
+        role: "user",
+        content: wakeup_text(child, news, last_words),
+        parts: [],
+    }))
+}
+
+/// The parent, when it is there, open, and nobody stopped it.
+priv fn Coordinator.parent_to_wake(c: Coordinator, snapshot: core.domain.Snapshot, child: core.domain.Thread) -> Option<core.domain.ThreadId> {
+    let .Some(id) = child.parent_thread_id else { return .None }
+    let .Some(parent) = snapshot.threads.get_view(id) else { return .None }
+    if id == child.id || parent.archived || core.domain.is_effectively_archived(snapshot, parent.workspace_id) || c.halted.contains(id) { return .None }
+    .Some(id.clone())
+}
+
+priv fn wakeup_text(child: core.domain.Thread, news: News, last_words: str) -> str {
+    let (status, result) = match news {
+        .Completed => ("completed", if last_words.is_empty() { "It ended without a message." } else { last_words.clone() }),
+        .Failed { reason } => ("failed", "Error: ${clip(reason, MAX_RESULT_BYTES)}"),
+        .Blocked { question, options } => (
+            "blocked",
+            "It waits for a person to answer: ${clip(question, MAX_RESULT_BYTES)}\nOptions: ${std.text.join(options, ", ")}",
+        ),
+    }
+    let lines: Vec<str> = [
+        "An AI Thread that you delegated has news.",
+        "",
+        "thread_id: ${child.id.as_str()}",
+        "title: ${clip(child.title.replace("\n", " "), MAX_TITLE_BYTES)}",
+        "status: $status",
+    ]
+    if child.branch is .Some(branch) { lines.push("worktree_branch: $branch") }
+    lines.push("")
+    lines.push(result)
+    lines.push("")
+    lines.push("thread_get has the whole thread.")
+    std.text.join(lines, "\n")
+}
+
+/// Wakes the parents of threads that an earlier runner left in the middle of a turn. A parent that had anything happen since
+/// was told already, or went on without it.
+fn Coordinator.wake_for_lost(c: Coordinator, snapshot: core.domain.Snapshot, child: core.domain.Thread, mut out: Vec<Action>) {
+    let reason = match child.status {
+        .Working | .NeedsYou { .. } => RESTARTED_REASON,
+        .Failed { reason } => {
+            if reason != core.domain.OFFLINE_REASON && reason != STOPPED_REASON && reason != RESTARTED_REASON { return }
+            let is_newer = child.parent_thread_id is .Some(id) && snapshot.threads.get_view(id) is .Some(parent)
+                && parent.updated_at_ms > child.updated_at_ms
+            if is_newer { return }
+            reason.clone()
+        },
+        .Idle => return,
+    }
+    // Nobody knows any more who asked. On a device that isn't shared, only its owner could.
+    let is_shared = core.domain.require_device_access(snapshot, c.device_id, .None, child.workspace_id) is .Ok(_)
+    let owner: Option<core.domain.PersonId> = match snapshot.devices.get_view(c.device_id) {
+        .Some(device) => device.owner_id.clone(),
+        .None => .None,
+    }
+    let actor: Option<core.domain.PersonId> = if is_shared { .None } else { owner }
+    c.wake_parent(snapshot, child, "lost at ${child.updated_at_ms}", actor, .Failed { reason }, "", mut out)
+}

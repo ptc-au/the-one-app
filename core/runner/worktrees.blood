@@ -1,0 +1,69 @@
+namespace core.runner
+
+/// What a worker does.
+priv enum Chore {
+    Run(Turn),
+    /// Removes the worktree of an archived thread.
+    Tidy(core.domain.ThreadId),
+}
+
+/// The worktree of a thread of the network at `base_url`, for the runner that keeps its files in `data_dir`.
+pub fn thread_worktree(data_dir: str, base_url: str, thread: core.domain.ThreadId) -> core.harness.ThreadWorktree {
+    core.harness.ThreadWorktree { root: "$data_dir/${core.domain.WORKTREES_DIR}", space: base_url.clone(), thread_id: thread.as_str().to_owned() }
+}
+
+priv fn worktree_of(config: RunnerConfig, thread: core.domain.ThreadId) -> core.harness.ThreadWorktree {
+    thread_worktree(config.data_dir, config.base_url, thread)
+}
+
+/// The folder that a turn works in: the thread's own worktree when it asks for one. A turn that can't have its worktree
+/// doesn't run, because it was promised to leave the main checkout alone.
+priv fn folder_for(config: RunnerConfig, turn: Turn) -> str
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs }
+    fails { core.harness.HarnessError }
+{
+    let .Some(branch) = turn.worktree else { return config.workdir.clone() }
+    if config.data_dir.is_empty() { fail core.harness.HarnessError.Git("this runner has no data folder to keep worktrees in") }
+    core.harness.open_thread_worktree(worktree_of(config, turn.thread_id), config.workdir, branch)?
+}
+
+priv fn tidy(config: RunnerConfig, thread: core.domain.ThreadId) needs { std.Log, std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if config.data_dir.is_empty() { return }
+    core.harness.remove_thread_worktree(worktree_of(config, thread)) catch {
+        e => {
+            let why = "$e"
+            std.Log.warn("core.runner.worktree_left", [.Str("thread", thread.as_str()), .Str("error", why)])
+        },
+    }
+}
+
+/// Has the worktrees of this device's archived threads removed, each once its turn is over.
+fn Coordinator.tidy_archived(mut c: Coordinator, snapshot: core.domain.Snapshot, mut out: Vec<Action>) {
+    for thread in snapshot.threads.values_view() {
+        if thread.device_id != .Some(c.device_id.clone()) || thread.worktree_branch().is_none() { continue }
+        if c.runs(snapshot, thread.id) {
+            let _ = c.tidied.remove(thread.id)
+            continue
+        }
+        if c.index_of(thread.id).is_some() || c.tidied.contains(thread.id) { continue }
+        c.tidied.insert(thread.id.clone())
+        c.tidying.insert(thread.id.clone(), [])
+        out.push(.Tidy { thread_id: thread.id.clone() })
+    }
+}
+
+/// A thread that was restored while its worktree went away gets to what was said in the meantime.
+fn Coordinator.end_tidying(mut c: Coordinator, snapshot: core.domain.Snapshot, thread: core.domain.ThreadId, mut out: Vec<Action>) {
+    let .Some(waiting) = c.tidying.remove(thread) else { return }
+    if c.stopping || !c.runs(snapshot, thread) { return }
+    for prompt in move waiting { c.hear(snapshot, thread, prompt, mut out) }
+}
+
+/// Keeps where the thread's worktree is, for people to see and for the next turns to go on in.
+fn Coordinator.keep_place(mut c: Coordinator, snapshot: core.domain.Snapshot, thread: core.domain.ThreadId, path: str, mut out: Vec<Action>) {
+    c.placed.insert(thread.clone())
+    if snapshot.threads.get_view(thread) is .Some(t) && t.worktree_path == .Some(path.clone()) { return }
+    out.push(.Post(.ConfigureThread {
+        thread_id: thread.clone(), actor_id: .None, device_id: .None, harness: .None, model: .None, worktree_path: .Some(path.clone()),
+    }))
+}

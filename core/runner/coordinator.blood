@@ -29,6 +29,8 @@ pub struct Turn {
     pub resume_driver_id: Option<str> = .None,
     /// Set when it answers in a channel.
     pub mention: Option<Mention> = .None,
+    /// The branch of the worktree that it works in. Without one, it works in the runner's own folder.
+    pub worktree: Option<str> = .None,
 }
 
 @derive(Eq, Show)
@@ -38,12 +40,16 @@ pub enum Outcome { Completed, Cancelled, Failed { reason: str } }
 @derive(Eq, Show)
 pub enum Report {
     Said { text: str },
+    /// The thread has its worktree here.
+    Placed { worktree_path: str },
     Step { part: core.domain.MessagePart },
     /// What the thread's next turn goes on with.
     Session { driver_session_id: str },
     /// The agent waits for a person to choose.
     Asked { summary: str, options: Vec<core.harness.PermissionOption> },
     Ended { outcome: Outcome, checkpoint: Option<core.domain.MessagePart>, driver_session_id: Option<str> = .None },
+    /// What `Action.Tidy` asked for is over.
+    Tidied,
 }
 
 /// What the coordinator wants done.
@@ -54,6 +60,8 @@ pub enum Action {
     Cancel { turn_id: core.domain.MessageId },
     /// Without an option, the agent's request is turned down.
     Answer { turn_id: core.domain.MessageId, option_id: Option<str> },
+    /// Remove the thread's worktree.
+    Tidy { thread_id: core.domain.ThreadId },
 }
 
 @derive(Eq, Show)
@@ -82,6 +90,9 @@ priv struct Work {
     resumed: bool,
     // Whether the agent said anything.
     spoke: bool,
+    last_words: str,
+    // Whether it was stopped only because the runner quits.
+    cut_off: bool,
 }
 
 /// Decides which turns one network's device starts, stops and answers, and what people see of them. Performs no I/O:
@@ -96,10 +107,20 @@ pub struct Coordinator {
     priv driver_sessions: Map<core.domain.ThreadId, core.domain.DriverSession>,
     priv synced: bool,
     priv stopping: bool,
+    // Threads that someone stopped. They stay quiet until someone talks to them again.
+    priv halted: Set<core.domain.ThreadId>,
+    // Threads that had a turn in their worktree.
+    priv placed: Set<core.domain.ThreadId>,
+    // Archived threads whose worktree was removed, and what was said to those where that still goes on.
+    priv tidied: Set<core.domain.ThreadId>,
+    priv tidying: Map<core.domain.ThreadId, Vec<Prompt>>,
 }
 
 pub fn Coordinator.new(device_id: core.domain.DeviceId) -> Coordinator {
-    Coordinator { device_id: device_id.clone(), seen_seq: 0, work: [], mentions: [], driver_sessions: Map.new(), synced: false, stopping: false }
+    Coordinator {
+        device_id: device_id.clone(), seen_seq: 0, work: [], mentions: [], driver_sessions: Map.new(), synced: false, stopping: false,
+        halted: Set.new(), placed: Set.new(), tidied: Set.new(), tidying: Map.new(),
+    }
 }
 
 pub fn Coordinator.is_idle(c: Coordinator) -> bool { c.work.len() == 0 && c.mentions.len() == 0 }
@@ -112,14 +133,15 @@ pub fn Coordinator.synced(mut c: Coordinator, snapshot: core.domain.Snapshot, se
     c.come_online(snapshot, mut out)
     for thread in snapshot.threads.values_view() {
         if !c.synced && thread.driver_session is .Some(session) { c.driver_sessions.insert(thread.id.clone(), session.clone()) }
-        let busy = thread.status is .Working | .NeedsYou { .. }
-        if c.synced || !busy || !c.runs(snapshot, thread.id) || c.index_of(thread.id).is_some() { continue }
-        out.push(set_status(thread.id, .Failed { reason: "The computer restarted before this was finished" }))
+        if c.synced || !c.runs(snapshot, thread.id) || c.index_of(thread.id).is_some() { continue }
+        if thread.status is .Working | .NeedsYou { .. } { out.push(set_status(thread.id, .Failed { reason: RESTARTED_REASON })) }
+        c.wake_for_lost(snapshot, thread, mut out)
     }
     c.synced = true
     c.cancel_strays(snapshot, mut out)
     c.cancel_locked_out(snapshot, mut out)
     cancel_unwanted_mentions(mut c, snapshot, mut out)
+    c.tidy_archived(snapshot, mut out)
     out
 }
 
@@ -136,12 +158,14 @@ pub fn Coordinator.observe(
         c.seen_seq = item.seq
         match item.event {
             .MessageAppended { id, thread_id, author_id, role, content, parts, .. } => {
+                if role == "user" && !is_wakeup(id) { let _ = c.halted.remove(thread_id) }
                 if c.stopping || role != "user" || !c.runs(snapshot, thread_id) { continue }
                 let text = prompt_text(content, parts)
-                if text.is_empty() { continue }
+                if text.is_empty() || (is_wakeup(id) && c.halted.contains(thread_id)) { continue }
                 c.hear(snapshot, thread_id, Prompt { id: id.clone(), actor_id: author_id.clone(), text }, mut out)
             },
             .ThreadRetried { thread_id, turn_id, prompt, .. } => {
+                let _ = c.halted.remove(thread_id)
                 // A turn that the server gave up on may still be going, and then that is the retry.
                 if c.stopping || !c.runs(snapshot, thread_id) || c.index_of(thread_id).is_some() { continue }
                 let text = prompt_text(prompt.content, prompt.parts)
@@ -161,16 +185,22 @@ pub fn Coordinator.observe(
                 hear_in_channel(mut c, snapshot, said, events, mut out)
             },
             .ThreadCancelRequested { thread_id } => {
+                c.halted.insert(thread_id.clone())
                 if c.index_of(thread_id) is .Some(i) {
                     c.cancel(i, mut out)
                 } else if c.runs(snapshot, thread_id) {
                     out.push(set_status(thread_id, .Idle))
                 }
             },
-            .ThreadArchived { .. } | .WorkspaceArchived { .. } => c.cancel_strays(snapshot, mut out),
+            .ThreadArchived { .. } | .WorkspaceArchived { .. } => {
+                c.cancel_strays(snapshot, mut out)
+                c.tidy_archived(snapshot, mut out)
+            },
+            .ThreadUnarchived { .. } | .WorkspaceUnarchived { .. } => c.tidy_archived(snapshot, mut out),
             .WorkspaceMoved { .. } => {
                 c.cancel_strays(snapshot, mut out)
                 c.cancel_locked_out(snapshot, mut out)
+                c.tidy_archived(snapshot, mut out)
             },
             .DeviceUnshared { device_id, .. } => {
                 if device_id == c.device_id { c.cancel_locked_out(snapshot, mut out) }
@@ -202,6 +232,10 @@ pub fn Coordinator.report(
 ) -> Vec<Action> {
     let out: Vec<Action> = []
     let report = raw.without_nul()
+    if report is .Tidied {
+        c.end_tidying(snapshot, thread, mut out)
+        return out
+    }
     if mention_index(c, thread) is .Some(at) {
         report_mention(mut c, snapshot, at, report, mut out)
         return out
@@ -210,8 +244,11 @@ pub fn Coordinator.report(
     if !c.runs(snapshot, thread) {
         match report {
             .Asked { .. } => out.push(.Answer { turn_id: c.work[i].turn_id.clone(), option_id: .None }),
-            .Ended { .. } => c.work.retain { w => w.thread_id != thread },
-            .Said { .. } | .Step { .. } | .Session { .. } => {},
+            .Ended { .. } => {
+                c.work.retain { w => w.thread_id != thread }
+                c.tidy_archived(snapshot, mut out)
+            },
+            .Said { .. } | .Placed { .. } | .Step { .. } | .Session { .. } | .Tidied => {},
         }
         return out
     }
@@ -221,6 +258,7 @@ pub fn Coordinator.report(
             if !text.trim().is_empty() { c.work[i].spoke = true }
             if c.work[i].text.len() > MAX_TEXT_BYTES { c.work[i].post_text(mut out) }
         },
+        .Placed { worktree_path } => c.keep_place(snapshot, thread, worktree_path, mut out),
         .Step { part } => c.work[i].post_step(part, mut out),
         .Session { driver_session_id } => c.keep_session(i, .Some(driver_session_id), mut out),
         .Asked { summary, options } => {
@@ -233,6 +271,11 @@ pub fn Coordinator.report(
             let short = clip(summary, MAX_SUMMARY_BYTES)
             c.work[i].post([.Question { prompt: clip_question(summary), options: option_labels(options) }], mut out)
             out.push(set_status(thread, .NeedsYou { summary: short.clone() }))
+            if snapshot.threads.get_view(thread) is .Some(child) {
+                let moment = "${c.work[i].turn_id.as_str()} asks ${c.work[i].posted}"
+                let news = News.Blocked { question: short.clone(), options: option_labels(options) }
+                c.wake_parent(snapshot, child, moment, c.work[i].actor_id, news, "", mut out)
+            }
             c.work[i].state = .WaitingPermission { summary: short, options }
         },
         .Ended { outcome, checkpoint, driver_session_id } => {
@@ -248,24 +291,40 @@ pub fn Coordinator.report(
             }
             c.work[i].post_text(mut out)
             if checkpoint is .Some(part) { c.work[i].post([part.clone()], mut out) }
-            let status: core.domain.ThreadStatus = match outcome {
-                .Failed { reason } => if c.work[i].state is .Running { cancel_requested: true } { .Idle } else { .Failed { reason: reason.clone() } },
-                .Completed | .Cancelled => .Idle,
-            }
-            out.push(set_status(thread, status))
+            c.end(snapshot, c.work[i], outcome, mut out)
             let queue = std.mem.replace(mut c.work[i].queue, [])
             c.work.retain { w => w.thread_id != thread }
             for prompt in move queue { c.hear(snapshot, thread, prompt, mut out) }
         },
+        .Tidied => {},
     }
     out
+}
+
+/// Settles the status of a thread whose turn is over, and tells the one that delegated it.
+priv fn Coordinator.end(c: Coordinator, snapshot: core.domain.Snapshot, w: Work, outcome: Outcome, mut out: Vec<Action>) {
+    let stopped = outcome is .Cancelled || w.state is .Running { cancel_requested: true }
+    let .Some(thread) = snapshot.threads.get_view(w.thread_id) else { return }
+    if w.cut_off && !(outcome is .Completed) && thread.parent_thread_id.is_some() {
+        // Its parent still waits. The next runner sees this, and tells it when it can take the message up.
+        out.push(set_status(thread.id, .Failed { reason: STOPPED_REASON }))
+        return
+    }
+    let status: core.domain.ThreadStatus = if outcome is .Failed { reason } && !stopped { .Failed { reason: reason.clone() } } else { .Idle }
+    out.push(set_status(thread.id, status))
+    if stopped && !(outcome is .Completed) { return }
+    let news = if outcome is .Failed { reason } { News.Failed { reason: reason.clone() } } else { News.Completed }
+    c.wake_parent(snapshot, thread, "${w.turn_id.as_str()} ended", w.actor_id, news, w.last_words, mut out)
 }
 
 /// Stops every turn and starts no more, because the runner is about to quit.
 pub fn Coordinator.stop_all(mut c: Coordinator) -> Vec<Action> {
     let out: Vec<Action> = []
     c.stopping = true
-    for i in 0..c.work.len() { c.cancel(i, mut out) }
+    for i in 0..c.work.len() {
+        if !(c.work[i].state is .Running { cancel_requested: true }) { c.work[i].cut_off = true }
+        c.cancel(i, mut out)
+    }
     stop_mentions(mut c, mut out)
     out
 }
@@ -345,18 +404,25 @@ priv fn Coordinator.cancel(mut c: Coordinator, i: u64, mut out: Vec<Action>) {
 }
 
 /// Starts a turn for what a person said, or takes it as the answer a turn waits for, or keeps it for the next turn.
-priv fn Coordinator.hear(
+fn Coordinator.hear(
     mut c: Coordinator,
     snapshot: core.domain.Snapshot,
     thread: core.domain.ThreadId,
     move prompt: Prompt,
     mut out: Vec<Action>,
 ) {
+    if c.tidying.contains(thread) {
+        let waiting = c.tidying.remove(thread) ?? []
+        waiting.push(prompt)
+        c.tidying.insert(thread.clone(), waiting)
+        return
+    }
     let .Some(i) = c.index_of(thread) else {
         c.start(snapshot, thread, prompt, mut out)
         return
     }
-    if c.work[i].state is .WaitingPermission { options, .. } {
+    // News from a delegated thread is no answer to what this one asks a person.
+    if !is_wakeup(prompt.id) && c.work[i].state is .WaitingPermission { options, .. } {
         let chosen = option_named(options, prompt.text)
         out.push(.Answer {
             turn_id: c.work[i].turn_id.clone(),
@@ -380,9 +446,12 @@ priv fn Coordinator.start(
     let .Some(s) = snapshot.threads.get_view(thread) else { return }
     if !c.may_use(snapshot, thread, prompt.actor_id) { return }
     let harness_key = s.harness ?? DEFAULT_HARNESS
+    let worktree = s.worktree_branch()
+    // An agent finds its session only in the folder that it started in.
+    let moves = worktree.is_some() && !s.has_worktree() && !c.placed.contains(thread)
     let resume_driver_id: Option<str> = match c.driver_sessions.get_view(thread) {
-        .Some(last) => if last.harness == harness_key && last.device_id == c.device_id { .Some(last.id.clone()) } else { .None },
-        .None => .None,
+        .Some(last) if !moves && last.harness == harness_key && last.device_id == c.device_id => .Some(last.id.clone()),
+        _ => .None,
     }
     c.work.push(Work {
         thread_id: thread.clone(),
@@ -396,6 +465,8 @@ priv fn Coordinator.start(
         posted: 0,
         resumed: resume_driver_id.is_some(),
         spoke: false,
+        last_words: "",
+        cut_off: false,
     })
     // An agent that goes on with its own session was told before who it is.
     let briefing = if resume_driver_id.is_some() { "" } else { thread_briefing(snapshot, s) }
@@ -414,6 +485,7 @@ priv fn Coordinator.start(
         model_options: s.model_options.clone(),
         agent_id: s.agent_thing_id.clone(),
         resume_driver_id,
+        worktree,
     }))
 }
 
@@ -435,6 +507,7 @@ priv fn Coordinator.keep_session(mut c: Coordinator, i: u64, id: Option<str>, mu
 priv fn Work.post_text(mut w: Work, mut out: Vec<Action>) {
     let text = std.mem.replace(mut w.text, "")
     let rest = text.trim()
+    if rest.len() > 0 { w.last_words = clip(rest, MAX_RESULT_BYTES) }
     while rest.len() > 0 {
         let end = if rest.len() > MAX_TEXT_BYTES { rest.floor_char_boundary(MAX_TEXT_BYTES) } else { rest.len() }
         w.post([.Text { text: rest[0..end].clone() }], mut out)
@@ -485,7 +558,7 @@ priv fn Report.without_nul(r: Report) -> Report {
         .Ended { outcome: .Failed { reason }, checkpoint, driver_session_id } => .Ended {
             outcome: .Failed { reason: strip_nul(reason) }, checkpoint: checkpoint.clone(), driver_session_id: driver_session_id.clone(),
         },
-        .Step { .. } | .Ended { .. } => r.clone(),
+        .Placed { .. } | .Step { .. } | .Ended { .. } | .Tidied => r.clone(),
     }
 }
 

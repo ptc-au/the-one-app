@@ -23,7 +23,7 @@ pub fn World.with_schedule(channel: Option<core.domain.ChannelId>) -> World fail
     w
 }
 
-/// Commits the claims for a minute, and returns what the coordinator makes of them.
+/// Commits the claims for a minute, and rechores what the coordinator makes of them.
 pub fn World.tick(mut w: World, minute: i64) -> Vec<Action> fails { core.domain.DomainError } {
     let out: Vec<Action> = []
     for action in w.c.fire_due(w.snapshot, [at(minute)]) {
@@ -45,8 +45,8 @@ test "a thread's schedule sends its first prompt once for each time, with the th
     let claims = w.c.fire_due(w.snapshot, [at(-60), at(-1), at(0), at(1)])
     assert claims.len() == 1 && claims[0] is .Post(.FireSchedule { window_minute: 0, device_id, .. }) && device_id == w.c.device_id
 
-    let turns = w.serve(w.tick(0)?)?
-    assert turns.len() == 1 && turns[0] is .Start(turn) && turn.text == "Sum up" && turn.actor_id == .Some(ada()) && turn.effort == .Some("low")
+    let chores = w.serve(w.tick(0)?)?
+    assert chores.len() == 1 && chores[0] is .Start(turn) && turn.text == "Sum up" && turn.actor_id == .Some(ada()) && turn.effort == .Some("low")
     let _ = w.serve(w.report(ended(.Completed)))?
     assert w.c.is_idle() && w.tick(0)?.len() == 0 && w.c.fire_due(w.snapshot, [at(60)]).len() == 1
 
@@ -101,8 +101,8 @@ test "an agent's scheduled run starts a thread in its channel, and later replies
 
 test "without a channel, an agent's scheduled run is a thread that knows who it is" {
     let w = World.with_schedule(.None)?
-    let turns = w.serve(w.tick(0)?)?
-    let .Some(turn) = only_start(turns) else { assert false }
+    let chores = w.serve(w.tick(0)?)?
+    let .Some(turn) = only_start(chores) else { assert false }
     assert turn.text.starts_with("Check receipts.\n\nYou are Campus") && turn.text.ends_with("\n\nAny missing?")
     assert turn.effort == .Some("high") && turn.harness == .Some("codex") && turn.mention.is_none()
     assert turn.agent_id == .Some(core.domain.ThingId.new("campus")) && turn.thread_id != chat()
@@ -158,8 +158,8 @@ priv layer WallClock(wall_ns: i64): std.sys.Clock needs { std.sys.Clock } {
 }
 
 /// The minutes that the desk asks for when it looks at the clock.
-priv fn asked_for(mut desk: Desk, turns: std.sync.Channel<Turn>, signals: Signals) -> Vec<i64> needs { std.Log, std.sys.Clock } {
-    desk.check_schedules(turns, signals)
+priv fn asked_for(mut desk: Desk, chores: std.sync.Channel<Chore>, signals: Signals) -> Vec<i64> needs { std.Log, std.sys.Clock } {
+    desk.check_schedules(chores, signals)
     let out: Vec<i64> = []
     while desk.outbox.next() is .Some(msg) {
         if msg is .Command { cmd: .FireSchedule { window_minute, .. }, .. } { out.push(window_minute) }
@@ -169,8 +169,8 @@ priv fn asked_for(mut desk: Desk, turns: std.sync.Channel<Turn>, signals: Signal
 
 test "the runner looks at its schedules once a minute in local time, and catches up with the last ten" {
     provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, std.Log.Sim } {
-        let turns = std.sync.Channel.unbounded<Turn>()
-        defer std.sync.Channel.release(move turns)
+        let chores = std.sync.Channel.unbounded<Chore>()
+        defer std.sync.Channel.release(move chores)
         let signals = Signals.new()
         defer signals.release()
         let w = World.new()?
@@ -185,7 +185,7 @@ test "the runner looks at its schedules once a minute in local time, and catches
         let looks: Vec<(i64, i64)> = [(29, -1), (30, 30), (30, -1), (31, -1), (89, -1), (99, 90), (161, -1)]
         for (minute, wanted) in looks {
             provide { WallClock((start + minute) * MINUTE_NS + 5) } {
-                assert asked_for(mut desk, turns, signals) == (if wanted < 0 { [] } else { [start + wanted] })
+                assert asked_for(mut desk, chores, signals) == (if wanted < 0 { [] } else { [start + wanted] })
             }
         }
         // It waits until the server has it online.
@@ -193,7 +193,7 @@ test "the runner looks at its schedules once a minute in local time, and catches
         let late = Desk.new(core.domain.DeviceId.new(LAPTOP), "r")
         late.sync.snapshot = w.snapshot.clone()
         provide { WallClock((start + 30) * MINUTE_NS) } {
-            assert asked_for(mut late, turns, signals).is_empty() && late.checked_minute.is_none()
+            assert asked_for(mut late, chores, signals).is_empty() && late.checked_minute.is_none()
         }
     }
 }

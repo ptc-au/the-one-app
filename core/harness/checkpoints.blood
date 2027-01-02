@@ -190,6 +190,14 @@ priv fn stage_all(toplevel: str, idx_env: [(str, str)]) needs { std.sys.Process,
     let _ = git_run_env(toplevel, args.view_of(), idx_env)?
 }
 
+priv fn checkpoint_ref(spec: CheckpointSpec) -> str {
+    let place = "${safe_ref_token(spec.thread_id)}/${safe_ref_token(spec.turn_id)}"
+    match spec.space {
+        .Some(space) => "refs/one-checkpoints/${safe_ref_token(space)}/$place",
+        .None => "refs/one-checkpoints/$place",
+    }
+}
+
 /// Captures the full working tree state (tracked + untracked files) into a hidden Git ref
 /// `refs/one-checkpoints/[<safe_space>/]<safe_thread>/<safe_turn>` without creating commits on user branches
 /// or touching the real Git index. Supports unborn `HEAD` (zero-commit repos) and per-turn
@@ -205,8 +213,6 @@ pub fn capture_checkpoint(
         .Err(_) => .None,
     }
 
-    let safe_thread = safe_ref_token(spec.thread_id)
-    let safe_turn = safe_ref_token(spec.turn_id)
     let index_dir = make_index_dir(git_dir)?
     defer remove_dir_quiet(index_dir)
     let tmp_index = "$index_dir/index"
@@ -233,10 +239,7 @@ pub fn capture_checkpoint(
     commit_args.push(spec.label.clone())
     let commit_oid = git_run_env(toplevel, commit_args.view_of(), commit_env.view_of())?.trim().clone()
 
-    let ref_name = match spec.space {
-        .Some(space) => "refs/one-checkpoints/${safe_ref_token(space)}/$safe_thread/$safe_turn",
-        .None => "refs/one-checkpoints/$safe_thread/$safe_turn",
-    }
+    let ref_name = checkpoint_ref(spec)
     let _ = git_run(toplevel, ["update-ref", ref_name.clone(), commit_oid.clone()])?
 
     let base_tree = match spec.prev_ref {

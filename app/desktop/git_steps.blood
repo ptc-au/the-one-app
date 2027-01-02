@@ -1,0 +1,66 @@
+namespace app.desktop
+
+/// A commit runs the repository's hooks, which may take their time.
+priv const COMMIT_TIMEOUT_NS: u64 = 600_000_000_000
+priv const PUSH_TIMEOUT_NS: u64 = 120_000_000_000
+
+/// A commit or push, and the folder that it is for.
+priv struct GitAsk { key: app.ui.WorkspaceKey, step: app.ui.GitStep, workdir: str }
+
+/// Does commits and pushes apart from the worker that reads files, so that a slow server doesn't hold that one up.
+priv fn git_steps_loop(asks: std.sync.Channel<GitAsk>, out: std.sync.Sink<CodingEvent>)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, app.links.Wake }
+{
+    while (try asks.recv()) is .Ok(ask) {
+        let _ = out.send(.GitEnded { key: ask.key.clone(), result: run_step(ask.workdir, ask.step) })
+        let (branch, not_git, result) = collect_local_changes(ask.workdir)
+        let _ = out.send(.Changes { key: ask.key.clone(), branch, not_git, result: move result })
+        app.links.Wake.wake()
+    }
+}
+
+/// Returns what was done, or the line in which Git says why it wasn't.
+priv fn run_step(workdir: str, step: app.ui.GitStep) -> Result<str, str> needs { std.sys.Process, std.sys.Env } {
+    match step {
+        .Commit { message } => {
+            let _ = git_step(workdir, ["add", "-A"], COMMIT_TIMEOUT_NS)?
+            // In one argument with its option, a message that starts with a dash stays a message.
+            let _ = git_step(workdir, ["commit", "--cleanup=whitespace", "--message=$message"], COMMIT_TIMEOUT_NS)?
+            .Ok("Committed ${git_step(workdir, ["rev-parse", "--short", "HEAD"], COMMIT_TIMEOUT_NS)?}")
+        },
+        .Push => {
+            let has_upstream = git_step(workdir, ["rev-parse", "--abbrev-ref", "@{upstream}"], PUSH_TIMEOUT_NS) is .Ok(_)
+            let args: Vec<str> = if has_upstream { ["push"] } else { ["push", "-u", "origin", "HEAD"] }
+            let _ = git_step(workdir, args, PUSH_TIMEOUT_NS)?
+            .Ok("Pushed to ${git_step(workdir, ["rev-parse", "--abbrev-ref", "@{upstream}"], PUSH_TIMEOUT_NS)?}")
+        },
+    }
+}
+
+priv fn git_step(workdir: str, args: [str], timeout_ns: u64) -> Result<str, str> needs { std.sys.Process, std.sys.Env } {
+    // There is no terminal for a password.
+    let env = ["$name=$value" for (name, value) in std.sys.Env.vars() if name != "GIT_TERMINAL_PROMPT"]
+    env.push("GIT_TERMINAL_PROMPT=0")
+    let cmd = std.sys.command("git")
+    std.sys.in_dir(mut cmd, workdir)
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd.env = .Some(env)
+    cmd.timeout_ns = timeout_ns
+    let done = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { kind, .. } => return .Err("Couldn't run Git: ${kind.message()}"),
+        std.sys.Nonzero { output, .. } => return .Err(git_reason(output.stderr, output.stdout)),
+    }
+    .Ok(done.stdout.trim().clone())
+}
+
+/// The line that matters most in what a failed Git command printed.
+priv fn git_reason(stderr: str, stdout: str) -> str {
+    let errors = [line.trim().clone() for line in stderr.split("\n") if !line.trim().is_empty()]
+    for sign in ["! [", "fatal:", "error:"] {
+        for line in errors { if line.starts_with(sign) { return line.clone() } }
+    }
+    // A hook says why in its own way, and "nothing to commit" comes as normal output.
+    if errors.len() > 0 { return errors[0].clone() }
+    let said = [line.trim().clone() for line in stdout.split("\n") if !line.trim().is_empty()]
+    if said.len() > 0 { said[said.len() - 1].clone() } else { "Git failed without saying why" }
+}

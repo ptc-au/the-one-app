@@ -371,6 +371,8 @@ priv fn sim_settle(
                     st.waiting_answer = false
                     st.answered_last = true
                 },
+                // Nothing here has a worktree.
+                .Tidy { .. } => return false,
             }
         }
     }

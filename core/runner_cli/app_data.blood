@@ -1,0 +1,67 @@
+namespace core.runner_cli
+
+/// How often the runner looks for networks that the app joined or left.
+priv const LOOK_NS: u64 = 10_000_000_000
+/// Longer than a runner's own goodbye.
+priv const CLOSE_MS: i64 = 8_000
+
+/// Serves every network in the app's data folder until a signal comes, also those that are joined later on. `base` has
+/// what they all share.
+priv fn serve_app(base: core.runner.RunnerConfig, signals: std.sys.SignalWatcher)
+    needs {
+        http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
+        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Signals,
+    }
+    fails { std.sys.IoError }
+{
+    let jobs = std.sync.Channel.unbounded<std.sync.Shared<core.runner.Job>>()
+    defer std.sync.Channel.close_drain(move jobs) { move job => std.sync.Shared.release(move job) }
+    scope {
+        let runners = Vec.new_linear<core.runner.LocalRunner>()
+        defer core.runner.stop_runners(move runners, CLOSE_MS)
+        let trouble = ""
+        while true {
+            match try joined_networks(base) {
+                .Ok(configs) => {
+                    trouble = ""
+                    runners = core.runner.keep_runners(move runners, [c.base_url.clone() for c in configs], CLOSE_MS)
+                    for config in configs {
+                        if core.runner.has_runner(runners.view_linear(), config) { continue }
+                        let job = core.runner.post_job(jobs, config)
+                        let task = fork { core.runner.run_job(jobs) }
+                        runners.push_linear(core.runner.LocalRunner.new(move job, move task))
+                    }
+                },
+                .Err(e) => {
+                    // The app may be making the file right now. What runs already goes on.
+                    if trouble != e.why { std.Log.warn("one_runner.no_networks", [.Str("folder", base.data_dir), .Str("error", e.why)]) }
+                    trouble = e.why
+                },
+            }
+            if std.sys.Signals.wait(signals, .Some(LOOK_NS))?.is_some() { break }
+        }
+    }
+}
+
+pub struct NoNetworks { pub why: str }
+
+/// The networks that the app has joined.
+pub fn joined_networks(base: core.runner.RunnerConfig) -> Vec<core.runner.RunnerConfig>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random }
+    fails { NoNetworks }
+{
+    let path = "${base.data_dir}/networks.db"
+    // Opening a file that isn't there would make it.
+    if (try std.sys.Fs.stat(path)) is .Err(_) { fail NoNetworks { why: "the app has no networks yet" } }
+    let found = try { provide { sql.sqlite.Open(path, .{ trusted: true }) } { try core.client.load_network_addresses() } } catch {
+        e => fail NoNetworks { why: "couldn't open networks.db: $e" },
+    }
+    let rows = match found {
+        .Ok(all) => all,
+        .Err(core.client.CacheError.Sql(e)) => fail NoNetworks { why: "couldn't read networks.db: $e" },
+    }
+    [
+        core.runner.RunnerConfig { base_url: r.base_url.clone(), token: r.invite_token.clone(), device_id: core.domain.DeviceId.new(r.device_id), ..base.clone() }
+        for r in rows
+    ]
+}

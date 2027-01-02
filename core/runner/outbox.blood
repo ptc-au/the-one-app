@@ -29,10 +29,11 @@ pub fn Outbox.answered(mut o: Outbox, req_id: str) {
     o.letters.retain { one => one.req_id != req_id }
 }
 
-/// Drops what is for threads that `keep` turns down.
+/// Drops what is for threads that `keep` turns down. News for the thread that delegated one goes to any device's.
 pub fn Outbox.keep_threads(mut o: Outbox, keep: (core.domain.ThreadId) -> bool) {
     o.letters.retain { one =>
         match one.cmd {
+            .AppendMessage { id, role: "user", .. } if is_wakeup(id) => true,
             .AppendMessage { thread_id, .. } | .SetThreadStatus { thread_id, .. } | .SetThreadDriverSession { thread_id, .. } => keep(thread_id),
             _ => true,
         }

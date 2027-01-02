@@ -181,6 +181,9 @@ pub enum Msg {
     FilesToggleDir { key: WorkspaceKey, path: str },
     FilesOpen { key: WorkspaceKey, path: str },
     ChangesRefresh(WorkspaceKey),
+    CommitMessage { key: WorkspaceKey, text: str },
+    Commit(WorkspaceKey),
+    Push(WorkspaceKey),
     ChangesSelect { key: WorkspaceKey, path: str },
     TermFocus(WorkspaceKey),
     TermRestart(WorkspaceKey),
@@ -307,7 +310,8 @@ pub enum Effect {
     /// Desktop-only: read a local file in the workspace checkout.
     ReadFile { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, path: str },
     /// Desktop-only: run git status and diff in the workspace checkout.
-    LoadChanges { network: core.client.NetworkId, workspace: core.domain.WorkspaceId },
+    LoadChanges(WorkspaceKey),
+    RunGit { key: WorkspaceKey, step: GitStep },
     /// Desktop-only: start a PTY shell in the workspace checkout.
     TerminalOpen { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, term_id: u64, rows: u16, cols: u16 },
     /// Desktop-only: send input bytes to the workspace's PTY.
@@ -1615,6 +1619,9 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .FilesToggleDir { key, path } => app.toggle_files_dir(key, path),
         .FilesOpen { key, path } => app.open_local_file(key, path),
         .ChangesRefresh(key) => app.refresh_changes(key),
+        .CommitMessage { key, text } => app.write_commit_message(key, text),
+        .Commit(key) => app.commit_changes(key),
+        .Push(key) => app.push_changes(key),
         .ChangesSelect { key, path } => app.select_changed_file(key, path),
         .TermFocus(key) => app.focus_terminal(key),
         .TermRestart(key) => app.restart_terminal(key),
@@ -2121,8 +2128,8 @@ fn App.open_split(mut app: App, page: core.client.ActiveView) {
     if prev is .Some(.Tool { network, workspace, tool: .Terminal, .. }) {
         app.close_terminal_if_unused(network, workspace)
     }
-    if page is .Tool { network, workspace, tool, .. } {
-        app.ensure_tool_loaded(network, workspace, tool)
+    if page is .Tool { network, workspace, thread, tool } {
+        app.ensure_tool_loaded(network, workspace, thread, tool)
     }
     if page.clone() is .Thread { network, id } {
         let key = draft_of(page)

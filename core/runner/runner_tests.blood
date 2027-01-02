@@ -74,6 +74,10 @@ for line in sys.stdin:
             update(sessionUpdate="tool_call", toolCallId="t1", title="List receipts", kind="read", status="in_progress")
             update(sessionUpdate="tool_call_update", toolCallId="t1", status="completed")
             say("None missing. " + model + " " + tools)
+        elif mode == "build":
+            with open("made.txt", "a") as f:
+                f.write("made\\n")
+            say("Built " + params["prompt"][0]["text"].split(" ")[1])
         elif mode == "flaky":
             done = os.path.join(notes, "crashed")
             if not os.path.exists(done):
@@ -94,7 +98,7 @@ priv struct LiveFailed { why: str }
 priv struct Started { port: u16, handle: http.ServerHandle }
 
 @derive(Copy, Eq)
-priv enum Scene { FullTurn, Stop, Trouble, Apart, Shared, CutOff, Twice, Unshared, Mention, Scheduled }
+priv enum Scene { FullTurn, Stop, Trouble, Apart, Shared, CutOff, Twice, Unshared, Mention, Scheduled, Delegate }
 
 priv fn release(move late: Started) {
     let Started { handle, .. } = move late
@@ -464,7 +468,7 @@ priv fn one_network(scene: Scene, url: str, dir: str)
     let link = core.client.open_link(mut net) catch { e => fail broken(e) }
     defer link.close()
     let stopping = std.sync.Atomic.new<bool>(false)
-    let configs = [config_for(url, dir)]
+    let configs = [RunnerConfig { data_dir: "$dir/data", ..config_for(url, dir) }]
     scope {
         let runner = fork { run_networks(configs, stopping) }
         let played = try {
@@ -474,6 +478,7 @@ priv fn one_network(scene: Scene, url: str, dir: str)
                 .Stop => stop_turns(mut net, mut link, dir)?,
                 .Unshared => lose_device(mut net, mut link, dir)?,
                 .Mention => mention_agent(mut net, mut link, dir)?,
+                .Delegate => delegate_work(mut net, mut link, dir)?,
                 .Trouble | .Apart | .Shared | .CutOff | .Twice | .Scheduled => trouble(mut net, mut link)?,
             }
         }
@@ -815,7 +820,7 @@ priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, dir: str)
         .CutOff => cut_off(url, dir)?,
         .Twice => run_twice(url, dir)?,
         .Scheduled => run_on_schedule(url, dir)?,
-        .FullTurn | .Stop | .Trouble | .Unshared | .Mention => one_network(scene, url, dir)?,
+        .FullTurn | .Stop | .Trouble | .Unshared | .Mention | .Delegate => one_network(scene, url, dir)?,
     }
 }
 

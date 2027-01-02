@@ -1,0 +1,26 @@
+namespace core.domain
+
+test "a branch name is plain, and can't be an option or a path out" {
+    for good in ["main", "fix/parser", "one/thread-0a1b", "v1.2+rc_3", "a"] { assert is_safe_branch(good) }
+    for bad in [
+        "", "HEAD", "-b", "--upload-pack=touch", "a/-b", "../escape", "a/../b", "a..b", ".git", "a/.b", "a.", "a.lock", "a.lock/b", "/a", "a/", "a//b",
+        "a b", "a\tb", "a\nb", "a\0b", "a;b", "a|b", "a&b", "$$(id)", "`id`", "a'b", "a\"b", "a*", "a?", "a[b", "a~1", "a^", "a:b", "a@{1}", "a\\b", "é", "a".repeat(201),
+    ] { assert !is_safe_branch(bad) }
+}
+
+test "a thread works in a worktree when it has a branch, unless somebody named a folder for it" {
+    let t = Thread {
+        id: ThreadId.new("s"), workspace_id: WorkspaceId.global(), device_id: .None, harness: .None, model: .None, status: .Idle, title: "T", archived: false,
+    }
+    let cases: Vec<(Option<str>, Option<str>, Option<str>, bool)> = [
+        (.None, .None, .None, false),
+        (.Some("fix"), .None, .Some("fix"), false),
+        (.Some("fix"), .Some("/data/one-worktrees/0/s"), .Some("fix"), true),
+        (.Some("fix"), .Some("/w/fix"), .None, false),
+        (.None, .Some("/data/one-worktrees/0/s"), .None, false),
+    ]
+    for (branch, worktree_path, wanted, has_one) in cases {
+        let it = Thread { branch: branch.clone(), worktree_path: worktree_path.clone(), ..t.clone() }
+        assert it.worktree_branch() == wanted && it.has_worktree() == has_one
+    }
+}

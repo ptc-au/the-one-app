@@ -7,7 +7,7 @@ priv const TERM_CLOSE_WAIT_MS: u64 = 300u64
 priv enum FilesGitAsk {
     LoadFiles { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, workdir: str, path: str },
     ReadFile { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, workdir: str, path: str },
-    LoadChanges { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, workdir: str },
+    LoadChanges { key: app.ui.WorkspaceKey, workdir: str },
 }
 
 /// Commands from the desktop window loop to the dedicated interactive terminal worker.
@@ -39,9 +39,9 @@ priv enum CodingEvent {
         workspace: core.domain.WorkspaceId,
         content: app.ui.FileContent,
     },
+    GitEnded { key: app.ui.WorkspaceKey, result: Result<str, str> },
     Changes {
-        network: core.client.NetworkId,
-        workspace: core.domain.WorkspaceId,
+        key: app.ui.WorkspaceKey,
         branch: str,
         not_git: bool,
         result: Result<Vec<app.ui.ChangedFile>, str>,
@@ -84,7 +84,8 @@ priv fn apply_coding_event(mut model: app.ui.App, move ev: CodingEvent) {
     match move ev {
         .Files { network, workspace, path, root_label, result } => model.files_loaded(network, workspace, path, root_label, move result),
         .FileRead { network, workspace, content } => model.file_read(network, workspace, move content),
-        .Changes { network, workspace, branch, not_git, result } => model.changes_loaded(network, workspace, branch, not_git, move result),
+        .Changes { key, branch, not_git, result } => model.changes_loaded(key.network, key.workspace, branch, not_git, move result, key.worktree),
+        .GitEnded { key, result } => model.git_step_ended(key, move result),
         .TermSnap { network, workspace, term_id, snap } => model.terminal_snapshot(network, workspace, term_id, move snap),
         .TermExited { network, workspace, term_id, code } => model.terminal_exited(network, workspace, term_id, code),
         .TermError { network, workspace, term_id, why } => model.terminal_error(network, workspace, term_id, why),
@@ -198,11 +199,10 @@ priv fn files_git_loop(asks: std.sync.Channel<FilesGitAsk>, out: std.sync.Sink<C
                 })
                 app.links.Wake.wake()
             },
-            .LoadChanges { network, workspace, workdir } => {
+            .LoadChanges { key, workdir } => {
                 let (branch, not_git, result) = collect_local_changes(workdir)
                 let _ = out.send(.Changes {
-                    network: network.clone(),
-                    workspace: workspace.clone(),
+                    key: key.clone(),
                     branch,
                     not_git,
                     result: move result,

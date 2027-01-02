@@ -1,0 +1,80 @@
+namespace core.runner
+
+/// How often a runner looks whether the one before it is gone.
+priv const LOCK_CHECK_NS: u64 = 1_000_000_000
+priv const STOP_CHECK_MS: i64 = 100
+
+/// The right to serve one network from one data folder. The system takes it back from a process that dies.
+priv linear struct Turf { priv lock: std.sys.Fs.Lock, priv pid_path: str }
+
+/// The file that names the process that serves the network. The lock is on a hidden one beside it.
+priv fn turf_path(config: RunnerConfig) -> str {
+    let hash = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("${config.base_url}\n${config.device_id.as_str()}")))
+    "${config.data_dir}/runner-${hash[0..16]}.pid"
+}
+
+/// Waits until no other runner serves the network. Returns nothing when `stopping` is set before that.
+priv fn take_turf(config: RunnerConfig, stopping: std.sync.Atomic<bool>) -> Option<Turf>
+    needs { std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    std.sys.Fs.make_dir_all(config.data_dir)?
+    let path = turf_path(config)
+    let wait_ns: u64 = 0
+    let waits = false
+    let free_since: Option<u64> = .None
+    while !stopping.load(.Acquire) {
+        match std.sys.Fs.try_lock_path(path)? {
+            .Some(lock) => {
+                let now = std.sys.Clock.now()
+                let since = free_since ?? now
+                if now >= since + wait_ns {
+                    write_pid(path)
+                    return .Some(Turf { lock: move lock, pid_path: path })
+                }
+                free_since = .Some(since)
+                lock.release()
+            },
+            .None => {
+                free_since = .None
+                if !waits && !is_own(path) {
+                    waits = true
+                    wait_ns = config.standby_ns
+                    std.Log.info("core.runner.stands_by", [.Str("server", config.base_url), .Str("file", path)])
+                }
+            },
+        }
+        if !pause(stopping) { return .None }
+    }
+    .None
+}
+
+fn Turf.leave(move t: Turf) needs { std.Log, std.sys.Fs } {
+    let Turf { lock, pid_path } = move t
+    std.sys.Fs.remove(pid_path) catch {
+        std.sys.IoError { kind, .. } => std.Log.warn("core.runner.pid_file_left", [.Str("path", pid_path), .Str("error", kind.message())]),
+    }
+    lock.release()
+}
+
+/// Only for people who look for the process, so a runner goes on without it.
+priv fn write_pid(path: str) needs { std.Log, std.sys.Fs } {
+    std.sys.Fs.write_atomic(path, std.bytes.of_str("${std.os.current_pid()}\n").view_of()) catch {
+        std.sys.IoError { kind, .. } => std.Log.warn("core.runner.no_pid_file", [.Str("path", path), .Str("error", kind.message())]),
+    }
+}
+
+/// Whether this process has the lock itself, such as for a runner that it just told to stop.
+priv fn is_own(path: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.read(path)) is .Ok(raw) && raw == std.bytes.of_str("${std.os.current_pid()}\n")
+}
+
+/// Waits for the next look. Returns whether there is one.
+priv fn pause(stopping: std.sync.Atomic<bool>) -> bool needs { std.tasks.Tasks, std.sys.Clock } {
+    let until = std.sys.Clock.now() + LOCK_CHECK_NS
+    while std.sys.Clock.now() < until {
+        if stopping.load(.Acquire) { return false }
+        std.tasks.sleep(std.time.millis(STOP_CHECK_MS)) catch { std.tasks.Cancelled { .. } => return false }
+    }
+    true
+}

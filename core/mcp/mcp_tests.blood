@@ -535,6 +535,9 @@ test "an agent delegates to a child thread that starts with its prompt, or to no
             ("out", .Some("plan"), "", "doesn't exist"), ("ed", .None, "", "parent_thread_id is required"), ("ed", .Some("none"), "", "doesn't exist"),
             ("ed", .Some("plan"), ",\"device_id\":\"out-pc\"", "isn't accessible"), ("ed", .Some("plan"), ",\"effort\":\"turbo\"", "effort must be"),
             ("ed", .Some("plan"), ",\"modle\":\"big\"", "invalid arguments"),
+            ("ed", .Some("plan"), ",\"isolation\":\"container\"", "isolation must be"),
+            ("ed", .Some("plan"), ",\"isolation\":\"worktree\",\"worktree_path\":\"/w\"", "leave worktree_path out"),
+            ("ed", .Some("plan"), ",\"isolation\":\"worktree\",\"branch\":\"--upload-pack=x\"", "branch can only have"),
         ]
         for (who, thread, rest, why) in cases {
             assert delegate_from(who, thread, "{\"title\":\"T\",\"prompt\":\"P\"$rest}") is .Err(text) && text.contains(why)
@@ -542,6 +545,13 @@ test "an agent delegates to a child thread that starts with its prompt, or to no
         // The thread isn't left behind when its prompt is refused.
         assert delegate_from("ed", .Some("plan"), "{\"title\":\"T\",\"prompt\":\"\"}") is .Err(_)
         assert core.store.head_seq()? == before
+
+        for (rest, wanted) in [(",\"branch\":\"fix/it\"", "fix/it"), ("", "one/thread-")] {
+            let title = "Apart on $wanted"
+            assert delegate_from("ed", .Some("plan"), "{\"title\":\"$title\",\"prompt\":\"P\",\"isolation\":\"worktree\"$rest}") is .Ok(_)
+            let made = [t.clone() for t in core.store.load_snapshot()?.threads.values_view() if t.title == title]
+            assert made.len() == 1 && made[0].worktree_branch() is .Some(branch) && branch.starts_with(wanted)
+        }
     }
 }
 

@@ -108,13 +108,13 @@ priv fn chat(mut net: core.client.JoinedNetwork, mut link: core.client.Link, dev
     needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { LiveFailed }
 {
-    let id = core.domain.ThreadId.new("chat-$device")
+    let id = core.domain.ThreadId.new("chat-$device-$text")
     send(mut net, .CreateThread {
         id: id.clone(), workspace_id: core.domain.WorkspaceId.global(), actor_id: net.person_id.clone(),
         device_id: .Some(core.domain.DeviceId.new(device)), title: "Chat",
     })?
     send(mut net, .AppendMessage {
-        id: core.domain.MessageId.new("m-$device"), thread_id: id.clone(), author_id: .Some(net.person_id.clone()),
+        id: core.domain.MessageId.new("m-$device-$text"), thread_id: id.clone(), author_id: .Some(net.person_id.clone()),
         role: "user", content: text.clone(), parts: [],
     })?
     loop {
@@ -124,6 +124,47 @@ priv fn chat(mut net: core.client.JoinedNetwork, mut link: core.client.Link, dev
         }
         if net.snapshot().threads.get_view(id) is .Some(s) && s.status is .Failed { reason } { fail LiveFailed { why: reason.clone() } }
         hear(mut net, mut link)?
+    }
+}
+
+/// Opens the app while `one-runner` serves the network from the same data folder, and then stops that one.
+priv fn beside_daemon(url: str, dir: str)
+    needs {
+        http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
+        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    }
+    fails { LiveFailed }
+{
+    let net = join(url, "desk-3")?
+    let link = core.client.open_link(mut net) catch { e => fail broken(e) }
+    defer link.close()
+    let config = runner_config(net, "$dir/work", "$dir/data")
+    std.sys.Fs.make_dir_all("$dir/daemon") catch { _ => fail LiveFailed { why: "no folder for the daemon" } }
+    let outside = core.runner.RunnerConfig { workdir: "$dir/daemon", standby_ns: 0, ..config.clone() }
+    let jobs = std.sync.Channel.unbounded<std.sync.Shared<core.runner.Job>>()
+    defer std.sync.Channel.close_drain(move jobs) { move job => std.sync.Shared.release(move job) }
+    let quit = std.sync.Atomic.new<bool>(false)
+    scope {
+        let daemon = fork { core.runner.run_network(outside, quit) }
+        let runners = Vec.new_linear<core.runner.LocalRunner>()
+        let played = try {
+            wait_usable(mut net, mut link, ["desk-3"])?
+            let job = core.runner.post_job(jobs, config)
+            let task = fork { core.runner.run_job(jobs) }
+            runners.push_linear(core.runner.LocalRunner.new(move job, move task))
+            std.tasks.sleep(std.time.millis(1_500)) catch { std.tasks.Cancelled { .. } => fail LiveFailed { why: "cut off" } }
+            // A second runner would have taken the device over, and this one would have ended.
+            assert !daemon.is_finished()
+            assert chat(mut net, mut link, "desk-3", "Hello")? == "Hello from daemon"
+            quit.store(true, .Release)
+            wait_usable(mut net, mut link, [])?
+            wait_usable(mut net, mut link, ["desk-3"])?
+            assert chat(mut net, mut link, "desk-3", "Again")? == "Again from work"
+        }
+        quit.store(true, .Release)
+        core.runner.stop_runners(move runners, CLOSE_MS)
+        daemon.join_ok()
+        played?
     }
 }
 
@@ -139,30 +180,32 @@ priv fn live_desktop(url: str, dir: str)
     let link = core.client.open_link(mut net) catch { e => fail broken(e) }
     defer link.close()
     assert usable(net).len() == 0
-    let jobs = std.sync.Channel.unbounded<std.sync.Shared<Job>>()
+    let jobs = std.sync.Channel.unbounded<std.sync.Shared<core.runner.Job>>()
     defer std.sync.Channel.close_drain(move jobs) { move job => std.sync.Shared.release(move job) }
     scope {
-        let runners = Vec.new_linear<LocalRunner>()
+        let runners = Vec.new_linear<core.runner.LocalRunner>()
+        let config = runner_config(net, "$dir/work", "$dir/data")
         let played = try {
-            assert !has_runner(runners.view_linear(), net)
-            let job = post_job(jobs, net, "$dir/work")
-            let task = fork { run_job(jobs) }
-            runners.push_linear(LocalRunner { job, task })
-            assert has_runner(runners.view_linear(), net)
+            assert !core.runner.has_runner(runners.view_linear(), config)
+            let job = core.runner.post_job(jobs, config)
+            let task = fork { core.runner.run_job(jobs) }
+            runners.push_linear(core.runner.LocalRunner.new(move job, move task))
+            assert core.runner.has_runner(runners.view_linear(), config)
             wait_usable(mut net, mut link, ["desk-1"])?
             assert chat(mut net, mut link, "desk-1", "Hello")? == "Hello from work"
 
             let again = join(url, "desk-2")?
-            assert !has_runner(runners.view_linear(), again)
+            let next_config = runner_config(again, "$dir/work", "$dir/data")
+            assert !core.runner.has_runner(runners.view_linear(), next_config)
             wait_usable(mut net, mut link, [])?
-            let next_job = post_job(jobs, again, "$dir/work")
-            let next_task = fork { run_job(jobs) }
-            runners.push_linear(LocalRunner { job: next_job, task: next_task })
-            assert has_runner(runners.view_linear(), again)
+            let next_job = core.runner.post_job(jobs, next_config)
+            let next_task = fork { core.runner.run_job(jobs) }
+            runners.push_linear(core.runner.LocalRunner.new(move next_job, move next_task))
+            assert core.runner.has_runner(runners.view_linear(), next_config)
             wait_usable(mut net, mut link, ["desk-2"])?
             assert chat(mut net, mut link, "desk-2", "Hi")? == "Hi from work"
         }
-        stop_runners(move runners, CLOSE_MS)
+        core.runner.stop_runners(move runners, CLOSE_MS)
         played?
     }
     // The goodbye was sent before the runner ended, so a new look at the server has it.
@@ -173,7 +216,7 @@ priv fn live_desktop(url: str, dir: str)
     }
 }
 
-test "the open app runs threads on this computer, and says when it closes" {
+test "the open app runs threads on this computer, leaves them to a runner outside it, and says when it closes" {
     provide {
         std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
@@ -197,6 +240,7 @@ test "the open app runs threads on this computer, and says when it closes" {
                     }
                     defer release(move server)
                     live_desktop("http://127.0.0.1:${server.port}", dir)?
+                    beside_daemon("http://127.0.0.1:${server.port}", dir)?
                 }
                 let ended = serving.join()
                 assert played == .Ok(())
@@ -217,17 +261,17 @@ test "the app closes soon when a server never answers" {
         let url = "http://127.0.0.1:${std.sys.Net.local_port(silent)?}"
         let info = core.store.NetworkInfo { name: "Home", icon: "", iroh_relay_url: "" }
         let net = core.client.JoinedNetwork.new(url, TOKEN, info, core.domain.PersonId.new("ada"), core.domain.DeviceId.new("desk"))
-        let jobs = std.sync.Channel.unbounded<std.sync.Shared<Job>>()
+        let jobs = std.sync.Channel.unbounded<std.sync.Shared<core.runner.Job>>()
         defer std.sync.Channel.close_drain(move jobs) { move job => std.sync.Shared.release(move job) }
         let started_ns = std.sys.Clock.now()
         provide { std.sys.Env.Fixed(std.sys.Env.snapshot()) } {
             scope {
-                let runners = Vec.new_linear<LocalRunner>()
-                let job = post_job(jobs, net, "/")
-                let task = fork { run_job(jobs) }
-                runners.push_linear(LocalRunner { job, task })
+                let runners = Vec.new_linear<core.runner.LocalRunner>()
+                let job = core.runner.post_job(jobs, runner_config(net, "/", ""))
+                let task = fork { core.runner.run_job(jobs) }
+                runners.push_linear(core.runner.LocalRunner.new(move job, move task))
                 let taken = try std.sys.Net.accept(silent)
-                stop_runners(move runners, 300)
+                core.runner.stop_runners(move runners, 300)
                 std.sys.Net.close_quiet(move taken?)
             }
         }

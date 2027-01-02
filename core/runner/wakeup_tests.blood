@@ -1,0 +1,210 @@
+namespace core.runner
+
+priv fn kid(name: str) -> core.domain.ThreadId { core.domain.ThreadId.new(name) }
+
+/// A thread that the chat delegated, with its first turn under way.
+priv fn delegate(mut w: World, name: str, branch: Option<str> = .None) fails { core.domain.DomainError } {
+    let _ = w.run(.CreateThread {
+        id: kid(name), workspace_id: den(), actor_id: ada(), device_id: .Some(core.domain.DeviceId.new(LAPTOP)), title: "Task $name",
+        parent_thread_id: .Some(chat()), branch: branch.clone(),
+    })?
+    let _ = w.serve(w.ask(name, "$name-m")?)?
+}
+
+priv fn World.ask(mut w: World, name: str, id: str) -> Vec<Action> fails { core.domain.DomainError } {
+    w.run(.AppendMessage {
+        id: core.domain.MessageId.new(id), thread_id: kid(name), author_id: .Some(ada()), role: "user", content: "Do $name", parts: [],
+    })?
+}
+
+priv fn World.from(mut w: World, name: str, move report: Report) -> Vec<Action> { w.c.report(w.snapshot, kid(name), report) }
+
+/// The messages to the chat among `actions`.
+priv fn wakeups(actions: [Action]) -> Vec<(core.domain.MessageId, str)> {
+    let out: Vec<(core.domain.MessageId, str)> = []
+    for action in actions {
+        if action is .Post(.AppendMessage { id, thread_id, author_id, role: "user", content, .. }) && thread_id == chat() {
+            assert author_id == .Some(ada()) && is_wakeup(id)
+            out.push((id.clone(), content.clone()))
+        }
+    }
+    out
+}
+
+/// Posts everything, and returns the turns that start.
+priv fn World.settle(mut w: World, move actions: Vec<Action>) -> Vec<Turn> fails { core.domain.DomainError } {
+    let out: Vec<Turn> = []
+    let todo = move actions
+    while todo.len() > 0 {
+        let batch = std.mem.replace(mut todo, [])
+        for action in move batch {
+            match move action {
+                .Post(cmd) => todo.append_move(w.run(cmd)?),
+                .Start(turn) => out.push(turn),
+                .Cancel { .. } | .Answer { .. } | .Tidy { .. } => {},
+            }
+        }
+    }
+    out
+}
+
+test "a delegated thread that completes wakes its parent with its branch and last words" {
+    let w = World.new()?
+    delegate(mut w, "kid", .Some("fix/parser"))?
+    let _ = w.settle(w.from("kid", .Said { text: "First" }))?
+    let _ = w.settle(w.from("kid", step("completed", "ls", "{}")))?
+    let _ = w.settle(w.from("kid", .Said { text: "All 12 tests pass." }))?
+    let turns = w.settle(w.from("kid", ended(.Completed)))?
+    assert turns.len() == 1 && turns[0].thread_id == chat() && turns[0].actor_id == .Some(ada())
+    for part in ["thread_id: kid", "title: Task kid", "status: completed", "worktree_branch: fix/parser", "All 12 tests pass."] {
+        assert turns[0].text.contains(part)
+    }
+    assert !turns[0].text.contains("First")
+    // The parent's own end wakes nobody.
+    assert wakeups(w.report(ended(.Completed))).len() == 0
+}
+
+test "a delegated thread that fails or waits for a person wakes its parent with the reason" {
+    let w = World.new()?
+    delegate(mut w, "kid")?
+    let asked = w.from("kid", .Asked { summary: "Run deploy", options: choices() })
+    assert wakeups(asked).len() == 1 && wakeups(asked)[0].1.contains("status: blocked") && wakeups(asked)[0].1.contains("Run deploy\nOptions: Allow once, Reject")
+    let asked_id = wakeups(asked)[0].0.clone()
+    assert w.settle(asked)?.len() == 1
+    let _ = w.settle(w.report(ended(.Completed)))?
+
+    let failed_turn = w.from("kid", ended(.Failed { reason: "out of cheese" }))
+    let words = wakeups(failed_turn)
+    assert words.len() == 1 && words[0].0 != asked_id
+    assert words[0].1.contains("status: failed") && words[0].1.contains("Error: out of cheese") && !words[0].1.contains("worktree_branch")
+    assert w.settle(failed_turn)?.len() == 1
+}
+
+test "two delegated threads that end together both reach the parent, once each" {
+    let w = World.new()?
+    for name in ["one", "two"] { delegate(mut w, name)? }
+    for name in ["one", "two"] { let _ = w.settle(w.from(name, .Said { text: "Result of $name" }))? }
+    let (first, second) = (w.from("one", ended(.Completed)), w.from("two", ended(.Completed)))
+    let turns = w.settle(first)?
+    turns.append_move(w.settle(second)?)
+    assert turns.len() == 1 && turns[0].text.contains("Result of one")
+    let next = w.settle(w.report(ended(.Completed)))?
+    assert next.len() == 1 && next[0].text.contains("Result of two") && next[0].id != turns[0].id
+    assert w.settle(w.report(ended(.Completed)))?.len() == 0 && w.c.is_idle()
+}
+
+test "nobody wakes a parent that is archived or stopped, or for a thread that a person stopped" {
+    let w = World.new()?
+    delegate(mut w, "kid")?
+    let _ = w.run(.ArchiveThread { id: chat() })?
+    assert wakeups(w.from("kid", ended(.Completed))).len() == 0
+
+    // Stopping the parent holds until someone talks to it again.
+    let w = World.new()?
+    for name in ["one", "two", "late"] { delegate(mut w, name)? }
+    let _ = w.settle(w.say("m-1", "user", "Delegate it")?)?
+    let on_the_way = w.from("late", ended(.Completed))
+    assert wakeups(on_the_way).len() == 1
+    let _ = w.run(.CancelThread { thread_id: chat() })?
+    assert w.settle(on_the_way)?.len() == 0
+    assert w.settle(w.report(ended(.Cancelled)))?.len() == 0
+    assert wakeups(w.from("one", ended(.Completed))).len() == 0
+    let _ = w.settle(w.say("m-2", "user", "Go on")?)?
+    assert wakeups(w.from("two", ended(.Completed))).len() == 1
+
+    let w = World.new()?
+    delegate(mut w, "kid")?
+    let _ = w.run(.CancelThread { thread_id: kid("kid") })?
+    for outcome in [Outcome.Cancelled, Outcome.Failed { reason: "killed" }] {
+        assert wakeups(w.from("kid", ended(outcome.clone()))).len() == 0
+    }
+}
+
+test "news from a delegated thread doesn't answer what the parent asks a person" {
+    let w = World.new()?
+    delegate(mut w, "kid")?
+    let _ = w.settle(w.say("m-1", "user", "Deploy")?)?
+    let _ = w.serve(w.report(.Asked { summary: "Run deploy", options: choices() }))?
+    let _ = w.from("kid", .Said { text: "Allow once" })
+    assert w.serve(w.from("kid", ended(.Completed)))?.len() == 0
+    assert w.turn() is .Some(.WaitingPermission { .. })
+    assert w.serve(w.say("m-2", "user", "Reject")?)? == [Action.Answer { turn_id: turn_id("m-1"), option_id: .Some("no-1") }]
+    let next = w.settle(w.report(ended(.Completed)))?
+    assert next.len() == 1 && next[0].text.contains("status: completed")
+}
+
+test "a delegated thread that a quitting or dead runner left wakes its parent when the next one starts" {
+    let w = World.new()?
+    delegate(mut w, "kid")?
+    let _ = w.c.stop_all()
+    let stopped = w.from("kid", ended(.Cancelled))
+    assert wakeups(stopped).len() == 0
+    let _ = w.serve(stopped)?
+    for status in [core.domain.ThreadStatus.Failed { reason: STOPPED_REASON }, .Failed { reason: core.domain.OFFLINE_REASON }, .Working] {
+        let _ = w.run(.SetThreadStatus { thread_id: kid("kid"), status: status.clone() })?
+        w.c = Coordinator.new(core.domain.DeviceId.new(LAPTOP))
+        let found = w.c.synced(w.snapshot, w.seq)
+        assert wakeups(found).len() == 1 && wakeups(found)[0].1.contains("status: failed")
+        // Only the first look at the network counts.
+        assert wakeups(w.c.synced(w.snapshot, w.seq)).len() == 0
+    }
+    // The parent heard of it, or went on by itself.
+    let _ = w.run(.SetThreadStatus { thread_id: kid("kid"), status: .Failed { reason: STOPPED_REASON } })?
+    let .Some(parent) = w.snapshot.threads.get_cloned(chat()) else { assert false }
+    w.snapshot.threads.insert(chat(), core.domain.Thread { updated_at_ms: 1, ..parent })
+    w.c = Coordinator.new(core.domain.DeviceId.new(LAPTOP))
+    assert wakeups(w.c.synced(w.snapshot, w.seq)).len() == 0
+}
+
+test "what is for a parent on another device stays in the outbox" {
+    let o = Outbox.new()
+    // The last one is what the parent's own agent answered.
+    for (id, role) in [("wakeup-1", "user"), ("m-1", "user"), ("wakeup-1-1", "assistant")] {
+        o.push(.AppendMessage { id: core.domain.MessageId.new(id), thread_id: chat(), author_id: .None, role: role.clone(), content: "Hi", parts: [] })
+    }
+    o.keep_threads { _ => false }
+    assert o.next() is .Some(.Command { req_id: "r-1", .. }) && o.next().is_none()
+}
+
+priv const KEPT: str = "/data/one-worktrees/0/s-1"
+
+test "a thread with a branch works in a worktree, and starts its agent afresh when it moves there" {
+    let w = World.new()?
+    let _ = w.settle(w.say("m-1", "user", "Look")?)?
+    let _ = w.settle(w.report(.Session { driver_session_id: "old" }))?
+    let _ = w.settle(w.report(ended(.Completed)))?
+    let _ = w.run(.ConfigureThread { thread_id: chat(), actor_id: .None, device_id: .None, harness: .None, model: .None, branch: .Some("fix") })?
+    let moved = w.settle(w.say("m-2", "user", "Fix it")?)?
+    assert moved[0].worktree == .Some("fix") && moved[0].resume_driver_id.is_none()
+    let _ = w.settle(w.report(.Session { driver_session_id: "new" }))?
+    let placed = w.report(.Placed { worktree_path: KEPT })
+    assert placed.len() == 1 && w.settle(placed)?.len() == 0
+    assert w.report(.Placed { worktree_path: KEPT }).len() == 0
+    let _ = w.settle(w.report(ended(.Completed)))?
+    assert w.snapshot.threads.get_view(chat()) is .Some(t) && t.worktree_path == .Some(KEPT)
+    let next = w.settle(w.say("m-3", "user", "Go on")?)?
+    assert next[0].worktree == .Some("fix") && next[0].resume_driver_id == .Some("new")
+}
+
+test "a worktree goes once its thread is archived and quiet, and what is said before that is over waits" {
+    let w = World.new()?
+    let _ = w.run(.ConfigureThread { thread_id: chat(), actor_id: .None, device_id: .None, harness: .None, model: .None, branch: .Some("fix") })?
+    let _ = w.settle(w.say("m-1", "user", "Long job")?)?
+    assert w.run(.ArchiveThread { id: chat() })? == [Action.Cancel { turn_id: turn_id("m-1") }]
+    assert w.report(ended(.Cancelled)) == [Action.Tidy { thread_id: chat() }]
+    assert w.run(.UnarchiveThread { id: chat() })?.len() == 0
+    assert w.say("m-2", "user", "Go on")?.len() == 0 && w.say("m-3", "user", "And this")?.len() == 0
+    let turns = w.settle(w.report(.Tidied))?
+    assert turns.len() == 1 && turns[0].id == turn_id("m-2")
+    let next = w.settle(w.report(ended(.Completed)))?
+    assert next.len() == 1 && next[0].id == turn_id("m-3")
+    let _ = w.settle(w.report(ended(.Completed)))?
+
+    // An archived workspace takes its threads' worktrees along, and a new runner looks for any that were left.
+    assert w.run(.ArchiveWorkspace { id: den() })? == [Action.Tidy { thread_id: chat() }]
+    assert w.c.synced(w.snapshot, w.seq).len() == 0
+    for (device, wanted) in [(LAPTOP, 1u64), ("desktop", 0u64)] {
+        let next_runner = Coordinator.new(core.domain.DeviceId.new(device))
+        assert next_runner.synced(w.snapshot, w.seq).len() == wanted
+    }
+}

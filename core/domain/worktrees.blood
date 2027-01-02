@@ -1,0 +1,41 @@
+namespace core.domain
+
+/// The folder that holds every worktree that a runner made. It marks a thread's `worktree_path` as one of those, and not
+/// as a folder that somebody only named.
+pub const WORKTREES_DIR: str = "one-worktrees"
+
+priv const MAX_BRANCH_BYTES: u64 = 200
+
+/// Whether `name` can go to Git as a branch. Stricter than Git itself: nothing that reads as an option, a path out of a
+/// folder, or shell syntax.
+pub fn is_safe_branch(name: str) -> bool {
+    if name.is_empty() || name.len() > MAX_BRANCH_BYTES || name == "HEAD" || name.contains("..") { return false }
+    for b in std.bytes.of_str(name) { if !is_branch_byte(b) { return false } }
+    for part in name.split("/") {
+        if part.is_empty() || part.starts_with("-") || part.starts_with(".") || part.ends_with(".") || part.ends_with(".lock") { return false }
+    }
+    true
+}
+
+priv fn is_branch_byte(b: u8) -> bool {
+    let is_letter = (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8)
+    // The rest are + - . / and _
+    is_letter || (b >= 48u8 && b <= 57u8) || b == 43u8 || b == 45u8 || b == 46u8 || b == 47u8 || b == 95u8
+}
+
+priv fn require_branch(branch: Option<str>) -> Result<(), DomainError> {
+    if branch is .Some(name) && !is_safe_branch(name) {
+        return .Err(DomainError.InvalidPayload { reason: "branch can only have letters, digits and + - . / _, and no part of it can start with - or ." })
+    }
+    .Ok(())
+}
+
+/// The branch of the worktree that the thread works in. A thread with a folder of somebody's own only shows its branch.
+pub fn Thread.worktree_branch(t: Thread) -> Option<str> {
+    if t.worktree_path.is_none() || t.has_worktree() { t.branch.clone() } else { .None }
+}
+
+/// Whether a runner made a worktree for the thread.
+pub fn Thread.has_worktree(t: Thread) -> bool {
+    t.branch.is_some() && t.worktree_path is .Some(path) && path.contains("/$WORKTREES_DIR/")
+}

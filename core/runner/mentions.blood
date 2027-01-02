@@ -271,7 +271,7 @@ priv fn report_mention(mut c: Coordinator, snapshot: core.domain.Snapshot, i: u6
         .Said { text } => add_text(mut c.mentions[i], text),
         .Step { part } => add_step(mut c.mentions[i], part),
         // Each mention starts a new session.
-        .Session { .. } => {},
+        .Session { .. } | .Placed { .. } | .Tidied => {},
         .Asked { summary, options } => {
             if !wanted || c.mentions[i].cancelled || options.len() == 0 {
                 out.push(.Answer { turn_id: c.mentions[i].turn.id.clone(), option_id: .None })

@@ -1,0 +1,103 @@
+namespace core.runner
+
+// Takes the runner's lock as another process, says so, and keeps it until it is killed.
+priv const HOLDER: str = """
+import fcntl, os, sys, time
+pid_file = sys.argv[1]
+folder, name = os.path.split(pid_file)
+os.makedirs(folder, exist_ok=True)
+lock = open(os.path.join(folder, "." + name + ".lock"), "a")
+fcntl.flock(lock, fcntl.LOCK_EX)
+with open(pid_file, "w") as f:
+    f.write("%d\\n" % os.getpid())
+print("held", flush=True)
+time.sleep(60)
+"""
+
+// Starts `$2` with python as a process of its own, waits until it holds the lock, and prints its process ID.
+priv const HOLD: str = """
+python3 -c "$$2" "$$1" > "$$1.out" 2>&1 &
+pid=$$!
+n=0
+while [ "$$(cat "$$1.out" 2>/dev/null)" != held ] && [ $$n -lt 100 ]; do n=$$((n + 1)); sleep 0.05; done
+echo $$pid
+"""
+
+priv fn config_in(dir: str, standby_ns: u64) -> RunnerConfig { RunnerConfig { data_dir: "$dir/data", standby_ns, ..config_for("http://127.0.0.1:1", dir) } }
+
+priv fn pid_in(config: RunnerConfig) -> Option<str> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(turf_path(config))
+    match text { .Some(pid) => .Some(pid.trim().clone()), .None => .None }
+}
+
+/// Takes and leaves the lock, and returns how long that took.
+priv fn time_turf(config: RunnerConfig, stopping: std.sync.Atomic<bool>) -> Option<u64>
+    needs { std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    let from = std.sys.Clock.now()
+    match take_turf(config, stopping)? {
+        .Some(turf) => {
+            assert pid_in(config) == .Some("${std.os.current_pid()}")
+            turf.leave()
+            .Some(std.sys.Clock.now() - from)
+        },
+        .None => .None,
+    }
+}
+
+test "one runner at a time serves a network from a data folder, and leaves no file behind" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim } {
+        let temp = std.test.TempDir.with_prefix("one-lock")?
+        defer temp.close_quiet()
+        let config = config_in(temp.path(), 60_000_000_000)
+        let stopping = std.sync.Atomic.new<bool>(false)
+        let .Some(first) = take_turf(config, stopping)? else { assert false }
+        // Another network or device isn't in the way.
+        let elsewhere: Option<Option<u64>> = try time_turf(RunnerConfig { base_url: "http://127.0.0.1:2", ..config.clone() }, stopping)
+        let on_phone: Option<Option<u64>> = try time_turf(RunnerConfig { device_id: core.domain.DeviceId.new("phone"), ..config.clone() }, stopping)
+        scope {
+            let second = fork { time_turf(config, stopping)? }
+            let paused = try shell("sleep 0.3", "", "")
+            let waited = paused.is_ok() && !second.is_finished()
+            first.leave()
+            // A runner of this same process makes room at once.
+            let took = second.join()?
+            assert waited && took is .Some(ns) && ns < 5_000_000_000
+        }
+        assert elsewhere is .Some(.Some(_)) && on_phone is .Some(.Some(_))
+        assert pid_in(config).is_none()
+        // A runner that is told to stop doesn't go on waiting.
+        let .Some(third) = take_turf(config, stopping)? else { assert false }
+        stopping.store(true, .Release)
+        let after_stop: Option<Option<u64>> = try time_turf(config, stopping)
+        third.leave()
+        assert after_stop is .Some(.None)
+    }
+}
+
+test "a runner stands by for another process, and takes over when that one died" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim } {
+        let temp = std.test.TempDir.with_prefix("one-lock")?
+        defer temp.close_quiet()
+        let config = config_in(temp.path(), 1_500_000_000)
+        let stopping = std.sync.Atomic.new<bool>(false)
+        std.sys.Fs.make_dir_all(config.data_dir)?
+        let pid = shell(HOLD, turf_path(config), HOLDER)?
+        assert pid_in(config) == .Some(pid.clone())
+        scope {
+            let next = fork { time_turf(config, stopping)? }
+            let paused = try shell("sleep 1.3", "", "")
+            let waited = paused.is_ok() && !next.is_finished()
+            // Killed this way, it can't clean up.
+            let killed = try shell(r"kill -9 $1", pid, "")
+            let took = next.join()?
+            assert killed.is_ok() && waited && took is .Some(ns) && ns >= 2_500_000_000
+        }
+        // The file of a dead process is no obstacle to one that starts after it.
+        let other = shell(HOLD, turf_path(config), HOLDER)?
+        let _ = shell(r"kill -9 $1; while kill -0 $1 2>/dev/null; do sleep 0.05; done", other, "")?
+        assert pid_in(config) == .Some(other)
+        assert time_turf(config, stopping)? is .Some(ns) && ns < 500_000_000
+    }
+}

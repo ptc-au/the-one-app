@@ -1,0 +1,97 @@
+namespace core.runner
+
+priv const CLOSE_STEP_MS: i64 = 20
+
+/// What a runner's task shares with the one who started it.
+pub struct Job { priv config: RunnerConfig, priv stopping: std.sync.Atomic<bool> }
+
+/// This computer's runner in one network, which can be stopped on its own.
+pub linear struct LocalRunner { priv job: std.sync.Shared<Job>, priv task: std.tasks.Task<(), std.tasks.NoError> }
+
+/// Keeps a posted job together with the task that runs it.
+pub fn LocalRunner.new(move job: std.sync.Shared<Job>, move task: std.tasks.Task<(), std.tasks.NoError>) -> LocalRunner {
+    LocalRunner { job: move job, task: move task }
+}
+
+/// Where the app keeps its networks when nobody names a folder. Nothing when there is no home folder either.
+pub fn app_data_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("XDG_DATA_HOME") is .Some(dir) { return .Some("$dir/the-one-app") }
+    if std.sys.Env.var_non_empty("LOCALAPPDATA") is .Some(dir) { return .Some("$dir/the-one-app") }
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) { return .Some("$home/.local/share/the-one-app") }
+    .None
+}
+
+/// Puts a job up for `run_job`, and returns the caller's share of it.
+pub fn post_job(jobs: std.sync.Channel<std.sync.Shared<Job>>, config: RunnerConfig) -> std.sync.Shared<Job> {
+    let job = std.sync.Shared.new(Job { config: config.clone(), stopping: std.sync.Atomic.new<bool>(false) })
+    match jobs.try_send(job.share()) {
+        .Ok(_) => {},
+        .Err(.Full { item } | .Closed { item }) => std.sync.Shared.release(move item),
+    }
+    job
+}
+
+/// Whether one of these already runs the network's threads. A runner with the device or token that the network was
+/// joined with before is told to stop.
+pub fn has_runner(runners: [LocalRunner], config: RunnerConfig) -> bool {
+    let found = false
+    for i in 0..runners.len() {
+        let current = runners[i].job.with { job =>
+            if job.config.base_url != config.base_url || job.stopping.load(.Acquire) { return false }
+            let same = job.config.device_id == config.device_id && job.config.token == config.token
+            if !same { job.stopping.store(true, .Release) }
+            same
+        }
+        if current { found = true }
+    }
+    found
+}
+
+/// Takes one job and runs it until it is told to stop.
+pub fn run_job(jobs: std.sync.Channel<std.sync.Shared<Job>>)
+    needs {
+        http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
+        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    }
+{
+    let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
+    job.with { it => run_network(it.config, it.stopping) }
+    std.sync.Shared.release(move job)
+}
+
+/// Stops and removes the runners of networks that aren't in `urls`, so that one that is joined again gets a fresh one.
+pub fn keep_runners(move runners: Vec<LocalRunner>, urls: Vec<str>, wait_ms: i64) -> Vec<LocalRunner>
+    needs { std.tasks.Tasks, std.sys.Clock }
+{
+    let kept = Vec.new_linear<LocalRunner>()
+    let to_stop = Vec.new_linear<LocalRunner>()
+    for runner in move runners {
+        let wanted = runner.job.with { job => urls.contains(job.config.base_url) }
+        if wanted {
+            kept.push_linear(move runner)
+        } else {
+            to_stop.push_linear(move runner)
+        }
+    }
+    stop_runners(move to_stop, wait_ms)
+    kept
+}
+
+/// Stops every runner. One that isn't done after `wait_ms` is cut off, and with it every other task of its scope.
+pub fn stop_runners(move runners: Vec<LocalRunner>, wait_ms: i64) needs { std.tasks.Tasks, std.sys.Clock } {
+    for i in 0..runners.len() { runners[i].job.with { job => job.stopping.store(true, .Release) } }
+    let until = std.sys.Clock.now() + wait_ms.to_u64() * 1_000_000
+    while !all_finished(runners.view_linear()) && std.sys.Clock.now() < until {
+        std.tasks.sleep(std.time.millis(CLOSE_STEP_MS)) catch { std.tasks.Cancelled { .. } => break }
+    }
+    Vec.drain_with(move runners) { move runner =>
+        let LocalRunner { job, task } = move runner
+        std.sync.Shared.release(move job)
+        if task.is_finished() { task.join_ok() } else { std.tasks.Task.cancel(move task) }
+    }
+}
+
+priv fn all_finished(runners: [LocalRunner]) -> bool {
+    for i in 0..runners.len() { if !runners[i].task.is_finished() { return false } }
+    true
+}

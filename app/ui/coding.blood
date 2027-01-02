@@ -8,6 +8,8 @@ namespace app.ui
 pub struct WorkspaceKey {
     pub network: core.client.NetworkId,
     pub workspace: core.domain.WorkspaceId,
+    /// The thread whose own worktree is meant, and not the folder that all threads share. Only Changes looks at those.
+    pub worktree: Option<core.domain.ThreadId> = .None,
 }
 
 @derive(Eq, Show)
@@ -87,6 +89,12 @@ pub struct ChangesState {
     pub files: Vec<ChangedFile>,
     pub selected: Option<str>,
     pub error: Option<str>,
+    /// The next commit's message.
+    pub message: str = "",
+    pub doing: Option<GitStep> = .None,
+    /// What the last step did, or why it failed.
+    pub done: Option<str> = .None,
+    pub problem: Option<str> = .None,
 }
 
 pub fn ChangesState.new() -> ChangesState {
@@ -252,8 +260,9 @@ pub fn App.changes_loaded(
     branch: str,
     not_git: bool,
     move result: Result<Vec<ChangedFile>, str>,
+    worktree: Option<core.domain.ThreadId> = .None,
 ) {
-    let key = WorkspaceKey { network: network.clone(), workspace: workspace.clone() }
+    let key = WorkspaceKey { network: network.clone(), workspace: workspace.clone(), worktree: worktree.clone() }
     let st = app.coding.changes.get_cloned(key) ?? ChangesState.new()
     st.loaded = true
     st.loading = false
@@ -404,11 +413,26 @@ fn App.close_coding_for_network(mut app: App, network: core.client.NetworkId) {
 }
 
 fn App.ensure_coding_loaded(mut app: App) {
-    let .Tool { network, workspace, tool, .. } = app.state.view else { return }
-    app.ensure_tool_loaded(network, workspace, tool)
+    let .Tool { network, workspace, thread, tool } = app.state.view else { return }
+    app.ensure_tool_loaded(network, workspace, thread, tool)
 }
 
-fn App.ensure_tool_loaded(mut app: App, network: core.client.NetworkId, workspace: core.domain.WorkspaceId, tool: core.client.Tool) {
+/// Where the changes of a thread are: in its own worktree when this computer runs it in one.
+priv fn changes_key(app: App, network: core.client.NetworkId, workspace: core.domain.WorkspaceId, thread: Option<core.domain.ThreadId>) -> WorkspaceKey {
+    let shared = WorkspaceKey { network: network.clone(), workspace: workspace.clone() }
+    let .Some(id) = thread else { return shared }
+    let .Some(net) = app.state.network(network) else { return shared }
+    let .Some(t) = net.snapshot().threads.get_view(id) else { return shared }
+    if t.has_worktree() && t.device_id == .Some(net.device_id.clone()) { WorkspaceKey { worktree: .Some(id.clone()), ..shared } } else { shared }
+}
+
+fn App.ensure_tool_loaded(
+    mut app: App,
+    network: core.client.NetworkId,
+    workspace: core.domain.WorkspaceId,
+    thread: Option<core.domain.ThreadId>,
+    tool: core.client.Tool,
+) {
     if !app.local_coding { return }
     let key = WorkspaceKey { network: network.clone(), workspace: workspace.clone() }
     match tool {
@@ -421,11 +445,12 @@ fn App.ensure_tool_loaded(mut app: App, network: core.client.NetworkId, workspac
             }
         },
         .Changes => {
-            let st = app.coding.changes.get_cloned(key) ?? ChangesState.new()
+            let at = changes_key(app, network, workspace, thread)
+            let st = app.coding.changes.get_cloned(at) ?? ChangesState.new()
             if !st.loaded && !st.loading {
                 st.loading = true
-                app.coding.changes.insert(key, st)
-                app.effects.push(.LoadChanges { network: network.clone(), workspace: workspace.clone() })
+                app.coding.changes.insert(at.clone(), st)
+                app.effects.push(.LoadChanges(at))
             }
         },
         .Terminal => {
@@ -448,7 +473,7 @@ fn App.ensure_tool_loaded(mut app: App, network: core.client.NetworkId, workspac
     }
 }
 
-priv fn App.focus_tool_pane(mut app: App, key: WorkspaceKey, tool: core.client.Tool) {
+fn App.focus_tool_pane(mut app: App, key: WorkspaceKey, tool: core.client.Tool) {
     app.clear_terminal_focus()
     let in_main = app.state.view is .Tool { network, workspace, tool: t, .. }
         && t == tool && network == key.network && workspace == key.workspace
@@ -514,7 +539,7 @@ fn App.refresh_changes(mut app: App, key: WorkspaceKey) {
     let st = app.coding.changes.get_cloned(key) ?? ChangesState.new()
     st.loading = true
     app.coding.changes.insert(key.clone(), st)
-    app.effects.push(.LoadChanges { network: key.network.clone(), workspace: key.workspace.clone() })
+    app.effects.push(.LoadChanges(key.clone()))
 }
 
 fn App.select_changed_file(mut app: App, key: WorkspaceKey, path: str) {
@@ -721,7 +746,11 @@ priv fn draw_tool(
     let wt_label = tool_worktree_label(app, network, thread)
     match tool {
         .Files => draw_files_tab(mut v, app, p, key, wt_label),
-        .Changes => draw_changes_tab(mut v, app, p, key, wt_label),
+        .Changes => {
+            // Commit acts on what the chip names, so that is the worktree only when the changes are from there.
+            let at = changes_key(app, network, workspace, thread)
+            draw_changes_tab(mut v, app, p, at, if at.worktree.is_some() { wt_label } else { .None })
+        },
         .Terminal => draw_terminal_tab(mut v, app, p, key, wt_label),
     }
 }
@@ -940,6 +969,7 @@ priv fn draw_changes_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: Workspa
             bare_page(mut v, p, .GitCompare, "Not a Git repository", "This workspace directory is not inside a Git repository")
             return
         }
+        if st.loaded { draw_git_steps(mut v, p, key, st) }
         if st.files.len() == 0 {
             bare_page(mut v, p, .GitCompare, "Working tree is clean", if st.loading { "Checking Git status..." } else { "No uncommitted changes" })
             return

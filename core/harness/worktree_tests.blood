@@ -1,0 +1,112 @@
+namespace core.harness
+
+priv fn sh(script: str, dir: str) -> str needs { std.sys.Process } fails { HarnessError } {
+    let cmd = std.sys.command("sh")
+    for arg in ["-ec", script.clone(), "sh", dir.clone()] { std.sys.arg(mut cmd, arg) }
+    let done = std.sys.Process.run(cmd) catch { _ => fail HarnessError.Process("this didn't work: $script") }
+    done.stdout.trim().clone()
+}
+
+priv const REPO: str = """
+mkdir -p $$1/repo/app
+cd $$1/repo
+git init -q -b main .
+git config user.name Bo
+git config user.email bo@example.com
+echo one > app/a.txt
+echo .env > .gitignore
+git add .
+git commit -q -m start
+"""
+
+// What nothing may change: the files, the branch and its commit, the index, and the folder beside the worktrees.
+priv const MAIN: str = r"cd $1/repo && git status --porcelain --ignored && git symbolic-ref HEAD && git rev-parse HEAD && cat app/a.txt && ls -A $1"
+
+priv fn kid_worktree(dir: str, id: str = "kid") -> ThreadWorktree {
+    ThreadWorktree { root: "$dir/worktrees", space: "https://one.example", thread_id: id.clone() }
+}
+
+test "a thread gets a worktree on a branch of its own, keeps it, and leaves the main checkout alone" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("one-worktree")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let _ = sh(REPO, dir)?
+        let _ = sh(r"mkdir $1/worktrees", dir)?
+        let before = sh(MAIN, dir)?
+        let w = kid_worktree(dir)
+        let folder = open_thread_worktree(w, "$dir/repo", "fix/parser")?
+        assert folder == w.path()
+        assert sh(r"cd $1 && git symbolic-ref --short HEAD && cat app/a.txt", w.path())? == "fix/parser\none"
+        let _ = sh(r"cd $1 && echo two >> app/a.txt && echo new > app/b.txt && git add app/a.txt && git -c user.name=Bo -c user.email=bo@example.com commit -q -m two", w.path())?
+        // The second turn finds what the first one left.
+        assert open_thread_worktree(w, "$dir/repo", "fix/parser")? == folder
+        assert sh(r"cat $1/app/b.txt", w.path())? == "new"
+        assert sh(r"git -C $1/repo worktree list | wc -l", dir)? == "2"
+        assert sh(MAIN, dir)? == before
+
+        // A runner that works in a folder inside the repository gets that folder.
+        assert open_thread_worktree(kid_worktree(dir, "sub"), "$dir/repo/app", "sub")?.ends_with("/sub/app")
+        // The same thread ID in another network is another thread.
+        assert ThreadWorktree { space: "https://two.example", ..w.clone() }.path() != w.path()
+    }
+}
+
+test "an archived thread's worktree goes, its branch stays, and a restored thread gets back what it hadn't committed" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("one-worktree")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let _ = sh(REPO, dir)?
+        let w = kid_worktree(dir)
+        // One that has none is fine too.
+        remove_thread_worktree(w)?
+        let _ = open_thread_worktree(w, "$dir/repo", "fix")?
+        let _ = sh(r"echo draft > $1/app/draft.txt", w.path())?
+        let before = sh(MAIN, dir)?
+        remove_thread_worktree(w)?
+        assert (try std.sys.Fs.stat(w.path())) is .Err(_)
+        assert sh(r"cd $1/repo && git worktree list | wc -l && git branch --list fix", dir)? == "1\n  fix"
+        assert sh(MAIN, dir)? == before
+        let _ = open_thread_worktree(w, "$dir/repo", "fix")?
+        assert sh(r"cat $1/app/draft.txt", w.path())? == "draft"
+
+        // A folder that was deleted by hand comes back as well.
+        let _ = sh(r"rm -r $1/worktrees", dir)?
+        let _ = open_thread_worktree(w, "$dir/repo", "fix")?
+        assert sh(r"cat $1/app/a.txt", w.path())? == "one"
+    }
+}
+
+test "a hostile branch or thread ID makes nothing, and nothing outside the worktrees is removed" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("one-worktree")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let _ = sh(REPO, dir)?
+        let _ = sh(r"mkdir $1/worktrees", dir)?
+        let before = sh(MAIN, dir)?
+        for bad in ["--upload-pack=touch", "-b", "../escape", "a/../b", "a b", "a;b", "a\0b", "a\nb", "$$(id)", "", "HEAD", "a.lock", "/a", "a/"] {
+            assert (try open_thread_worktree(kid_worktree(dir), "$dir/repo", bad)) is .Err(.Git(_))
+        }
+        assert sh(r"ls -A $1/worktrees && git -C $1/repo branch | wc -l", dir)? == "1" && sh(MAIN, dir)? == before
+
+        for id in ["../../repo", "--force", "a/b", "..", "a\nb"] {
+            assert open_thread_worktree(kid_worktree(dir, id), "$dir/repo", "b${std.enc.hex_32(std.crypto.sha256(id))}")?.contains("$dir/worktrees/")
+            remove_thread_worktree(kid_worktree(dir, id))?
+        }
+        assert sh(MAIN, dir)? == before
+
+        // A link to the repository, a worktree of somebody's own and a plain folder aren't the runner's to remove.
+        let w = kid_worktree(dir)
+        let space = w.path()[0..w.path().len() - 4].clone()
+        let _ = sh(r"git -C $1/repo worktree add -q -b own $1/own", dir)?
+        for made in ["ln -s $dir/repo", "ln -s $dir/own", "git clone -q $dir/repo", "mkdir"] {
+            let _ = sh("$made $space/kid", dir)?
+            assert (try remove_thread_worktree(w)) is .Err(.Git(_))
+            assert (try open_thread_worktree(w, "$dir/repo", "fix")) is .Err(.Git(_))
+            let _ = sh(r"mv $1/kid $(mktemp -d -p $1)", space)?
+        }
+        assert sh(r"cat $1/own/app/a.txt $1/repo/app/a.txt", dir)? == "one\none"
+    }
+}
