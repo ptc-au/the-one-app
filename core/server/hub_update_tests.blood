@@ -202,3 +202,28 @@ test "the device someone asks from updates last, once the others are done or gon
         assert orders(mut hub, mac)? == [.PerformUpdate { request_id: "update-3", include_clis: false, restart_last: false }]
     }
 }
+
+test "asking again while the own device waits for the others doesn't update it early" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        move_in()?
+        let hub = Hub.open()?
+        let (mac, box, den) = (join_runner(mut hub, "mac", "one"), join_runner(mut hub, "box", "one"), join_runner(mut hub, "den", "one"))
+        for (runner, id) in [(mac, "mac"), (box, "box"), (den, "den")] { tell(mut hub, runner, .ReportDeviceUpdate { report: report(id, .Idle, 1i64) }) }
+        let app = join_app(mut hub, "ada", "mac")
+        for runner in [mac, box, den] { let _ = told(mut hub, runner)? }
+
+        tell(mut hub, app, .RequestDeviceUpdate { device_ids: [device("box"), device("mac")], include_clis: true })
+        tell(mut hub, box, .ReportDeviceUpdate { report: report("box", .Downloading, 1i64) })
+        // Once alone, and once with a device that wasn't asked before.
+        tell(mut hub, app, .RequestDeviceUpdate { device_ids: [device("mac")], include_clis: false })
+        assert orders(mut hub, mac)?.is_empty() && hub.held_updates.len() == 1
+        tell(mut hub, app, .RequestDeviceUpdate { device_ids: [device("mac"), device("den")], include_clis: false })
+        assert orders(mut hub, mac)?.is_empty() && orders(mut hub, den)?.len() == 1
+
+        tell(mut hub, den, .ReportDeviceUpdate { report: report("den", .UpToDate, 2i64) })
+        assert orders(mut hub, mac)?.is_empty()
+        tell(mut hub, box, .ReportDeviceUpdate { report: report("box", .UpToDate, 2i64) })
+        assert orders(mut hub, mac)? == [.PerformUpdate { request_id: "update-3", include_clis: true, restart_last: true }]
+        assert hub.held_updates.is_empty()
+    }
+}

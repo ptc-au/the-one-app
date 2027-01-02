@@ -98,7 +98,7 @@ priv struct LiveFailed { why: str }
 priv struct Started { port: u16, handle: http.ServerHandle }
 
 @derive(Copy, Eq)
-priv enum Scene { FullTurn, Stop, Trouble, Apart, Shared, CutOff, Twice, Unshared, Mention, Scheduled, Delegate, Doomed, Updated }
+priv enum Scene { FullTurn, Stop, Trouble, Apart, Shared, CutOff, Twice, Unshared, Mention, Scheduled, Delegate, Doomed, Updated, UpdatedApart }
 
 priv fn release(move late: Started) {
     let Started { handle, .. } = move late
@@ -483,7 +483,7 @@ priv fn one_network(scene: Scene, url: str, dir: str)
                 .Delegate => delegate_work(mut net, mut link, dir)?,
                 .Doomed => fail_in_worktrees(mut net, mut link)?,
                 .Updated => update_from_phone(mut net, mut link, dir)?,
-                .Trouble | .Apart | .Shared | .CutOff | .Twice | .Scheduled => trouble(mut net, mut link)?,
+                .Trouble | .Apart | .Shared | .CutOff | .Twice | .Scheduled | .UpdatedApart => trouble(mut net, mut link)?,
             }
         }
         stopping.store(true, .Release)
@@ -820,6 +820,7 @@ priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, dir: str)
     match scene {
         .Apart => two_networks(url, other_url, dir)?,
         .Shared => shared_workdir(url, other_url, dir)?,
+        .UpdatedApart => update_two_networks(url, other_url, dir)?,
         .CutOff => cut_off(url, dir)?,
         .Twice => {
             // A program and a server that never answer must not hold up the runner that is replaced.

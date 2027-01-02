@@ -47,15 +47,27 @@ pub fn has_runner(runners: [LocalRunner], config: RunnerConfig) -> bool {
     found
 }
 
-/// Takes one job and runs it until it is told to stop.
+/// Takes one job, which is the only one of this process, and runs it until it is told to stop.
 pub fn run_job(jobs: std.sync.Channel<std.sync.Shared<Job>>)
     needs {
         http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
         std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
     }
 {
+    let machine = MachineUpdates.new()
+    defer machine.release()
+    run_job_on(machine, jobs)
+}
+
+/// Takes one job and runs it until it is told to stop. Every job of one process gets the same `machine`.
+pub fn run_job_on(machine: MachineUpdates, jobs: std.sync.Channel<std.sync.Shared<Job>>)
+    needs {
+        http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
+        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    }
+{
     let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
-    job.with { it => run_network(it.config, it.stopping) }
+    job.with { it => run_network_on(machine, it.config, it.stopping) }
     std.sync.Shared.release(move job)
 }
 

@@ -152,7 +152,7 @@ priv struct SavedPinRow { network_id: str, thread_id: str, pinned_at_ms: i64 }
 priv struct TableRow { name: str }
 
 @derive(sql.Row)
-priv struct PrefRow { value: str }
+priv struct PrefRow { value: Vec<u8> }
 
 pub fn migrate_cache() needs { sql.Db } fails { CacheError } {
     let migrations: Vec<sql.Migration> = [
@@ -279,12 +279,18 @@ pub fn save_theme(mode: ThemeMode) needs { sql.Db } fails { CacheError } {
     """.exec() catch { e => fail CacheError.Sql(e) }
 }
 
+/// One preference. Bytes that aren't text count as none saved, because SQLite keeps whatever a damaged file has.
+priv fn load_pref(key: str) -> Option<str> needs { sql.Db } fails { CacheError } {
+    let rows = sql"SELECT CAST(value AS BLOB) AS value FROM prefs WHERE key = $key".query_as<PrefRow>() catch { e => fail CacheError.Sql(e) }
+    let .Some(row) = rows.get_cloned(0) else { return .None }
+    try row.value.to_str()
+}
+
 /// Loads the persisted theme mode from the local client cache, if one was saved.
 pub fn load_theme() -> Option<ThemeMode> needs { sql.Db } fails { CacheError } {
-    let rows = sql"SELECT value FROM prefs WHERE key = 'theme'".query_as<PrefRow>() catch { e => fail CacheError.Sql(e) }
-    match rows.get_cloned(0) {
-        .Some(row) if row.value == "light" => .Some(.Light),
-        .Some(row) if row.value == "dark" => .Some(.Dark),
+    match load_pref("theme")? {
+        .Some("light") => .Some(.Light),
+        .Some("dark") => .Some(.Dark),
         _ => .None,
     }
 }
@@ -298,10 +304,8 @@ pub fn save_provider_prefs(prefs: ProviderPrefs) needs { sql.Db } fails { CacheE
 
 /// The saved provider choices. Ones that can't be read count as none saved, so that they don't keep the app from opening.
 pub fn load_provider_prefs() -> Option<ProviderPrefs> needs { sql.Db } fails { CacheError } {
-    let rows = sql"SELECT value FROM prefs WHERE key = 'provider_prefs'".query_as<PrefRow>() catch { e => fail CacheError.Sql(e) }
-    let .Some(row) = rows.get_cloned(0) else { return .None }
-    let prefs = std.json.decode<ProviderPrefs>(row.value) catch { std.json.Bad { .. } => return .None }
-    .Some(prefs)
+    let .Some(text) = load_pref("provider_prefs")? else { return .None }
+    try std.json.decode<ProviderPrefs>(text)
 }
 
 /// Keeps a network, its snapshot and what was read in its channels. A new one goes last in the order. When its server has

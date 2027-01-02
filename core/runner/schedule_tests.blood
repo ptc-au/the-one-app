@@ -159,7 +159,9 @@ priv layer WallClock(wall_ns: i64): std.sys.Clock needs { std.sys.Clock } {
 
 /// The minutes that the desk asks for when it looks at the clock.
 priv fn asked_for(mut desk: Desk, chores: std.sync.Channel<Chore>, signals: Signals) -> Vec<i64> needs { std.Log, std.sys.Clock } {
-    desk.check_schedules(chores, signals)
+    let machine = MachineUpdates.new()
+    defer machine.release()
+    desk.check_schedules(chores, signals, machine)
     let out: Vec<i64> = []
     while desk.outbox.next() is .Some(msg) {
         if msg is .Command { cmd: .FireSchedule { window_minute, .. }, .. } { out.push(window_minute) }

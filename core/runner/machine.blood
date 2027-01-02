@@ -1,0 +1,66 @@
+namespace core.runner
+
+/// What the networks that one process serves share about updating their computer, which has its programs only once.
+pub struct MachineUpdates { priv now: std.sync.Mutex<Machine> }
+
+priv struct Machine {
+    // How many turns each network's runner has going on, by the runner's ID.
+    turns: Map<str, u64>,
+    update: Option<MachineUpdate>,
+    // How many updates ran to their end, and why the last of them failed.
+    ended: u64,
+    failure: Option<str>,
+}
+
+/// The update that is going on, and what it is at.
+priv struct MachineUpdate { include_clis: bool, state: core.domain.DeviceUpdateState }
+
+pub fn MachineUpdates.new() -> MachineUpdates {
+    MachineUpdates { now: std.sync.Mutex.new(Machine { turns: Map.new(), update: .None, ended: 0, failure: .None }) }
+}
+
+pub fn MachineUpdates.release(move m: MachineUpdates) {
+    let MachineUpdates { now } = move m
+    let _ = std.sync.Mutex.into_inner(move now)
+}
+
+/// Says how many turns a network has going on. One has to be counted before it starts, so that either it waits for an
+/// update or the update waits for it.
+fn MachineUpdates.count_turns(m: MachineUpdates, runner_id: str, running: u64) {
+    m.now.with { mut now => now.turns.insert(runner_id.clone(), running) }
+}
+
+/// Call once the network's turns are over.
+fn MachineUpdates.forget(m: MachineUpdates, runner_id: str) { m.now.with { mut now => let _ = now.turns.remove(runner_id) } }
+
+/// Whether any network updates the computer now.
+fn MachineUpdates.is_updating(m: MachineUpdates) -> bool { m.now.with { mut now => now.update.is_some() } }
+
+/// What the network's runner has to do next. An update that this returns has the computer to itself from now on.
+fn MachineUpdates.next_task(m: MachineUpdates, mut updates: Updates, now_ns: u64) -> Option<UpdateTask> {
+    m.now.with { mut now => updates.step(mut now, now_ns) }
+}
+
+fn MachineUpdates.set_state(m: MachineUpdates, state: core.domain.DeviceUpdateState) {
+    m.now.with { mut now =>
+        if now.update is .Some(update) { now.update = .Some(MachineUpdate { include_clis: update.include_clis, state: state.clone() }) }
+    }
+}
+
+/// The update ran to its end, with or without a failure.
+fn MachineUpdates.end_update(m: MachineUpdates, failure: Option<str>) {
+    m.now.with { mut now =>
+        now.update = .None
+        now.ended += 1
+        now.failure = failure.clone()
+    }
+}
+
+/// The update was cut off, so nobody may count on what it did.
+fn MachineUpdates.drop_update(m: MachineUpdates) { m.now.with { mut now => now.update = .None } }
+
+fn Machine.running(m: Machine) -> u64 {
+    let sum: u64 = 0
+    for count in m.turns.values_view() { sum += count }
+    sum
+}

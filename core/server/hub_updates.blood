@@ -8,7 +8,8 @@ priv const HOLD_NS: u64 = 1_800_000_000_000
 /// The update of the device that someone asked from, until the other devices of that request are done.
 priv struct HeldUpdate {
     priv device: core.domain.DeviceId,
-    priv order: core.wire.UpdateMsg,
+    priv request_id: str,
+    priv include_clis: bool,
     // When each of the others had last looked up its versions as it was told to update.
     priv waits_for: Map<core.domain.DeviceId, i64>,
     priv until_ns: u64,
@@ -164,9 +165,18 @@ priv fn request_device_update(mut hub: Hub, i: u64, device_ids: [core.domain.Dev
         send_to_runner(mut hub, device, .PerformUpdate { request_id: request_id.clone(), include_clis, restart_last: false })
     }
     if hub.peers[i].device_id is .Some(own) && ready.contains(own) {
-        let order: core.wire.UpdateMsg = .PerformUpdate { request_id, include_clis, restart_last: !waits_for.is_empty() }
+        let held = HeldUpdate { device: own.clone(), request_id, include_clis, waits_for, until_ns: std.sys.Clock.now() + HOLD_NS }
+        // Asking again doesn't end the wait for the devices of an earlier request.
+        if (hub.held_updates.find_index { h => h.device == own }) is .Some(at) {
+            let before = hub.held_updates[at].clone()
+            if held.waits_for.is_empty() { held.until_ns = before.until_ns }
+            held.include_clis = include_clis || before.include_clis
+            for (other, since_ms) in before.waits_for.entries() {
+                if !held.waits_for.contains(other) { held.waits_for.insert(other.clone(), since_ms) }
+            }
+        }
         hub.held_updates.retain { h => h.device != own }
-        hub.held_updates.push(HeldUpdate { device: own.clone(), order, waits_for, until_ns: std.sys.Clock.now() + HOLD_NS })
+        hub.held_updates.push(held)
         hub.send_held(std.sys.Clock.now())
     }
     hub.peers[i].tell_away(away)
@@ -179,7 +189,13 @@ pub fn Hub.send_held(mut hub: Hub, now_ns: u64) {
     for held in move std.mem.replace(mut hub.held_updates, []) {
         let busy = false
         for (other, since_ms) in held.waits_for.entries() { busy = busy || is_updating(hub, other, since_ms) }
-        if !busy || now_ns >= held.until_ns { send_to_runner(mut hub, held.device, held.order) } else { waiting.push(held) }
+        if busy && now_ns < held.until_ns {
+            waiting.push(held)
+            continue
+        }
+        send_to_runner(mut hub, held.device, .PerformUpdate {
+            request_id: held.request_id.clone(), include_clis: held.include_clis, restart_last: !held.waits_for.is_empty(),
+        })
     }
     hub.held_updates = waiting
 }

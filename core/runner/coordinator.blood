@@ -366,22 +366,19 @@ priv fn Coordinator.cancel_strays(mut c: Coordinator, snapshot: core.domain.Snap
     }
 }
 
-/// Stops what the device does for people who may not use it any more, and drops what they said for later.
+/// Stops what the device does for people who may not use it any more. What they said for later fails when it is next.
 priv fn Coordinator.cancel_locked_out(mut c: Coordinator, snapshot: core.domain.Snapshot, mut out: Vec<Action>) {
     for i in 0..c.work.len() {
         let thread = c.work[i].thread_id.clone()
         // The turn of an archived or moved thread is stopped for that.
         if !c.runs(snapshot, thread) { continue }
+        if c.may_use(snapshot, thread, c.work[i].actor_id) { continue }
+        if c.work[i].state is .WaitingPermission { .. } {
+            out.push(.Answer { turn_id: c.work[i].turn_id.clone(), option_id: .None })
+        }
         let queue = std.mem.replace(mut c.work[i].queue, [])
-        if !c.may_use(snapshot, thread, c.work[i].actor_id) {
-            if c.work[i].state is .WaitingPermission { .. } {
-                out.push(.Answer { turn_id: c.work[i].turn_id.clone(), option_id: .None })
-            }
-            c.cancel(i, mut out)
-        }
-        for prompt in move queue {
-            if c.may_use(snapshot, thread, prompt.actor_id) { c.work[i].queue.push(prompt) }
-        }
+        c.cancel(i, mut out)
+        c.work[i].queue = queue
     }
 }
 
@@ -394,6 +391,12 @@ priv fn Coordinator.may_use(
 ) -> bool {
     snapshot.threads.get_view(thread) is .Some(s)
         && core.domain.require_device_access(snapshot, c.device_id, actor, s.workspace_id) is .Ok(_)
+}
+
+/// Why a turn can't start when `may_use` says no.
+priv fn Coordinator.refusal_reason(c: Coordinator, snapshot: core.domain.Snapshot) -> str {
+    let archived = snapshot.devices.get_view(c.device_id) is .Some(device) && core.domain.is_effectively_archived(snapshot, device.workspace_id)
+    if archived { "Device workspace was archived" } else { "Whoever asked may not use this device any more" }
 }
 
 /// Says that the device is online when the server thinks it isn't. The server failed its threads then, though their turns
@@ -459,7 +462,10 @@ priv fn Coordinator.start(
     mut out: Vec<Action>,
 ) {
     let .Some(s) = snapshot.threads.get_view(thread) else { return }
-    if !c.may_use(snapshot, thread, prompt.actor_id) { return }
+    if !c.may_use(snapshot, thread, prompt.actor_id) {
+        out.push(set_status(thread, .Failed { reason: c.refusal_reason(snapshot) }))
+        return
+    }
     let harness_key = s.harness ?? DEFAULT_HARNESS
     let worktree = s.worktree_branch()
     // An agent finds its session only in the folder that it started in.

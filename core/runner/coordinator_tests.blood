@@ -660,6 +660,7 @@ test "moving a device out of reach stops what it does for others at once, and no
     let _ = own.say_as(ben(), "m-2", "And this")?
     assert own.run(take_home(LAPTOP))?.len() == 0 && own.turn() == .Some(.Running { cancel_requested: false })
     assert own.serve(own.report(ended(.Completed)))?.len() == 0 && own.c.is_idle()
+    assert own.status() == .Failed { reason: "Whoever asked may not use this device any more" }
 
     // Where another device is changes nothing.
     let other = World.shared()?
@@ -681,7 +682,7 @@ test "why a turn failed has the line of the agent's error output that says it" {
     assert with_error_line("Codex failed", "Error: Cannot find module 'x'\n    at y (z:1:2)\n\nNode.js v26.7.0") == "Codex failed: Error: Cannot find module 'x'"
 }
 
-test "P2-8: moving the workspace of a device out of reach cancels the turns of who loses it, and drops their queued prompts" {
+test "P2-8: moving the workspace of a device out of reach cancels the turns of who loses it, and fails their queued prompts" {
     let w = World.shared()?
     let child = core.domain.WorkspaceId.new("child")
     let outside = core.domain.WorkspaceId.new("outside")
@@ -708,11 +709,11 @@ test "P2-8: moving the workspace of a device out of reach cancels the turns of w
         id: turn_id("cm-3"), thread_id: child_thread.clone(), author_id: .Some(ada()), role: "user", content: "Ada queued", parts: [],
     })?
 
-    // Move `child` under `outside` (no longer under `den`): Ben's active turn is immediately cancelled and Ben's queued prompt is dropped!
+    // Move `child` under `outside` (no longer under `den`): Ben's active turn is immediately cancelled and his queued prompt never starts.
     let moved_acts = w.run(.MoveWorkspace { id: child.clone(), new_parent_id: outside.clone() })?
     assert moved_acts == [Action.Cancel { turn_id: turn_id("cm-1") }]
 
-    // When cm-1 finishes cancelling, only Ada's queued prompt starts (Ben's cm-2 was dropped).
+    // When cm-1 finishes cancelling, only Ada's queued prompt starts (Ben's cm-2 was refused).
     let after = w.serve(w.c.report(w.snapshot, child_thread, ended(.Cancelled)))?
     assert starts(after, "cm-3", "Ada queued")
     let _ = w.serve(w.c.report(w.snapshot, child_thread, ended(.Completed)))?
@@ -724,7 +725,7 @@ test "P2-8: moving the workspace of a device out of reach cancels the turns of w
         seq: late_seq,
         event: .MessageAppended {
             id: turn_id("cm-4"),
-            thread_id: child_thread,
+            thread_id: child_thread.clone(),
             author_id: .Some(ben()),
             role: "user",
             content: "Sneaky",
@@ -733,7 +734,22 @@ test "P2-8: moving the workspace of a device out of reach cancels the turns of w
             created_at_ms: 0i64,
         },
     }])
-    assert late.len() == 0 && w.c.is_idle()
+    assert late == [Action.Post(.SetThreadStatus { thread_id: child_thread, status: .Failed { reason: "Whoever asked may not use this device any more" } })]
+    assert w.c.is_idle()
+}
+
+test "what waits for its turn fails out loud when the device's workspace is archived, and can be tried again" {
+    let w = World.new()?
+    let _ = w.serve(w.say("m-1", "user", "Long job")?)?
+    assert w.say("m-2", "user", "And this")?.is_empty()
+    // The thread is in another workspace, so its turn goes on.
+    assert w.run(.ArchiveWorkspace { id: ada_home() })?.is_empty() && w.turn() == .Some(.Running { cancel_requested: false })
+    assert w.serve(w.report(ended(.Completed)))?.is_empty() && w.c.is_idle()
+    assert w.status() == .Failed { reason: "Device workspace was archived" }
+
+    let _ = w.run(.UnarchiveWorkspace { id: ada_home() })?
+    let again = w.serve(w.run(.RetryThread { thread_id: chat() })?)?
+    assert again.len() == 1 && again[0] is .Start(turn) && turn.text == "And this"
 }
 
 test "an agent's session is saved as soon as it is known, and the next runner goes on with it" {

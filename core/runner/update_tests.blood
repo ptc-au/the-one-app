@@ -52,13 +52,14 @@ priv fn programs() -> FakePrograms { FakePrograms { codex: CODEX_OLD, app_latest
 priv fn order(include_clis: bool) -> core.wire.UpdateMsg { .PerformUpdate { request_id: "r", include_clis, restart_last: false } }
 
 /// Does what is due until nothing is, and returns every state that the server is told.
-priv fn play_out(mut u: Updates, updater: Updater, running: u64, now_ns: u64) -> Vec<core.domain.DeviceUpdateState> needs { UpdateDriver } {
+priv fn play_out(mut u: Updates, updater: Updater, machine: MachineUpdates, running: u64, now_ns: u64) -> Vec<core.domain.DeviceUpdateState> needs { UpdateDriver } {
     let out: Vec<core.domain.DeviceUpdateState> = []
+    machine.count_turns("own", running)
     loop {
-        let task = u.step(running, now_ns)
+        let task = machine.next_task(mut u, now_ns)
         if u.unsent() is .Some(report) { out.push(report.state.clone()) }
         let .Some(next) = task else { return out }
-        updater.do_one(next)
+        updater.do_one(next, machine)
         while updater.news.try_recv() is .Ok(news) {
             u.heard(news, 5i64)
             if u.unsent() is .Some(report) {
@@ -73,19 +74,21 @@ test "a runner checks at the start, updates when it is asked to, and is up to da
     provide { UpdateDriver.Fake(programs()) } {
         let (u, updater) = (Updates.new(laptop(), true), Updater.new())
         defer updater.release()
-        assert play_out(mut u, updater, 0, 1) == [.Checking, .Idle]
+        let machine = MachineUpdates.new()
+        defer machine.release()
+        assert play_out(mut u, updater, machine, 0, 1) == [.Checking, .Idle]
         assert u.report.updates_available() == 1 && u.report.checked_at_ms > 0
-        assert Programs.updated().is_empty() && play_out(mut u, updater, 0, CHECK_EVERY_NS).is_empty()
-        assert play_out(mut u, updater, 0, CHECK_EVERY_NS + 1) == [.Checking, .Idle]
+        assert Programs.updated().is_empty() && play_out(mut u, updater, machine, 0, CHECK_EVERY_NS).is_empty()
+        assert play_out(mut u, updater, machine, 0, CHECK_EVERY_NS + 1) == [.Checking, .Idle]
 
         // The agents are left alone unless the person wants them too.
         u.told(order(false))
-        assert play_out(mut u, updater, 0, 2) == [.Checking, .Idle] && Programs.updated().is_empty()
+        assert play_out(mut u, updater, machine, 0, 2) == [.Checking, .Idle] && Programs.updated().is_empty()
         u.told(order(true))
-        assert play_out(mut u, updater, 0, 2) == [.Checking, .Downloading, .Applying, .UpToDate]
+        assert play_out(mut u, updater, machine, 0, 2) == [.Checking, .Downloading, .Applying, .UpToDate]
         assert Programs.updated() == ["codex"] && u.report.updates_available() == 0
         u.told(.PerformUpdateCheck { request_id: "r" })
-        assert play_out(mut u, updater, 0, 3) == [.Checking, .UpToDate]
+        assert play_out(mut u, updater, machine, 0, 3) == [.Checking, .UpToDate]
     }
 }
 
@@ -94,12 +97,15 @@ test "an update that was asked for during a check never looks like it is over in
         for (running, next) in [(0u64, core.domain.DeviceUpdateState.Checking), (1u64, .WaitingForTurns { count: 1 })] {
             let (u, updater) = (Updates.new(laptop(), true), Updater.new())
             defer updater.release()
-            assert u.advance(updater, running, false, 1, 1i64) is .Some(report) && report.state == .Checking
+            let machine = MachineUpdates.new()
+            defer machine.release()
+            machine.count_turns("own", running)
+            assert u.advance(updater, machine, false, 1, 1i64) is .Some(report) && report.state == .Checking
             u.told(order(true))
-            assert u.advance(updater, running, false, 2, 2i64).is_none()
-            updater.do_one(updater.tasks.recv()?)
-            assert u.advance(updater, running, false, 3, 3i64) is .Some(report) && report.state == next && report.checked_at_ms == 3
-            assert u.advance(updater, running, false, 4, 4i64).is_none()
+            assert u.advance(updater, machine, false, 2, 2i64).is_none()
+            updater.do_one(updater.tasks.recv()?, machine)
+            assert u.advance(updater, machine, false, 3, 3i64) is .Some(report) && report.state == next && report.checked_at_ms == 3
+            assert u.advance(updater, machine, false, 4, 4i64).is_none()
         }
     }
 }
@@ -108,23 +114,27 @@ test "an update waits for the turns that are going on, but not forever" {
     provide { UpdateDriver.Fake(programs()) } {
         let (u, updater) = (Updates.new(laptop(), true), Updater.new())
         defer updater.release()
-        let _ = play_out(mut u, updater, 2, 0)
+        let machine = MachineUpdates.new()
+        defer machine.release()
+        let _ = play_out(mut u, updater, machine, 2, 0)
         u.told(order(true))
-        assert play_out(mut u, updater, 2, 1) == [.WaitingForTurns { count: 2 }]
-        assert play_out(mut u, updater, 1, 2) == [.WaitingForTurns { count: 1 }] && u.report.running_threads == 1
+        assert play_out(mut u, updater, machine, 2, 1) == [.WaitingForTurns { count: 2 }]
+        assert play_out(mut u, updater, machine, 1, 2) == [.WaitingForTurns { count: 1 }] && u.report.running_threads == 1
         // Asking again doesn't start the wait over.
         u.told(order(true))
-        assert play_out(mut u, updater, 1, TURN_GRACE_NS).is_empty() && Programs.updated().is_empty()
-        assert play_out(mut u, updater, 0, TURN_GRACE_NS) == [.Checking, .Downloading, .Applying, .UpToDate]
+        assert play_out(mut u, updater, machine, 1, TURN_GRACE_NS).is_empty() && Programs.updated().is_empty()
+        assert play_out(mut u, updater, machine, 0, TURN_GRACE_NS) == [.Checking, .Downloading, .Applying, .UpToDate]
         assert Programs.updated() == ["codex"]
     }
     provide { UpdateDriver.Fake(programs()) } {
         let (u, updater) = (Updates.new(laptop(), true), Updater.new())
         defer updater.release()
-        let _ = play_out(mut u, updater, 1, 0)
+        let machine = MachineUpdates.new()
+        defer machine.release()
+        let _ = play_out(mut u, updater, machine, 1, 0)
         u.told(order(true))
-        assert play_out(mut u, updater, 1, 1) == [.WaitingForTurns { count: 1 }]
-        assert play_out(mut u, updater, 1, TURN_GRACE_NS + 1) == [.Checking, .Downloading, .Applying, .UpToDate]
+        assert play_out(mut u, updater, machine, 1, 1) == [.WaitingForTurns { count: 1 }]
+        assert play_out(mut u, updater, machine, 1, TURN_GRACE_NS + 1) == [.Checking, .Downloading, .Applying, .UpToDate]
     }
 }
 
@@ -132,14 +142,16 @@ test "a failed update says why, and the next check or update starts afresh" {
     provide { UpdateDriver.Fake(FakePrograms { broken: .Some("npm error\nEACCES"), ..programs() }) } {
         let (u, updater) = (Updates.new(laptop(), true), Updater.new())
         defer updater.release()
-        let _ = play_out(mut u, updater, 0, 0)
+        let machine = MachineUpdates.new()
+        defer machine.release()
+        let _ = play_out(mut u, updater, machine, 0, 0)
         u.told(order(true))
-        assert play_out(mut u, updater, 0, 1) == [.Checking, .Downloading, .Applying, .Failed { reason: "Codex: npm error EACCES" }]
+        assert play_out(mut u, updater, machine, 0, 1) == [.Checking, .Downloading, .Applying, .Failed { reason: "Codex: npm error EACCES" }]
         u.told(.PerformUpdateCheck { request_id: "r" })
-        assert play_out(mut u, updater, 0, 2) == [.Checking, .Idle]
+        assert play_out(mut u, updater, machine, 0, 2) == [.Checking, .Idle]
         Programs.set_broken(.None)
         u.told(order(true))
-        assert play_out(mut u, updater, 0, 3) == [.Checking, .Downloading, .Applying, .UpToDate]
+        assert play_out(mut u, updater, machine, 0, 3) == [.Checking, .Downloading, .Applying, .UpToDate]
     }
     // An updater that says it worked, and didn't.
     provide { UpdateDriver.Fake(FakePrograms { stuck: true, ..programs() }) } {
@@ -151,8 +163,10 @@ test "the One App updates after the agents, because it restarts" {
     provide { UpdateDriver.Fake(FakePrograms { app_latest: .Some("9.0.0"), ..programs() }) } {
         let (u, updater) = (Updates.new(laptop(), true), Updater.new())
         defer updater.release()
+        let machine = MachineUpdates.new()
+        defer machine.release()
         u.told(order(true))
-        assert play_out(mut u, updater, 0, 0) == [.Checking, .Downloading, .Applying, .Restarting, .UpToDate]
+        assert play_out(mut u, updater, machine, 0, 0) == [.Checking, .Downloading, .Applying, .Restarting, .UpToDate]
         assert Programs.updated() == ["codex", "one-app"]
     }
 }
@@ -164,15 +178,121 @@ test "a new connection hears the report again, and turns wait while an update ru
     u.send_again()
     assert u.unsent().is_some()
 
-    let updater = Updater.new()
-    defer updater.release()
-    updater.start(.Check)
-    assert !updater.updating.load(.Acquire)
-    updater.start(.Apply { include_clis: true })
-    assert updater.updating.load(.Acquire)
-    updater.close()
-    provide { UpdateDriver.Fake(programs()) } { updater.run() }
-    assert !updater.updating.load(.Acquire)
+    provide { UpdateDriver.Fake(programs()) } {
+        let (updater, machine) = (Updater.new(), MachineUpdates.new())
+        defer machine.release()
+        defer updater.release()
+        updater.start(.Check)
+        assert !machine.is_updating()
+        u.told(order(true))
+        assert begin_update(mut u, updater, machine, 1)? == .Apply { include_clis: true } && machine.is_updating()
+        updater.close()
+        updater.run(machine)
+        assert !machine.is_updating()
+    }
+}
+
+/// Starts what the network was asked for, and returns the task without doing it.
+priv fn begin_update(mut u: Updates, updater: Updater, machine: MachineUpdates, now_ns: u64) -> UpdateTask fails { std.NotFound } {
+    let task = machine.next_task(mut u, now_ns) ?? { fail std.NotFound {} }
+    updater.start(task)
+    task
+}
+
+test "an update waits for the turns of every network on the computer" {
+    provide { UpdateDriver.Fake(programs()) } {
+        let (a, b, machine) = (Updater.new(), Updater.new(), MachineUpdates.new())
+        defer machine.release()
+        defer a.release()
+        defer b.release()
+        let u = Updates.new(laptop(), true)
+        machine.count_turns("other", 2)
+        let _ = play_out(mut u, a, machine, 1, 0)
+        assert u.report.running_threads == 3
+        u.told(order(true))
+        assert play_out(mut u, a, machine, 0, 1) == [.WaitingForTurns { count: 2 }] && Programs.updated().is_empty()
+        // A network that this computer leaves takes its turns along.
+        b.leave(machine, "other")
+        assert play_out(mut u, a, machine, 0, 2) == [.Checking, .Downloading, .Applying, .UpToDate]
+    }
+}
+
+test "a network that asks while another one updates the computer waits for that, and only looks up the versions" {
+    provide { UpdateDriver.Fake(programs()) } {
+        let (a, b, machine) = (Updater.new(), Updater.new(), MachineUpdates.new())
+        defer machine.release()
+        defer a.release()
+        defer b.release()
+        let (ua, ub, idle) = (Updates.new(laptop(), true), Updates.new(laptop(), true), Updates.new(laptop(), true))
+        let _ = (play_out(mut ua, a, machine, 0, 0), play_out(mut ub, b, machine, 0, 0), play_out(mut idle, b, machine, 0, 0))
+        ua.told(order(true))
+        ub.told(order(true))
+        let task = begin_update(mut ua, a, machine, 1)?
+        assert play_out(mut ub, b, machine, 0, 2) == [.Checking]
+        machine.set_state(.Downloading)
+        assert play_out(mut ub, b, machine, 0, 3) == [.Downloading] && play_out(mut idle, b, machine, 0, 3).is_empty()
+        a.do_one(task, machine)
+        assert play_out(mut ub, b, machine, 0, 4) == [.Checking, .UpToDate] && Programs.updated() == ["codex"]
+        // One that asked for nothing still tells its server the new versions.
+        assert play_out(mut idle, b, machine, 0, 4) == [.Checking, .UpToDate]
+        assert play_out(mut ub, b, machine, 0, 5).is_empty()
+    }
+}
+
+test "a check that is still going on doesn't hide that another network's update did what was asked for" {
+    provide { UpdateDriver.Fake(programs()) } {
+        let (a, b, machine) = (Updater.new(), Updater.new(), MachineUpdates.new())
+        defer machine.release()
+        defer a.release()
+        defer b.release()
+        let (ua, ub) = (Updates.new(laptop(), true), Updates.new(laptop(), true))
+        let _ = play_out(mut ua, a, machine, 0, 0)
+        let check = begin_update(mut ub, b, machine, 0)?
+        ua.told(order(true))
+        ub.told(order(true))
+        let task = begin_update(mut ua, a, machine, 1)?
+        assert machine.next_task(mut ub, 1).is_none()
+        a.do_one(task, machine)
+        assert machine.next_task(mut ub, 2).is_none()
+        b.do_one(check, machine)
+        while b.news.try_recv() is .Ok(news) { ub.heard(news, 3i64) }
+        assert play_out(mut ub, b, machine, 0, 3) == [.Checking, .UpToDate] && Programs.updated() == ["codex"]
+    }
+}
+
+test "a network updates by itself after another one's update that did less or was cut off, and hears why one failed" {
+    for (include_clis, cut_off) in [(false, false), (true, true)] {
+        provide { UpdateDriver.Fake(programs()) } {
+            let (a, b, machine) = (Updater.new(), Updater.new(), MachineUpdates.new())
+            defer machine.release()
+            defer a.release()
+            defer b.release()
+            let (ua, ub) = (Updates.new(laptop(), true), Updates.new(laptop(), true))
+            ua.told(order(include_clis))
+            ub.told(order(true))
+            let task = begin_update(mut ua, a, machine, 0)?
+            assert play_out(mut ub, b, machine, 0, 1) == [.Checking]
+            if !cut_off { a.do_one(task, machine) }
+            a.leave(machine, "a")
+            assert Programs.updated().is_empty()
+            assert play_out(mut ub, b, machine, 0, 2) == [.Downloading, .Applying, .UpToDate] && Programs.updated() == ["codex"]
+        }
+    }
+    provide { UpdateDriver.Fake(FakePrograms { broken: .Some("EACCES"), ..programs() }) } {
+        let (a, b, machine) = (Updater.new(), Updater.new(), MachineUpdates.new())
+        defer machine.release()
+        defer a.release()
+        defer b.release()
+        let (ua, ub) = (Updates.new(laptop(), true), Updates.new(laptop(), true))
+        ua.told(order(true))
+        ub.told(order(true))
+        let task = begin_update(mut ua, a, machine, 0)?
+        let _ = play_out(mut ub, b, machine, 0, 1)
+        a.do_one(task, machine)
+        assert play_out(mut ub, b, machine, 0, 2) == [.Failed { reason: "Codex: EACCES" }] && Programs.updated() == ["codex"]
+        ub.told(.PerformUpdateCheck { request_id: "r" })
+        assert play_out(mut ub, b, machine, 0, 3) == [.Checking, .Idle]
+    }
 }
 
 test "versions are found in what programs print, and compared by number" {
@@ -268,5 +388,160 @@ test "a live runner reports its versions, and updates from another device once i
         http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
     } {
         play(.Updated)?
+    }
+}
+
+// Both agents keep their version in a file. Their updaters wait for the file `go`, and everything says when it runs.
+priv const SLOW_AGENT: str = r#"#!/bin/sh
+cd "$(dirname "$0")"
+me=$(basename "$0")
+case "$1" in
+    --version) echo "$me $(cat "$me-version")" ;;
+    update)
+        echo "$me begins" >> calls
+        n=0
+        while [ ! -e go ] && [ $n -lt 400 ]; do n=$((n + 1)); sleep 0.05; done
+        echo 2.0.0 > "$me-version"
+        echo "$me ends" >> calls ;;
+esac
+"#
+
+priv const HOOK: str = r#"#!/bin/sh
+echo hook >> "$(dirname "$0")/calls"
+echo full >&2
+exit 1
+"#
+
+// Serves the folder `$1/releases` until the process in `$1/pid` is stopped, and prints the port.
+priv const SERVE_RELEASES: str = r#"
+mkdir -p "$1/releases"
+echo '{"one-app":"9.1.0","claude":"2.0.0","codex":"2.0.0"}' > "$1/releases/latest.json"
+cd "$1/releases"
+timeout 120 python3 -u -m http.server --bind 127.0.0.1 0 > "$1/served" 2> /dev/null < /dev/null &
+echo $! > "$1/pid"
+n=0
+while ! grep -q port "$1/served" && [ $n -lt 200 ]; do n=$((n + 1)); sleep 0.05; done
+sed -n 's/.* port \([0-9]*\) .*/\1/p' "$1/served"
+"#
+
+priv const OUTDATE: str = r"cd $1/.local/bin && rm -f go calls && echo 1.0.0 > claude-version && echo 1.0.0 > codex-version"
+priv const CALLS: str = r"cat $1/.local/bin/calls 2>/dev/null || true"
+priv const ALL_CALLS: str = "claude begins\nclaude ends\ncodex begins\ncodex ends\nhook"
+
+/// One runner in two networks on a computer where both agents and the One App are out of date.
+priv fn update_two_networks(a_url: str, b_url: str, dir: str)
+    needs {
+        http.Client, http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
+        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    }
+    fails { LiveFailed }
+{
+    install(dir)?
+    for (name, script) in [("claude", SLOW_AGENT), ("codex", SLOW_AGENT), ("hook", HOOK)] {
+        std.sys.Fs.write_atomic("$dir/.local/bin/$name", std.bytes.of_str(script).view_of()) catch { _ => fail LiveFailed { why: "couldn't write $name" } }
+    }
+    let _ = shell(r"chmod +x $1/.local/bin/* && rm $1/.local/bin/pi && cp $1/.local/bin/agy $1/.local/bin/pi", dir, "")?
+    let _ = shell(OUTDATE, dir, "")?
+    let port = shell(SERVE_RELEASES, dir, "")?
+    defer { let _ = try shell(r"kill $(cat $1/pid)", dir, "") }
+    let env = try {
+        std.sys.Env.snapshot().set("HOME", dir)?.set(UPDATE_HOOK, "$dir/.local/bin/hook")?.set(RELEASES_URL, "http://127.0.0.1:$port/latest.json")?
+    } catch { _ => fail LiveFailed { why: "the environment can't be set" } }
+    furnish("$dir/a")?
+    furnish("$dir/b")?
+    let (a, b) = (move_in(a_url)?, move_in(b_url)?)
+    let a_link = core.client.open_link(mut a) catch { e => fail broken(e) }
+    defer a_link.close()
+    let b_link = core.client.open_link(mut b) catch { e => fail broken(e) }
+    defer b_link.close()
+    let configs = [config_for(a_url, "$dir/a"), config_for(b_url, "$dir/b")]
+    let stopping = std.sync.Atomic.new<bool>(false)
+    provide { std.sys.Env.Fixed(env) } {
+        scope {
+            let runner = fork { run_networks(configs, stopping) }
+            let played = try {
+                start_thread(mut b, mut b_link)?
+                let _ = wait_state(mut a, mut a_link, .Idle)?
+                let _ = wait_state(mut b, mut b_link, .Idle)?
+                wait_for_other_network(mut a, mut a_link, mut b, mut b_link, dir)?
+                update_both(mut a, mut a_link, mut b, mut b_link, dir)?
+            }
+            stopping.store(true, .Release)
+            runner.join_ok()
+            played?
+        }
+    }
+    expect_no_agents("$dir/b")?
+}
+
+priv fn ask_update(net: core.client.JoinedNetwork, mut link: core.client.Link)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { LiveFailed }
+{
+    link.send(net.request_device_update([laptop()], true)) catch { e => fail broken(e) }
+}
+
+/// The versions of the agents, once the device's versions were looked up after `since_ms`.
+priv fn versions_after(mut net: core.client.JoinedNetwork, mut link: core.client.Link, since_ms: i64) -> (core.domain.DeviceUpdateState, Vec<str>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { LiveFailed }
+{
+    loop {
+        if net.device_update(laptop()) is .Some(report) && report.checked_at_ms > since_ms && !report.state.is_busy() {
+            return (report.state.clone(), [c.current.clone() for c in report.components if c.id != core.domain.APP_COMPONENT_ID])
+        }
+        hear(mut net, mut link, "new versions")?
+    }
+}
+
+priv fn checked_at(net: core.client.JoinedNetwork) -> i64 {
+    if net.device_update(laptop()) is .Some(report) { report.checked_at_ms } else { 0i64 }
+}
+
+/// Updates from the first network while the second one's agent works.
+priv fn wait_for_other_network(mut a: core.client.JoinedNetwork, mut a_link: core.client.Link, mut b: core.client.JoinedNetwork, mut b_link: core.client.Link, dir: str)
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, tls.Tls }
+    fails { LiveFailed }
+{
+    let _ = shell(r"touch $1/.local/bin/go", dir, "")?
+    say(mut b, "listen", "listen please")?
+    let _ = shell(BEGAN, "$dir/b", "listen")?
+    let (a_since, b_since) = (checked_at(a), checked_at(b))
+    ask_update(a, mut a_link)?
+    let _ = wait_state(mut a, mut a_link, .WaitingForTurns { count: 1 })?
+    assert a.running_threads_on_device(laptop()) == 1
+    let _ = shell("sleep 0.5", "", "")?
+    assert shell(CALLS, dir, "")? == ""
+    send(mut b, .CancelThread { thread_id: plan() })?
+    assert versions_after(mut a, mut a_link, a_since)? == (.Failed { reason: "the One App: full" }, ["2.0.0", "2.0.0"])
+    assert shell(CALLS, dir, "")? == ALL_CALLS
+    // Nobody asked here, and the versions are new all the same.
+    assert versions_after(mut b, mut b_link, b_since)? == (.Idle, ["2.0.0", "2.0.0"])
+}
+
+/// Updates from both networks at once while nothing runs.
+priv fn update_both(mut a: core.client.JoinedNetwork, mut a_link: core.client.Link, mut b: core.client.JoinedNetwork, mut b_link: core.client.Link, dir: str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, tls.Tls }
+    fails { LiveFailed }
+{
+    let _ = shell(OUTDATE, dir, "")?
+    let (a_since, b_since) = (checked_at(a), checked_at(b))
+    ask_update(a, mut a_link)?
+    ask_update(b, mut b_link)?
+    let _ = wait_state(mut a, mut a_link, .Downloading)?
+    let _ = wait_state(mut b, mut b_link, .Downloading)?
+    let _ = shell(r"touch $1/.local/bin/go", dir, "")?
+    let ended: (core.domain.DeviceUpdateState, Vec<str>) = (.Failed { reason: "the One App: full" }, ["2.0.0", "2.0.0"])
+    assert versions_after(mut a, mut a_link, a_since)? == ended
+    assert versions_after(mut b, mut b_link, b_since)? == ended
+    assert shell(CALLS, dir, "")? == ALL_CALLS
+}
+
+test "one live runner in two networks updates its computer once, after the turns of both" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        play(.UpdatedApart)?
     }
 }

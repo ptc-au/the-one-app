@@ -581,6 +581,16 @@ test "provider choices are kept across restarts, and ones that can't be read cou
         assert load_provider_prefs()? == .Some(ProviderPrefs { disabled_providers: ["pi"] })
         sql"UPDATE prefs SET value = 'not json' WHERE key = 'provider_prefs'".exec()?
         assert load_provider_prefs()?.is_none()
+
+        // A damaged file can have bytes that aren't text, as text or as a blob.
+        for damaged in [sql"UPDATE prefs SET value = CAST(x'7BFF80' AS TEXT)", sql"UPDATE prefs SET value = x'7BFF80'"] {
+            save_provider_prefs(prefs)?
+            save_theme(.Light)?
+            assert damaged.exec()? == 2
+            assert load_provider_prefs()?.is_none() && load_theme()?.is_none()
+        }
+        save_provider_prefs(prefs)?
+        assert load_provider_prefs()? == .Some(prefs)
     }
 }
 

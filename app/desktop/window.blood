@@ -68,6 +68,8 @@ priv fn run(args: Args, dir: str, workdir: str)
     defer std.sync.Channel.release(move term_asks)
     let term_ask_sink = term_asks.sink()
     defer std.sync.Sink.release(move term_ask_sink)
+    let machine = core.runner.MachineUpdates.new()
+    defer machine.release()
     provide { app.links.BellWake(rope) } {
         scope {
             let joiner = fork { app.links.join_loop(joins, mouth) }
@@ -167,7 +169,7 @@ priv fn run(args: Args, dir: str, workdir: str)
                         let config = runner_config(net, workdir, dir)
                         if core.runner.has_runner(runners.view_linear(), config) { continue }
                         let job = core.runner.post_job(jobs, config)
-                        let task = fork { core.runner.run_job(jobs) }
+                        let task = fork { core.runner.run_job_on(machine, jobs) }
                         runners.push_linear(core.runner.LocalRunner.new(move job, move task))
                     }
                 }

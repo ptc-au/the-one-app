@@ -10,7 +10,7 @@ priv fn work(
     chores: std.sync.Channel<Chore>,
     signals: Signals,
     reports: std.sync.Channel<(core.domain.ThreadId, Report)>,
-    updating: std.sync.Atomic<bool>,
+    machine: MachineUpdates,
     stopping: std.sync.Atomic<bool>,
 )
     needs {
@@ -26,7 +26,7 @@ priv fn work(
             },
             .Run(turn) => {
                 // An agent whose files are being replaced can't start.
-                while updating.load(.Acquire) && !stopping.load(.Acquire) && !signals.is_cancelled(turn.id) {
+                while machine.is_updating() && !stopping.load(.Acquire) && !signals.is_cancelled(turn.id) {
                     std.sys.Clock.sleep(std.time.nanos(LISTEN_MS * 1_000_000))
                 }
                 let ended = match try with_thread(config, turn) {

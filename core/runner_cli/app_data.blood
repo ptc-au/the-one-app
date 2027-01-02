@@ -16,6 +16,8 @@ priv fn serve_app(base: core.runner.RunnerConfig, signals: std.sys.SignalWatcher
 {
     let jobs = std.sync.Channel.unbounded<std.sync.Shared<core.runner.Job>>()
     defer std.sync.Channel.close_drain(move jobs) { move job => std.sync.Shared.release(move job) }
+    let machine = core.runner.MachineUpdates.new()
+    defer machine.release()
     scope {
         let runners = Vec.new_linear<core.runner.LocalRunner>()
         defer core.runner.stop_runners(move runners, CLOSE_MS)
@@ -28,7 +30,7 @@ priv fn serve_app(base: core.runner.RunnerConfig, signals: std.sys.SignalWatcher
                     for config in configs {
                         if core.runner.has_runner(runners.view_linear(), config) { continue }
                         let job = core.runner.post_job(jobs, config)
-                        let task = fork { core.runner.run_job(jobs) }
+                        let task = fork { core.runner.run_job_on(machine, jobs) }
                         runners.push_linear(core.runner.LocalRunner.new(move job, move task))
                     }
                 },
