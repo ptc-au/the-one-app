@@ -598,6 +598,8 @@ pub struct App {
     pub coding: CodingState,
     /// True on desktop shells that have a local workspace checkout and PTY.
     pub local_coding: bool,
+    /// Non-fatal local storage warning shown while desktop SQLite cache writes are failing.
+    pub cache_notice: Option<str> = .None,
     /// True on macOS so `Cmd` is kept for app shortcuts/paste and never mapped to terminal `Ctrl`.
     pub is_macos: bool,
     pub terminal_focused: bool,

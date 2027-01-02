@@ -123,9 +123,18 @@ pub fn blood_android_open(saved: [u8]) -> u64 {
     }
 }
 
+priv fn close_android_host(handle: u64) -> bool needs { Bridge, ui.WindowHost } {
+    let .Some(host) = std.hot.try_box_take<AndroidHost>(handle) else { return false }
+    flush_on_close(mut host)
+    if std.hot.try_box_put<AndroidHost>(handle, move host) is .Some(_) { return false }
+    std.hot.try_box_drop<AndroidHost>(handle)
+}
+
 @export("blood_android_close")
 pub fn blood_android_close(handle: u64) -> bool {
-    std.hot.try_box_drop<AndroidHost>(handle)
+    provide { Bridge, std.sys.Host, ui.WindowHost } {
+        close_android_host(handle)
+    }
 }
 
 @export("blood_android_event")

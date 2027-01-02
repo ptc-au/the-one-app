@@ -1155,8 +1155,8 @@ test "tall new messages keep both panes at the bottom, and leave someone who scr
 }
 
 test "a clipboard that is too much for a terminal isn't handed on, and the terminal says so" {
-    assert paste(1, "ls") is .Input { term_id: 1, data: "ls" }
-    assert paste(1, "x".repeat(MAX_TERM_QUEUE)) is .Input { .. }
+    assert paste(1, "ls") is .Paste { term_id: 1, data: "ls" }
+    assert paste(1, "x".repeat(MAX_TERM_QUEUE)) is .Paste { .. }
     assert paste(1, "x".repeat(MAX_TERM_QUEUE + 1)) is .PasteTooBig { term_id: 1 }
     provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, pty.PtySys, NoWake } {
         let temp = std.test.TempDir.with_prefix("one-term-paste")?
@@ -1366,4 +1366,178 @@ test "Audit J P1-3: resolve_vt_color and snapshot_vt produce distinct accessible
     let pass_run = light_snap.lines[0].runs[2]
     assert fail_run.bg.is_some() && fail_run.fg == .Some(0xffffffu32)
     assert pass_run.bg.is_some() && pass_run.fg.is_some()
+}
+
+test "Audit K-1: failed SQLite cache write is non-fatal, deduplicates notice, and recovers when writable" {
+    provide { std.sys.Host, std.Log.Sim, sql.sqlite.Memory } {
+        core.client.migrate_cache()?
+        let model = app.ui.sample_app(.Dark, .Desktop)?
+        let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+        let net = model.state.networks[0].clone()
+        core.client.save_network(net)?
+        let page = core.client.ActiveView.Thread { network: acme.clone(), id: core.domain.ThreadId.new("s1") }
+        model.set_clock(5_000i64)
+        model.update(.Show(page.clone()))
+        model.update(.ThreadDraft { page: page.clone(), text: "draft while readonly" })
+        assert model.has_dirty_drafts()
+
+        // Simulate failing SQLite writes (e.g., full disk / read-only FS) on both prefs and drafts.
+        sql"CREATE TRIGGER fail_prefs_ins BEFORE INSERT ON prefs BEGIN SELECT RAISE(ABORT, 'disk full'); END".exec()?
+        sql"CREATE TRIGGER fail_prefs_upd BEFORE UPDATE ON prefs BEGIN SELECT RAISE(ABORT, 'disk full'); END".exec()?
+        sql"CREATE TRIGGER fail_drafts_ins BEFORE INSERT ON drafts BEGIN SELECT RAISE(ABORT, 'disk full'); END".exec()?
+        sql"CREATE TRIGGER fail_drafts_upd BEFORE UPDATE ON drafts BEGIN SELECT RAISE(ABORT, 'disk full'); END".exec()?
+        let failed = try core.client.save_theme(.Light)
+        let .Err(cache_err) = failed else { assert false; return }
+
+        // First failure surfaces the non-fatal notice and requests a redraw.
+        assert handle_cache_write(mut model, .Failed(cache_err), "frame")
+        assert model.cache_notice == .Some(CACHE_WRITE_NOTICE)
+
+        // Repeated failures while still failing are deduplicated (no redraw/log spam).
+        let failed2 = try core.client.save_theme(.Dark)
+        let .Err(cache_err2) = failed2 else { assert false; return }
+        assert !handle_cache_write(mut model, .Failed(cache_err2), "frame")
+        assert model.cache_notice == .Some(CACHE_WRITE_NOTICE)
+
+        // Frames with no cache write do NOT clear the active notice.
+        assert !handle_cache_write(mut model, .None, "frame")
+        assert model.cache_notice == .Some(CACHE_WRITE_NOTICE)
+
+        // Quit flush while writes fail returns cleanly without crashing or failing out.
+        flush_pending_drafts_safe(mut model)
+        assert model.cache_notice == .Some(CACHE_WRITE_NOTICE)
+
+        // Once writable again, a subsequent cache write succeeds and clears the notice.
+        sql"DROP TRIGGER fail_prefs_ins".exec()?
+        sql"DROP TRIGGER fail_prefs_upd".exec()?
+        sql"DROP TRIGGER fail_drafts_ins".exec()?
+        sql"DROP TRIGGER fail_drafts_upd".exec()?
+        core.client.save_theme(.Light)?
+        assert handle_cache_write(mut model, .Saved, "frame")
+        assert model.cache_notice.is_none()
+        // Subsequent saves when no notice is shown do not request unnecessary redraws.
+        assert !handle_cache_write(mut model, .Saved, "frame")
+
+        // Pending drafts written after recovery persist cleanly to SQLite.
+        model.update(.ThreadDraft { page: page.clone(), text: "draft after recovery" })
+        flush_pending_drafts_safe(mut model)
+        let drafts = core.client.load_drafts(acme)?
+        assert drafts.get_cloned("${page}") == .Some("draft after recovery")
+    }
+}
+
+test "Audit K-2: terminal paste respects bracketed paste mode and neutralizes escape breakout" {
+    let term = vt.Terminal.new(24u64, 80u64)
+    assert !term.modes().bracketed_paste
+
+    // With bracketed paste disabled, paste is not wrapped in CSI 200~ / 201~.
+    let plain = std.text.from_utf8_lossy(encode_terminal_paste(term, "touch one\ntouch two\n").view_of())
+    assert !plain.starts_with("\u{001b}[200~")
+    assert !plain.ends_with("\u{001b}[201~")
+    assert plain.contains("touch one") && plain.contains("touch two")
+
+    // Enable DECSET 2004 (bracketed paste mode).
+    term.feed_str("\u{001b}[?2004h")
+    assert term.modes().bracketed_paste
+
+    // Multi-line paste is wrapped cleanly in CSI 200~ ... CSI 201~.
+    let bracketed = std.text.from_utf8_lossy(encode_terminal_paste(term, "touch one\ntouch two\n").view_of())
+    assert bracketed.starts_with("\u{001b}[200~")
+    assert bracketed.ends_with("\u{001b}[201~")
+    assert bracketed.contains("touch one") && bracketed.contains("touch two")
+
+    // Embedded CSI 201~ breakout inside pasted text must NOT terminate bracketed paste early.
+    let breakout = std.text.from_utf8_lossy(encode_terminal_paste(term, "before\u{001b}[201~evil").view_of())
+    assert breakout.starts_with("\u{001b}[200~")
+    assert breakout.ends_with("\u{001b}[201~")
+    let inner = breakout[6u64..breakout.len() - 6u64]
+    assert !inner.contains("\u{001b}[201~")
+}
+
+priv fn snap_contains(snap: app.ui.TermSnapshot, needle: str) -> bool {
+    for row in snap.lines {
+        let line = ""
+        for run in row.runs { line = "$line${run.text}" }
+        if line.contains(needle) { return true }
+    }
+    false
+}
+
+test "Audit K-2: live PTY receives bracketed paste when CSI ? 2004 h is enabled" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, pty.PtySys, NoWake } {
+        let temp = std.test.TempDir.with_prefix("one-term-bpaste")?
+        defer temp.close_quiet()
+        let script = "stty raw -echo 2>/dev/null; printf '\\033[?2004hREADY\\r\\n'; dd bs=1 count=32 2>/dev/null | od -An -tx1 | tr -d ' \\n'; printf '\\r\\nDONE\\r\\n'; sleep 2"
+        let env = use_shell(temp.path(), script)?
+        let asks = std.sync.Channel.unbounded<TermAsk>()
+        defer std.sync.Channel.release(move asks)
+        let evs = std.sync.Channel.unbounded<CodingEvent>()
+        defer std.sync.Channel.release(move evs)
+        provide { std.sys.Env.Fixed(env) } {
+            scope {
+                let worker = fork { term_loop(asks, evs) }
+                defer {
+                    asks.close()
+                    finish_task(move worker, TERM_QUIT_WAIT_MS)
+                }
+                let _ = asks.send(open_term(1, temp.path()))
+                assert wait_for_term_text(evs, 1u64, "READY")
+                let _ = asks.send(paste(1, "touch one\ntouch two\n"))
+                let done_snap: Option<app.ui.TermSnapshot> = .None
+                for _ in 0..200 {
+                    let .Ok(ev) = evs.recv_timeout(5_000_000_000u64) else { break }
+                    if ev is .TermSnap { term_id: 1u64, snap, .. } && snap_contains(snap, "DONE") {
+                        done_snap = .Some(snap.clone())
+                        break
+                    }
+                }
+                let .Some(snap) = done_snap else { assert false; return }
+                // 1b5b3230307e = ESC [ 2 0 0 ~ , 1b5b3230317e = ESC [ 2 0 1 ~
+                assert snap_contains(snap, "1b5b3230307e")
+                assert snap_contains(snap, "1b5b3230317e")
+            }
+        }
+    }
+}
+
+test "Audit K-3: terminal drains PTY output tail on shell exit without losing LAST-LINE" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, pty.PtySys, NoWake } {
+        let temp = std.test.TempDir.with_prefix("one-term-tail")?
+        defer temp.close_quiet()
+        let env = use_shell(temp.path(), "seq 1 3000; echo LAST-LINE; exit 0")?
+        provide { std.sys.Env.Fixed(env) } {
+            for round in 1u64..=5u64 {
+                let asks = std.sync.Channel.unbounded<TermAsk>()
+                defer std.sync.Channel.release(move asks)
+                let evs = std.sync.Channel.unbounded<CodingEvent>()
+                defer std.sync.Channel.release(move evs)
+                scope {
+                    let worker = fork { term_loop(asks, evs) }
+                    defer {
+                        asks.close()
+                        finish_task(move worker, TERM_QUIT_WAIT_MS)
+                    }
+                    let _ = asks.send(open_term(round, temp.path()))
+                    let last_snap: Option<app.ui.TermSnapshot> = .None
+                    let exited = false
+                    for _ in 0..500 {
+                        let .Ok(ev) = evs.recv_timeout(5_000_000_000u64) else { break }
+                        match ev {
+                            .TermSnap { term_id, snap, .. } if term_id == round => {
+                                last_snap = .Some(snap.clone())
+                            },
+                            .TermExited { term_id, .. } if term_id == round => {
+                                exited = true
+                                break
+                            },
+                            _ => {},
+                        }
+                    }
+                    assert exited
+                    let .Some(final_snap) = last_snap else { assert false; return }
+                    assert snap_contains(final_snap, "LAST-LINE")
+                }
+            }
+        }
+    }
 }

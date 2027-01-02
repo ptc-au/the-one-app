@@ -199,14 +199,62 @@ priv fn run(args: Args, dir: str, workdir: str)
                         runners.push_linear(core.runner.LocalRunner.new(move job, move task))
                     }
                 }
-                let (next_workers, next_runners, cache_res) = carry_out(mut runner, mut model, move workers, move runners, joins, files_git_sink, git_sink, term_ask_sink, dir, workdir, who, explicit_person)
+                let (next_workers, next_runners, cache_outcome) = carry_out(mut runner, mut model, move workers, move runners, joins, files_git_sink, git_sink, term_ask_sink, dir, workdir, who, explicit_person)
                 workers = move next_workers
                 runners = move next_runners
-                cache_res?
+                if handle_cache_write(mut model, cache_outcome, "frame") { runner.invalidate(.Main) }
                 app.links.trim_logs(mut model)
             }
-            flush_pending_drafts(mut model)?
+            flush_pending_drafts_safe(mut model)
         }
+    }
+}
+
+@derive(Copy)
+priv enum CacheWriteOutcome {
+    None,
+    Saved,
+    Failed(core.client.CacheError),
+}
+
+priv const CACHE_WRITE_NOTICE: str = "Couldn't save on this computer"
+
+priv fn cache_error_text(err: core.client.CacheError) -> str {
+    match err {
+        .Sql(e) => "$e",
+    }
+}
+
+/// Handles a cache write outcome non-fatally: logs once and surfaces a deduplicated notice on failure,
+/// and clears the notice once a later write succeeds. Returns true when `model.cache_notice` changed.
+priv fn handle_cache_write(mut model: app.ui.App, outcome: CacheWriteOutcome, during: str) -> bool needs { std.Log } {
+    match outcome {
+        .None => false,
+        .Saved => {
+            if model.cache_notice.is_some() {
+                model.cache_notice = .None
+                true
+            } else {
+                false
+            }
+        },
+        .Failed(err) => {
+            if model.cache_notice.is_none() {
+                std.Log.warn("app.desktop.cache_write_failed", [.Str("during", during), .Str("error", cache_error_text(err))])
+                model.cache_notice = .Some(CACHE_WRITE_NOTICE)
+                true
+            } else {
+                false
+            }
+        },
+    }
+}
+
+/// Best-effort draft flush on app quit: logs a warning on SQLite failure instead of exiting with an error.
+priv fn flush_pending_drafts_safe(mut model: app.ui.App) needs { sql.Db, std.Log } {
+    if (try flush_pending_drafts(mut model)) is .Err(err) {
+        std.Log.warn("app.desktop.cache_write_failed", [.Str("during", "quit_flush"), .Str("error", cache_error_text(err))])
+        if model.cache_notice.is_none() { model.cache_notice = .Some(CACHE_WRITE_NOTICE) }
     }
 }
 
@@ -368,10 +416,11 @@ priv fn carry_out(
     workdir: str,
     who: Identity,
     explicit_person: bool,
-) -> (Vec<Worker>, Vec<core.runner.LocalRunner>, Result<(), core.client.CacheError>)
+) -> (Vec<Worker>, Vec<core.runner.LocalRunner>, CacheWriteOutcome)
     needs { ui.WindowHost, sql.Db, std.tasks.Tasks, std.sys.Clock }
 {
     let changed: Vec<core.client.NetworkId> = []
+    let attempted = false
     let err: Result<(), core.client.CacheError> = .Ok(())
     for effect in model.take_effects() {
         match effect {
@@ -411,31 +460,45 @@ priv fn carry_out(
             .Plugin { .. } => {},
             .Save { network } => if !changed.contains(network) { changed.push(network.clone()) },
             .SaveMessages { network, messages } => {
+                attempted = true
                 if err.is_ok() { err = try core.client.save_messages(network, messages) }
             },
             .SaveLog { network, thread } => {
-                if err.is_ok() && model.state.network(network) is .Some(net) { err = try core.client.save_log(net, thread) }
+                if model.state.network(network) is .Some(net) {
+                    attempted = true
+                    if err.is_ok() { err = try core.client.save_log(net, thread) }
+                }
             },
             .SaveChannelMessages { network, messages } => {
+                attempted = true
                 if err.is_ok() { err = try core.client.save_channel_messages(network, messages) }
             },
             .SaveChannelLog { network, channel } => {
-                if err.is_ok() && model.state.network(network) is .Some(net) { err = try core.client.save_channel_log(net, channel) }
+                if model.state.network(network) is .Some(net) {
+                    attempted = true
+                    if err.is_ok() { err = try core.client.save_channel_log(net, channel) }
+                }
             },
             .SaveChannelRead { network, channel } => {
-                if err.is_ok() && model.state.network(network) is .Some(net) { err = try core.client.save_channel_read(net, channel) }
+                if model.state.network(network) is .Some(net) {
+                    attempted = true
+                    if err.is_ok() { err = try core.client.save_channel_read(net, channel) }
+                }
             },
             .ForgetNetwork { network } => {
                 workers = stop_worker_for_network(move workers, network)
                 let others = [n.base_url.clone() for n in model.state.networks if n.id != network]
                 runners = core.runner.keep_runners(move runners, others, 500i64)
+                attempted = true
                 if err.is_ok() { err = try core.client.forget_network(network) }
             },
             .SaveTheme { mode } => {
+                attempted = true
                 if err.is_ok() { err = try core.client.save_theme(mode) }
                 let _ = term_asks.send(.SetTheme(mode))
             },
             .SaveProviderPrefs { prefs } => {
+                attempted = true
                 if err.is_ok() { err = try core.client.save_provider_prefs(prefs) }
             },
             .ReadSecret { req_id, network, thing_id } => {
@@ -462,6 +525,7 @@ priv fn carry_out(
                 }
             },
             .SetThreadPin { network, thread_id, pinned, pinned_at_ms } => {
+                attempted = true
                 if err.is_ok() {
                     err = if pinned {
                         try core.client.pin_thread(network, thread_id, pinned_at_ms)
@@ -471,6 +535,7 @@ priv fn carry_out(
                 }
             },
             .SaveDraft { network, scope_key, body, updated_at_ms } => {
+                attempted = true
                 if err.is_ok() {
                     err = match try core.client.save_draft(network, scope_key, body, updated_at_ms) {
                         .Ok(_) => .Ok(()),
@@ -479,6 +544,7 @@ priv fn carry_out(
                 }
             },
             .DeleteDraft { network, scope_key } => {
+                attempted = true
                 if err.is_ok() { err = try core.client.delete_draft(network, scope_key) }
             },
             .LoadFiles { network, workspace, path } => {
@@ -528,9 +594,14 @@ priv fn carry_out(
     if err.is_ok() {
         for id in changed {
             let .Some(net) = model.state.network(id) else { continue }
+            attempted = true
             err = try core.client.save_network(net)
             if err.is_err() { break }
         }
     }
-    (move workers, move runners, err)
+    let outcome = match err {
+        .Err(e) => CacheWriteOutcome.Failed(e),
+        .Ok(()) => if attempted { CacheWriteOutcome.Saved } else { CacheWriteOutcome.None },
+    }
+    (move workers, move runners, outcome)
 }

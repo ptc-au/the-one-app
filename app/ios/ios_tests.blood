@@ -638,3 +638,59 @@ test "ios persists unsent drafts across close/reopen, clears on empty, and delet
         }
     }
 }
+
+test "Audit K-4: iOS EV_FOREGROUND a=0 flushes pending drafts immediately" {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let dir = std.test.TempDir.with_prefix("one-ios-bg-flush")?
+        defer dir.close_quiet()
+        let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+        let page = core.client.ActiveView.Thread { network: acme.clone(), id: core.domain.ThreadId.new("s1") }
+
+        let seeded = app.ui.sample_app(.Dark, .Phone)?
+        let net = seeded.state.networks[0].clone()
+        provide { sql.sqlite.Open("${dir.path()}/networks.db", .{}) } {
+            core.client.migrate_cache()?
+            core.client.save_network(net)?
+        }
+
+        let (phone, desk) = open_phone(Start {
+            fonts: "", person: "ada", person_explicit: false, device: "ios-bg", invite: "", id_seed: "bg1",
+        }, dir.path())?
+        phone.model.restore([seeded.state.networks[0].clone()])
+        phone.model.update(.Show(page.clone()))
+        let _ = phone.model.take_effects()
+        phone.model.update(.ThreadDraft { page: page.clone(), text: "ios background draft" })
+        assert phone.model.has_dirty_drafts()
+
+        // Send EV_FOREGROUND with a=0 (entering background) before closing the phone.
+        let bg_ev = ui.engine.HostEvent {
+            kind: ui.ios.EV_FOREGROUND,
+            mods: 0u32,
+            a: 0i32,
+            b: 0i32,
+            t_ns: 1_000_000u64,
+        }
+        let _ = phone.event(1u64, bg_ev, b"", false)
+        assert !phone.model.has_dirty_drafts()
+
+        // Verify SaveDraft was enqueued on desk.jobs right away (before phone.close()).
+        let queued: Vec<Job> = []
+        let _ = desk.jobs.drain(mut queued)
+        let found_save = false
+        Vec.drain_with(move queued) { move job =>
+            if job is .SaveDraft { network, body, .. } && network == acme && body == "ios background draft" {
+                found_save = true
+            }
+            let _ = phone.jobs.send(move job)
+        }
+        assert found_save
+
+        phone.close()
+        provide { NoWake } { run_desk(move desk) }
+
+        provide { sql.sqlite.Open("${dir.path()}/networks.db", .{}) } {
+            let drafts = core.client.load_drafts(acme)?
+            assert drafts.get_cloned("${page}") == .Some("ios background draft")
+        }
+    }
+}

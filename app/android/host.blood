@@ -211,6 +211,13 @@ priv fn left(mut host: AndroidHost, now_ms: i64) needs { Bridge, ui.WindowHost }
     send_cmd(host.owner, .Flush)
 }
 
+/// Flushes unsent drafts and wakes the worker before an Android host is dropped on close.
+priv fn flush_on_close(mut host: AndroidHost) needs { Bridge, ui.WindowHost } {
+    let _ = host.state.app.flush_drafts()
+    carry_out_effects(mut host, 0u64)
+    send_cmd(host.owner, .Flush)
+}
+
 /// Whether the connections should be made again, now that the window has the focus back.
 priv fn came_back(mut host: AndroidHost, now_ms: i64) -> bool {
     let .Some(left_ms) = host.left_ms.take() else { return false }

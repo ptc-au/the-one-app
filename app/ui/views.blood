@@ -55,6 +55,7 @@ priv fn draw_desktop(mut v: ui.View<Msg>, app: App, p: Palette) {
                 upright(mut v, "edge", 1.0, p.sidebar_border)
             }
             v.col("page", ui.Box { h: .Fill }) { mut v =>
+                if app.cache_notice is .Some(notice) { draw_cache_notice(mut v, p, notice) }
                 if app.has_active_split() && app.split is .Some(side_page) {
                     draw_split_panes(mut v, app, p, side_page)
                 } else {
@@ -62,6 +63,25 @@ priv fn draw_desktop(mut v: ui.View<Msg>, app: App, p: Palette) {
                 }
             }
         }
+    }
+}
+
+priv fn draw_cache_notice(mut v: ui.View<Msg>, p: Palette, notice: str) {
+    let style = v.style(ui.Style {
+        bg: .Some(p.warning.with_alpha(0.10)),
+        border: .Some(p.warning.with_alpha(0.45)),
+        border_w: 1.0,
+    })
+    v.row("cache-notice", ui.Box {
+        w: .Fill,
+        h: .Hug,
+        gap: 8.0,
+        align: .Center,
+        pad: ui.Insets { top: 6.0, bottom: 6.0, left: 12.0, right: 12.0 },
+        style,
+    }) { mut v =>
+        draw_icon(mut v, "ic", .CircleAlert, 14.0, p.warning)
+        say(mut v, "msg", notice, TEXT_XS, MEDIUM, p.warning)
     }
 }
 

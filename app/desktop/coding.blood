@@ -31,6 +31,7 @@ priv enum TermAsk {
         theme: core.client.ThemeMode = .Dark,
     },
     Input { term_id: u64, data: str },
+    Paste { term_id: u64, data: str },
     /// Something was pasted that no terminal would take.
     PasteTooBig { term_id: u64 },
     Resize { term_id: u64, rows: u16, cols: u16 },
@@ -78,6 +79,7 @@ priv enum CodingEvent {
 
 priv enum TermCmd {
     Input(str),
+    Paste(str),
     PasteTooBig,
     Resize { rows: u16, cols: u16 },
     SetTheme(core.client.ThemeMode),
@@ -265,6 +267,7 @@ priv fn term_loop(asks: std.sync.Channel<TermAsk>, out: std.sync.Channel<CodingE
                     })
                 },
                 .Input { term_id, data } => send_term_cmd_by_id(terms.view_linear(), term_id, .Input(data.clone())),
+                .Paste { term_id, data } => send_term_cmd_by_id(terms.view_linear(), term_id, .Paste(data.clone())),
                 .PasteTooBig { term_id } => send_term_cmd_by_id(terms.view_linear(), term_id, .PasteTooBig),
                 .Resize { term_id, rows, cols } => send_term_cmd_by_id(terms.view_linear(), term_id, .Resize { rows, cols }),
                 .SetTheme(theme) => {
@@ -929,10 +932,39 @@ priv fn set_pty_nonblocking(p: pty.Pty) needs { std.os.Libc } {
 }
 
 priv const PASTE_REFUSED: [u8] = b"\r\n[Too much to paste at once. Nothing was pasted]\r\n"
+priv const TERM_EXIT_DRAIN_MAX_BYTES: u64 = 524_288u64
+priv const TERM_EXIT_DRAIN_MAX_NS: u64 = 250_000_000u64
 
 /// What to tell a terminal about pasted text. A whole book on the clipboard isn't handed on, only that it was too much.
 priv fn paste(term_id: u64, move text: str) -> TermAsk {
-    if text.len() > MAX_TERM_QUEUE { .PasteTooBig { term_id } } else { .Input { term_id, data: text } }
+    if text.len() > MAX_TERM_QUEUE { .PasteTooBig { term_id } } else { .Paste { term_id, data: text } }
+}
+
+/// Encodes pasted text for the PTY, respecting the terminal's bracketed paste mode (`CSI ? 2004 h`).
+priv fn encode_terminal_paste(term: vt.Terminal, text: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    vt.encode_paste_into(text, term.modes().bracketed_paste, mut out)
+    out
+}
+
+/// Drains remaining buffered PTY bytes after the shell exits so the final snapshot never drops tail output.
+priv fn drain_pty_tail(mut p: pty.Pty, mut term: vt.Terminal, mut buf: std.bytes.Bytes) -> bool
+    needs { pty.PtySys, std.os.Libc, std.sys.Clock }
+{
+    let drained: u64 = 0u64
+    let got_any = false
+    let deadline = std.sys.Clock.now() + TERM_EXIT_DRAIN_MAX_NS
+    while drained < TERM_EXIT_DRAIN_MAX_BYTES && std.sys.Clock.now() < deadline {
+        buf.clear()
+        let n = p.read_some(mut buf) catch {
+            std.sys.IoError { .. } => break,
+        }
+        if n == 0u64 { break }
+        term.feed(buf.view_of())
+        drained += n
+        got_any = true
+    }
+    got_any
 }
 
 /// Queues bytes for the shell after the `off` that it has. Queues none of them when that would be too many.
@@ -1055,6 +1087,13 @@ priv fn run_terminal_worker(starts: std.sync.Channel<TermStart>, out: std.sync.C
                         dirty = true
                     }
                 },
+                .Paste(data) => {
+                    let encoded = encode_terminal_paste(term, data)
+                    if !enqueue_bytes(mut out_q, out_off, encoded.view_of()) {
+                        term.feed(PASTE_REFUSED)
+                        dirty = true
+                    }
+                },
                 .PasteTooBig => {
                     term.feed(PASTE_REFUSED)
                     dirty = true
@@ -1104,6 +1143,7 @@ priv fn run_terminal_worker(starts: std.sync.Channel<TermStart>, out: std.sync.C
             at.show(term, theme, out)
         }
         if p.try_wait() is .Some(status) {
+            if drain_pty_tail(mut p, mut term, mut buf) { dirty = true }
             if dirty { at.show(term, theme, out) }
             let _ = out.send(.TermExited { key: at.key.clone(), term_id: at.term_id, code: status.code() })
             app.links.Wake.wake()
