@@ -816,7 +816,8 @@ priv fn thread_composer(
         device,
         device_icon: dev_icon,
         ready: provider_block == .None && online && typed,
-        stops: thread.status == .Working || (thread.status is .NeedsYou { .. } && !typed),
+        // Typed text can't be sent while the provider is off, so it doesn't take the place of Stop then.
+        stops: thread.status == .Working || (thread.status is .NeedsYou { .. } && (!typed || provider_block != .None)),
         provider_block,
         compact,
         hide_with,

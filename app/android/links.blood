@@ -49,13 +49,14 @@ priv enum NetCmd {
 /// What background worker threads report back to the UI thread.
 priv enum Said {
     Restored(Vec<core.client.JoinedNetwork>),
+    CacheUnusable(str),
     RestoredTheme(core.client.ThemeMode),
     RestoredProviderPrefs(core.client.ProviderPrefs),
     RestoredPinned { network: core.client.NetworkId, threads: Vec<core.domain.ThreadId> },
     Joined(Result<core.client.JoinedNetwork, str>),
-    Up(core.client.NetworkId),
-    Down { network: core.client.NetworkId, why: Option<str> },
-    Heard { network: core.client.NetworkId, msg: core.wire.ServerMsg },
+    Up { network: core.client.NetworkId, conn_id: u64 },
+    Down { network: core.client.NetworkId, conn_id: u64, why: Option<str> },
+    Heard { network: core.client.NetworkId, conn_id: u64, msg: core.wire.ServerMsg },
     Fetched { network: core.client.NetworkId, thread: core.domain.ThreadId, messages: Vec<core.domain.Message> },
     FetchFailed { network: core.client.NetworkId, thread: core.domain.ThreadId, why: str },
     ChannelMessages { network: core.client.NetworkId, channel: core.domain.ChannelId, messages: Vec<core.domain.ChannelMessage> },
@@ -448,13 +449,23 @@ priv fn run_net_link(
     http.HostLookup, tls.Tls, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, Bridge,
 } {
     let backoff = app.links.Backoff.new()
+    let unsent: Vec<str> = []
+    let conn_id: u64 = 0
     while !Bridge.is_stopped(owner) && !asks.is_closed() {
+        conn_id = app.links.next_conn_id(conn_id)
+        let token_refused = false
         match try core.client.connect_ws(base_url, token) {
             .Ok(link) => {
-                backoff.reset()
-                let _ = drop_old(asks, mut token)
-                tell(owner, .Up(network.clone()))
-                let ended = try talk_ws(owner, mut token, network, mut link, asks)
+                if take_offline(asks, mut token, mut unsent) {
+                    // This connection was made with the token from before.
+                    link.close()
+                    continue
+                }
+                tell(owner, .Up { network: network.clone(), conn_id })
+                for req_id in std.mem.take(mut unsent) {
+                    tell(owner, .Heard { network: network.clone(), conn_id, msg: app.links.unsent_reply(req_id) })
+                }
+                let ended = try talk_ws(owner, mut token, network, conn_id, mut link, mut backoff, asks)
                 link.close()
                 if ended is .Err(e) { log_link_error("ws", base_url, e) }
                 if !Bridge.is_stopped(owner) && !asks.is_closed() {
@@ -462,31 +473,43 @@ priv fn run_net_link(
                         .Ok(_) | .Err(.Closed | .Unreachable { .. }) => .None,
                         .Err(e) => .Some(e.describe()),
                     }
-                    tell(owner, .Down { network: network.clone(), why })
+                    tell(owner, .Down { network: network.clone(), conn_id, why })
                 }
+                if ended is .Ok(_) { continue }
             },
             .Err(e) => {
                 log_link_error("connect_ws", base_url, e)
-                if e is .Refused { .. } { tell(owner, .Down { network: network.clone(), why: .Some(e.describe()) }) }
+                if e is .Refused { .. } { tell(owner, .Down { network: network.clone(), conn_id, why: .Some(e.describe()) }) }
+                token_refused = app.links.is_token_refused(e)
             },
         }
-        let until = backoff.next_at()
+        // Only joining again brings a token that the server takes.
+        let until = if token_refused { std.u64.MAX } else { backoff.next_at() }
         while !Bridge.is_stopped(owner) && !asks.is_closed() && std.sys.Clock.now() < until {
-            if drop_old(asks, mut token) { break }
+            if take_offline(asks, mut token, mut unsent) {
+                backoff.reset()
+                break
+            }
             Bridge.wait_cmd(owner, 50u32)
         }
     }
 }
 
-/// Drops what was asked while there was no connection, which the app asks again. Says whether the network was joined again.
-priv fn drop_old(asks: std.sync.Channel<Ask>, mut token: str) -> bool {
+/// Takes in what was asked without a connection. A command is kept to be refused later, because the app took its text
+/// back when the connection ended. Says whether the network was joined again.
+priv fn take_offline(asks: std.sync.Channel<Ask>, mut token: str, mut unsent: Vec<str>) -> bool {
     let old: Vec<Ask> = []
     let _ = asks.drain(mut old)
     let rejoined = false
     for ask in old {
-        if ask is .Rejoined { token: new } {
-            token = new.clone()
-            rejoined = true
+        match ask {
+            .Rejoined { token: new } => {
+                token = new.clone()
+                rejoined = true
+            },
+            .Send(.Command { req_id, .. }) => unsent.push(req_id.clone()),
+            // The app subscribes and tells where it is again once it is connected.
+            .Send(_) => {},
         }
     }
     rejoined
@@ -496,7 +519,9 @@ priv fn talk_ws(
     owner: u64,
     mut token: str,
     network: core.client.NetworkId,
+    conn_id: u64,
     mut link: core.client.Link,
+    mut backoff: app.links.Backoff,
     asks: std.sync.Channel<Ask>,
 ) needs { tls.Tls, std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, Bridge }
   fails { core.client.LinkError }
@@ -519,7 +544,8 @@ priv fn talk_ws(
         let now = std.sys.Clock.now()
         if heard is .Some(msg) {
             heard_ns = now
-            tell(owner, .Heard { network: network.clone(), msg: msg.clone() })
+            backoff.reset()
+            tell(owner, .Heard { network: network.clone(), conn_id, msg: msg.clone() })
         }
         if now > heard_ns + SILENT_NS { fail core.client.LinkError.Closed }
         if now > pinged_ns + PING_NS {
@@ -577,58 +603,104 @@ priv fn remove_sink(move sinks: Vec<NetSinkEntry>, network: core.client.NetworkI
     kept
 }
 
+/// What a start finds of the cache that the last one left.
+@derive(Eq)
+priv enum SavedCache {
+    Nothing,
+    Whole(Vec<u8>),
+    /// It is still there, but can't be used now, so nothing may be written over it.
+    Unusable(str),
+}
+
+/// Reads the cache. A damaged one is copied beside itself first, so that a new one can take its place.
+priv fn read_cache(owner: u64, db_path: str) -> SavedCache needs { std.sys.Clock, std.sys.Random, Bridge } {
+    if db_path.is_empty() { return .Nothing }
+    let size = Bridge.file_size(std.bytes.of_str(db_path).view_of())
+    if size == -1i64 || size == 0i64 { return .Nothing }
+    let bytes = read_file_bytes(db_path)
+    if bytes.is_empty() { return .Unusable("its file couldn't be read") }
+    let why = match try cache_damage(bytes) {
+        .Ok(.None) => return .Whole(bytes),
+        .Ok(.Some(why)) => why,
+        // Nothing outside of these bytes can cause these two.
+        .Err(e) if e is .Internal || e is .Decode => "$e",
+        .Err(e) => return .Unusable("$e"),
+    }
+    let backup = "$db_path.corrupt.${std.sys.Clock.wall().ns / 1_000_000_000i64}"
+    if !Bridge.write_file_atomic(owner, std.bytes.of_str(backup).view_of(), bytes.view_of()) {
+        return .Unusable("it is damaged ($why) and couldn't be backed up")
+    }
+    log_warn("networks.db is damaged ($why); kept it as $backup and started a new one")
+    .Nothing
+}
+
+@derive(sql.Row)
+priv struct IntegrityRow { integrity_check: str }
+
+priv fn cache_damage(bytes: Vec<u8>) -> Option<str> needs { std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    if !bytes.view_of().starts_with(b"SQLite format 3\0") { return .Some("file is not a database") }
+    provide { sql.sqlite.OpenBytes(bytes.clone(), .{}) } {
+        let rows = sql"PRAGMA integrity_check".query_as<IntegrityRow>()?
+        if rows.get_view(0) is .Some(row) && row.integrity_check.lower() != "ok" { return .Some(row.integrity_check.clone()) }
+        .None
+    }
+}
+
 priv fn run_worker(owner: u64, data_dir: str, cmds: std.sync.Channel<NetCmd>)
     needs { std.sys.Clock, std.sys.Random, Bridge }
 {
     let db_path = if data_dir.is_empty() { "" } else { "$data_dir/networks.db" }
     let ca_path = if data_dir.is_empty() { "" } else { "$data_dir/cacert.pem" }
-    let initial = read_file_bytes(db_path)
-    if !initial.is_empty() {
-        let ok = try {
-            provide { sql.sqlite.OpenBytes(move initial, .{}) } {
-                run_worker_db(owner, db_path, ca_path, cmds)
+    let why = match read_cache(owner, db_path) {
+        .Nothing => {
+            run_worker_in_memory(owner, db_path, ca_path, cmds)
+            return
+        },
+        .Whole(bytes) => {
+            let ran = try {
+                provide { sql.sqlite.OpenBytes(move bytes, .{}) } { run_worker_db(owner, db_path, ca_path, cmds)? }
             }
-            true
-        } catch {
-            e => {
-                log_warn("sqlite OpenBytes failed ($e); starting with fresh cache")
-                false
-            },
-        }
-        if ok { return }
+            match ran {
+                .Ok(_) => return,
+                .Err(e) => "$e",
+            }
+        },
+        .Unusable(why) => why,
     }
+    log_warn("the saved networks can't be used: $why")
+    tell(owner, .CacheUnusable(why))
+    // Joining still works for as long as the app runs, and without a path nothing is written.
+    run_worker_in_memory(owner, "", ca_path, cmds)
+}
+
+priv fn run_worker_in_memory(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Channel<NetCmd>)
+    needs { std.sys.Clock, std.sys.Random, Bridge }
+{
     try {
-        provide { sql.sqlite.Memory } {
-            run_worker_db(owner, db_path, ca_path, cmds)
-        }
+        provide { sql.sqlite.Memory } { run_worker_db(owner, db_path, ca_path, cmds)? }
     } catch {
         e => log_warn("sqlite memory cache failed: $e"),
     }
 }
 
+/// Fails before it takes the first command when the cache can't be brought up to date.
 priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Channel<NetCmd>)
-    needs { sql.Db, sql.sqlite.Sqlite, Bridge }
+    needs { sql.Db, sql.sqlite.Sqlite, Bridge } fails { sql.Error }
 {
-    match try core.client.migrate_cache() {
-        .Ok(_) => {
-            if (try core.client.load_theme()) is .Ok(.Some(mode)) {
-                tell(owner, .RestoredTheme(mode))
+    core.client.migrate_cache() catch { core.client.CacheError.Sql(e) => fail e }
+    if (try core.client.load_theme()) is .Ok(.Some(mode)) { tell(owner, .RestoredTheme(mode)) }
+    match try core.client.load_provider_prefs() {
+        .Ok(.Some(prefs)) => tell(owner, .RestoredProviderPrefs(prefs)),
+        .Ok(.None) => {},
+        .Err(e) => log_warn("load_provider_prefs failed: $e"),
+    }
+    if (try core.client.load_networks()) is .Ok(saved) && !saved.is_empty() {
+        for net in saved {
+            if (try core.client.load_pinned_threads(net.id)) is .Ok(pins) && !pins.is_empty() {
+                tell(owner, .RestoredPinned { network: net.id.clone(), threads: move pins })
             }
-            match try core.client.load_provider_prefs() {
-                .Ok(.Some(prefs)) => tell(owner, .RestoredProviderPrefs(prefs)),
-                .Ok(.None) => {},
-                .Err(e) => log_warn("load_provider_prefs failed: $e"),
-            }
-            if (try core.client.load_networks()) is .Ok(saved) && !saved.is_empty() {
-                for net in saved {
-                    if (try core.client.load_pinned_threads(net.id)) is .Ok(pins) && !pins.is_empty() {
-                        tell(owner, .RestoredPinned { network: net.id.clone(), threads: move pins })
-                    }
-                }
-                tell(owner, .Restored(saved))
-            }
-        },
-        .Err(e) => log_warn("cache migrate failed: $e"),
+        }
+        tell(owner, .Restored(saved))
     }
 
     let sinks = Vec.new_linear<NetSinkEntry>()

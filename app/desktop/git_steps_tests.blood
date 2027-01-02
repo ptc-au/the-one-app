@@ -137,3 +137,159 @@ test "Commit passes huge messages via stdin without hitting E2BIG" {
         assert sh(r"git -C $1/repo log -1 --format=%B", dir)? == wanted
     }
 }
+
+test "Push refuses a detached HEAD, and finds the remote when it isn't called origin" {
+    provide { std.sys.Host, NoWake } {
+        let temp = std.test.TempDir.with_prefix("one-git-remote")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let _ = sh(REPO, dir)?
+        let _ = sh(r"cd $1/repo && git checkout -q --detach", dir)?
+        assert step_in(dir, .Push).0 == .Err("Cannot push from a detached HEAD")
+        assert sh(r"git -C $1/remote.git for-each-ref", dir)? == ""
+
+        // The only remote there is.
+        let _ = sh(r"cd $1/repo && git checkout -q main && git remote rename origin work", dir)?
+        assert step_in(dir, .Push).0 == .Ok("Pushed to work/main")
+        // With more of them, the one that the branch names.
+        let _ = sh(r"git init -q --bare $1/fork.git && cd $1/repo && git remote add fork $1/fork.git && git checkout -q -b topic && git config branch.topic.remote fork", dir)?
+        assert step_in(dir, .Push).0 == .Ok("Pushed to fork/topic")
+        assert sh(r"git -C $1/fork.git rev-parse topic", dir)? == sh(r"git -C $1/repo rev-parse HEAD", dir)?
+    }
+}
+
+test "Commit refuses in the middle of a rebase, cherry-pick, revert or merge, in a linked worktree too" {
+    provide { std.sys.Host, NoWake } {
+        let temp = std.test.TempDir.with_prefix("one-git-unfinished")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let _ = sh(REPO, dir)?
+        let _ = sh("""
+cd $$1/repo
+git commit -q --allow-empty -m second
+GIT_SEQUENCE_EDITOR="sed -i.bak s/^pick/edit/" git rebase -q -i HEAD~1
+echo more >> a.txt
+""", dir)?
+        let before = sh(r"git -C $1/repo rev-parse HEAD", dir)?
+        assert step_in(dir, .Commit { message: "No" }) == (.Err("Finish or abort the rebase first, then commit"), 1)
+        let _ = sh(r"cd $1/repo && git checkout -q a.txt && git rebase --abort && echo more >> a.txt", dir)?
+
+        for (mark, what) in [("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert"), ("MERGE_HEAD", "merge"), ("REBASE_HEAD", "rebase")] {
+            std.sys.Fs.write("$dir/repo/.git/$mark", std.bytes.of_str("$before\n"))?
+            assert step_in(dir, .Commit { message: "No" }) == (.Err("Finish or abort the $what first, then commit"), 1)
+            std.sys.Fs.remove("$dir/repo/.git/$mark")?
+        }
+        std.sys.Fs.make_dir_all("$dir/repo/.git/rebase-apply")?
+        assert step_in(dir, .Commit { message: "No" }).0 is .Err(why) && why.contains("rebase")
+        // Nothing was staged by any of these.
+        assert sh(r"git -C $1/repo diff --cached --name-only", dir)? == ""
+
+        let _ = sh(r"mkdir $1/linked && git -C $1/repo worktree add -q $1/linked/repo HEAD && cd $1/linked/repo && echo x >> a.txt && git rev-parse HEAD > $(git rev-parse --git-path MERGE_HEAD)", dir)?
+        assert step_in("$dir/linked", .Commit { message: "No" }).0 == .Err("Finish or abort the merge first, then commit")
+    }
+}
+
+test "a lock that another Git holds is explained and left alone" {
+    provide { std.sys.Host, NoWake } {
+        let temp = std.test.TempDir.with_prefix("one-git-lock")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let _ = sh(REPO, dir)?
+        let _ = sh(r"cd $1/repo && echo more >> a.txt && touch .git/index.lock", dir)?
+        assert step_in(dir, .Commit { message: "No" }) == (.Err("Another Git process is using this repository (.git/index.lock exists). Try again once it is done"), 1)
+        assert std.sys.Fs.exists("$dir/repo/.git/index.lock")?
+    }
+}
+
+test "Git works on the folder's own repository, in English, whatever the app was started with" {
+    provide { std.sys.Host, NoWake } {
+        let temp = std.test.TempDir.with_prefix("one-git-env")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let _ = sh(REPO, dir)?
+        let _ = sh(r"git init -q -b elsewhere $1/other && mkdir $1/plain && cd $1/repo && echo more >> a.txt", dir)?
+        let env = std.sys.Env.snapshot()
+        env = env.set("GIT_DIR", "$dir/other/.git")?
+        env = env.set("GIT_WORK_TREE", "$dir/other")?
+        env = env.set("GIT_INDEX_FILE", "$dir/other/.git/index")?
+        env = env.set("LC_ALL", "de_DE.UTF-8")?
+        env = env.set("LANGUAGE", "de")?
+        provide { std.sys.Env.Fixed(env) } {
+            for var in git_command(dir, ["status"], 1).env ?? [] {
+                for name in git_repo_vars() { assert !var.starts_with("$name=") }
+                assert !var.starts_with("GIT_TERMINAL_PROMPT=") || var == "GIT_TERMINAL_PROMPT=0"
+                assert !var.starts_with("LC_ALL=") || var == "LC_ALL=C"
+            }
+            let (branch, not_git, files) = collect_local_changes("$dir/repo")
+            assert branch == "main" && !not_git
+            assert files is .Ok(found) && found.len() == 1 && found[0].path == "a.txt"
+            assert collect_local_changes("$dir/plain").1
+            assert step_in(dir, .Commit { message: "Here" }).0.is_ok()
+        }
+        assert sh(r"git -C $1/repo log -1 --format=%s", dir)? == "Here"
+    }
+}
+
+test "the changes of a bare repository, conflicts, odd names and a first commit are shown right" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("one-git-changes")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let _ = sh(REPO, dir)?
+        assert collect_local_changes("$dir/remote.git") == ("", true, .Ok([]))
+
+        let _ = sh("""
+cd $$1/repo
+echo a > ./-weird.txt
+echo a > HEAD
+git add -A && git commit -q -m names
+git checkout -q -b other && echo theirs > a.txt && git commit -q -a -m theirs
+git checkout -q main && echo ours > a.txt && git commit -q -a -m ours
+git merge -q other || true
+echo b >> ./-weird.txt
+echo b >> HEAD
+""", dir)?
+        let .Ok(files) = collect_local_changes("$dir/repo").2 else { assert false; return }
+        assert files.len() == 3
+        for f in files {
+            if f.path == "a.txt" { assert f.status == "U" } else { assert f.status == "M" && f.added == 1 && f.hunks.len() == 1 }
+        }
+
+        // Before the first commit, part of a file can be staged and part of it not.
+        let _ = sh("""
+git init -q $$1/new
+cd $$1/new
+echo one > a.txt && git add a.txt && echo two >> a.txt
+""", dir)?
+        let .Ok(first) = collect_local_changes("$dir/new").2 else { assert false; return }
+        assert first.len() == 1 && first[0].added == 2 && first[0].removed == 0 && first[0].hunks.len() == 2
+    }
+}
+
+test "every unmerged state is shown as a conflict" {
+    for code in ["DD", "AU", "UD", "UA", "DU", "AA", "UU"] {
+        let (_, states) = parse_status_z(std.bytes.of_str("$code a.txt\0").view_of())
+        assert states.get_cloned("a.txt") == .Some("U")
+    }
+}
+
+test "a huge diff is cut, and says so" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("one-git-huge")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let _ = sh(REPO, dir)?
+        let _ = sh("""
+cd $$1/repo
+echo z > m.txt && echo z > z.txt && git add -A && git commit -q -m more
+echo two >> a.txt
+yes 0123456789012345678901234567890123456789012345678901234567890123456789 | head -c 10000000 > m.txt
+echo zz >> z.txt
+""", dir)?
+        let .Ok(files) = collect_local_changes("$dir/repo").2 else { assert false; return }
+        assert [f.path.clone() for f in files] == ["a.txt", "m.txt", "z.txt"]
+        assert !files[0].cut && files[0].added == 1
+        assert files[1].cut && files[1].added > 50_000 && files[1].added < 140_000
+        assert files[2].cut && files[2].hunks.is_empty()
+    }
+}

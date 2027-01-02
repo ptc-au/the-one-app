@@ -411,11 +411,12 @@ priv struct Sent {
     req_ids: Vec<str>,
     /// The draft the text was put back in, after the server refused it or the connection was lost.
     back_in: Option<str>,
+    sent_at_ms: i64,
 }
 
 /// Requests that a thread waits on, so that the same click isn't sent twice. It waits until they fail, or the device
-/// that runs the thread takes them up and changes its status.
-priv struct Waiting { network: core.client.NetworkId, thread: core.domain.ThreadId, req_ids: Vec<str> }
+/// that runs the thread takes them up and changes its status, or `REPLY_TIMEOUT_MS` passes.
+priv struct Waiting { network: core.client.NetworkId, thread: core.domain.ThreadId, req_ids: Vec<str>, sent_at_ms: i64 }
 
 /// Text on its way to a channel or channel thread, kept until the server has it (restored on refusal or disconnect).
 priv struct SentChannel {
@@ -426,6 +427,7 @@ priv struct SentChannel {
     text: str,
     req_id: str,
     back_in: Option<str>,
+    sent_at_ms: i64,
 }
 
 /// Latest optimistic Thing fields while an `UpdateThing` is in flight, so rapid rename/config/disable edits layer cleanly.
@@ -470,6 +472,7 @@ priv struct WaitingChannelAnswer {
     channel: core.domain.ChannelId,
     parent_id: Option<core.domain.ChannelMessageId>,
     req_id: str,
+    sent_at_ms: i64,
 }
 
 pub struct JoinForm { pub text: str, pub error: Option<str>, pub busy: bool }
@@ -621,6 +624,8 @@ pub struct App {
     priv awaited: Option<core.client.ActiveView>,
     priv sent: Vec<Sent>,
     priv sent_channel: Vec<SentChannel> = [],
+    /// The newest connection heard of, by network. Its ID is higher than those of the ones before it.
+    priv active_conn: Map<core.client.NetworkId, u64> = Map.new(),
     priv id_seed: str,
     priv id_count: u64,
 }
@@ -768,6 +773,52 @@ pub fn App.set_clock(mut app: App, now_ms: i64, tz_offset_min: i64 = 0i64) {
     if app.copied_key.is_some() && app.copied_at_ms > 0i64 && now_ms >= app.copied_at_ms + 1500i64 {
         app.copied_key = .None
         app.copied_at_ms = 0i64
+    }
+    app.expire_unanswered()
+}
+
+/// How long a request may go without an answer on a connection that still works.
+priv const REPLY_TIMEOUT_MS: i64 = 30_000
+
+/// The wall clock can also be set back, and then the wait would never end.
+priv fn is_overdue(sent_at_ms: i64, now_ms: i64) -> bool {
+    now_ms - sent_at_ms >= REPLY_TIMEOUT_MS || sent_at_ms - now_ms >= REPLY_TIMEOUT_MS
+}
+
+priv fn take_overdue(mut list: Vec<Waiting>, now_ms: i64) -> Vec<Waiting> {
+    let late = list.filter(|one| is_overdue(one.sent_at_ms, now_ms))
+    list.retain { one => !is_overdue(one.sent_at_ms, now_ms) }
+    late
+}
+
+priv fn App.complain(mut app: App, network: core.client.NetworkId, why: str) {
+    if app.state.index_of(network) is .Some(i) { app.state.networks[i].last_error = .Some(why.clone()) }
+}
+
+/// Gives up on requests whose answer got lost, so that the text comes back and the buttons work again.
+priv fn App.expire_unanswered(mut app: App) {
+    let now = app.now_ms
+    for one in take_overdue(mut app.answering, now) { app.complain(one.network, "Your answer wasn't confirmed. Try again") }
+    for one in take_overdue(mut app.cancelling, now) { app.complain(one.network, "The AI Thread didn't stop in time. Try again") }
+    for one in take_overdue(mut app.retrying, now) { app.complain(one.network, "The AI Thread didn't start again in time. Try again") }
+    for one in take_overdue(mut app.configuring, now) {
+        for req_id in one.req_ids { app.settle_thread_config_pending(one.network, req_id) }
+        app.complain(one.network, "The change wasn't confirmed. Try again")
+    }
+    for one in app.answering_channel.clone() {
+        if is_overdue(one.sent_at_ms, now) { app.complain(one.network, "Your answer wasn't confirmed. Try again") }
+    }
+    app.answering_channel.retain { one => !is_overdue(one.sent_at_ms, now) }
+    let lost = "The server didn't answer, so your message may not have been sent"
+    for k in 0..app.sent.len() {
+        if app.sent[k].back_in.is_some() || !is_overdue(app.sent[k].sent_at_ms, now) { continue }
+        app.put_back(k)
+        app.complain(app.sent[k].network.clone(), lost)
+    }
+    for k in 0..app.sent_channel.len() {
+        if app.sent_channel[k].back_in.is_some() || !is_overdue(app.sent_channel[k].sent_at_ms, now) { continue }
+        app.put_back_channel(k)
+        app.complain(app.sent_channel[k].network.clone(), lost)
     }
 }
 
@@ -945,6 +996,29 @@ pub fn App.joined(mut app: App, move result: Result<core.client.JoinedNetwork, s
 pub fn App.restore(mut app: App, move networks: Vec<core.client.JoinedNetwork>) {
     app.state.restore(move networks)
     app.arrived()
+}
+
+/// A connection opened. Returns what to tell the server first, or nothing when a newer connection took its place.
+pub fn App.conn_opened(mut app: App, network: core.client.NetworkId, conn_id: u64) -> Option<core.wire.ClientMsg> {
+    let newest = app.active_conn.get_cloned(network) ?? 0
+    if conn_id < newest { return .None }
+    // The one before it can't say any more that it ended, so what was asked on it is given back now.
+    if conn_id > newest && app.state.network(network) is .Some(net) && net.connected { app.disconnected(network, .None) }
+    app.active_conn.insert(network.clone(), conn_id)
+    app.connected(network)
+}
+
+/// A connection ended, or couldn't be made. Says whether that was news, and not about one that was replaced.
+pub fn App.conn_closed(mut app: App, network: core.client.NetworkId, conn_id: u64, why: Option<str>) -> bool {
+    if conn_id < (app.active_conn.get_cloned(network) ?? 0) { return false }
+    app.active_conn.insert(network.clone(), conn_id)
+    app.disconnected(network, why)
+    true
+}
+
+/// Whether what came over this connection still counts.
+pub fn App.is_active_conn(app: App, network: core.client.NetworkId, conn_id: u64) -> bool {
+    app.active_conn.get_cloned(network) == .Some(conn_id) && app.state.network(network) is .Some(net) && net.connected
 }
 
 /// The network's server answers. Returns what to tell it first.
@@ -2420,7 +2494,7 @@ priv fn App.send_for(mut app: App, page: core.client.ActiveView) {
             let message = core.domain.MessageId.new(app.fresh_id("m"))
             let req_ids = app.submit_for(network, thread.id, message, key, text, [said(message, thread.id, author, text, things)], true)
             if needs_answer && req_ids.len() > 0 {
-                app.answering.push(Waiting { network: network.clone(), thread: thread.id.clone(), req_ids })
+                app.answering.push(Waiting { network: network.clone(), thread: thread.id.clone(), req_ids, sent_at_ms: app.now_ms })
             }
             if in_side { app.scroll_side_bottom = .Force } else { app.scroll_bottom = .Force }
         },
@@ -2492,7 +2566,7 @@ priv fn App.send_answer_for(mut app: App, network: core.client.NetworkId, thread
     let author = app.state.networks[i].person_id.clone()
     let message = core.domain.MessageId.new(app.fresh_id("m"))
     let req_ids = app.submit(network, thread_id, message, text, [said(message, thread_id, author, text, [])], false)
-    if req_ids.len() > 0 { app.answering.push(Waiting { network: network.clone(), thread: thread_id.clone(), req_ids }) }
+    if req_ids.len() > 0 { app.answering.push(Waiting { network: network.clone(), thread: thread_id.clone(), req_ids, sent_at_ms: app.now_ms }) }
 }
 
 fn thread_scope_key(network: core.client.NetworkId, thread_id: core.domain.ThreadId) -> str {
@@ -2982,7 +3056,7 @@ priv fn App.pick_harness_model_for(mut app: App, network: core.client.NetworkId,
             model_options: next_opts,
             device_id: cur_dev,
         })
-        app.configuring.push(Waiting { network: network.clone(), thread: thread_id.clone(), req_ids: [req_id] })
+        app.configuring.push(Waiting { network: network.clone(), thread: thread_id.clone(), req_ids: [req_id], sent_at_ms: app.now_ms })
     }
 }
 
@@ -3045,7 +3119,7 @@ priv fn App.pick_model_option_for(
             model_options: next_opts,
             device_id: cur_dev,
         })
-        app.configuring.push(Waiting { network: network.clone(), thread: thread_id.clone(), req_ids: [req_id] })
+        app.configuring.push(Waiting { network: network.clone(), thread: thread_id.clone(), req_ids: [req_id], sent_at_ms: app.now_ms })
     }
 }
 
@@ -3100,7 +3174,7 @@ priv fn App.pick_device_for(mut app: App, network: core.client.NetworkId, thread
             model_options: cur_opts,
             device_id: .Some(id.clone()),
         })
-        app.configuring.push(Waiting { network: network.clone(), thread: thread_id.clone(), req_ids: [req_id] })
+        app.configuring.push(Waiting { network: network.clone(), thread: thread_id.clone(), req_ids: [req_id], sent_at_ms: app.now_ms })
     }
 }
 
@@ -3211,7 +3285,7 @@ priv fn App.stop_thread_for(mut app: App, network: core.client.NetworkId, thread
     if !(thread.status is .Working | .NeedsYou { .. }) { return }
     if app.is_cancelling(network, thread.id) { return }
     if app.run(network, .CancelThread { thread_id: thread.id.clone() }) is .Some(req_id) {
-        app.cancelling.push(Waiting { network: network.clone(), thread: thread.id.clone(), req_ids: [req_id] })
+        app.cancelling.push(Waiting { network: network.clone(), thread: thread.id.clone(), req_ids: [req_id], sent_at_ms: app.now_ms })
     }
 }
 
@@ -3242,7 +3316,7 @@ priv fn App.retry_thread_for(mut app: App, network: core.client.NetworkId, threa
     let messages = app.state.networks[i].messages_of(thread.id)
     if (messages.len() > 0 || !thread.has_prompt) && !has_retryable_user_message(messages) { return }
     if app.run(network, .RetryThread { thread_id: thread.id.clone() }) is .Some(req_id) {
-        app.retrying.push(Waiting { network: network.clone(), thread: thread.id.clone(), req_ids: [req_id] })
+        app.retrying.push(Waiting { network: network.clone(), thread: thread.id.clone(), req_ids: [req_id], sent_at_ms: app.now_ms })
     }
 }
 
@@ -3319,6 +3393,7 @@ priv fn App.submit_for(
         restore_draft: clear_draft,
         req_ids: req_ids.clone(),
         back_in: .None,
+        sent_at_ms: app.now_ms,
     })
     req_ids
 }

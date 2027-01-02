@@ -78,6 +78,8 @@ pub struct ChangedFile {
     pub added: u64,
     pub removed: u64,
     pub hunks: Vec<DiffHunk>,
+    /// Git printed more than the app reads, so the hunks and counts here stop early.
+    pub cut: bool = false,
 }
 
 @derive(Eq, Show)
@@ -1058,7 +1060,7 @@ priv fn draw_changes_file_list(mut v: ui.View<Msg>, p: Palette, key: WorkspaceKe
         for i in 0..st.files.len() {
             let f = st.files[i]
             let on = st.selected == .Some(f.path.clone())
-            let st_color = if f.status == "A" || f.status == "?" { p.success } else if f.status == "D" { p.destructive } else { p.muted_foreground }
+            let st_color = if f.status == "A" || f.status == "?" { p.success } else if f.status == "D" || f.status == "U" { p.destructive } else { p.muted_foreground }
             v.row_ix(i, ui.Box { h: .Fixed(30.0), gap: 6.0, align: .Center, style: row_style(mut v, p, on), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
                 v.on_click(.ChangesSelect { key: key.clone(), path: f.path.clone() })
                 v.describe_label(f.path)
@@ -1086,7 +1088,7 @@ priv fn draw_diff_pane(mut v: ui.View<Msg>, p: Palette, file: ChangedFile) {
             }
             if file.hunks.len() == 0 {
                 settings_card(mut v, p, "nohunk") { mut v =>
-                    say(mut v, "t", "No textual diff hunks to display.", TEXT_SM, REGULAR, p.muted_foreground)
+                    say(mut v, "t", if file.cut { "This diff is too large to show" } else { "No textual diff hunks to display." }, TEXT_SM, REGULAR, p.muted_foreground)
                 }
                 return
             }
@@ -1137,6 +1139,8 @@ priv fn draw_diff_pane(mut v: ui.View<Msg>, p: Palette, file: ChangedFile) {
                 v.row("trunc", ui.Box { style: v.style(ui.Style { bg: .Some(p.accent), radius: RADIUS_SM }), pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
                     say(mut v, "msg", "Truncated — showing first 4,000 lines", TEXT_XS, MEDIUM, p.muted_foreground)
                 }
+            } else if file.cut {
+                say(mut v, "cut", "This diff is too large to show in full", TEXT_XS, MEDIUM, p.muted_foreground)
             }
         }
     }

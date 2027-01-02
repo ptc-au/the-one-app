@@ -11,7 +11,7 @@ priv fn waits() -> schedule.Schedule {
     schedule.exponential(schedule.SEC).capped(30 * schedule.SEC)?.jittered(.Equal)? catch { schedule.Error { .. } => schedule.spaced(30 * schedule.SEC) }
 }
 
-/// The server answered, so the next wait is short again.
+/// The server works, so the next wait is short again.
 pub fn Backoff.reset(mut b: Backoff) { b.driver.reset() }
 
 /// When to try again, on `std.sys.Clock`.

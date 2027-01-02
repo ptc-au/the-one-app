@@ -20,7 +20,7 @@ priv fn git_steps_loop(asks: std.sync.Channel<GitAsk>, out: std.sync.Sink<Coding
 }
 
 /// Returns what was done, or the line in which Git says why it wasn't.
-priv fn run_step(workdir: str, step: app.ui.GitStep) -> Result<str, str> needs { std.sys.Process, std.sys.Env } {
+priv fn run_step(workdir: str, step: app.ui.GitStep) -> Result<str, str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     match step {
         .Commit { message } => {
             let unmerged = git_step(workdir, ["diff", "--name-only", "--diff-filter=U"], COMMIT_TIMEOUT_NS)?
@@ -30,23 +30,65 @@ priv fn run_step(workdir: str, step: app.ui.GitStep) -> Result<str, str> needs {
                     return .Err("Resolve merge conflicts first: ${join_str(paths, ", ")}")
                 }
             }
+            if unfinished_work(workdir)? is .Some(what) { return .Err("Finish or abort the $what first, then commit") }
             let _ = git_step(workdir, ["add", "-A"], COMMIT_TIMEOUT_NS)?
             // Pass the commit message on stdin via `-F -` so arbitrarily large or multi-line messages never hit E2BIG.
             let _ = git_step_stdin(workdir, ["commit", "--cleanup=whitespace", "-F", "-"], message, COMMIT_TIMEOUT_NS)?
             .Ok("Committed ${git_step(workdir, ["rev-parse", "--short", "HEAD"], COMMIT_TIMEOUT_NS)?}")
         },
         .Push => {
+            let branch = match git_step(workdir, ["symbolic-ref", "-q", "--short", "HEAD"], PUSH_TIMEOUT_NS) {
+                .Ok(name) => name,
+                // Git says nothing when it is only that no branch is checked out.
+                .Err(why) => return .Err(if why == NO_REASON { "Cannot push from a detached HEAD" } else { why }),
+            }
             let has_upstream = git_step(workdir, ["rev-parse", "--abbrev-ref", "@{upstream}"], PUSH_TIMEOUT_NS) is .Ok(_)
-            let args: Vec<str> = if has_upstream { ["push"] } else { ["push", "-u", "origin", "HEAD"] }
+            let args: Vec<str> = if has_upstream { ["push"] } else { ["push", "-u", push_remote(workdir, branch), "HEAD"] }
             let _ = git_step(workdir, args, PUSH_TIMEOUT_NS)?
             .Ok("Pushed to ${git_step(workdir, ["rev-parse", "--abbrev-ref", "@{upstream}"], PUSH_TIMEOUT_NS)?}")
         },
     }
 }
 
-priv fn git_command(workdir: str, args: [str], timeout_ns: u64) -> std.sys.Command needs { std.sys.Env } {
+/// Where a branch without an upstream goes: the remote that it names, or else the only one there is.
+priv fn push_remote(workdir: str, branch: str) -> str needs { std.sys.Process, std.sys.Env } {
+    if git_step(workdir, ["config", "--get", "branch.$branch.remote"], PUSH_TIMEOUT_NS) is .Ok(named) && !named.is_empty() { return named }
+    if git_step(workdir, ["remote"], PUSH_TIMEOUT_NS) is .Ok(found) {
+        let remotes = [line.trim().clone() for line in found.split("\n") if !line.trim().is_empty()]
+        if remotes.len() == 1 { return remotes[0].clone() }
+    }
+    "origin"
+}
+
+/// What someone began in this repository, where a commit of everything would end up in the middle.
+priv fn unfinished_work(workdir: str) -> Result<Option<str>, str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let marks = [
+        ("rebase-merge", "rebase"), ("rebase-apply", "rebase"), ("REBASE_HEAD", "rebase"), ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"), ("MERGE_HEAD", "merge"),
+    ]
+    for (mark, what) in marks {
+        // A linked worktree keeps these outside its own folder.
+        let path = git_step(workdir, ["rev-parse", "--git-path", mark.clone()], COMMIT_TIMEOUT_NS)?
+        let full = if path.starts_with("/") { path } else { "$workdir/$path" }
+        let found = std.sys.Fs.exists(full) catch { e => return .Err("Couldn't look into the Git folder: ${e.kind.message()}") }
+        if found { return .Ok(.Some(what.clone())) }
+    }
+    .Ok(.None)
+}
+
+/// Variables that point Git at another repository than the one in its folder. Git sets them for its hooks, and the app
+/// may have been started from one.
+fn git_repo_vars() -> Vec<str> {
+    ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]
+}
+
+/// Git for the repository in `workdir`, in English, because its messages are looked at.
+fn git_command(workdir: str, args: [str], timeout_ns: u64) -> std.sys.Command needs { std.sys.Env } {
+    let replaced = git_repo_vars()
+    for name in ["LC_ALL", "GIT_TERMINAL_PROMPT"] { replaced.push(name.clone()) }
+    let env = ["$name=$value" for (name, value) in std.sys.Env.vars() if !replaced.contains(name)]
+    env.push("LC_ALL=C")
     // There is no terminal for a password.
-    let env = ["$name=$value" for (name, value) in std.sys.Env.vars() if name != "GIT_TERMINAL_PROMPT"]
     env.push("GIT_TERMINAL_PROMPT=0")
     let cmd = std.sys.command("git")
     std.sys.in_dir(mut cmd, workdir)
@@ -87,10 +129,17 @@ priv fn git_step_stdin(workdir: str, args: [str], input: str, timeout_ns: u64) -
     .Ok(done.stdout.trim().clone())
 }
 
+priv const NO_REASON: str = "Git failed without saying why"
+
 /// The complete meaningful error line(s) in what a failed Git command printed.
 priv fn git_reason(stderr: str, stdout: str) -> str {
     let norm_err = stderr.replace("\r\n", "\n").replace("\r", "\n")
     let errors = [line.trim().clone() for line in norm_err.split("\n") if !line.trim().is_empty()]
+    for line in errors {
+        if line.contains("index.lock") && line.contains("File exists") {
+            return "Another Git process is using this repository (.git/index.lock exists). Try again once it is done"
+        }
+    }
     for sign in ["! [", "fatal:", "error:"] {
         for line in errors { if line.starts_with(sign) { return line.clone() } }
     }
@@ -100,7 +149,7 @@ priv fn git_reason(stderr: str, stdout: str) -> str {
     if errors.len() > 0 { return join_str(errors, " ") }
     let norm_out = stdout.replace("\r\n", "\n").replace("\r", "\n")
     let said = [line.trim().clone() for line in norm_out.split("\n") if !line.trim().is_empty()]
-    if said.len() > 0 { said[said.len() - 1].clone() } else { "Git failed without saying why" }
+    if said.len() > 0 { said[said.len() - 1].clone() } else { NO_REASON }
 }
 
 priv fn join_str(parts: [str], sep: str) -> str {

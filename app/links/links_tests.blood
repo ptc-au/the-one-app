@@ -22,3 +22,245 @@ test "two apps that lost the same server come back at different moments" {
         assert apart
     }
 }
+
+priv layer Quiet(): Wake { fn wake() {} }
+
+/// What a test's server does with a WebSocket, once it took it.
+@derive(Eq, Copy)
+priv enum Manner { HangUp, SpeakAndHangUp, Stay }
+
+/// Takes the token "good" only, and answers 500 to everything but `/ws`. Counts the connections to `/ws`.
+priv fn run_fake(listener: std.os.Fd, manner: Manner, tries: std.sync.Atomic<u64>) needs { std.sys.Net } {
+    let open = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with(move open) { move fd => std.sys.Net.close_quiet(move fd) }
+    while (try std.sys.Net.accept(listener)) is .Ok(fd) {
+        let head = read_head(fd)
+        if !head.starts_with("GET /ws") {
+            let _ = try std.sys.Net.send(fd, b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            std.sys.Net.close_quiet(move fd)
+            continue
+        }
+        let _ = tries.fetch_add(1, .AcqRel)
+        if !head.contains("Bearer good") {
+            let _ = try std.sys.Net.send(fd, b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            std.sys.Net.close_quiet(move fd)
+            continue
+        }
+        let accept = http.websocket_accept_key(header_of(head, "sec-websocket-key"))
+        let hello = std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n")
+        let _ = try std.sys.Net.send(fd, hello)
+        if manner == .SpeakAndHangUp {
+            let word = std.json.encode(core.wire.ServerMsg.Pong { ts: 1 })
+            let _ = try std.sys.Net.send(fd, http.ws_encode_frame(true, http.WS_OPCODE_TEXT, std.bytes.of_str(word), .None))
+        }
+        if manner == .Stay { open.push_linear(move fd) } else { std.sys.Net.close_quiet(move fd) }
+    }
+}
+
+priv fn read_head(fd: std.os.Fd) -> str needs { std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    loop {
+        let text = std.text.from_utf8_lossy(got.view_of())
+        if text.contains("\r\n\r\n") { return text }
+        match try std.sys.Net.recv(fd, mut got) {
+            .Ok(n) if n > 0 => {},
+            _ => return text,
+        }
+    }
+}
+
+priv fn header_of(head: str, name: str) -> str {
+    for line in head.split("\r\n") {
+        if line.lower().starts_with("$name:") { return line[name.len() + 1..line.len()].trim().clone() }
+    }
+    ""
+}
+
+priv fn session(port: u16, token: str) -> Session {
+    let network = core.client.NetworkId.new("net")
+    Session { base_url: "http://127.0.0.1:$port", token: token.clone(), network, conn_id: 0, unsent: [], backoff: Backoff.new() }
+}
+
+priv fn keep_session(port: u16, token: str, asks: std.sync.Channel<Ask>, said: std.sync.Sink<Said>)
+    needs { http.Client, http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, Wake, std.sys.Stdio }
+{
+    let s = session(port, token)
+    s.keep(asks, said)
+}
+
+priv fn command(req_id: str) -> Ask {
+    .Send(.Command { req_id: req_id.clone(), cmd: .CancelThread { thread_id: core.domain.ThreadId.new("t") } })
+}
+
+priv fn read_ask(req_id: u64) -> Ask {
+    .ReadSecret { req_id, thing_id: core.domain.ThingId.new("key"), person_id: core.domain.PersonId.new("ada"), device_id: core.domain.DeviceId.new("desk") }
+}
+
+test "the wait between tries keeps growing while a server takes connections and drops them, until it says something" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, tls.Disabled, http.LiteralLookup, Quiet,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        for manner in [Manner.HangUp, Manner.SpeakAndHangUp] {
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+            defer std.sys.Net.close_quiet(move listener)
+            let tries = std.sync.Atomic.new<u64>(0)
+            let asks = std.sync.Channel.unbounded<Ask>()
+            defer std.sync.Channel.release(move asks)
+            let news = std.sync.Channel.unbounded<Said>()
+            defer std.sync.Channel.release(move news)
+            let said = news.sink()
+            defer std.sync.Sink.release(move said)
+            let s = session(std.sys.Net.local_port(listener)?, "good")
+            scope {
+                let server = fork { run_fake(listener, manner, tries) }
+                for most_s in [1u64, 2, 4, 8] {
+                    assert s.connect_once(asks, said) is .Wait
+                    let now = std.sys.Clock.now()
+                    let wait = s.backoff.next_at() - now
+                    if manner == .HangUp { assert wait >= most_s * schedule.SEC / 2 } else { assert wait <= schedule.SEC + schedule.SEC / 10 }
+                }
+                std.tasks.Task.cancel(move server)
+            }
+            assert tries.load(.Acquire) == 4
+            // Each connection has a higher ID than the one before.
+            let last: u64 = 0
+            while news.try_recv() is .Ok(one) {
+                if one is .Up { conn_id, .. } {
+                    assert conn_id > last
+                    last = conn_id
+                }
+            }
+            assert last == s.conn_id
+        }
+    }
+}
+
+test "a refused token stops the tries until the network is joined again, and questions still get answers" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, tls.Disabled, http.LiteralLookup, Quiet,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        defer std.sys.Net.close_quiet(move listener)
+        let tries = std.sync.Atomic.new<u64>(0)
+        let asks = std.sync.Channel.unbounded<Ask>()
+        defer std.sync.Channel.release(move asks)
+        let news = std.sync.Channel.unbounded<Said>()
+        defer std.sync.Channel.release(move news)
+        let said = news.sink()
+        defer std.sync.Sink.release(move said)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let server = fork { run_fake(listener, .Stay, tries) }
+            let worker = fork { keep_session(port, "old", asks, said) }
+            defer {
+                asks.close()
+                std.tasks.Task.cancel(move worker)
+                std.tasks.Task.cancel(move server)
+            }
+            assert news.recv()? is .Down { why: .Some(_), .. }
+            let _ = asks.send(read_ask(7))
+            let _ = asks.send(.Reconnect)
+            assert news.recv()? is .SecretRead { req_id: 7, result: .Err(_), .. }
+            // Without the pause, the first new try would come within a second.
+            assert news.recv_timeout(1_300_000_000) is .Err(_)
+            assert tries.load(.Acquire) == 1
+
+            let _ = asks.send(.Rejoined { token: "good" })
+            assert news.recv()? is .Up { .. }
+            assert tries.load(.Acquire) == 2
+        }
+    }
+}
+
+priv fn assert_answers(news: std.sync.Channel<Said>) fails { std.sync.ChannelClosed } {
+    assert news.recv()? is .SecretRead { req_id: 1, result: .Err(_), .. }
+    assert news.recv()? is .SecretSet { req_id: 2, result: .Err(_), .. }
+    assert news.recv()? is .FetchFailed { .. }
+    assert news.recv()? is .FetchFailed { .. }
+}
+
+test "everything asked without a connection gets an answer" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, tls.Disabled, http.LiteralLookup, Quiet,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        defer std.sys.Net.close_quiet(move listener)
+        let tries = std.sync.Atomic.new<u64>(0)
+        let asks = std.sync.Channel.unbounded<Ask>()
+        defer std.sync.Channel.release(move asks)
+        let news = std.sync.Channel.unbounded<Said>()
+        defer std.sync.Channel.release(move news)
+        let said = news.sink()
+        defer std.sync.Sink.release(move said)
+        let port = std.sys.Net.local_port(listener)?
+        let thing_id = core.domain.ThingId.new("key")
+        let set = Ask.SetSecret {
+            req_id: 2, thing_id, person_id: core.domain.PersonId.new("ada"), device_id: core.domain.DeviceId.new("desk"),
+            value: "sk", used_by: .None, notes: .None,
+        }
+        for one in [read_ask(1), set.clone(), .Fetch(core.domain.ThreadId.new("t")), .FetchChannel(core.domain.ChannelId.new("c"))] {
+            let _ = asks.send(one.clone())
+        }
+        scope {
+            let server = fork { run_fake(listener, .Stay, tries) }
+            let worker = fork { keep_session(port, "good", asks, said) }
+            defer {
+                asks.close()
+                std.tasks.Task.cancel(move worker)
+                std.tasks.Task.cancel(move server)
+            }
+            assert news.recv()? is .Up { .. }
+            assert_answers(news)?
+        }
+
+        // The same between two tries. A command waits for the next connection to be refused there.
+        let later = std.sync.Channel.unbounded<Ask>()
+        defer std.sync.Channel.release(move later)
+        for one in [command("r-1"), read_ask(1), set, .Fetch(core.domain.ThreadId.new("t")), .FetchChannel(core.domain.ChannelId.new("c")), .Reconnect] {
+            let _ = later.send(one.clone())
+        }
+        while news.try_recv() is .Ok(_) {}
+        let s = session(port, "good")
+        scope {
+            let server = fork { run_fake(listener, .HangUp, tries) }
+            defer std.tasks.Task.cancel(move server)
+            s.wait_turn(later, said)
+            assert_answers(news)?
+            assert s.unsent == ["r-1"]
+            let _ = s.connect_once(later, said)
+            let .Up { conn_id: up, .. } = news.recv()? else { assert false; return }
+            assert news.recv()? is .Heard { conn_id, msg: .CommandErr { req_id: "r-1", .. }, .. } && conn_id == up
+            assert s.unsent.is_empty()
+        }
+    }
+}
+
+test "what an old connection still says can't touch the one that replaced it" {
+    let model = app.ui.sample_app(.Dark, .Desktop)?
+    let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+    let _ = hear(mut model, .Up { network: acme.clone(), conn_id: 1 })
+    let thread = core.domain.ThreadId.new("s1")
+    model.update(.Show(.Thread { network: acme.clone(), id: thread.clone() }))
+    model.update(.StopThreadFor { network: acme.clone(), thread: thread.clone() })
+    assert model.is_cancelling(acme, thread)
+
+    // What was asked on the first connection is given up with it.
+    assert hear(mut model, .Up { network: acme.clone(), conn_id: 2 }) is .Some((_, .Send(.Subscribe { .. })))
+    assert !model.is_cancelling(acme, thread)
+    model.update(.StopThreadFor { network: acme.clone(), thread: thread.clone() })
+    assert model.is_cancelling(acme, thread)
+
+    let _ = hear(mut model, .Down { network: acme.clone(), conn_id: 1, why: .Some("old") })
+    let _ = hear(mut model, .Heard { network: acme.clone(), conn_id: 1, msg: .ProtocolError { message: "old" } })
+    assert hear(mut model, .Up { network: acme.clone(), conn_id: 1 }).is_none()
+    assert model.state.network(acme) is .Some(net) && net.connected && net.last_error.is_none()
+    assert model.is_cancelling(acme, thread)
+
+    let _ = hear(mut model, .Heard { network: acme.clone(), conn_id: 2, msg: .ProtocolError { message: "new" } })
+    assert model.state.network(acme) is .Some(net) && net.last_error == .Some("new")
+    let _ = hear(mut model, .Down { network: acme.clone(), conn_id: 2, why: .None })
+    assert model.state.network(acme) is .Some(net) && !net.connected
+}

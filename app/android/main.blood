@@ -11,6 +11,8 @@ shareable extern service Bridge {
     fn wait_cmd(owner: u64, timeout_ms: u32) = "one_android_wait_cmd"
     fn spawn_job(owner: u64, job_id: u64) -> bool = "one_android_spawn_job"
     fn read_file(path: [u8], mut out: [u8]) -> u64 = "one_android_read_file"
+    /// -1 when there is no such file, and -2 when it can't be looked at.
+    fn file_size(path: [u8]) -> i64 = "one_android_file_size"
     fn write_file_atomic(owner: u64, path: [u8], data: [u8]) -> bool = "one_android_write_file_atomic"
 }
 

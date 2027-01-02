@@ -251,6 +251,7 @@ priv fn is_fetching_channel(fetching: [(core.client.NetworkId, core.domain.Chann
 priv fn apply_news(mut host: AndroidHost, move news: Said) needs { Bridge } {
     match move news {
         .Restored(saved) => { let _ = apply_restored(mut host.state.app, host.demo, move saved) },
+        .CacheUnusable(why) => { host.state.app.join.error = .Some("This device can't keep your networks ($why)") },
         .RestoredTheme(mode) => { host.state.app.state.theme = mode },
         .RestoredProviderPrefs(prefs) => host.state.app.restore_provider_prefs(prefs),
         .RestoredPinned { network, threads } => { host.state.app.restore_pinned_threads(network, move threads) },
@@ -259,17 +260,19 @@ priv fn apply_news(mut host: AndroidHost, move news: Said) needs { Bridge } {
             if result is .Ok(net) { host.connected_nets.retain { id => id != net.id } }
             host.state.app.joined(move result)
         },
-        .Up(network) => {
-            if host.state.app.connected(network) is .Some(first) {
+        .Up { network, conn_id } => {
+            if host.state.app.conn_opened(network, conn_id) is .Some(first) {
                 send_cmd(host.owner, .Send { network: move network, msg: move first })
             }
         },
-        .Down { network, why } => {
-            clear_fetching_network(mut host.fetching, network)
-            clear_fetching_channels_network(mut host.fetching_channels, network)
-            host.state.app.disconnected(network, why)
+        .Down { network, conn_id, why } => {
+            if host.state.app.conn_closed(network, conn_id, why) {
+                clear_fetching_network(mut host.fetching, network)
+                clear_fetching_channels_network(mut host.fetching_channels, network)
+            }
         },
-        .Heard { network, msg } => {
+        .Heard { network, conn_id, msg } => {
+            if !host.state.app.is_active_conn(network, conn_id) { return }
             let was_ready = match host.state.app.state.network(network) {
                 .Some(net) => net.sync.action() == .Ready,
                 .None => false,

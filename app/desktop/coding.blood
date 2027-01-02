@@ -1,7 +1,17 @@
 namespace app.desktop
 
 priv const MAX_PREVIEW_BYTES: u64 = 262_144u64
-priv const TERM_CLOSE_WAIT_MS: u64 = 300u64
+/// Longer than `close_pty` takes, so that it isn't cut off.
+priv const TERM_CLOSE_WAIT_MS: u64 = 1_500u64
+/// How long what a closing terminal runs may take to end by itself.
+priv const TERM_GRACE_NS: u64 = 200_000_000u64
+/// The most that may wait for a shell that doesn't read.
+priv const MAX_TERM_QUEUE: u64 = 1_048_576u64
+/// A terminal shows nothing new while this many events wait for the window.
+priv const MAX_UNREAD_EVENTS: u64 = 16u64
+/// The most of Git's output, and of new files, that one look at the changes reads.
+priv const MAX_GIT_BYTES: u64 = 8_388_608u64
+priv const GIT_READ_TIMEOUT_NS: u64 = 15_000_000_000u64
 
 /// Commands from the desktop window loop to the background files & git worker.
 priv enum FilesGitAsk {
@@ -92,19 +102,26 @@ priv fn apply_coding_event(mut model: app.ui.App, move ev: CodingEvent) {
     }
 }
 
-priv fn stop_term_worker(move term: TermWorker) needs { std.tasks.Tasks, std.sys.Clock } {
-    let TermWorker { cmds, task, .. } = move term
-    let _ = cmds.send(.Close)
-    cmds.close()
-    std.sync.Sink.release(move cmds)
-    let until = std.sys.Clock.now() + TERM_CLOSE_WAIT_MS * 1_000_000u64
+/// Waits for a task that was told to end, and cuts it off when it takes too long.
+fn finish_task(move task: std.tasks.Task<(), std.tasks.NoError>, wait_ms: u64) needs { std.tasks.Tasks, std.sys.Clock } {
+    let until = std.sys.Clock.now() + wait_ms * 1_000_000u64
     while !task.is_finished() && std.sys.Clock.now() < until {
         std.tasks.sleep(std.time.millis(10)) catch { std.tasks.Cancelled { .. } => break }
     }
     if task.is_finished() { task.join_ok() } else { std.tasks.Task.cancel(move task) }
 }
 
+priv fn stop_term_worker(move term: TermWorker) needs { std.tasks.Tasks, std.sys.Clock } {
+    let TermWorker { cmds, task, .. } = move term
+    let _ = cmds.send(.Close)
+    cmds.close()
+    std.sync.Sink.release(move cmds)
+    finish_task(move task, TERM_CLOSE_WAIT_MS)
+}
+
 priv fn stop_terms(move terms: Vec<TermWorker>) needs { std.tasks.Tasks, std.sys.Clock } {
+    // All of them at once, so that many terminals close as fast as one.
+    for term in terms.view_linear() { let _ = term.cmds.send(.Close) }
     Vec.drain_with(move terms) { move term => stop_term_worker(move term) }
 }
 
@@ -175,7 +192,7 @@ priv fn drop_term_start(move s: TermStart) {
 /// Runs off the render thread to fulfill local file listing, file reading, and git diff requests
 /// without ever blocking interactive terminal input.
 priv fn files_git_loop(asks: std.sync.Channel<FilesGitAsk>, out: std.sync.Sink<CodingEvent>)
-    needs { std.sys.Fs, std.sys.Process, app.links.Wake }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, app.links.Wake }
 {
     while (try asks.recv()) is .Ok(ask) {
         match ask {
@@ -214,8 +231,8 @@ priv fn files_git_loop(asks: std.sync.Channel<FilesGitAsk>, out: std.sync.Sink<C
 }
 
 /// Dedicated background worker for interactive PTY terminal sessions, keyed by unique monotonic `term_id`.
-priv fn term_loop(asks: std.sync.Channel<TermAsk>, out: std.sync.Sink<CodingEvent>)
-    needs { std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.os.Libc, pty.PtySys, app.links.Wake }
+priv fn term_loop(asks: std.sync.Channel<TermAsk>, out: std.sync.Channel<CodingEvent>)
+    needs { std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, std.os.Libc, pty.PtySys, app.links.Wake }
 {
     let term_starts = std.sync.Channel.unbounded<TermStart>()
     defer std.sync.Channel.close_drain(move term_starts) { move s => drop_term_start(move s) }
@@ -353,15 +370,20 @@ priv fn read_local_file(workdir: str, rel: str) -> app.ui.FileContent needs { st
     let bytes = std.sys.Fs.read(full) catch { e =>
         return .Error { path: rel.clone(), why: "Couldn't read file: ${e.kind.message()}" }
     }
-    let check_len = std.num.min(bytes.len(), 4096u64)
-    for i in 0..check_len {
-        if bytes[i] == 0u8 {
-            let kb = std.num.max(1u64, (bytes.len() + 1023u64) / 1024u64)
-            return .Skipped { path: rel.clone(), reason: "Binary file ($kb KB)" }
-        }
+    let .Some(text) = preview_text(bytes.view_of()) else {
+        let kb = std.num.max(1u64, (bytes.len() + 1023u64) / 1024u64)
+        return .Skipped { path: rel.clone(), reason: "Binary file ($kb KB)" }
     }
-    let text = std.text.from_utf8_lossy(bytes.view_of())
     .Text { path: rel.clone(), lang: app.ui.lang_for_path(rel), content: text }
+}
+
+/// The text of up to `MAX_PREVIEW_BYTES`, without half a character at the end, or nothing when it is binary. The file
+/// may have grown since its size was looked at.
+priv fn preview_text(bytes: [u8]) -> Option<str> {
+    let end = std.num.min(bytes.len(), MAX_PREVIEW_BYTES)
+    for _ in 0..3 { if end > 0u64 && end < bytes.len() && (bytes[end] & 0xC0u8) == 0x80u8 { end -= 1u64 } }
+    for i in 0..end { if bytes[i] == 0u8 { return .None } }
+    .Some(std.text.from_utf8_lossy(bytes[0..end]))
 }
 
 // --- Local Git Changes ---
@@ -371,15 +393,25 @@ priv enum GitErr {
     Nonzero { stderr: str },
 }
 
-priv fn run_git_capture(workdir: str, args: [str]) -> Result<str, GitErr> needs { std.sys.Process } {
-    let cmd = std.sys.command("git")
-    std.sys.in_dir(mut cmd, workdir)
-    for a in args { std.sys.arg(mut cmd, a) }
-    let out = std.sys.Process.run(cmd) catch {
+/// What Git printed, and whether that is only the first `MAX_GIT_BYTES` of it.
+priv struct GitOutput { bytes: Vec<u8>, cut: bool }
+
+/// Runs Git to look at something, without the locks that would get in the way of the person's own Git.
+priv fn read_git(workdir: str, args: [str]) -> Result<GitOutput, GitErr> needs { std.sys.Process, std.sys.Env } {
+    let all: Vec<str> = ["--no-optional-locks"]
+    for a in args { all.push(a.clone()) }
+    let out = std.sys.run_bytes(git_command(workdir, all, GIT_READ_TIMEOUT_NS), MAX_GIT_BYTES) catch {
         std.sys.IoError { kind, .. } => return .Err(.Io(kind.message())),
-        std.sys.Nonzero { output, .. } => return .Err(.Nonzero { stderr: output.stderr.trim().clone() }),
     }
-    .Ok(out.stdout)
+    if out.timed_out { return .Err(.Io(std.sys.IoKind.TimedOut.message())) }
+    if !out.truncated && !(out.status is .Code { code: 0u8 }) {
+        return .Err(.Nonzero { stderr: std.text.from_utf8_lossy(out.stderr.view_of()).trim().clone() })
+    }
+    .Ok(GitOutput { bytes: out.stdout, cut: out.truncated })
+}
+
+priv fn run_git_capture(workdir: str, args: [str]) -> Result<str, GitErr> needs { std.sys.Process, std.sys.Env } {
+    .Ok(std.text.from_utf8_lossy(read_git(workdir, args)?.bytes.view_of()))
 }
 
 priv fn git_err_message(err: GitErr) -> str {
@@ -389,17 +421,19 @@ priv fn git_err_message(err: GitErr) -> str {
     }
 }
 
-priv fn run_git_capture_bytes(workdir: str, args: [str]) -> Result<Vec<u8>, GitErr> needs { std.sys.Process } {
-    let cmd = std.sys.command("git")
-    std.sys.in_dir(mut cmd, workdir)
-    for a in args { std.sys.arg(mut cmd, a) }
-    let out = std.sys.run_bytes(cmd, 0u64) catch {
-        std.sys.IoError { kind, .. } => return .Err(.Io(kind.message())),
-    }
-    if !(out.status is .Code { code: 0u8 }) {
-        return .Err(.Nonzero { stderr: std.text.from_utf8_lossy(out.stderr.view_of()).trim().clone() })
-    }
-    .Ok(out.stdout)
+/// The files in a diff of the working tree, with what `against` adds to the command. The last one is marked when Git
+/// printed more than is read.
+priv fn read_diff(workdir: str, against: [str]) -> Result<(Vec<app.ui.ChangedFile>, bool), GitErr> needs { std.sys.Process, std.sys.Env } {
+    let args: Vec<str> = ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "-U3"]
+    for a in against { args.push(a.clone()) }
+    // A file may have the name of a commit or an option.
+    args.push("--")
+    let out = read_git(workdir, args)?
+    let end = out.bytes.len()
+    if out.cut { while end > 0u64 && out.bytes[end - 1u64] != 10u8 { end -= 1u64 } }
+    let files = parse_unified_diff(std.text.from_utf8_lossy(out.bytes.view_of()[0..end]))
+    if out.cut && files.len() > 0 { files[files.len() - 1].cut = true }
+    .Ok((files, out.cut))
 }
 
 priv fn split_nul_bytes(bytes: [u8]) -> Vec<str> {
@@ -432,7 +466,9 @@ priv fn parse_status_z(raw: [u8]) -> (Vec<str>, Map<str, str>) {
             i += 1u64
         }
         let code = "$x$y"
-        let badge = if code.contains("?") { "?" }
+        let unmerged = code.contains("U") || code == "AA" || code == "DD"
+        let badge = if unmerged { "U" }
+            else if code.contains("?") { "?" }
             else if code.contains("A") { "A" }
             else if code.contains("D") { "D" }
             else if code.contains("R") { "R" }
@@ -443,9 +479,14 @@ priv fn parse_status_z(raw: [u8]) -> (Vec<str>, Map<str, str>) {
     (order, status_map)
 }
 
-priv fn synthetic_untracked_file(workdir: str, path: str) -> app.ui.ChangedFile needs { std.sys.Fs } {
+/// A new file as if all of it was added. `budget` is how many more bytes of such files may be read.
+priv fn synthetic_untracked_file(workdir: str, path: str, mut budget: u64) -> app.ui.ChangedFile needs { std.sys.Fs } {
+    if budget == 0u64 {
+        return app.ui.ChangedFile { path: path.clone(), status: "?", added: 0u64, removed: 0u64, hunks: [], cut: true }
+    }
     match read_local_file(workdir, path) {
         .Text { content, .. } => {
+            budget = budget.saturating_sub(content.len())
             let lines: Vec<app.ui.DiffLine> = []
             let raw_lines = content.replace("\r", "").split("\n")
             let count = raw_lines.len()
@@ -475,7 +516,7 @@ priv fn synthetic_untracked_file(workdir: str, path: str) -> app.ui.ChangedFile 
     }
 }
 
-priv fn collect_local_changes(workdir: str) -> (str, bool, Result<Vec<app.ui.ChangedFile>, str>) needs { std.sys.Fs, std.sys.Process } {
+priv fn collect_local_changes(workdir: str) -> (str, bool, Result<Vec<app.ui.ChangedFile>, str>) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     let dir_stat = std.sys.Fs.stat(workdir) catch { e =>
         return ("", false, .Err("Workspace folder not found: ${e.kind.message()}"))
     }
@@ -483,7 +524,9 @@ priv fn collect_local_changes(workdir: str) -> (str, bool, Result<Vec<app.ui.Cha
         return ("", false, .Err("Workspace path is not a folder"))
     }
     match run_git_capture(workdir, ["rev-parse", "--is-inside-work-tree"]) {
-        .Ok(_) => {},
+        .Ok(inside) if inside.trim() == "true" => {},
+        // A bare repository has no files to change.
+        .Ok(_) => return ("", true, .Ok([])),
         .Err(.Nonzero { stderr }) if stderr.lower().contains("not a git repository") => return ("", true, .Ok([])),
         .Err(e) => return ("", false, .Err(git_err_message(e))),
     }
@@ -504,39 +547,43 @@ priv fn collect_local_changes(workdir: str) -> (str, bool, Result<Vec<app.ui.Cha
             .Err(_) => "",
         },
     }
-    let status_out = match run_git_capture_bytes(workdir, ["-c", "core.quotePath=false", "status", "--porcelain", "-z", "-uall"]) {
+    let status_out = match read_git(workdir, ["-c", "core.quotePath=false", "status", "--porcelain", "-z", "-uall"]) {
         .Ok(s) => s,
         .Err(e) => return (branch, false, .Err(git_err_message(e))),
     }
-    let (order, status_map) = parse_status_z(status_out.view_of())
+    if status_out.cut { return (branch, false, .Err("Too many changed files to show")) }
+    let (order, status_map) = parse_status_z(status_out.bytes.view_of())
     let has_head = run_git_capture(workdir, ["rev-parse", "--verify", "HEAD"]) is .Ok(_)
-    let diff_text = if has_head {
-        match run_git_capture(workdir, ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "-U3", "HEAD"]) {
-            .Ok(d) => d,
-            .Err(e) => return (branch, false, .Err(git_err_message(e))),
-        }
-    } else {
-        // Initial/empty-HEAD repository: combine staged (--cached) and unstaged diffs.
-        let staged = match run_git_capture(workdir, ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "-U3", "--cached"]) {
-            .Ok(d) => d,
-            .Err(e) => return (branch, false, .Err(git_err_message(e))),
-        }
-        let unstaged = match run_git_capture(workdir, ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "-U3"]) {
-            .Ok(d) => d,
-            .Err(e) => return (branch, false, .Err(git_err_message(e))),
-        }
-        if staged.is_empty() { unstaged } else if unstaged.is_empty() { staged } else { "$staged\n$unstaged" }
-    }
-    let parsed = parse_unified_diff(diff_text)
+    // Before the first commit there is nothing to compare both with, so a file can be in each of two diffs.
+    let sides: Vec<Vec<str>> = if has_head { [["HEAD"]] } else { [["--cached"], []] }
     let by_path: Map<str, app.ui.ChangedFile> = Map.new()
-    for f in parsed { by_path.insert(f.path.clone(), f.clone()) }
+    let cut = false
+    for side in sides {
+        let (files, side_cut) = match read_diff(workdir, side) {
+            .Ok(found) => found,
+            .Err(e) => return (branch, false, .Err(git_err_message(e))),
+        }
+        cut = cut || side_cut
+        for f in files {
+            let whole = f.clone()
+            if by_path.get_cloned(f.path) is .Some(first) {
+                whole.added += first.added
+                whole.removed += first.removed
+                whole.cut = f.cut || first.cut
+                whole.hunks = first.hunks.clone()
+                for h in f.hunks { whole.hunks.push(h.clone()) }
+            }
+            by_path.insert(f.path.clone(), whole)
+        }
+    }
+    let budget = MAX_GIT_BYTES
     let out: Vec<app.ui.ChangedFile> = []
     for path in order {
         let badge = status_map.get_cloned(path) ?? "M"
         match by_path.get_cloned(path) {
             .Some(existing) => out.push(app.ui.ChangedFile { status: badge, ..existing }),
-            .None if badge == "?" => out.push(synthetic_untracked_file(workdir, path)),
-            .None => out.push(app.ui.ChangedFile { path: path.clone(), status: badge, added: 0u64, removed: 0u64, hunks: [] }),
+            .None if badge == "?" => out.push(synthetic_untracked_file(workdir, path, mut budget)),
+            .None => out.push(app.ui.ChangedFile { path: path.clone(), status: badge, added: 0u64, removed: 0u64, hunks: [], cut }),
         }
     }
     (branch, false, .Ok(out))
@@ -790,8 +837,11 @@ priv fn set_pty_nonblocking(p: pty.Pty) needs { std.os.Libc } {
     }
 }
 
-priv fn enqueue_bytes(mut q: Vec<u8>, bytes: [u8]) {
+/// Queues bytes for the shell after the `off` that it has. Queues none of them when that would be too many.
+priv fn enqueue_bytes(mut q: Vec<u8>, off: u64, bytes: [u8]) -> bool {
+    if q.len() - off + bytes.len() > MAX_TERM_QUEUE { return false }
     for b in bytes { q.push(b) }
+    true
 }
 
 /// Flushes as many queued stdin bytes as the PTY accepts without blocking the stdout reader loop.
@@ -819,91 +869,109 @@ priv fn flush_pty_writes(mut p: pty.Pty, mut q: Vec<u8>, mut off: u64) -> Result
     .Ok(())
 }
 
-priv fn run_terminal_worker(
-    starts: std.sync.Channel<TermStart>,
-    out: std.sync.Sink<CodingEvent>,
-) needs { pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Clock, app.links.Wake } {
+/// Which terminal an event is about.
+priv struct TermAt { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, term_id: u64, workdir: str }
+
+priv fn TermAt.show(at: TermAt, term: vt.Terminal, out: std.sync.Channel<CodingEvent>) needs { app.links.Wake } {
+    let _ = out.send(.TermSnap { network: at.network.clone(), workspace: at.workspace.clone(), term_id: at.term_id, snap: snapshot_vt(term, at.workdir) })
+    app.links.Wake.wake()
+}
+
+priv fn TermAt.complain(at: TermAt, why: str, out: std.sync.Channel<CodingEvent>) needs { app.links.Wake } {
+    let _ = out.send(.TermError { network: at.network.clone(), workspace: at.workspace.clone(), term_id: at.term_id, why: why.clone() })
+    app.links.Wake.wake()
+}
+
+priv fn shell_options(workdir: str, rows: u16, cols: u16) -> pty.SpawnOptions {
+    pty.SpawnOptions {
+        cwd: workdir.clone(),
+        size: pty.WinSize.new(rows, cols),
+        env: .Overlay { set: [("TERM", "xterm-256color")], unset: git_repo_vars() },
+    }
+}
+
+/// Starts the person's shell, or the system's own when `SHELL` names something that doesn't run.
+priv fn spawn_shell(workdir: str, rows: u16, cols: u16) -> Result<pty.Pty, str> needs { pty.PtySys, std.sys.Env, std.sys.Fs } {
+    if !is_dir(workdir) { return .Err("The folder $workdir doesn't exist") }
+    let chosen = std.sys.Env.var_non_empty("SHELL") ?? "/bin/sh"
+    if (try pty.Pty.spawn(chosen, [], shell_options(workdir, rows, cols))) is .Ok(p) { return .Ok(p) }
+    let p = pty.Pty.spawn("/bin/sh", [], shell_options(workdir, rows, cols)) catch {
+        e => return .Err("Couldn't start a shell ($chosen): ${e.kind.message()}"),
+    }
+    .Ok(p)
+}
+
+/// Ends the shell and what it started: politely first, and by force what is left after `TERM_GRACE_NS`.
+priv fn close_pty(move p: pty.Pty) needs { pty.PtySys, std.os.Libc, std.sys.Clock, std.tasks.Tasks } {
+    if !(std.os.target() is .Windows) {
+        // `Pty` signals nobody once the shell itself is gone, but others may still be in its group.
+        let group = 0i32 - p.process_id().raw().to_i32()
+        provide { std.sys.ProcSys } {
+            let asked = p.try_wait().is_none() && (try p.signal(.Terminate)).is_ok()
+            if !asked { let _ = std.sys.ProcSys.kill(group, std.os.SIGTERM) }
+            let until = std.sys.Clock.now() + TERM_GRACE_NS
+            while std.sys.Clock.now() < until && (p.try_wait().is_none() || std.sys.ProcSys.kill(group, 0i32) == 0i32) {
+                std.tasks.sleep(std.time.millis(10)) catch { std.tasks.Cancelled { .. } => break }
+            }
+            if p.try_wait().is_some() { let _ = std.sys.ProcSys.kill(group, std.sys.SIGKILL) }
+        }
+    }
+    let _ = p.kill_and_close()
+}
+
+priv fn run_terminal_worker(starts: std.sync.Channel<TermStart>, out: std.sync.Channel<CodingEvent>)
+    needs { std.tasks.Tasks, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, app.links.Wake }
+{
     let .Ok(start) = try starts.recv() else { return }
     let TermStart { network, workspace, term_id, workdir, rows, cols, cmds } = move start
     defer std.sync.Channel.release(move cmds)
-    let shell = std.sys.Env.var_non_empty("SHELL") ?? "/bin/sh"
-    let opts = pty.SpawnOptions {
-        cwd: workdir.clone(),
-        size: pty.WinSize.new(rows, cols),
-        env: .Overlay { set: [("TERM", "xterm-256color")], unset: [] },
+    let at = TermAt { network, workspace, term_id, workdir }
+    let p = match spawn_shell(at.workdir, rows, cols) {
+        .Ok(p) => p,
+        .Err(why) => {
+            at.complain(why, out)
+            return
+        },
     }
-    let p = pty.Pty.spawn(shell, [], opts) catch { e => {
-        let _ = out.send(.TermError {
-            network: network.clone(),
-            workspace: workspace.clone(),
-            term_id,
-            why: "Couldn't start shell ($shell): ${e.kind.message()}",
-        })
-        app.links.Wake.wake()
-        return
-    } }
-    defer { let _ = p.kill_and_close() }
+    defer close_pty(move p)
     set_pty_nonblocking(p)
     let term = vt.Terminal.new(rows.to_u64(), cols.to_u64())
-    let _ = out.send(.TermSnap {
-        network: network.clone(),
-        workspace: workspace.clone(),
-        term_id,
-        snap: snapshot_vt(term, workdir),
-    })
-    app.links.Wake.wake()
+    at.show(term, out)
 
     let buf = std.bytes.Bytes.with_capacity(4096u64)
     let out_q: Vec<u8> = []
     let out_off: u64 = 0u64
     let replies: Vec<vt.Event> = []
-    let keep_going = true
     let dirty = false
     let last_snap_ns = std.sys.Clock.now()
-    while keep_going {
+    loop {
         let pending: Vec<TermCmd> = []
         let _ = cmds.drain(mut pending)
         for cmd in pending {
             match cmd {
-                .Input(data) => enqueue_bytes(mut out_q, std.bytes.of_str(data).view_of()),
+                .Input(data) => {
+                    if !enqueue_bytes(mut out_q, out_off, std.bytes.of_str(data).view_of()) {
+                        term.feed(std.bytes.of_str("\r\n[Too much to paste at once. Nothing was pasted]\r\n").view_of())
+                        dirty = true
+                    }
+                },
                 .Resize { rows: r, cols: c } => {
                     p.resize(pty.WinSize.new(r, c)) catch {
-                        std.sys.IoError { kind, .. } => {
-                            let _ = out.send(.TermError {
-                                network: network.clone(),
-                                workspace: workspace.clone(),
-                                term_id,
-                                why: "Terminal resize failed: ${kind.message()}",
-                            })
-                            app.links.Wake.wake()
-                        },
+                        std.sys.IoError { kind, .. } => at.complain("Terminal resize failed: ${kind.message()}", out),
                     }
                     term.resize(r.to_u64(), c.to_u64())
-                    let _ = out.send(.TermSnap {
-                        network: network.clone(),
-                        workspace: workspace.clone(),
-                        term_id,
-                        snap: snapshot_vt(term, workdir),
-                    })
-                    app.links.Wake.wake()
+                    dirty = true
+                    last_snap_ns = 0u64
                 },
-                .Close => { keep_going = false },
+                .Close => return,
             }
         }
-        if !keep_going { break }
         if out_off < out_q.len() {
             if flush_pty_writes(mut p, mut out_q, mut out_off) is .Err(why) {
-                let _ = out.send(.TermError {
-                    network: network.clone(),
-                    workspace: workspace.clone(),
-                    term_id,
-                    why,
-                })
-                app.links.Wake.wake()
-                keep_going = false
+                at.complain(why, out)
+                return
             }
         }
-        if !keep_going { break }
         buf.clear()
         let wait_ms = if out_off < out_q.len() { 2i64 } else { 30i64 }
         let n = p.read_within(mut buf, std.time.millis(wait_ms)) catch {
@@ -914,41 +982,23 @@ priv fn run_terminal_worker(
             replies.clear()
             term.drain_events(mut replies)
             for ev in replies {
-                if ev is .Reply(reply_bytes) {
-                    enqueue_bytes(mut out_q, reply_bytes.view_of())
-                }
+                // A program that asks without reading the answers goes without them.
+                if ev is .Reply(reply_bytes) { let _ = enqueue_bytes(mut out_q, out_off, reply_bytes.view_of()) }
             }
             dirty = true
         }
         let now_ns = std.sys.Clock.now()
-        if dirty && (n == 0u64 || now_ns.saturating_sub(last_snap_ns) >= TERM_SNAP_MIN_NS) {
+        // While the window is behind, only the newest picture is worth sending, once it has caught up.
+        if dirty && out.len() < MAX_UNREAD_EVENTS && (n == 0u64 || now_ns.saturating_sub(last_snap_ns) >= TERM_SNAP_MIN_NS) {
             dirty = false
             last_snap_ns = now_ns
-            let _ = out.send(.TermSnap {
-                network: network.clone(),
-                workspace: workspace.clone(),
-                term_id,
-                snap: snapshot_vt(term, workdir),
-            })
-            app.links.Wake.wake()
+            at.show(term, out)
         }
         if p.try_wait() is .Some(status) {
-            if dirty {
-                let _ = out.send(.TermSnap {
-                    network: network.clone(),
-                    workspace: workspace.clone(),
-                    term_id,
-                    snap: snapshot_vt(term, workdir),
-                })
-            }
-            let _ = out.send(.TermExited {
-                network: network.clone(),
-                workspace: workspace.clone(),
-                term_id,
-                code: status.code(),
-            })
+            if dirty { at.show(term, out) }
+            let _ = out.send(.TermExited { network: at.network.clone(), workspace: at.workspace.clone(), term_id: at.term_id, code: status.code() })
             app.links.Wake.wake()
-            break
+            return
         }
     }
 }

@@ -302,6 +302,17 @@ uint64_t one_android_read_file(const uint8_t *path, uint64_t path_len, uint8_t *
     return got;
 }
 
+int64_t one_android_file_size(const uint8_t *path, uint64_t path_len) {
+    char *cpath = copy_path_cstr(path, path_len);
+    if (!cpath) return -2;
+    struct stat st;
+    int64_t size = -2;
+    if (stat(cpath, &st) != 0) size = errno == ENOENT ? -1 : -2;
+    else if (S_ISREG(st.st_mode)) size = (int64_t)st.st_size;
+    free(cpath);
+    return size;
+}
+
 bool one_android_write_file_atomic(
     uint64_t owner_id,
     const uint8_t *path, uint64_t path_len,

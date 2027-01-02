@@ -225,7 +225,7 @@ index 111..222 100644
 
 priv fn wait_for_term_text(evs: std.sync.Channel<CodingEvent>, want_id: u64, needle: str) -> bool {
     for _ in 0..200 {
-        let .Ok(ev) = try evs.recv() else { return false }
+        let .Ok(ev) = evs.recv_timeout(5_000_000_000u64) else { return false }
         if ev is .TermSnap { term_id, snap, .. } && term_id == want_id {
             if needle.is_empty() { return true }
             for row in snap.lines {
@@ -247,14 +247,12 @@ test "terminal worker restart and close+reopen route input only to active term_i
         defer std.sync.Channel.release(move asks)
         let evs = std.sync.Channel.unbounded<CodingEvent>()
         defer std.sync.Channel.release(move evs)
-        let ev_sink = evs.sink()
-        defer std.sync.Sink.release(move ev_sink)
         let net = core.client.NetworkId.new("https://acme.example")
         let ws = core.domain.WorkspaceId.new("mobile")
 
         provide { std.sys.Env.Fixed(env), app.links.BellWake(rope) } {
             scope {
-                let worker = fork { term_loop(asks, ev_sink) }
+                let worker = fork { term_loop(asks, evs) }
                 defer {
                     asks.close()
                     std.tasks.Task.cancel(move worker)
@@ -411,7 +409,7 @@ test "Wave 3: 20 KB PTY write into cat does not deadlock and drains cleanly" {
         // Queue 20 KB + EOF (Ctrl+D) and alternate non-blocking flush_pty_writes + read_within.
         let payload = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n".repeat(320u64)
         let out_q: Vec<u8> = []
-        enqueue_bytes(mut out_q, std.bytes.of_str(payload).view_of())
+        assert enqueue_bytes(mut out_q, 0u64, std.bytes.of_str(payload).view_of())
         let out_off: u64 = 0u64
         let buf = std.bytes.Bytes.with_capacity(4096u64)
         let total_read: u64 = 0u64
@@ -422,7 +420,7 @@ test "Wave 3: 20 KB PTY write into cat does not deadlock and drains cleanly" {
                 assert flush_pty_writes(mut p, mut out_q, mut out_off).is_ok()
             } else if !sent_eof {
                 // Send Ctrl+D twice so canonical tty EOF terminates `cat`.
-                enqueue_bytes(mut out_q, [4u8, 4u8])
+                assert enqueue_bytes(mut out_q, out_off, [4u8, 4u8])
                 sent_eof = true
             }
             buf.clear()
@@ -434,6 +432,172 @@ test "Wave 3: 20 KB PTY write into cat does not deadlock and drains cleanly" {
         }
         assert sent_eof && out_off >= out_q.len()
         assert total_read >= 20_000u64
+    }
+}
+
+/// Writes a script that the terminals of a test use as their shell, with its folder in `$D`.
+priv fn use_shell(dir: str, script: str) -> std.sys.EnvMap needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, BadStart } {
+    std.sys.Fs.write("$dir/shell", std.bytes.of_str("#!/bin/sh\nD='$dir'\n$script\n"))?
+    let _ = sh(r"chmod +x $1/shell", dir)?
+    std.sys.Env.snapshot().set("SHELL", "$dir/shell") catch { _ => fail BadStart { why: "SHELL can't be set" } }
+}
+
+priv fn open_term(term_id: u64, workdir: str) -> TermAsk {
+    .Open { network: core.client.NetworkId.new("n"), workspace: core.domain.WorkspaceId.global(), term_id, workdir: workdir.clone(), rows: 24u16, cols: 80u16 }
+}
+
+/// The processes that still run a second after they should have ended, which it ends.
+priv fn leftovers(pids: str) -> str needs { std.sys.Process } fails { BadStart } {
+    sh(r"for pid in $1; do n=0; while kill -0 $pid 2>/dev/null; do n=$((n+1)); if [ $n = 100 ]; then echo $pid; kill -9 $pid; break; fi; sleep 0.01; done; done", pids)?
+}
+
+test "a closed terminal leaves nothing running, whoever ignores the polite signal" {
+    // The shell and what it started both ignore it, and then only what it started does.
+    let scripts = [
+        "trap '' TERM\nsleep 60 &\necho $$$$ $$! > $$D/pids\necho ready\nwait",
+        "sh -c \"trap '' TERM; echo ready; exec sleep 60\" &\necho $$$$ $$! > $$D/pids\nwait",
+    ]
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, pty.PtySys, NoWake } {
+        for script in scripts {
+            for quits in [false, true] {
+                let temp = std.test.TempDir.with_prefix("one-term")?
+                defer temp.close_quiet()
+                let env = use_shell(temp.path(), script)?
+                let asks = std.sync.Channel.unbounded<TermAsk>()
+                defer std.sync.Channel.release(move asks)
+                let evs = std.sync.Channel.unbounded<CodingEvent>()
+                defer std.sync.Channel.release(move evs)
+                let ready = false
+                provide { std.sys.Env.Fixed(env) } {
+                    scope {
+                        let worker = fork { term_loop(asks, evs) }
+                        let _ = asks.send(open_term(1, temp.path()))
+                        ready = wait_for_term_text(evs, 1u64, "ready")
+                        if !quits {
+                            // The next terminal is only looked at once this one is closed.
+                            let _ = asks.send(.Close { term_id: 1u64 })
+                            let _ = asks.send(open_term(2, "${temp.path()}/gone"))
+                            while evs.recv_timeout(5_000_000_000u64) is .Ok(ev) { if ev is .TermError { .. } { break } }
+                        }
+                        asks.close()
+                        finish_task(move worker, TERM_QUIT_WAIT_MS)
+                    }
+                }
+                let pids = std.sys.Fs.read_text("${temp.path()}/pids")?.trim().clone()
+                assert ready && pids.split(" ").len() == 2
+                assert leftovers(pids)? == ""
+            }
+        }
+    }
+}
+
+test "what a shell leaves behind when it exits by itself ends with its terminal" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, pty.PtySys, NoWake } {
+        let temp = std.test.TempDir.with_prefix("one-term-exit")?
+        defer temp.close_quiet()
+        let env = use_shell(temp.path(), "sh -c \"trap '' TERM HUP; touch $$D/up; exec sleep 60\" &\necho $$$$ $$! > $$D/pids\nuntil [ -e $$D/up ]; do sleep 0.01; done")?
+        let asks = std.sync.Channel.unbounded<TermAsk>()
+        defer std.sync.Channel.release(move asks)
+        let evs = std.sync.Channel.unbounded<CodingEvent>()
+        defer std.sync.Channel.release(move evs)
+        let exited = false
+        provide { std.sys.Env.Fixed(env) } {
+            scope {
+                let worker = fork { term_loop(asks, evs) }
+                let _ = asks.send(open_term(1, temp.path()))
+                while !exited && evs.recv_timeout(5_000_000_000u64) is .Ok(ev) { exited = ev is .TermExited { .. } }
+                asks.close()
+                finish_task(move worker, TERM_QUIT_WAIT_MS)
+            }
+        }
+        let pids = std.sys.Fs.read_text("${temp.path()}/pids")?.trim().clone()
+        assert exited && pids.split(" ").len() == 2
+        assert leftovers(pids)? == ""
+    }
+}
+
+test "a terminal falls back to the system's shell, says when its folder is gone, and keeps out Git's variables" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, pty.PtySys, NoWake } {
+        let temp = std.test.TempDir.with_prefix("one-term-start")?
+        defer temp.close_quiet()
+        let env = std.sys.Env.snapshot()
+        env = env.set("SHELL", "${temp.path()}/no-such-shell")?
+        env = env.set("GIT_DIR", "/elsewhere")?
+        let asks = std.sync.Channel.unbounded<TermAsk>()
+        defer std.sync.Channel.release(move asks)
+        let evs = std.sync.Channel.unbounded<CodingEvent>()
+        defer std.sync.Channel.release(move evs)
+        provide { std.sys.Env.Fixed(env) } {
+            scope {
+                let worker = fork { term_loop(asks, evs) }
+                defer {
+                    asks.close()
+                    finish_task(move worker, TERM_QUIT_WAIT_MS)
+                }
+                let _ = asks.send(open_term(1, "${temp.path()}/gone"))
+                assert evs.recv()? is .TermError { term_id: 1u64, why, .. } && why.contains("doesn't exist")
+                let _ = asks.send(open_term(2, temp.path()))
+                let _ = asks.send(.Input { term_id: 2u64, data: "echo git=[$$GIT_DIR] sum=$$((40+2))\r" })
+                assert wait_for_term_text(evs, 2u64, "git=[] sum=42")
+            }
+        }
+    }
+}
+
+test "a flood in either direction stays bounded, and half a character waits for the rest" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, pty.PtySys, NoWake } {
+        let q: Vec<u8> = [1u8, 2u8]
+        let most = [0u8 for _ in 0..MAX_TERM_QUEUE]
+        assert !enqueue_bytes(mut q, 0u64, most) && q.len() == 2
+        assert enqueue_bytes(mut q, 2u64, most)
+
+        let temp = std.test.TempDir.with_prefix("one-term-flood")?
+        defer temp.close_quiet()
+        let env = use_shell(temp.path(), "printf '\\360\\237'\nsleep 0.3\nprintf '\\230\\200 done\\n'\nread go\nif [ \"$$go\" = flood ]; then exec yes flood; fi\nexec sleep 60")?
+        let asks = std.sync.Channel.unbounded<TermAsk>()
+        defer std.sync.Channel.release(move asks)
+        let evs = std.sync.Channel.unbounded<CodingEvent>()
+        defer std.sync.Channel.release(move evs)
+        provide { std.sys.Env.Fixed(env) } {
+            scope {
+                let worker = fork { term_loop(asks, evs) }
+                defer {
+                    asks.close()
+                    finish_task(move worker, TERM_QUIT_WAIT_MS)
+                }
+                let _ = asks.send(open_term(1, temp.path()))
+                assert wait_for_term_text(evs, 1u64, "😀")
+                let _ = asks.send(.Input { term_id: 1u64, data: "flood\r" })
+                // Nobody reads the pictures for a while.
+                let _ = sh("sleep 1.5", "")?
+                assert evs.len() >= 2 && evs.len() <= MAX_UNREAD_EVENTS + 1
+                let _ = asks.send(.Close { term_id: 1u64 })
+
+                // This one doesn't read what is pasted.
+                let _ = asks.send(open_term(2, temp.path()))
+                let _ = asks.send(.Input { term_id: 2u64, data: "\r" })
+                let _ = asks.send(.Input { term_id: 2u64, data: "x".repeat(MAX_TERM_QUEUE + 1) })
+                assert wait_for_term_text(evs, 2u64, "Too much to paste at once")
+            }
+        }
+    }
+}
+
+test "a file preview finds a zero byte anywhere, and never ends in half a character" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("one-preview")?
+        defer temp.close_quiet()
+        let bytes = [if i == 5000 { 0u8 } else { 97u8 } for i in 0..6000]
+        std.sys.Fs.write("${temp.path()}/late.bin", bytes)?
+        assert read_local_file(temp.path(), "late.bin") is .Skipped { reason: "Binary file (6 KB)", .. }
+
+        let whole = "${"a".repeat(MAX_PREVIEW_BYTES - 4)}😀"
+        std.sys.Fs.write("${temp.path()}/whole.txt", std.bytes.of_str(whole))?
+        assert read_local_file(temp.path(), "whole.txt") is .Text { content, .. } && content == whole
+        for kept in 1u64..4 {
+            let start = "a".repeat(MAX_PREVIEW_BYTES - kept)
+            assert preview_text(std.bytes.of_str("$start😀").view_of()) == .Some(start)
+        }
     }
 }
 

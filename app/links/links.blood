@@ -24,10 +24,11 @@ pub enum Ask {
 /// What the workers tell the window. It alone holds and changes the app's state.
 pub enum Said {
     Joined(Result<core.client.JoinedNetwork, str>),
-    Up(core.client.NetworkId),
+    /// A later connection to the same network has a higher `conn_id`, also when another worker made it.
+    Up { network: core.client.NetworkId, conn_id: u64 },
     /// `why` is for a failure the person can do something about.
-    Down { network: core.client.NetworkId, why: Option<str> },
-    Heard { network: core.client.NetworkId, msg: core.wire.ServerMsg },
+    Down { network: core.client.NetworkId, conn_id: u64, why: Option<str> },
+    Heard { network: core.client.NetworkId, conn_id: u64, msg: core.wire.ServerMsg },
     Fetched { network: core.client.NetworkId, thread: core.domain.ThreadId, messages: Vec<core.domain.Message> },
     ChannelMessages { network: core.client.NetworkId, channel: core.domain.ChannelId, messages: Vec<core.domain.ChannelMessage> },
     FetchFailed { network: core.client.NetworkId, why: str },
@@ -106,51 +107,194 @@ pub fn work(lines: std.sync.Channel<Line>, said: std.sync.Sink<Said>)
 {
     let line = lines.recv() catch { std.sync.ChannelClosed {} => return }
     let Line { base_url, token, network, asks } = move line
-    link_loop(base_url, token, network, asks, said)
+    let session = Session { base_url, token, network, conn_id: 0, unsent: [], backoff: Backoff.new() }
+    session.keep(asks, said)
     std.sync.Channel.release(move asks)
 }
 
+/// What a worker knows about its network from one connection to the next.
+priv struct Session {
+    base_url: str,
+    token: str,
+    network: core.client.NetworkId,
+    /// The latest try to connect, whether or not it worked.
+    conn_id: u64,
+    /// Commands that came while there was no connection to send them on.
+    unsent: Vec<str>,
+    backoff: Backoff,
+}
+
+@derive(Copy)
+priv enum Next { Connect, Wait, WaitForToken }
+
+/// The ID for a new connection. The clock makes it higher than any that an earlier worker of the network gave out.
+pub fn next_conn_id(last: u64) -> u64 needs { std.sys.Clock } { std.num.max(last + 1, std.sys.Clock.now()) }
+
+/// Whether the server won't take this token, however often it is tried.
+pub fn is_token_refused(e: core.client.LinkError) -> bool { e is .Refused { status: 401 | 403, .. } }
+
+/// What the app hears about a command that never left this device.
+pub fn unsent_reply(req_id: str) -> core.wire.ServerMsg {
+    let why = "The connection was lost before this was sent"
+    .CommandErr { req_id: req_id.clone(), error: .InvalidPayload { reason: why.clone() }, message: why }
+}
+
 /// Keeps one network connected until `asks` closes. A server that is down or slow holds up no other network.
-priv fn link_loop(base_url: str, move token: str, network: core.client.NetworkId, asks: std.sync.Channel<Ask>, said: std.sync.Sink<Said>)
+fn Session.keep(mut s: Session, asks: std.sync.Channel<Ask>, said: std.sync.Sink<Said>)
     needs { http.Client, http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, Wake, std.sys.Stdio }
 {
-    let backoff = Backoff.new()
     while !asks.is_closed() {
-        match try core.client.connect_ws(base_url, token) {
-            .Ok(link) => {
-                backoff.reset()
-                // Whatever was asked before now was for the last connection. The app took it back when that ended.
-                let old: Vec<Ask> = []
-                let _ = asks.drain(mut old)
-                for ask in old { if ask is .Rejoined { token: new } { token = new.clone() } }
-                tell(said, .Up(network.clone()))
-                let ended = try talk(base_url, mut token, network, mut link, asks, said)
+        match s.connect_once(asks, said) {
+            .Connect => {},
+            .Wait => s.wait_turn(asks, said),
+            .WaitForToken => if !s.wait_for_token(asks, said) { return },
+        }
+    }
+}
+
+/// Connects, and stays until that connection ends.
+fn Session.connect_once(mut s: Session, asks: std.sync.Channel<Ask>, said: std.sync.Sink<Said>) -> Next
+    needs { http.Client, http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, Wake, std.sys.Stdio }
+{
+    s.conn_id = next_conn_id(s.conn_id)
+    match try core.client.connect_ws(s.base_url, s.token) {
+        .Ok(link) => {
+            let old: Vec<Ask> = []
+            let _ = asks.drain(mut old)
+            if old.any(|ask| ask is .Rejoined { .. }) {
+                // This connection was made with the token from before.
                 link.close()
-                if ended is .Err(e) { log_link_error("ws", base_url, e) }
-                let why: Option<str> = match ended {
-                    .Ok(_) | .Err(.Closed | .Unreachable { .. }) => .None,
-                    .Err(e) => .Some(e.describe()),
-                }
-                tell(said, .Down { network: network.clone(), why })
-                if ended == .Ok(true) { continue }
-            },
-            .Err(e) => {
-                log_link_error("connect_ws", base_url, e)
-                if e is .Refused { .. } { tell(said, .Down { network: network.clone(), why: .Some(e.describe()) }) }
-            },
-        }
-        let until = backoff.next_at()
-        while !asks.is_closed() {
-            let now = std.sys.Clock.now()
-            if now >= until { break }
-            match asks.recv_timeout(until - now) {
-                .Ok(.Reconnect) => {},
-                .Ok(.Rejoined { token: new }) => { token = new.clone() },
-                _ => continue,
+                for ask in old { let _ = s.take_offline(ask, said) }
+                return .Connect
             }
-            backoff.reset()
-            break
+            tell(said, .Up { network: s.network.clone(), conn_id: s.conn_id })
+            for ask in old { let _ = s.take_offline(ask, said) }
+            for req_id in std.mem.take(mut s.unsent) {
+                tell(said, .Heard { network: s.network.clone(), conn_id: s.conn_id, msg: unsent_reply(req_id) })
+            }
+            let ended = try s.talk(mut link, asks, said)
+            link.close()
+            if ended is .Err(e) { log_link_error("ws", s.base_url, e) }
+            let why: Option<str> = match ended {
+                .Ok(_) | .Err(.Closed | .Unreachable { .. }) => .None,
+                .Err(e) => .Some(e.describe()),
+            }
+            tell(said, .Down { network: s.network.clone(), conn_id: s.conn_id, why })
+            if ended == .Ok(true) { .Connect } else { .Wait }
+        },
+        .Err(e) => {
+            log_link_error("connect_ws", s.base_url, e)
+            if e is .Refused { .. } { tell(said, .Down { network: s.network.clone(), conn_id: s.conn_id, why: .Some(e.describe()) }) }
+            if is_token_refused(e) { .WaitForToken } else { .Wait }
+        },
+    }
+}
+
+/// Waits until the next try is due, or the app wants one now.
+fn Session.wait_turn(mut s: Session, asks: std.sync.Channel<Ask>, said: std.sync.Sink<Said>)
+    needs { http.Client, std.sys.Clock, std.sys.Random, Wake, std.sys.Stdio }
+{
+    let until = s.backoff.next_at()
+    while !asks.is_closed() {
+        let now = std.sys.Clock.now()
+        if now >= until { return }
+        let .Ok(ask) = asks.recv_timeout(until - now) else { continue }
+        if s.take_offline(ask, said) || ask is .Reconnect {
+            s.backoff.reset()
+            return
         }
+    }
+}
+
+/// Waits until the network is joined again, because its server refuses the token. Returns false when `asks` closed.
+priv fn Session.wait_for_token(mut s: Session, asks: std.sync.Channel<Ask>, said: std.sync.Sink<Said>) -> bool
+    needs { http.Client, Wake, std.sys.Stdio }
+{
+    while (try asks.recv()) is .Ok(ask) {
+        if s.take_offline(ask, said) {
+            s.backoff.reset()
+            return true
+        }
+    }
+    false
+}
+
+/// Deals with what was asked without a connection. What goes over plain HTTP is done or fails now, and a command is
+/// kept to be refused later, because the app took its text back when the connection ended. Says whether there is a new
+/// token.
+priv fn Session.take_offline(mut s: Session, ask: Ask, said: std.sync.Sink<Said>) -> bool needs { http.Client, Wake, std.sys.Stdio } {
+    match ask {
+        .Rejoined { token } => {
+            s.token = token.clone()
+            return true
+        },
+        .Send(.Command { req_id, .. }) => s.unsent.push(req_id.clone()),
+        // The app subscribes and tells where it is again once it is connected.
+        .Send(_) | .Reconnect => {},
+        .Fetch(_) | .FetchChannel(_) | .ReadSecret { .. } | .SetSecret { .. } => s.request(ask, said),
+    }
+    false
+}
+
+/// Does what goes over plain HTTP, and always tells how it ended.
+priv fn Session.request(s: Session, ask: Ask, said: std.sync.Sink<Said>) needs { http.Client, Wake, std.sys.Stdio } {
+    let Session { base_url, token, network, .. } = s
+    match ask {
+        .Fetch(thread) => {
+            let news: Said = match try core.client.fetch_messages(base_url, token, thread) {
+                .Ok(messages) => .Fetched { network: network.clone(), thread: thread.clone(), messages: messages.clone() },
+                .Err(e) => {
+                    log_link_error("fetch", base_url, e)
+                    .FetchFailed { network: network.clone(), why: e.describe() }
+                },
+            }
+            tell(said, news)
+        },
+        .FetchChannel(channel) => {
+            let news: Said = match try core.client.fetch_channel_messages(base_url, token, channel) {
+                .Ok(messages) => .ChannelMessages { network: network.clone(), channel: channel.clone(), messages: messages.clone() },
+                .Err(e) => {
+                    log_link_error("fetch_channel", base_url, e)
+                    .FetchFailed { network: network.clone(), why: e.describe() }
+                },
+            }
+            tell(said, news)
+        },
+        .ReadSecret { req_id, thing_id, person_id, device_id } => {
+            let tmp = core.client.JoinedNetwork.new(
+                base_url,
+                token,
+                core.store.NetworkInfo { name: "", icon: "", iroh_relay_url: "" },
+                person_id,
+                device_id,
+            )
+            let result: Result<str, str> = match try core.client.read_secret(tmp, thing_id) {
+                .Ok(val) => .Ok(val),
+                .Err(e) => {
+                    log_link_error("read_secret", base_url, e)
+                    .Err(e.describe())
+                },
+            }
+            tell(said, .SecretRead { req_id, network: network.clone(), thing_id: thing_id.clone(), result })
+        },
+        .SetSecret { req_id, thing_id, person_id, device_id, value, used_by, notes } => {
+            let tmp = core.client.JoinedNetwork.new(
+                base_url,
+                token,
+                core.store.NetworkInfo { name: "", icon: "", iroh_relay_url: "" },
+                person_id,
+                device_id,
+            )
+            let result: Result<Option<core.domain.Thing>, str> = match try core.client.set_secret(mut tmp, thing_id, value, used_by, notes) {
+                .Ok(_) => .Ok(tmp.snapshot().things.get_cloned(thing_id)),
+                .Err(e) => {
+                    log_link_error("set_secret", base_url, e)
+                    .Err(e.describe())
+                },
+            }
+            tell(said, .SecretSet { req_id, network: network.clone(), thing_id: thing_id.clone(), result })
+        },
+        .Send(_) | .Reconnect | .Rejoined { .. } => {},
     }
 }
 
@@ -161,7 +305,7 @@ priv const PING_NS: u64 = 20_000_000_000
 priv const SILENT_NS: u64 = 50_000_000_000
 
 /// Says whether to connect again at once.
-priv fn talk(base_url: str, mut token: str, network: core.client.NetworkId, mut link: core.client.Link, asks: std.sync.Channel<Ask>, said: std.sync.Sink<Said>) -> bool
+priv fn Session.talk(mut s: Session, mut link: core.client.Link, asks: std.sync.Channel<Ask>, said: std.sync.Sink<Said>) -> bool
     needs { http.Client, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, Wake, std.sys.Stdio }
     fails { core.client.LinkError }
 {
@@ -171,65 +315,12 @@ priv fn talk(base_url: str, mut token: str, network: core.client.NetworkId, mut 
         loop {
             match asks.try_recv() {
                 .Ok(.Send(msg)) => link.send(msg)?,
-                .Ok(.Fetch(thread)) => {
-                    let news: Said = match try core.client.fetch_messages(base_url, token, thread) {
-                        .Ok(messages) => .Fetched { network: network.clone(), thread: thread.clone(), messages: messages.clone() },
-                        .Err(e) => {
-                            log_link_error("fetch", base_url, e)
-                            .FetchFailed { network: network.clone(), why: e.describe() }
-                        },
-                    }
-                    tell(said, news)
-                },
-                .Ok(.FetchChannel(channel)) => {
-                    let news: Said = match try core.client.fetch_channel_messages(base_url, token, channel) {
-                        .Ok(messages) => .ChannelMessages { network: network.clone(), channel: channel.clone(), messages: messages.clone() },
-                        .Err(e) => {
-                            log_link_error("fetch_channel", base_url, e)
-                            .FetchFailed { network: network.clone(), why: e.describe() }
-                        },
-                    }
-                    tell(said, news)
-                },
-                .Ok(.ReadSecret { req_id, thing_id, person_id, device_id }) => {
-                    let tmp = core.client.JoinedNetwork.new(
-                        base_url,
-                        token,
-                        core.store.NetworkInfo { name: "", icon: "", iroh_relay_url: "" },
-                        person_id,
-                        device_id,
-                    )
-                    let result: Result<str, str> = match try core.client.read_secret(tmp, thing_id) {
-                        .Ok(val) => .Ok(val),
-                        .Err(e) => {
-                            log_link_error("read_secret", base_url, e)
-                            .Err(e.describe())
-                        },
-                    }
-                    tell(said, .SecretRead { req_id, network: network.clone(), thing_id: thing_id.clone(), result })
-                },
-                .Ok(.SetSecret { req_id, thing_id, person_id, device_id, value, used_by, notes }) => {
-                    let tmp = core.client.JoinedNetwork.new(
-                        base_url,
-                        token,
-                        core.store.NetworkInfo { name: "", icon: "", iroh_relay_url: "" },
-                        person_id,
-                        device_id,
-                    )
-                    let result: Result<Option<core.domain.Thing>, str> = match try core.client.set_secret(mut tmp, thing_id, value, used_by, notes) {
-                        .Ok(_) => .Ok(tmp.snapshot().things.get_cloned(thing_id)),
-                        .Err(e) => {
-                            log_link_error("set_secret", base_url, e)
-                            .Err(e.describe())
-                        },
-                    }
-                    tell(said, .SecretSet { req_id, network: network.clone(), thing_id: thing_id.clone(), result })
-                },
                 .Ok(.Reconnect) => return true,
-                .Ok(.Rejoined { token: new }) => {
-                    token = new.clone()
+                .Ok(.Rejoined { token }) => {
+                    s.token = token.clone()
                     return true
                 },
+                .Ok(ask) => s.request(ask, said),
                 .Err(.Empty) => break,
                 .Err(.Closed) => return false,
             }
@@ -238,7 +329,9 @@ priv fn talk(base_url: str, mut token: str, network: core.client.NetworkId, mut 
         let now = std.sys.Clock.now()
         if heard is .Some(msg) {
             heard_ns = now
-            tell(said, .Heard { network: network.clone(), msg: msg.clone() })
+            // A server may take the connection and drop it at once, so only its first word shows that it works.
+            s.backoff.reset()
+            tell(said, .Heard { network: s.network.clone(), conn_id: s.conn_id, msg: msg.clone() })
         }
         if now > heard_ns + SILENT_NS { fail core.client.LinkError.Closed }
         if now > pinged_ns + PING_NS {
@@ -261,14 +354,15 @@ pub fn hear(mut model: app.ui.App, news: Said) -> Option<(core.client.NetworkId,
             model.joined(.Err(why.clone()))
             .None
         },
-        .Up(network) => {
-            if model.connected(network) is .Some(first) { .Some((network.clone(), .Send(first))) } else { .None }
+        .Up { network, conn_id } => {
+            if model.conn_opened(network, conn_id) is .Some(first) { .Some((network.clone(), .Send(first))) } else { .None }
         },
-        .Down { network, why } => {
-            model.disconnected(network, why)
+        .Down { network, conn_id, why } => {
+            let _ = model.conn_closed(network, conn_id, why)
             .None
         },
-        .Heard { network, msg } => {
+        .Heard { network, conn_id, msg } => {
+            if !model.is_active_conn(network, conn_id) { return .None }
             let was_ready = match model.state.network(network) { .Some(net) => net.sync.action() == .Ready, .None => false }
             if model.receive(network, msg) is .NeedResync { .. } && was_ready && model.state.network(network) is .Some(net) {
                 .Some((network.clone(), .Send(net.subscribe_msg())))

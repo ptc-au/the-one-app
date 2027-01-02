@@ -482,3 +482,24 @@ test "start-screen composer refreshes provider when the active device goes offli
     let sent = s.asked()
     assert sent.len() == 3 && sent[1].1 is .ConfigureThread { harness: .Some("codex"), .. }
 }
+
+test "a working AI Thread can be stopped when its provider, or every provider, is off" {
+    for (viewport, every) in [
+        (core.client.Viewport.Desktop, false), (core.client.Viewport.Desktop, true),
+        (core.client.Viewport.Phone, false), (core.client.Viewport.Phone, true),
+    ] {
+        let s = with_providers(viewport)?
+        defer s.scene.close()
+        s.app.update(.Show(.Thread { network: acme_id(), id: chat("s2") }))
+        let .Some((_, thread)) = s.app.open_thread() else { assert false; return }
+        let own = thread.harness.clone() ?? "claude-code"
+        for id in ["claude-code", "codex", "antigravity", "opencode", "pi", "cursor"] {
+            if every || id == own { s.app.update(.ToggleProvider(id.clone())) }
+        }
+        s.redraw()
+        let _ = s.app.take_effects()
+        assert !s.says("Send") && s.says("Stop")
+        assert s.click("Stop")
+        assert s.serve()? == [core.domain.Command.CancelThread { thread_id: chat("s2") }]
+    }
+}

@@ -119,6 +119,7 @@ fn App.send_channel_message(mut app: App, page: core.client.ActiveView) {
             text,
             req_id,
             back_in: .None,
+            sent_at_ms: app.now_ms,
         })
         if app.has_active_split() && app.split == .Some(page.clone()) && page != app.state.view {
             app.scroll_side_bottom = .Force
@@ -152,6 +153,7 @@ fn App.send_channel_answer(mut app: App, network: core.client.NetworkId, channel
             channel: channel_id.clone(),
             parent_id: parent_id.clone(),
             req_id,
+            sent_at_ms: app.now_ms,
         })
     }
 }

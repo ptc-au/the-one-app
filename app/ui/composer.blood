@@ -117,18 +117,24 @@ priv fn draw_composer(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
     let gap: f32 = if c.compact { 4.0 } else { 8.0 }
     v.col("composer", ui.Box { gap, style, pad }) { mut v =>
         if app.terminal_focused { v.on_click(.ClearTerminalFocus) }
+        let stop_msg: Msg = match page {
+            .Thread { network, id } => .StopThreadFor { network: network.clone(), thread: id.clone() },
+            _ => .StopThread,
+        }
         match c.provider_block {
             .NoProviders => {
                 if phone {
                     v.col("no-providers", ui.Box { gap: 8.0, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
                         say(mut v, "title", "No providers enabled", TEXT_SM, MEDIUM, p.foreground)
                         text_button(mut v, p, "enable-provider", "Enable a provider in Settings", .Outline, .OpenSettings(.Providers))
+                        if c.stops { stop_button(mut v, p, stop_msg) }
                     }
                 } else {
                     v.row("no-providers", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
                         say(mut v, "title", "No providers enabled", TEXT_SM, MEDIUM, p.foreground)
                         v.space()
                         text_button(mut v, p, "enable-provider", "Enable a provider in Settings", .Outline, .OpenSettings(.Providers))
+                        if c.stops { stop_button(mut v, p, stop_msg) }
                     }
                 }
             },
@@ -138,11 +144,13 @@ priv fn draw_composer(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
                     v.col("provider-disabled", ui.Box { gap: 8.0, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
                         v.text_box("title", notice, .Fill, .Hug, ink(mut v, TEXT_SM, REGULAR, p.foreground))
                         text_button(mut v, p, "enable-provider", "Enable in Settings", .Outline, .OpenSettings(.Providers))
+                        if c.stops { stop_button(mut v, p, stop_msg) }
                     }
                 } else {
                     v.row("provider-disabled", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
                         v.text_box("title", notice, .Fill, .Hug, ink(mut v, TEXT_SM, REGULAR, p.foreground))
                         text_button(mut v, p, "enable-provider", "Enable in Settings", .Outline, .OpenSettings(.Providers))
+                        if c.stops { stop_button(mut v, p, stop_msg) }
                     }
                 }
             },
@@ -178,10 +186,6 @@ priv fn draw_composer(mut v: ui.View<Msg>, app: App, p: Palette, c: Composer) {
                         v.on_key(.Up, ui.Mods {}, .ThreadMoveMention { page: page.clone(), down: false })
                         v.on_key(.Escape, ui.Mods {}, .CloseFloating)
                     }
-                }
-                let stop_msg: Msg = match page {
-                    .Thread { network, id } => .StopThreadFor { network: network.clone(), thread: id.clone() },
-                    _ => .StopThread,
                 }
                 v.row("bar", ui.Box { h: .Fixed(if c.compact { 26.0 } else { 32.0 }), gap: 6.0, align: .Center }) { mut v =>
                     icon_button(mut v, p, "mention", .Plus, "Mention a Thing", p.foreground, false, .ThreadStartMention(page.clone()))

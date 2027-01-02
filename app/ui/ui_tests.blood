@@ -433,6 +433,56 @@ test "a lost connection gives unanswered text back, unless the server had it aft
     assert s.app.state.view == page(acme_id(), "product")
 }
 
+test "text comes back and buttons work again when the server never answers" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let start = s.app.now_ms
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
+    s.redraw()
+    assert s.type_in("Message OpenCode...", "The 21st")
+    assert s.click("Send")
+    s.app.set_clock(start + 29_999)
+    assert s.app.draft() == "" && s.app.state.networks[0].last_error.is_none()
+    s.app.set_clock(start + 30_000)
+    assert s.app.draft() == "The 21st"
+    assert s.app.state.networks[0].last_error == .Some("The server didn't answer, so your message may not have been sent")
+    // It takes the text away again when the server had it after all.
+    assert s.serve()?.len() == 1
+    assert s.app.draft() == ""
+
+    s.app.state.networks[0].last_error = .None
+    s.app.update(.StopThreadFor { network: acme_id(), thread: chat("s2") })
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s5") }))
+    s.app.update(.RetryThread)
+    assert s.app.is_cancelling(acme_id(), chat("s2")) && s.app.retrying.len() == 1
+    s.app.set_clock(start + 59_999)
+    assert s.app.is_cancelling(acme_id(), chat("s2")) && s.app.retrying.len() == 1
+    s.app.set_clock(start + 60_000)
+    assert !s.app.is_cancelling(acme_id(), chat("s2")) && s.app.retrying.is_empty()
+    assert s.app.state.networks[0].last_error is .Some(why) && why.ends_with("in time. Try again")
+    // And both can be asked again.
+    let _ = s.asked()
+    s.app.update(.StopThreadFor { network: acme_id(), thread: chat("s2") })
+    assert s.asked().len() == 1
+}
+
+test "an answer, a setting and a channel message that are never answered are given up too" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let waiting = Waiting { network: acme_id(), thread: chat("s4"), req_ids: ["r-1"], sent_at_ms: s.app.now_ms }
+    s.app.answering.push(waiting.clone())
+    s.app.configuring.push(waiting)
+    let channel = core.domain.ChannelId.new("mobile-app")
+    let at = core.client.ActiveView.Channel { network: acme_id(), id: channel }
+    s.app.update(.Show(at.clone()))
+    s.app.update(.ChannelDraft { page: at.clone(), text: "Lunch?" })
+    s.app.update(.ChannelSend(at))
+    assert s.app.sent_channel.len() == 1
+    s.app.set_clock(s.app.now_ms + 30_000)
+    assert s.app.answering.is_empty() && s.app.configuring.is_empty()
+    assert s.app.sent_channel[0].back_in.is_some()
+}
+
 test "messages that couldn't be fetched leave the network connected, and the error goes once they come" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()

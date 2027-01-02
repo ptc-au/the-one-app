@@ -188,7 +188,7 @@ test "closing the window stops its worker, and what the worker still says goes n
         defer close_desk(move desk)
         phone.close()
         assert desk.jobs.is_closed()
-        assert desk.said.send(.Up(core.client.NetworkId.new("x"))) is .Err(.Closed { .. })
+        assert desk.said.send(.Up { network: core.client.NetworkId.new("x"), conn_id: 1 }) is .Err(.Closed { .. })
     }
 }
 

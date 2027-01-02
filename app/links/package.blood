@@ -2,6 +2,7 @@
 Package {
     name: "app.links"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Stdio]
     ffi: Ffi {}
     deps: [
         Dep { name: "app.ui", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }

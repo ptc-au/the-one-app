@@ -3,6 +3,9 @@ namespace app.desktop
 @derive(Eq, Show, Copy)
 priv enum Win { Main }
 
+/// How long a closing app waits for its terminals once the runners are done.
+priv const TERM_QUIT_WAIT_MS: u64 = 2_000
+
 /// One network's worker, and the way to reach it.
 priv linear struct Worker {
     network: core.client.NetworkId,
@@ -75,7 +78,7 @@ priv fn run(args: Args, dir: str, workdir: str)
             let joiner = fork { app.links.join_loop(joins, mouth) }
             let fg_worker = fork { files_git_loop(files_git_asks, coding_sink) }
             let git_worker = fork { git_steps_loop(git_asks, coding_sink) }
-            let term_worker = fork { term_loop(term_asks, coding_sink) }
+            let term_worker = fork { term_loop(term_asks, coding_events) }
             let workers = Vec.new_linear<Worker>()
             defer {
                 files_git_asks.close()
@@ -83,7 +86,7 @@ priv fn run(args: Args, dir: str, workdir: str)
                 git_asks.close()
                 std.tasks.Task.cancel(move git_worker)
                 term_asks.close()
-                std.tasks.Task.cancel(move term_worker)
+                finish_task(move term_worker, TERM_QUIT_WAIT_MS)
                 joins.close()
                 std.tasks.Task.cancel(move joiner)
                 Vec.drain_with(move workers) { move worker =>
@@ -96,6 +99,12 @@ priv fn run(args: Args, dir: str, workdir: str)
             let runners = Vec.new_linear<core.runner.LocalRunner>()
             // Runs before the workers are cancelled, which would cut the runners off too.
             defer core.runner.stop_runners(move runners, CLOSE_MS)
+            // Runs before that, so that the terminals close while the runners do.
+            defer {
+                term_asks.close()
+                files_git_asks.close()
+                git_asks.close()
+            }
             let runner = ui.app.Runner.open<Win, app.ui.Msg>()
             defer runner.close()
             let ready = false
