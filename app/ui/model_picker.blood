@@ -1,0 +1,689 @@
+namespace app.ui
+
+priv const PICKER_COLLAPSED_LIMIT: u64 = 7
+priv const PICKER_SEARCH_LIMIT: u64 = 60
+priv const QUICK_PICKS: u64 = 7
+priv const FAVORITES_TAB: str = "favorites"
+
+priv const RAIL_CELL: f32 = 36.0
+priv const MODELS_W: f32 = 316.0
+priv const OPTIONS_W: f32 = 192.0
+priv const PICKER_COLUMNS_H: f32 = 346.0
+priv const PICKER_FOOTER_H: f32 = 44.0
+
+/// What a choice in the model picker changes.
+@derive(Eq)
+priv enum PickFor {
+    Thread { network: core.client.NetworkId, thread: core.domain.ThreadId },
+    NewThread,
+    Agent { network: core.client.NetworkId, id: core.domain.ThingId },
+    Default(str),
+}
+
+priv struct PickerChoice {
+    from: PickFor,
+    /// The ones on offer: installed on the device and not turned off.
+    providers: Vec<core.domain.ServerProvider>,
+    harness: str,
+    model: Option<str>,
+    options: Map<str, str>,
+    selected: Option<core.domain.ServerProviderModel>,
+}
+
+@derive(Eq)
+priv struct ModelEntry { provider: str, slug: str, name: str, source: str }
+
+fn PickFor.model_msg(from: PickFor, harness: str, model: str) -> Msg {
+    match from {
+        .Thread { network, thread } => .PickThreadHarnessModel { network: network.clone(), thread: thread.clone(), harness: harness.clone(), model: model.clone() },
+        .NewThread => .PickNewHarnessModel { harness: harness.clone(), model: model.clone() },
+        .Agent { network, id } => .AgentPickHarnessModel { network: network.clone(), id: id.clone(), harness: harness.clone(), model: model.clone() },
+        .Default(provider) => .PickDefaultModel { provider: provider.clone(), model: model.clone() },
+    }
+}
+
+fn PickFor.option_msg(from: PickFor, option_id: str, value: Option<str>) -> Msg {
+    match from {
+        .Thread { network, thread } => .PickThreadModelOption { network: network.clone(), thread: thread.clone(), option_id: option_id.clone(), value: value.clone() },
+        .NewThread => .PickNewModelOption { option_id: option_id.clone(), value: value.clone() },
+        .Agent { network, id } => .AgentPickModelOption { network: network.clone(), id: id.clone(), option_id: option_id.clone(), value: value.clone() },
+        .Default(provider) => .PickDefaultEffort { provider: provider.clone(), effort: value.clone() },
+    }
+}
+
+/// Options from before they were kept by ID only have the effort.
+priv fn with_effort(options: Map<str, str>, effort: Option<str>) -> Map<str, str> {
+    let out = options.clone()
+    if core.domain.synced_effort_from_options(out).is_none() && effort is .Some(e) && !e.is_empty() { out.insert("effort", e.clone()) }
+    out
+}
+
+/// What the open model picker offers and what is chosen in it.
+fn App.picker_choice(app: App) -> Option<PickerChoice> {
+    match app.picker {
+        .Some(.Harness) => {
+            let all = picker_providers(app, app.picker_target)
+            match app.picker_thread() {
+                .Some((net, thread)) => {
+                    let (harness, model, _, _) = app.effective_thread_config(net.id, thread)
+                    let options = app.effective_thread_model_options(net.id, thread)
+                    .Some(app.choice_of(.Thread { network: net.id.clone(), thread: thread.id.clone() }, all.view_of(), harness, model, options))
+                },
+                .None => .Some(app.choice_of(.NewThread, all.view_of(), app.harness, app.model, with_effort(app.model_options, app.effort))),
+            }
+        },
+        .Some(.AgentHarness) => {
+            let .Some((net, thing)) = app.open_agent_thing() else { return .None }
+            let Ok(cfg) = app.effective_agent_config(net.id, thing) else { return .None }
+            let all = core.client.providers_for_device(net, cfg.device_id)
+            .Some(app.choice_of(.Agent { network: net.id.clone(), id: thing.id.clone() }, all.view_of(), cfg.harness, cfg.model, with_effort(cfg.model_options, cfg.effort)))
+        },
+        .Some(.ProviderDefaults) => {
+            let id = app.settings.defaults_for.clone()
+            let .Some(provider) = app.catalog_provider(id) else { return .None }
+            let (model, options) = app.provider_default([provider.clone()], id)
+            let choice = app.choice_of(.Default(id.clone()), [provider.clone()], id, model, options)
+            // A provider that is turned off still has its defaults.
+            choice.providers = [provider]
+            .Some(choice)
+        },
+        _ => .None,
+    }
+}
+
+fn App.choice_of(app: App, move from: PickFor, all: [core.domain.ServerProvider], harness: str, model: Option<str>, options: Map<str, str>) -> PickerChoice {
+    PickerChoice {
+        from,
+        providers: app.offered_providers(all),
+        harness: harness.clone(),
+        model: model.clone(),
+        options: options.clone(),
+        selected: find_selected_model(all, harness, model),
+    }
+}
+
+/// Resolves the live `ServerProvider` snapshots for the target device of the open thread/workspace picker.
+priv fn picker_providers(app: App, target: Option<PickerTarget>) -> Vec<core.domain.ServerProvider> {
+    match target {
+        .Some(.Existing { network, thread: tid }) => {
+            let .Some(net) = app.state.network(network) else { return core.harness.builtin_provider_snapshots() }
+            let .Some(thread) = net.snapshot().threads.get_cloned(tid) else { return core.harness.builtin_provider_snapshots() }
+            let (_, _, _, dev) = app.effective_thread_config(net.id, thread)
+            core.client.providers_for_device(net, dev)
+        },
+        .Some(.NewInWorkspace { network, workspace }) => {
+            let .Some(net) = app.state.network(network) else { return core.harness.builtin_provider_snapshots() }
+            let dev = app.run_device(net, workspace).map({ move d => d.id })
+            core.client.providers_for_device(net, dev)
+        },
+        .None => match app.open_thread() {
+            .Some((net, thread)) => {
+                let (_, _, _, dev) = app.effective_thread_config(net.id, thread)
+                core.client.providers_for_device(net, dev)
+            },
+            .None => match app.open_workspace_or_thread() {
+                .Some((net, ws)) => {
+                    let dev = app.run_device(net, ws).map({ move d => d.id })
+                    core.client.providers_for_device(net, dev)
+                },
+                .None => core.harness.builtin_provider_snapshots(),
+            },
+        },
+    }
+}
+
+priv fn find_selected_model(
+    providers: [core.domain.ServerProvider],
+    harness: str,
+    model_slug: Option<str>,
+) -> Option<core.domain.ServerProviderModel> {
+    let wanted = model_slug ?? ""
+    for prov in providers {
+        if prov.id != harness { continue }
+        if !wanted.is_empty() {
+            for m in prov.models {
+                if m.slug == wanted { return .Some(m.clone()) }
+            }
+            return .None
+        }
+        if prov.models.len() > 0 { return .Some(prov.models[0].clone()) }
+    }
+    .None
+}
+
+priv fn model_matches_query(
+    provider: core.domain.ServerProvider,
+    model: core.domain.ServerProviderModel,
+    low_q: str,
+) -> bool {
+    if std.text.lower(provider.display_name).contains(low_q) { return true }
+    if std.text.lower(provider.id).contains(low_q) { return true }
+    if std.text.lower(model.slug).contains(low_q) { return true }
+    if std.text.lower(model.name).contains(low_q) { return true }
+    if model.short_name is .Some(s) && std.text.lower(s).contains(low_q) { return true }
+    if model.sub_provider is .Some(sp) && std.text.lower(sp).contains(low_q) { return true }
+    false
+}
+
+priv fn entry_of(provider: core.domain.ServerProvider, model: core.domain.ServerProviderModel) -> ModelEntry {
+    let source = match model.sub_provider { .Some(sp) if sp != provider.id => sp.clone(), _ => "" }
+    ModelEntry { provider: provider.id.clone(), slug: model.slug.clone(), name: core.domain.model_short_label(model), source }
+}
+
+/// A provider that lists no models runs with its own default.
+priv fn entries_of(provider: core.domain.ServerProvider) -> Vec<ModelEntry> {
+    if provider.models.is_empty() { return [ModelEntry { provider: provider.id.clone(), slug: "", name: "Default", source: "" }] }
+    [entry_of(provider, m) for m in provider.models]
+}
+
+fn PickerChoice.has(c: PickerChoice, entry: ModelEntry) -> bool {
+    entry.provider == c.harness && entry.slug == (c.model ?? "")
+}
+
+fn App.favorite_entries(app: App, providers: [core.domain.ServerProvider]) -> Vec<ModelEntry> {
+    let out: Vec<ModelEntry> = []
+    for one in app.provider_prefs.favorites {
+        for provider in providers {
+            if provider.id != one.provider_id { continue }
+            for model in provider.models {
+                if model.slug == one.model_id { out.push(entry_of(provider, model)) }
+            }
+        }
+    }
+    out
+}
+
+/// The models that match what is typed, from every provider, and how many more there are.
+fn App.found_models(app: App, providers: [core.domain.ServerProvider]) -> (Vec<ModelEntry>, u64) {
+    let low_q = std.text.lower(app.model_picker_query.trim())
+    let out: Vec<ModelEntry> = []
+    let more = 0u64
+    for provider in providers {
+        for model in provider.models {
+            if !model_matches_query(provider, model, low_q) { continue }
+            if out.len() < PICKER_SEARCH_LIMIT { out.push(entry_of(provider, model)) } else { more += 1 }
+        }
+    }
+    (out, more)
+}
+
+/// A long list is cut short until it is expanded, but never hides the chosen model.
+fn App.short_list(app: App, c: PickerChoice, all: [ModelEntry]) -> Vec<ModelEntry> {
+    if all.len() <= PICKER_COLLAPSED_LIMIT || app.expanded_providers.contains(all[0].provider) { return all.to_vec() }
+    let out = all[0..PICKER_COLLAPSED_LIMIT].to_vec()
+    for entry in all[PICKER_COLLAPSED_LIMIT..] {
+        if c.has(entry) { out.push(entry.clone()) }
+    }
+    out
+}
+
+fn App.is_finding_model(app: App) -> bool { !app.model_picker_query.trim().is_empty() }
+
+/// The rail's selected cell: favorites or a provider.
+fn App.picker_tab(app: App, c: PickerChoice) -> str {
+    if app.model_picker_tab == FAVORITES_TAB { return FAVORITES_TAB }
+    for wanted in [app.model_picker_tab.clone(), c.harness.clone()] {
+        if c.providers.any(|p| p.id == wanted) { return wanted.clone() }
+    }
+    if c.providers.is_empty() { FAVORITES_TAB } else { c.providers[0].id.clone() }
+}
+
+/// The rows of a desktop's model column.
+fn App.listed_models(app: App, c: PickerChoice) -> Vec<ModelEntry> {
+    if app.is_finding_model() { return app.found_models(c.providers).0 }
+    let tab = app.picker_tab(c)
+    if tab == FAVORITES_TAB { return app.favorite_entries(c.providers) }
+    for provider in c.providers {
+        if provider.id == tab { return app.short_list(c, entries_of(provider)) }
+    }
+    []
+}
+
+/// The row that Enter picks: the one moved to, or else the first one found or the chosen one.
+fn App.model_row_at(app: App, c: PickerChoice, rows: [ModelEntry]) -> Option<u64> {
+    if app.model_picker_at is .Some(at) && at < rows.len() { return .Some(at) }
+    if app.is_finding_model() { return if rows.is_empty() { .None } else { .Some(0) } }
+    for i in 0..rows.len() {
+        if c.has(rows[i]) { return .Some(i) }
+    }
+    .None
+}
+
+/// Gets a picker that was just opened ready: where it starts, and what is typed in first.
+fn App.start_model_picker(mut app: App) {
+    let .Some(c) = app.picker_choice() else { return }
+    let favorites = app.favorite_entries(c.providers)
+    if app.state.viewport == .Phone {
+        if !favorites.any(|one| c.has(one)) { let _ = app.expanded_providers.insert(c.harness.clone()) }
+        return
+    }
+    app.model_picker_tab = if favorites.is_empty() { "" } else { FAVORITES_TAB }
+    if app.picker != .Some(.ProviderDefaults) { app.focus = .Some(.ModelSearch) }
+}
+
+fn App.move_model_row(mut app: App, down: bool) {
+    let .Some(c) = app.picker_choice() else { return }
+    let rows = app.listed_models(c)
+    if rows.is_empty() { return }
+    app.model_picker_at = .Some(match app.model_row_at(c, rows) {
+        .Some(at) => moved(at, rows.len(), down),
+        .None => if down { 0 } else { rows.len() - 1 },
+    })
+    app.scroll_aux = .ModelRow
+}
+
+/// Picking a model closes a desktop's picker. A phone's sheet stays up for the effort until Done.
+fn App.finish_model_pick(mut app: App, harness: str) {
+    app.model_picker_query = ""
+    app.model_picker_at = .None
+    if app.state.viewport == .Phone && app.picker.is_some() {
+        let _ = app.expanded_providers.insert(harness.clone())
+        return
+    }
+    app.picker = .None
+    app.picker_target = .None
+    app.agent_picker_target = .None
+    app.expanded_providers = Set.new()
+}
+
+/// Whether an option is the one behind the Standard and Fast switch.
+priv fn is_speed(option: core.domain.ProviderOptionDescriptor) -> bool {
+    option is .Boolean { id: "fastMode", .. }
+}
+
+/// The options beside speed. A provider's default only has an effort.
+fn PickerChoice.listed_options(c: PickerChoice) -> Vec<core.domain.ProviderOptionDescriptor> {
+    let .Some(model) = c.selected else { return [] }
+    if c.from is .Default(_) {
+        return match core.domain.reasoning_option_of(model) { .Some(effort) => [effort], .None => [] }
+    }
+    [o.clone() for o in model.options if !is_speed(o)]
+}
+
+fn PickerChoice.has_speed(c: PickerChoice) -> bool {
+    !(c.from is .Default(_)) && c.selected is .Some(model) && model.options.any(|o| is_speed(o))
+}
+
+priv struct OptionChoice { label: str, value: Option<str>, on: bool }
+
+/// An option's ID, its name, and what it can be.
+priv fn choices_of(option: core.domain.ProviderOptionDescriptor, options: Map<str, str>) -> (str, str, Vec<OptionChoice>) {
+    let id = core.domain.option_descriptor_id(option)
+    let cur = std.text.lower((options.get_cloned(id) ?? "").trim())
+    let out: Vec<OptionChoice> = [OptionChoice { label: "Default", value: .None, on: cur.is_empty() }]
+    match option {
+        .Select { label, options: choices, .. } => {
+            for choice in choices {
+                out.push(OptionChoice { label: choice.label.clone(), value: .Some(choice.id.clone()), on: cur == std.text.lower(choice.id.trim()) })
+            }
+            (id, label.clone(), out)
+        },
+        .Boolean { label, .. } => {
+            out.push(OptionChoice { label: "On", value: .Some("true"), on: cur == "true" })
+            out.push(OptionChoice { label: "Off", value: .Some("false"), on: cur == "false" })
+            (id, label.clone(), out)
+        },
+    }
+}
+
+/// The open model picker: columns in a popover on a desktop, and a sheet on a phone.
+priv fn draw_model_picker(mut v: ui.View<Msg>, app: App, p: Palette) {
+    let .Some(c) = app.picker_choice() else {
+        if app.picker == .Some(.AgentHarness) {
+            floating(mut v, p, app.spot, MODELS_W, ui.Insets.all(4.0), 0.0) { mut v => menu_label(mut v, p, "Configuration is unreadable") }
+        }
+        return
+    }
+    if app.state.viewport == .Phone {
+        let defaults = c.from is .Default(_)
+        let title = if c.from is .Default(id) { harness_name(id) } else { "Model" }
+        sheet_with_foot(mut v, app, p, title, true, if defaults { 0.0 } else { 45.0 }, { mut v => phone_models(mut v, app, p, c) }, { mut v =>
+            if !defaults { phone_manage(mut v, p) }
+        })
+        return
+    }
+    let full = !(c.from is .Default(_))
+    let options = c.listed_options()
+    let w = MODELS_W + (if full { RAIL_CELL + 9.0 } else { 0.0 }) + (if options.is_empty() { 0.0 } else { OPTIONS_W + 1.0 })
+    let footer_h = if full { PICKER_FOOTER_H + 1.0 } else { 0.0 }
+    let over = opens_over(v.vp().h, app.spot, PICKER_COLUMNS_H + footer_h)
+    let room = if over { app.spot.y - app.spot.h - 8.0 } else { v.vp().h - app.spot.y }
+    let h = std.num.clamp(room - footer_h - 10.0, 160.0, PICKER_COLUMNS_H)
+    floating(mut v, p, app.spot, w, ui.Insets.zero(), h + footer_h) { mut v =>
+        v.row("cols", ui.Box { h: .Fixed(h) }) { mut v =>
+            if full {
+                provider_rail(mut v, app, p, c)
+                upright(mut v, "edge", 1.0, p.border)
+            }
+            models_column(mut v, app, p, c)
+            if !options.is_empty() {
+                upright(mut v, "edge2", 1.0, p.border)
+                options_column(mut v, p, c, options)
+            }
+        }
+        if full {
+            rule(mut v, "line", p.border)
+            v.row("foot", ui.Box { h: .Fixed(PICKER_FOOTER_H), align: .Center, pad: ui.Insets { left: 12.0, right: 8.0 } }) { mut v =>
+                if c.has_speed() { speed_switch(mut v, p, c) }
+                v.space()
+                v.row("manage", ui.Box { w: .Hug, h: .Fixed(28.0), gap: 8.0, align: .Center, style: row_style(mut v, p, false), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                    v.on_click(.OpenSettings(.Providers))
+                    v.describe_label("Manage providers…")
+                    draw_icon(mut v, "icon", .Settings, 16.0, p.muted_foreground)
+                    say(mut v, "text", "Manage providers…", TEXT_SM, REGULAR, p.muted_foreground)
+                }
+            }
+        }
+    }
+}
+
+priv fn provider_rail(mut v: ui.View<Msg>, app: App, p: Palette, c: PickerChoice) {
+    let tab = if app.is_finding_model() { "" } else { app.picker_tab(c) }
+    v.scroll("rail", ui.Box { w: .Fixed(RAIL_CELL + 8.0), h: .Fill }) { mut v =>
+        v.col("cells", ui.Box { gap: 4.0, pad: ui.Insets.all(4.0) }) { mut v =>
+            rail_cell(mut v, p, FAVORITES_TAB, "Favorites", tab) { mut v =>
+                draw_icon(mut v, "star", if tab == FAVORITES_TAB { .StarFilled } else { .Star }, 18.0, p.popover_foreground)
+            }
+            rule(mut v, "line", p.border)
+            for provider in c.providers {
+                rail_cell(mut v, p, provider.id, harness_name(provider.id), tab) { mut v => draw_mark(mut v, app, provider.id, 20.0) }
+            }
+        }
+    }
+}
+
+priv fn rail_cell(mut v: ui.View<Msg>, p: Palette, id: str, name: str, tab: str, mark: |mut ui.View<Msg>| -> ()) {
+    let on = id == tab
+    v.row(id, ui.Box { w: .Fixed(RAIL_CELL), h: .Fixed(RAIL_CELL), align: .Center, style: row_style(mut v, p, on) }) { mut v =>
+        v.on_click(.ModelPickerTab(id.clone()))
+        v.describe_label(name)
+        v.row("mark", ui.Box { w: .Fixed(RAIL_CELL - 3.0), h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 3.0 } }) { mut v => mark(mut v) }
+        if on { v.rect("on", ui.Box { w: .Fixed(3.0), h: .Fixed(20.0), style: v.style(ui.Style { bg: .Some(p.foreground), radius: 2.0 }) }) }
+    }
+}
+
+priv fn models_column(mut v: ui.View<Msg>, app: App, p: Palette, c: PickerChoice) {
+    let rows = app.listed_models(c)
+    let at = app.model_row_at(c, rows)
+    let finding = app.is_finding_model()
+    let full = !(c.from is .Default(_))
+    let quick = full && !finding && app.picker_tab(c) == FAVORITES_TAB
+    v.col("models", ui.Box { h: .Fill }) { mut v =>
+        if full {
+            v.row("search", ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                draw_icon(mut v, "icon", .Search, 16.0, p.muted_foreground)
+                typed(mut v, p, "model-picker-search", "Search models…", app.model_picker_query, FieldLook { h: 32.0, size: TEXT_SM, pad: 0.0, boxed: false }) { move text => .ModelPickerSearch(text) }
+                v.on_key(.Down, ui.Mods {}, .ModelPickerMove { down: true })
+                v.on_key(.Up, ui.Mods {}, .ModelPickerMove { down: false })
+                if at is .Some(i) { v.key(.Enter, ui.Mods {}, c.from.model_msg(rows[i].provider, rows[i].slug)) }
+            }
+            v.col("under", ui.Box { pad: ui.Insets.xy(12.0, 0.0) }) { mut v => rule(mut v, "line", p.border) }
+        }
+        v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+            v.col("rows", ui.Box { gap: 2.0, pad: ui.Insets.all(8.0) }) { mut v =>
+                for i in 0..rows.len() {
+                    let key: Option<u64> = if quick && i < QUICK_PICKS { .Some(i + 1) } else { .None }
+                    model_row(mut v, app, p, c, rows[i], i, at == .Some(i), key)
+                }
+                if finding {
+                    let more = app.found_models(c.providers).1
+                    if rows.is_empty() { menu_label(mut v, p, "No models match \"${app.model_picker_query.trim()}\"") }
+                    if more > 0 { menu_label(mut v, p, "+$more more") }
+                } else if c.providers.is_empty() {
+                    menu_label(mut v, p, "No AI providers available")
+                } else if quick && rows.is_empty() {
+                    menu_label(mut v, p, "No favorites yet")
+                } else if !quick && !rows.is_empty() {
+                    show_all_row(mut v, app, p, c, rows[0].provider)
+                }
+            }
+        }
+    }
+}
+
+priv fn show_all_row(mut v: ui.View<Msg>, app: App, p: Palette, c: PickerChoice, id: str) {
+    for provider in c.providers {
+        if provider.id != id || provider.models.len() <= PICKER_COLLAPSED_LIMIT { continue }
+        let label = if app.expanded_providers.contains(id) { "Show fewer" } else { "Show all ${provider.models.len()} models" }
+        v.row("all", ui.Box { h: .Fixed(32.0), align: .Center, style: row_style(mut v, p, false), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.on_click(.ModelPickerToggleExpand(id.clone()))
+            v.describe_label(label)
+            say(mut v, "text", label, TEXT_SM, REGULAR, p.muted_foreground)
+        }
+    }
+}
+
+/// One model to pick. `key` is the digit that picks it from the keyboard.
+priv fn model_row(mut v: ui.View<Msg>, app: App, p: Palette, c: PickerChoice, entry: ModelEntry, ix: u64, at: bool, key: Option<u64>) {
+    let on = c.has(entry)
+    let msg = c.from.model_msg(entry.provider, entry.slug)
+    let hint = match key { .Some(n) => if app.is_macos { "⌘$n" } else { "Ctrl $n" }, .None => "" }
+    let small = font_for(TEXT_XS, MEDIUM)
+    let hint_w = if hint.is_empty() { 0.0 } else { v.measure_text(hint, small) + 8.0 }
+    let starred = !(c.from is .Default(_)) && !entry.slug.is_empty()
+    let room = MODELS_W - 32.0 - 24.0 - (if on { 22.0 } else { 0.0 }) - (if starred { 28.0 } else { 0.0 }) - (if hint.is_empty() { 0.0 } else { hint_w + 8.0 })
+    let name_room = if entry.source.is_empty() { room } else { room - 64.0 }
+    v.row("m$ix", ui.Box { h: .Fixed(32.0), gap: 8.0, align: .Center, style: row_style(mut v, p, on || at), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.on_click(msg)
+        v.describe_label(entry.name)
+        draw_mark(mut v, app, entry.provider, 16.0)
+        let name = cut(mut v, entry.name, name_room, font_for(TEXT_SM, REGULAR))
+        say(mut v, "name", name, TEXT_SM, REGULAR, p.popover_foreground)
+        if on { draw_icon(mut v, "on", .Check, 14.0, p.popover_foreground) }
+        if !entry.source.is_empty() {
+            let left = room - v.measure_text(name, font_for(TEXT_SM, REGULAR)) - 16.0
+            say_within(mut v, "source", entry.source, left, TEXT_XS, REGULAR, p.muted_foreground)
+        }
+        v.space()
+        if starred { star_button(mut v, app, p, entry, 20.0, 12.0) }
+        if !hint.is_empty() {
+            v.row("key", ui.Box { w: .Fixed(hint_w), h: .Fixed(20.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(p.card), radius: 4.0 }) }) { mut v =>
+                say(mut v, "text", hint, TEXT_XS, MEDIUM, p.muted_foreground)
+            }
+        }
+    }
+    if key is .Some(n) { v.key(.Char { ch: digit(n) }, ui.Mods { cmd: true }, c.from.model_msg(entry.provider, entry.slug)) }
+}
+
+priv fn digit(n: u64) -> std.text.Char {
+    for c in "$n".chars() { return c }
+    '0'
+}
+
+priv fn star_button(mut v: ui.View<Msg>, app: App, p: Palette, entry: ModelEntry, side: f32, size: f32, justify: ui.Justify = .Center) {
+    let on = app.provider_prefs.is_favorite(entry.provider, entry.slug)
+    let hover = v.style(ui.Style { radius: 4.0, hover_bg: .Some(p.border) })
+    v.row("fav", ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify, style: hover }) { mut v =>
+        v.on_click(.ToggleFavoriteModel { provider: entry.provider.clone(), model: entry.slug.clone() })
+        v.describe_label(if on { "Unstar ${entry.name}" } else { "Star ${entry.name}" })
+        draw_icon(mut v, "star", if on { .StarFilled } else { .Star }, size, if on { p.popover_foreground } else { p.muted_foreground })
+    }
+}
+
+/// What the chosen model can be set to, one list for each of its options.
+priv fn options_column(mut v: ui.View<Msg>, p: Palette, c: PickerChoice, options: [core.domain.ProviderOptionDescriptor]) {
+    let model = match c.selected { .Some(m) => core.domain.model_short_label(m), .None => "" }
+    v.col("options", ui.Box { w: .Fixed(OPTIONS_W), h: .Fill }) { mut v =>
+        let (_, first, _) = choices_of(options[0], c.options)
+        v.row("head", ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            say(mut v, "label", first, TEXT_SM, REGULAR, p.muted_foreground)
+            v.space()
+            let room = OPTIONS_W - 32.0 - v.measure_text(first, font_for(TEXT_SM, REGULAR))
+            say_within(mut v, "model", model, room, TEXT_XS, REGULAR, p.muted_foreground)
+        }
+        v.col("under", ui.Box { pad: ui.Insets.xy(12.0, 0.0) }) { mut v => rule(mut v, "line", p.border) }
+        v.scroll("levels", ui.Box { h: .Fill }) { mut v =>
+            v.col("rows", ui.Box { gap: 2.0, pad: ui.Insets.all(8.0) }) { mut v =>
+                for i in 0..options.len() {
+                    let (id, label, choices) = choices_of(options[i], c.options)
+                    if i > 0 { menu_label(mut v, p, label) }
+                    for n in 0..choices.len() {
+                        let choice = choices[n]
+                        v.row("o$i-$n", ui.Box { h: .Fixed(32.0), align: .Center, style: row_style(mut v, p, choice.on), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                            v.on_click(c.from.option_msg(id, choice.value))
+                            v.describe_label("$label ${choice.label}")
+                            say(mut v, "text", choice.label, TEXT_SM, REGULAR, p.popover_foreground)
+                            v.space()
+                            if choice.on { draw_icon(mut v, "on", .Check, 14.0, p.popover_foreground) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn speed_switch(mut v: ui.View<Msg>, p: Palette, c: PickerChoice) {
+    let fast = c.options.get_cloned("fastMode") == .Some("true")
+    let frame = v.style(ui.Style { border: .Some(p.border), border_w: 1.0, radius: 8.0 })
+    v.row("speed", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, style: frame, pad: ui.Insets.all(2.0) }) { mut v =>
+        for (name, on, value) in [("Standard", !fast, "false"), ("Fast", fast, "true")] {
+            let color = if on { p.popover_foreground } else { p.muted_foreground }
+            v.row(name, ui.Box { w: .Hug, h: .Fixed(24.0), gap: 4.0, align: .Center, style: row_style(mut v, p, on), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.on_click(c.from.option_msg("fastMode", .Some(value.clone())))
+                v.describe_label(name)
+                v.describe_radio(on)
+                if name == "Fast" { draw_icon(mut v, "zap", .Zap, 12.0, color) }
+                say(mut v, "text", name, TEXT_XS, MEDIUM, color)
+            }
+        }
+    }
+}
+
+priv fn phone_models(mut v: ui.View<Msg>, app: App, p: Palette, c: PickerChoice) {
+    let w = v.vp().w - 40.0
+    if c.from is .Default(_) {
+        let all = entries_of(c.providers[0])
+        phone_rows(mut v, app, p, c, "models", app.short_list(c, all), w)
+        show_all_row(mut v, app, p, c, c.providers[0].id)
+        phone_options(mut v, p, c, w)
+        return
+    }
+    v.row("search", ui.Box { h: .Fixed(40.0), gap: 8.0, align: .Center, style: v.style(ui.Style { bg: .Some(p.card), radius: 8.0 }), pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        draw_icon(mut v, "icon", .Search, 16.0, p.muted_foreground)
+        typed(mut v, p, "model-picker-search", "Search models…", app.model_picker_query, FieldLook { h: 36.0, size: TEXT_BASE, pad: 0.0, boxed: false }) { move text => .ModelPickerSearch(text) }
+    }
+    if app.is_finding_model() {
+        let (rows, more) = app.found_models(c.providers)
+        phone_rows(mut v, app, p, c, "found", rows, w)
+        if rows.is_empty() { menu_label(mut v, p, "No models match \"${app.model_picker_query.trim()}\"") }
+        if more > 0 { menu_label(mut v, p, "+$more more") }
+    } else {
+        let favorites = app.favorite_entries(c.providers)
+        if !favorites.is_empty() {
+            v.row("favorites", ui.Box { h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
+                draw_icon(mut v, "star", .StarFilled, 16.0, p.popover_foreground)
+                say(mut v, "name", "Favorites", TEXT_SM, MEDIUM, p.muted_foreground)
+                v.describe_heading()
+            }
+            phone_rows(mut v, app, p, c, "starred", favorites, w)
+        }
+        for provider in c.providers { phone_group(mut v, app, p, c, provider, w) }
+        if c.providers.is_empty() { menu_label(mut v, p, "No AI providers available") }
+        phone_options(mut v, p, c, w)
+    }
+}
+
+priv fn phone_manage(mut v: ui.View<Msg>, p: Palette) {
+    rule(mut v, "foot-line", p.border)
+    v.row("manage", ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center, style: row_style(mut v, p, false) }) { mut v =>
+        v.on_click(.OpenSettings(.Providers))
+        v.describe_label("Manage providers…")
+        draw_icon(mut v, "icon", .Settings, 16.0, p.muted_foreground)
+        say(mut v, "text", "Manage providers…", TEXT_BASE, REGULAR, p.muted_foreground)
+        v.space()
+        draw_icon(mut v, "go", .ChevronRight, 16.0, p.muted_foreground)
+    }
+}
+
+/// A provider with its models under it, or only how many there are while it is closed.
+priv fn phone_group(mut v: ui.View<Msg>, app: App, p: Palette, c: PickerChoice, provider: core.domain.ServerProvider, w: f32) {
+    let open = app.expanded_providers.contains(provider.id)
+    let name = harness_name(provider.id)
+    v.row("g-${provider.id}", ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center, style: row_style(mut v, p, false) }) { mut v =>
+        v.on_click(.ModelPickerToggleExpand(provider.id.clone()))
+        v.describe_label(if open { "Hide $name models" } else { "Show $name models" })
+        draw_mark(mut v, app, provider.id, 16.0)
+        say(mut v, "name", name, TEXT_SM, MEDIUM, p.muted_foreground)
+        v.space()
+        if !open && provider.models.len() > 0 { say(mut v, "count", "${provider.models.len()}", TEXT_XS, REGULAR, p.muted_foreground) }
+        draw_icon(mut v, "way", if open { .ChevronDown } else { .ChevronRight }, 16.0, p.muted_foreground)
+    }
+    if open { phone_rows(mut v, app, p, c, "r-${provider.id}", entries_of(provider), w) }
+}
+
+priv fn phone_rows(mut v: ui.View<Msg>, app: App, p: Palette, c: PickerChoice, key: str, rows: [ModelEntry], w: f32) {
+    v.col(key, ui.Box {}) { mut v =>
+        for i in 0..rows.len() {
+            let entry = rows[i]
+            let on = c.has(entry)
+            let starred = !(c.from is .Default(_)) && !entry.slug.is_empty()
+            let room = w - (if starred { 52.0 } else { 8.0 }) - (if on { 24.0 } else { 0.0 })
+            let name_room = if entry.source.is_empty() { room } else { room - 64.0 }
+            v.row("m$i", ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center }) { mut v =>
+                v.on_click(c.from.model_msg(entry.provider, entry.slug))
+                v.describe_label(entry.name)
+                let name = cut(mut v, entry.name, name_room, font_for(TEXT_BASE, REGULAR))
+                say(mut v, "name", name, TEXT_BASE, REGULAR, p.popover_foreground)
+                if on { draw_icon(mut v, "on", .Check, 16.0, p.popover_foreground) }
+                if !entry.source.is_empty() {
+                    let left = room - v.measure_text(name, font_for(TEXT_BASE, REGULAR)) - 16.0
+                    say_within(mut v, "source", entry.source, left, TEXT_XS, REGULAR, p.muted_foreground)
+                }
+                v.space()
+                if starred { star_button(mut v, app, p, entry, 44.0, 18.0, .End) }
+            }
+            rule(mut v, "l$i", p.border)
+        }
+    }
+}
+
+priv fn phone_options(mut v: ui.View<Msg>, p: Palette, c: PickerChoice, w: f32) {
+    let options = c.listed_options()
+    for i in 0..options.len() {
+        let (id, label, choices) = choices_of(options[i], c.options)
+        v.col_at("opt", i, ui.Box { gap: 8.0, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+            say(mut v, "label", label, TEXT_SM, MEDIUM, p.muted_foreground)
+            option_pills(mut v, p, c, id, label, choices, w)
+        }
+    }
+    if c.has_speed() {
+        v.row("speed-row", ui.Box { h: .Fixed(44.0), align: .Center }) { mut v =>
+            say(mut v, "label", "Speed", TEXT_SM, MEDIUM, p.muted_foreground)
+            v.space()
+            speed_switch(mut v, p, c)
+        }
+    }
+}
+
+/// The choices of one option, on as many lines as they need.
+priv fn option_pills(mut v: ui.View<Msg>, p: Palette, c: PickerChoice, id: str, label: str, choices: [OptionChoice], w: f32) {
+    let font = font_for(TEXT_SM, MEDIUM)
+    let lines: Vec<Vec<u64>> = [[]]
+    let used: f32 = 0.0
+    for i in 0..choices.len() {
+        let pill_w = std.f32.ceil(v.measure_text(choices[i].label, font)) + 26.0
+        if used > 0.0 && used + pill_w > w {
+            lines.push([])
+            used = 0.0
+        }
+        lines[lines.len() - 1].push(i)
+        used += pill_w + 6.0
+    }
+    v.col("pills", ui.Box { gap: 6.0 }) { mut v =>
+        for n in 0..lines.len() {
+            v.row_at("line", n, ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+                for i in lines[n] {
+                    let choice = choices[i]
+                    let ground = if choice.on { p.primary } else { p.card }
+                    let style = v.style(ui.Style { bg: .Some(ground), border: .Some(if choice.on { p.primary } else { p.border }), border_w: 1.0, radius: 6.0 })
+                    v.row_ix(i, ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, style, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                        v.on_click(c.from.option_msg(id, choice.value))
+                        v.describe_label("$label ${choice.label}")
+                        say(mut v, "text", choice.label, TEXT_SM, MEDIUM, if choice.on { p.primary_foreground } else { p.muted_foreground })
+                    }
+                }
+            }
+        }
+    }
+}

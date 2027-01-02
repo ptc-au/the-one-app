@@ -551,6 +551,39 @@ test "theme preference persists in SQLite cache across restarts" {
     }
 }
 
+priv fn chosen_providers() -> ProviderPrefs {
+    let prefs = ProviderPrefs {}
+    prefs.toggle_provider("cursor")
+    prefs.toggle_favorite("claude-code", "claude-opus-5-6")
+    prefs.toggle_favorite("codex", "gpt-6.3-astra")
+    prefs.default_models.insert("codex", "gpt-6.2-sol")
+    prefs.default_efforts.insert("codex", "high")
+    prefs
+}
+
+test "provider choices are kept across restarts, and ones that can't be read count as none" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate_cache()?
+        assert load_provider_prefs()?.is_none()
+        let prefs = chosen_providers()
+        save_provider_prefs(prefs)?
+        let back = load_provider_prefs()? ?? { assert false; return }
+        assert back == prefs && !back.is_enabled("cursor") && back.is_favorite("codex", "gpt-6.3-astra")
+
+        prefs.toggle_provider("cursor")
+        prefs.toggle_favorite("claude-code", "claude-opus-5-6")
+        save_provider_prefs(prefs)?
+        assert load_provider_prefs()? == .Some(prefs.clone())
+        assert prefs.is_enabled("cursor") && prefs.favorites.len() == 1 && load_theme()?.is_none()
+
+        // Saved before a field was added.
+        sql"UPDATE prefs SET value = '{\"disabled_providers\":[\"pi\"]}' WHERE key = 'provider_prefs'".exec()?
+        assert load_provider_prefs()? == .Some(ProviderPrefs { disabled_providers: ["pi"] })
+        sql"UPDATE prefs SET value = 'not json' WHERE key = 'provider_prefs'".exec()?
+        assert load_provider_prefs()?.is_none()
+    }
+}
+
 test "a new database on a server replaces what the cache has from the old one" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
         migrate_cache()?
@@ -688,6 +721,7 @@ priv fn fill_cache() needs { sql.Db } fails { CacheError, core.domain.DomainErro
         save_network(net)?
     }
     save_theme(.Light)?
+    save_provider_prefs(chosen_providers())?
     pin_thread(NetworkId.new("https://a.example"), chat("s-2"), 10)?
     pin_thread(NetworkId.new("https://a.example"), chat("s-1"), 20)?
 }
@@ -701,6 +735,7 @@ priv fn assert_cache_kept() needs { sql.Db } fails { CacheError, sql.Error } {
         assert net.channel_reads.get_cloned(core.domain.ChannelId.new("general")) == .Some(7)
     }
     assert load_theme()? == .Some(.Light)
+    assert load_provider_prefs()? == .Some(chosen_providers())
     assert load_pinned_threads(NetworkId.new("https://a.example"))? == [chat("s-2"), chat("s-1")]
     assert !table_names()?.any(|t| t.starts_with("_one_recovery_"))
 }

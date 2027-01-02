@@ -22,6 +22,7 @@ priv fn run(args: Args, dir: str, workdir: str)
     let explicit_person = args.person is .Some(p) && !p.is_empty()
     let initial_theme: core.client.ThemeMode = if args.light { .Light } else { core.client.load_theme()? ?? .Dark }
     let model = app.ui.App.new(initial_theme, .Desktop, id_seed()?)
+    if core.client.load_provider_prefs()? is .Some(prefs) { model.restore_provider_prefs(prefs) }
     model.local_coding = true
     model.is_macos = std.os.target() is .MacOs
     model.restore(core.client.load_networks()?)
@@ -371,6 +372,9 @@ priv fn carry_out(
             },
             .SaveTheme { mode } => {
                 if err.is_ok() { err = try core.client.save_theme(mode) }
+            },
+            .SaveProviderPrefs { prefs } => {
+                if err.is_ok() { err = try core.client.save_provider_prefs(prefs) }
             },
             .ReadSecret { req_id, network, thing_id } => {
                 if model.state.network(network) is .Some(net) {

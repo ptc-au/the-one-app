@@ -803,7 +803,7 @@ priv fn draw_channel_members(mut v: ui.View<Msg>, app: App, p: Palette) {
         let x = std.num.max(rail_w + 12.0, pane_right - w - 12.0)
         let stacked = w < 420.0
         let spot = Spot { x, y: title_height(app) + TABS_H + 46.0 }
-        floating(mut v, p, spot, w, ui.Insets.zero()) { mut v =>
+        floating(mut v, p, spot, w, ui.Insets.zero(), 0.0) { mut v =>
             draw_members_lists(mut v, app, p, net, members, agents, stacked)
         }
     }

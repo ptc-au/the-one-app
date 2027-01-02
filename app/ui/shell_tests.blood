@@ -383,7 +383,7 @@ test "an open thread changes its agent and device on the server, and the next th
     defer s.scene.close()
     s.app.update(.Show(thread_page("s3")))
     s.redraw()
-    assert s.click("OpenCode") && s.click("GPT-6.3-Astra")
+    assert s.click("OpenCode") && s.click("Codex") && s.click("GPT-6.3-Astra")
     assert s.serve()? == [core.domain.Command.ConfigureThread {
         thread_id: chat("s3"), actor_id: .None, device_id: .None, harness: .Some("codex"), model: .Some("gpt-6.3-astra"),
     }]

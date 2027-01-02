@@ -104,6 +104,21 @@ priv fn shots() -> Vec<Shot> {
         Shot { name: "desktop-dark-settings-shortcuts", theme: .Dark, phone: false, msgs: [.Show(.Settings), .SettingsSection(.Shortcuts)] },
         Shot { name: "desktop-dark-share", theme: .Dark, phone: false, msgs: [.Share] },
         Shot { name: "desktop-light-share", theme: .Light, phone: false, msgs: [.Share] },
+        Shot { name: "desktop-dark-start-screen", theme: .Dark, phone: false, msgs: [] },
+        Shot { name: "desktop-dark-settings-providers", theme: .Dark, phone: false, msgs: [.OpenSettings(.Providers)] },
+        Shot { name: "desktop-dark-settings-providers-split", theme: .Dark, phone: false, w: 840.0, h: 800.0, msgs: [
+            thread("s3"), .OpenSplit(.Settings), .SettingsSection(.Providers), .ToggleProviderDetails("antigravity"),
+        ] },
+        Shot { name: "desktop-dark-settings-provider-defaults", theme: .Dark, phone: false, msgs: [
+            .OpenSettings(.Providers), .OpenProviderDefaults { provider: "claude-code", at: app.ui.Spot { x: 800.0, y: 200.0, h: 28.0 } },
+        ] },
+        Shot { name: "desktop-dark-model-picker", theme: .Dark, phone: false, msgs: starred([chip_menu()]) },
+        Shot { name: "desktop-dark-model-picker-opencode", theme: .Dark, phone: false, msgs: starred([chip_menu(), .ModelPickerTab("opencode")]) },
+        Shot { name: "desktop-light-model-picker", theme: .Light, phone: false, msgs: starred([chip_menu()]) },
+        Shot { name: "iphone-dark-settings-providers", theme: .Dark, phone: true, msgs: [.OpenSettings(.Providers), .ToggleProviderDetails("antigravity")] },
+        Shot { name: "iphone-se-dark-settings-providers", theme: .Dark, phone: true, w: 320.0, h: 568.0, msgs: [.OpenSettings(.Providers), .ToggleProviderDetails("antigravity")] },
+        Shot { name: "iphone-dark-model-picker", theme: .Dark, phone: true, msgs: starred([menu(.Harness, 0.0, 0.0)]) },
+        Shot { name: "iphone-se-dark-model-picker", theme: .Dark, phone: true, w: 320.0, h: 568.0, msgs: starred([menu(.Harness, 0.0, 0.0)]) },
         Shot { name: "desktop-dark-harness", theme: .Dark, phone: false, msgs: [.Draft("Write the release notes"), menu(.Harness, 400.0, 488.0)] },
         Shot { name: "desktop-dark-model-search", theme: .Dark, phone: false, msgs: [
             thread("s3"),
@@ -389,6 +404,7 @@ priv fn render(shot: Shot, path: str)
         model.local_coding = true
         seed_sample_coding(mut model)
     }
+    model.is_macos = true
     seed_sample_10c(mut model)
     for msg in shot.msgs { model.update(msg.clone()) }
     if shot.select_range is .Some((lo, hi)) {
@@ -427,9 +443,32 @@ priv fn render(shot: Shot, path: str)
     if !window.screenshot(path) { fail BadRender { why: "couldn't write $path" } }
 }
 
+/// The model menu as it opens from the start screen's composer.
+priv fn chip_menu() -> app.ui.Msg { .OpenPicker { picker: .Harness, at: app.ui.Spot { x: 364.0, y: 469.0, h: 28.0 } } }
+
+/// What was starred before `then`.
+priv fn starred(then: [app.ui.Msg]) -> Vec<app.ui.Msg> {
+    let out: Vec<app.ui.Msg> = [.PickHarnessModel { harness: "claude-code", model: "claude-opus-5-5" }, .PickNewModelOption { option_id: "effort", value: .Some("high") }]
+    for (provider, model) in [
+        ("claude-code", "claude-opus-5-5"), ("codex", "gpt-6.3-astra"), ("antigravity", "gemini-4-neon"),
+        ("opencode", "cloudflare-ai-gateway/deepseek-r1"), ("claude-code", "claude-sonnet-5-6"),
+    ] { out.push(.ToggleFavoriteModel { provider: provider.clone(), model: model.clone() }) }
+    for msg in then { out.push(msg.clone()) }
+    out
+}
+
 priv fn push_sample_ev(mut net: core.client.JoinedNetwork, move ev: core.domain.Event) {
     let seq = net.sync.last_seq + 1
     let _ = net.receive(.EventBatch { events: [core.domain.SequencedEvent { seq, event: ev }] })
+}
+
+priv fn provider_on(id: str, auth_status: core.domain.ProviderAuthStatus) -> core.domain.ServerProvider {
+    let known = core.domain.builtin_provider_snapshot(id) ?? core.domain.ServerProvider { id: id.clone(), driver_kind: id.clone(), display_name: id.clone(), installed: true, state: .Ready }
+    core.domain.ServerProvider { auth_status, ..known }
+}
+
+priv fn missing_provider(id: str) -> core.domain.ServerProvider {
+    core.domain.ServerProvider { installed: false, state: .Disabled, models: [], ..provider_on(id, .Unknown) }
 }
 
 priv fn seed_sample_10c(mut model: app.ui.App) {
@@ -527,32 +566,19 @@ priv fn seed_sample_10c(mut model: app.ui.App) {
             sub_provider: .Some("openrouter"),
         })
     }
-    let live_provs: Vec<core.domain.ServerProvider> = [
-        core.domain.builtin_provider_snapshot("claude-code") ?? core.domain.ServerProvider { id: "claude-code", driver_kind: "claudeAgent", display_name: "Claude Code", installed: true, state: .Ready },
-        core.domain.builtin_provider_snapshot("codex") ?? core.domain.ServerProvider { id: "codex", driver_kind: "codex", display_name: "Codex", installed: true, state: .Ready },
-        core.domain.ServerProvider {
-            id: "opencode",
-            driver_kind: "opencode",
-            display_name: "OpenCode",
-            installed: true,
-            state: .Ready,
-            models: oc_models,
-        },
-        core.domain.builtin_provider_snapshot("antigravity") ?? core.domain.ServerProvider { id: "antigravity", driver_kind: "antigravity", display_name: "Antigravity", installed: true, state: .Ready },
-        core.domain.ServerProvider {
-            id: "cursor",
-            driver_kind: "cursor",
-            display_name: "Cursor",
-            installed: false,
-            state: .Disabled,
-            message: .Some("cursor-agent not found"),
-            models: [],
-        },
+    let opencode = provider_on("opencode", .Authenticated)
+    opencode.models = oc_models
+    let on_laptop = [
+        provider_on("claude-code", .Authenticated), provider_on("codex", .Authenticated), opencode.clone(),
+        provider_on("antigravity", .Authenticated), provider_on("pi", .Unknown), missing_provider("cursor"),
     ]
-    let _ = model.receive(acme, .DeviceProvidersUpdated {
-        device_id: core.domain.DeviceId.new("ada-laptop"),
-        providers: live_provs,
-    })
+    let on_studio = [
+        provider_on("claude-code", .Authenticated), provider_on("codex", .Unauthenticated), opencode,
+        missing_provider("antigravity"), missing_provider("pi"), missing_provider("cursor"),
+    ]
+    for (device, providers) in [("ada-laptop", on_laptop), ("studio", on_studio)] {
+        let _ = model.receive(acme, .DeviceProvidersUpdated { device_id: core.domain.DeviceId.new(device), providers: providers.to_vec() })
+    }
 
     // Seed a rich AI Thread (`s-copy-demo`) showing collapsed tool steps, assistant reply + fenced code block with Copy,
     // user bubble with Copy, clean presence bar (no self pill), and error banner with Copy + Retry.

@@ -129,15 +129,16 @@ priv fn App.update_agent_config(
 }
 
 fn App.agent_pick_harness_model(mut app: App, network: core.client.NetworkId, id: core.domain.ThingId, harness: str, model: str) {
-    app.picker = .None
-    app.agent_picker_target = .None
-    app.model_picker_query = ""
-    app.expanded_providers = Set.new()
+    app.finish_model_pick(harness)
+    let .Some((net, thing)) = app.lookup_thing(network, id) else { return }
+    let Ok(now) = app.effective_agent_config(net.id, thing) else { return }
     let model_opt: Option<str> = if model.is_empty() { .None } else { .Some(model.clone()) }
+    let providers = core.client.providers_for_device(net, now.device_id)
+    let next = app.options_on_pick(providers, now.harness, harness, model_opt, Map.new())
     let _ = app.update_agent_config(network, id) { mut cfg =>
         if cfg.harness != harness {
-            cfg.model_options = Map.new()
-            cfg.effort = .None
+            cfg.model_options = next.clone()
+            cfg.effort = core.domain.synced_effort_from_options(next)
         }
         cfg.harness = harness.clone()
         cfg.model = model_opt.clone()
@@ -255,47 +256,6 @@ fn App.clear_thing_pending_for_network(mut app: App, network: core.client.Networ
         if key.starts_with(prefix) { keys.push(key.clone()) }
     }
     for k in keys { let _ = app.thing_pending.remove(k) }
-}
-
-/// Picker body for choosing an AI Agent's provider & model (live device catalog + search + dynamic options).
-priv fn agent_harness_rows(mut v: ui.View<Msg>, app: App, p: Palette) {
-    let .Some((net, thing)) = app.open_agent_thing() else { return }
-    let Ok(cfg) = app.effective_agent_config(net.id, thing) else {
-        menu_label(mut v, p, "Configuration is unreadable")
-        return
-    }
-    let providers = core.client.providers_for_device(net, cfg.device_id)
-    let selected_model = find_selected_model(providers.view_of(), cfg.harness, cfg.model)
-    let option_descs: Vec<core.domain.ProviderOptionDescriptor> = match selected_model {
-        .Some(m) => m.options.clone(),
-        .None => [],
-    }
-    let agent_opts = cfg.model_options.clone()
-    if core.domain.synced_effort_from_options(agent_opts).is_none() {
-        if cfg.effort is .Some(e) && !e.is_empty() { agent_opts.insert("effort", e.clone()) }
-    }
-    draw_model_picker_search(mut v, p, app.model_picker_query)
-    let show_options = app.model_picker_query.trim().is_empty() && option_descs.len() > 0
-    let net_id = net.id.clone()
-    let thing_id = thing.id.clone()
-    if show_options {
-        draw_dynamic_options(mut v, p, option_descs.view_of(), agent_opts) { opt_id, val =>
-            .AgentPickModelOption { network: net_id.clone(), id: thing_id.clone(), option_id: opt_id.clone(), value: val.clone() }
-        }
-    }
-    if app.state.viewport == .Phone {
-        draw_provider_model_list(mut v, app, p, providers.view_of(), cfg.harness, cfg.model, app.model_picker_query) { hid, slug =>
-            .AgentPickHarnessModel { network: net_id.clone(), id: thing_id.clone(), harness: hid.clone(), model: slug.clone() }
-        }
-    } else {
-        v.scroll("agent-models-scroll", ui.Box { max_h: 340.0 }) { mut v =>
-            v.col("models", ui.Box {}) { mut v =>
-                draw_provider_model_list(mut v, app, p, providers.view_of(), cfg.harness, cfg.model, app.model_picker_query) { hid, slug =>
-                    .AgentPickHarnessModel { network: net_id.clone(), id: thing_id.clone(), harness: hid.clone(), model: slug.clone() }
-                }
-            }
-        }
-    }
 }
 
 /// Picker body for choosing an AI Agent's device (including "Any online device").

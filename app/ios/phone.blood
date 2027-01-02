@@ -125,6 +125,7 @@ priv fn Phone.listen(mut phone: Phone) needs { std.os.Libc } {
         phone.waiting = false
         phone.surface.window.invalidate()
         if found.theme is .Some(mode) { phone.model.state.theme = mode }
+        if found.provider_prefs is .Some(prefs) { phone.model.restore_provider_prefs(prefs) }
         for nid in found.pinned.keys() {
             if found.pinned.get_cloned(nid) is .Some(pins) {
                 phone.model.restore_pinned_threads(nid, move pins)
@@ -278,6 +279,7 @@ priv fn Phone.carry_out(mut phone: Phone, handle: u64) needs { ui.WindowHost } {
                 phone.ask(.ForgetNetwork(network.clone()))
             },
             .SaveTheme { mode } => phone.ask(.SaveTheme(mode)),
+            .SaveProviderPrefs { prefs } => phone.ask(.SaveProviderPrefs(prefs.clone())),
             .ReadSecret { req_id, network, thing_id } => {
                 if phone.model.state.network(network) is .Some(net) {
                     phone.ask(.Ask {

@@ -1,0 +1,290 @@
+namespace app.ui
+
+priv fn provider_as(id: str, auth_status: core.domain.ProviderAuthStatus, installed: bool = true) -> core.domain.ServerProvider {
+    let known = core.domain.builtin_provider_snapshot(id) ?? core.domain.ServerProvider { id: id.clone(), driver_kind: id.clone(), display_name: id.clone(), installed, state: .Ready }
+    if installed { core.domain.ServerProvider { auth_status, ..known } } else { core.domain.ServerProvider { installed: false, state: .Disabled, models: [], ..known } }
+}
+
+/// The sample with two devices that said what they have: everything but Cursor here, and only two on the other.
+priv fn with_providers(viewport: core.client.Viewport) -> Screen fails { core.domain.DomainError } {
+    let s = screen(.Dark, viewport)?
+    let opencode = provider_as("opencode", .Authenticated)
+    for i in 0u64..20u64 { opencode.models.push(core.domain.ServerProviderModel { slug: "router/model-$i", name: "Router $i", sub_provider: .Some("router") }) }
+    let here = [
+        provider_as("claude-code", .Authenticated), provider_as("codex", .Authenticated), provider_as("antigravity", .Authenticated),
+        opencode, provider_as("pi", .Unknown), provider_as("cursor", .Unknown, false),
+    ]
+    let there = [provider_as("claude-code", .Authenticated), provider_as("codex", .Unauthenticated), provider_as("antigravity", .Unknown, false), provider_as("cursor", .Unknown, false)]
+    let _ = s.app.receive(acme_id(), .DeviceProvidersUpdated { device_id: core.domain.DeviceId.new("ada-laptop"), providers: here.to_vec() })
+    let _ = s.app.receive(acme_id(), .DeviceProvidersUpdated { device_id: core.domain.DeviceId.new("studio"), providers: there.to_vec() })
+    s.redraw()
+    s
+}
+
+priv fn Screen.open_models(mut s: Screen) {
+    s.app.update(.Show(page(acme_id(), "product")))
+    s.app.update(.OpenPicker { picker: .Harness, at: Spot { x: 364.0, y: 469.0, h: 28.0 } })
+    s.redraw()
+}
+
+priv fn Screen.saved_prefs(mut s: Screen) -> Option<core.client.ProviderPrefs> {
+    let out: Option<core.client.ProviderPrefs> = .None
+    for effect in s.app.take_effects() {
+        if effect is .SaveProviderPrefs { prefs } { out = .Some(prefs.clone()) }
+    }
+    out
+}
+
+/// Everything that can be read or clicked lies inside the window from side to side.
+priv fn Screen.fits(s: Screen, w: f32) -> bool {
+    for one in s.spoken() {
+        if s.scene.rect_of(one.id) is .Some(r) && r.w > 0.0 && (r.x < -0.5 || r.x + r.w > w + 0.5) { return false }
+    }
+    true
+}
+
+test "the start screen has the workspace picker and the composer, and no Things under it" {
+    for viewport in [core.client.Viewport.Desktop, core.client.Viewport.Phone] {
+        let s = screen(.Dark, viewport)?
+        defer s.scene.close()
+        assert s.says("What do you want to do?") && s.says("Switch workspace: Product") && s.says("Message Claude Code...")
+        for gone in ["Things", "From Acme", "Open Roadmap", "Turn off here", "Writing style"] { assert !s.says(gone) }
+    }
+}
+
+test "turning a provider off hides it from the desktop and phone pickers until it is on again" {
+    for viewport in [core.client.Viewport.Desktop, core.client.Viewport.Phone] {
+        let s = with_providers(viewport)?
+        defer s.scene.close()
+        let codex = if viewport == .Phone { "Show Codex models" } else { "Codex" }
+        s.open_models()
+        assert s.says(codex) && !s.says("Cursor") && !s.says("Show Cursor models")
+
+        s.app.update(.OpenSettings(.Providers))
+        s.redraw()
+        assert s.find("Use Codex") is .Some(t) && t.on
+        assert s.click("Use Codex")
+        assert s.saved_prefs() is .Some(prefs) && prefs.disabled_providers == ["codex"]
+        assert s.find("Use Codex") is .Some(t) && !t.on
+        s.open_models()
+        assert !s.says(codex)
+        s.app.update(.ModelPickerSearch("astra"))
+        s.redraw()
+        assert !s.says("GPT-6.3-Astra")
+
+        s.app.update(.OpenSettings(.Providers))
+        s.redraw()
+        assert s.click("Use Codex")
+        assert s.saved_prefs() is .Some(prefs) && prefs.disabled_providers.is_empty()
+        s.open_models()
+        assert s.says(codex)
+    }
+}
+
+test "turning off the next thread's provider moves it to one that is on" {
+    let s = with_providers(.Desktop)?
+    defer s.scene.close()
+    assert s.app.harness == "claude-code"
+    s.app.update(.ToggleProvider("claude-code"))
+    assert s.app.harness == "codex" && s.app.model == .Some("gpt-6.3-astra")
+    for id in ["codex", "antigravity", "opencode", "pi"] { s.app.update(.ToggleProvider(id.clone())) }
+    s.open_models()
+    assert s.click("Favorites") && s.says("No AI providers available")
+}
+
+test "a provider's default model and effort are saved, and new AI Threads start with them" {
+    let s = with_providers(.Desktop)?
+    defer s.scene.close()
+    s.app.update(.OpenSettings(.Providers))
+    s.redraw()
+    assert s.click("Claude Code default: Opus 5.6")
+    assert s.app.picker == .Some(.ProviderDefaults)
+    assert s.click("Sonnet 5.6") && s.click("Effort High")
+    let prefs = s.saved_prefs() ?? { assert false; return }
+    assert prefs.default_models.get_cloned("claude-code") == .Some("claude-sonnet-5-6") && prefs.default_efforts.get_cloned("claude-code") == .Some("high")
+    assert s.app.back() && s.app.picker.is_none()
+    s.redraw()
+    assert s.says("Claude Code default: Sonnet 5.6 · High")
+
+    s.app.update(.Show(page(acme_id(), "product")))
+    assert s.app.model == .Some("claude-sonnet-5-6") && s.app.effort == .Some("high")
+    // What is picked by hand is for one thread.
+    s.app.update(.PickNewHarnessModel { harness: "claude-code", model: "claude-opus-5-6" })
+    s.app.update(.Draft("Write the notes"))
+    s.app.update(.Send)
+    let sent = s.asked()
+    assert sent.len() == 3 && sent[1].1 is .ConfigureThread { model: .Some("claude-opus-5-6"), .. }
+    assert s.app.model == .Some("claude-sonnet-5-6") && s.app.effort == .Some("high")
+
+    // Going to another provider starts at its default, and so does a restart.
+    s.app.update(.PickDefaultEffort { provider: "codex", effort: .Some("low") })
+    s.app.update(.PickNewHarnessModel { harness: "codex", model: "gpt-6.2-sol" })
+    assert s.app.effort == .Some("low")
+    let fresh = sample_app(.Dark, .Desktop)?
+    fresh.restore_provider_prefs(prefs)
+    assert fresh.model == .Some("claude-sonnet-5-6") && fresh.effort == .Some("high")
+}
+
+test "each device says how a provider is on it, and Install only copies the command" {
+    let s = with_providers(.Desktop)?
+    defer s.scene.close()
+    s.app.update(.OpenSettings(.Providers))
+    s.redraw()
+    for said in ["Claude Code", "Codex", "Antigravity", "OpenCode", "Pi", "Cursor", "Signed in", "Not signed in", "Not installed", "Installed"] { assert s.says(said) }
+    let net = s.app.state.networks[0]
+    assert [one.status for one in provider_statuses(net, "antigravity")] == [ProviderStatus.SignedIn, ProviderStatus.NotInstalled]
+    assert !provider_statuses(net, "codex").any(|one| !one.device.capabilities.run_harness)
+    assert is_nowhere(provider_statuses(net, "cursor"))
+
+    let _ = s.app.take_effects()
+    assert s.click("Install")
+    let effects = s.app.take_effects()
+    assert effects.len() == 1 && effects[0] is .CopyText { text } && text == "curl https://cursor.com/install -fsS | bash"
+    assert s.says("Copied install command")
+    for id in PROVIDERS {
+        for platform in [core.domain.DevicePlatform.MacOS, core.domain.DevicePlatform.Windows, core.domain.DevicePlatform.Linux] { assert !install_command(id, platform).is_empty() }
+    }
+}
+
+test "a device that said nothing about its providers isn't shown as signed in" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.update(.OpenSettings(.Providers))
+    s.redraw()
+    assert !s.says("Signed in") && !s.says("Installed") && !s.says("Install")
+}
+
+test "Providers and the picker fit in a narrow split and on the smallest phones" {
+    let sizes: [(core.client.Viewport, f32, f32); 3] = [(.Desktop, 840.0, 800.0), (.Phone, 390.0, 844.0), (.Phone, 320.0, 568.0)]
+    for (viewport, w, h) in sizes {
+        let s = with_providers(viewport)?
+        defer s.scene.close()
+        s.scene.close()
+        s.scene = ui.Scene.open<Msg>(4096, w, h)
+        s.app.update(.Resized { w, h })
+        if viewport == .Desktop { s.app.update(.OpenSplit(.Settings)) } else { s.app.update(.Show(.Settings)) }
+        s.app.update(.SettingsSection(.Providers))
+        for id in ["antigravity", "cursor"] {
+            s.app.update(.ToggleProviderDetails(id.clone()))
+            s.redraw()
+            assert s.says("Not installed") && s.says("Install") && s.fits(w)
+        }
+        s.app.update(.OpenProviderDefaults { provider: "claude-code", at: Spot { x: w - 40.0, y: 300.0, h: 28.0 } })
+        s.redraw()
+        assert s.says("Effort Max") && s.fits(w)
+        s.open_models()
+        assert s.says("Search models…") && s.fits(w)
+    }
+}
+
+test "the desktop picker stars models, finds them across providers, and shows the options of the chosen one" {
+    let s = with_providers(.Desktop)?
+    defer s.scene.close()
+    s.open_models()
+    assert s.says("Favorites") && s.says("Opus 5.6") && !s.says("GPT-6.3-Astra")
+    assert s.click("Star Sonnet 5.6")
+    assert s.saved_prefs() is .Some(prefs) && prefs.is_favorite("claude-code", "claude-sonnet-5-6")
+    assert s.click("Codex") && s.click("Star GPT-6.3-Astra")
+
+    // It opens on the favorites once there are some, and a digit picks one.
+    s.open_models()
+    assert s.says("Unstar Sonnet 5.6") && s.says("Ctrl 2") && !s.says("Opus 5.5")
+    s.point(.Key { key: .Char { ch: '2' }, mods: ui.Mods { cmd: true } }, .Left)
+    assert s.app.picker.is_none() && s.app.harness == "codex" && s.app.model == .Some("gpt-6.3-astra")
+    s.open_models()
+    assert s.click("Unstar GPT-6.3-Astra") && !s.says("GPT-6.3-Astra Unstar")
+    assert s.saved_prefs() is .Some(prefs) && !prefs.is_favorite("codex", "gpt-6.3-astra")
+
+    s.app.update(.ModelPickerSearch("5.5"))
+    s.redraw()
+    assert s.says("Opus 5.5") && s.says("Haiku 5.5") && !s.says("Opus 5.6")
+    s.app.update(.ModelPickerSearch("sol"))
+    s.redraw()
+    assert s.says("GPT-6.2-Sol")
+    s.app.update(.ModelPickerTab("opencode"))
+    s.redraw()
+    assert s.says("Show all 22 models") && !s.says("Router 19")
+    assert s.click("Show all 22 models") && s.says("Router 19")
+}
+
+test "the options column and the speed switch follow the chosen model" {
+    let s = with_providers(.Desktop)?
+    defer s.scene.close()
+    s.app.update(.PickNewHarnessModel { harness: "claude-code", model: "claude-opus-5-5" })
+    s.open_models()
+    assert s.says("Effort Max") && s.says("Standard")
+    assert s.click("Fast") && s.app.model_options.get_cloned("fastMode") == .Some("true")
+    assert s.spoken().any(|one| one.text == "Fast" && one.on)
+    assert s.click("Effort Max") && s.app.effort == .Some("max") && s.app.picker == .Some(.Harness)
+
+    assert s.click("Codex") && s.click("GPT-6.3-Astra")
+    assert s.app.model_options.is_empty()
+    s.open_models()
+    assert s.says("Effort High") && !s.says("Effort Max") && !s.says("Fast")
+    s.app.update(.PickNewHarnessModel { harness: "claude-code", model: "claude-haiku-4-5" })
+    s.open_models()
+    assert s.says("Thinking On") && !s.says("Effort High")
+    s.app.update(.PickNewHarnessModel { harness: "antigravity", model: "gemini-4-neon" })
+    s.open_models()
+    assert s.says("Thought level High")
+}
+
+test "the picker works from the keyboard, and Escape, Back and a click outside close it" {
+    let s = with_providers(.Desktop)?
+    defer s.scene.close()
+    assert s.click("Opus 5.6") && s.app.picker == .Some(.Harness)
+    s.app.update(.ModelPickerSearch("gpt"))
+    s.redraw()
+    s.app.update(.ModelPickerMove { down: true })
+    assert s.app.model_picker_at == .Some(1)
+    assert s.app.take_reveal_scroll() is .Some((list, row)) && s.scene.rect_of(list).is_some() && s.scene.rect_of(row).is_some()
+    s.app.update(.ModelPickerMove { down: false })
+    s.app.update(.ModelPickerMove { down: false })
+    assert s.app.model_picker_at == .Some(3)
+    s.redraw()
+    s.app.update(.ModelPickerSearch(""))
+    s.redraw()
+    assert s.type_in("Search models…", "sol")
+    s.point(.Key { key: .Enter, mods: ui.Mods {} }, .Left)
+    assert s.app.picker.is_none() && s.app.harness == "codex" && s.app.model == .Some("gpt-6.2-sol")
+
+    s.open_models()
+    s.point(.Key { key: .Escape, mods: ui.Mods {} }, .Left)
+    assert s.app.picker.is_none()
+    s.open_models()
+    assert s.app.back() && s.app.picker.is_none() && s.app.state.view == page(acme_id(), "product")
+    s.open_models()
+    s.point(.Down { x: 1200.0, y: 700.0 }, .Left)
+    s.point(.Up { x: 1200.0, y: 700.0 }, .Left)
+    assert s.app.picker.is_none()
+}
+
+test "Manage providers opens the Providers settings on a desktop and on a phone" {
+    for viewport in [core.client.Viewport.Desktop, core.client.Viewport.Phone] {
+        let s = with_providers(viewport)?
+        defer s.scene.close()
+        s.open_models()
+        if viewport == .Desktop { assert s.click("Manage providers…") } else { s.app.update(.OpenSettings(.Providers)) }
+        assert s.app.picker.is_none() && s.app.state.view == .Settings && s.app.settings.section == .Providers
+        s.redraw()
+        assert s.says("Use Antigravity")
+    }
+}
+
+test "the phone's sheet groups models by provider, and stays up for the effort until Done" {
+    let s = with_providers(.Phone)?
+    defer s.scene.close()
+    s.open_models()
+    assert s.says("Hide Claude Code models") && s.says("Opus 5.6") && !s.says("GPT-6.3-Astra")
+    assert s.says("Show OpenCode models") && s.says("22") && !s.says("Router 3") && !s.says("Show Cursor models")
+    assert s.click("Hide Claude Code models") && !s.says("Sonnet 5.5")
+    assert s.click("Show Codex models") && s.click("Star GPT-6.3-Astra") && s.says("Favorites")
+    assert s.click("GPT-6.3-Astra") && s.app.harness == "codex" && s.app.picker == .Some(.Harness)
+    s.app.update(.ModelPickerSearch("haiku"))
+    s.redraw()
+    assert s.says("Haiku 5.5") && !s.says("Opus 5.6") && !s.says("Favorites")
+    s.app.update(.ModelPickerSearch(""))
+    s.redraw()
+    assert s.click("Effort High") && s.app.effort == .Some("high")
+    assert s.click("Done") && s.app.picker.is_none()
+}

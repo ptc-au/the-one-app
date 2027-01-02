@@ -36,7 +36,6 @@ priv fn draw_workspace(mut v: ui.View<Msg>, app: App, p: Palette, net: core.clie
                     v.row("trouble", ui.Box { pad: ui.Insets { left: 16.0, top: 8.0 } }) { mut v => problem(mut v, p, net.last_error) }
                 }
                 draw_slots(mut v, app, p, net)
-                draw_things(mut v, app, p, net, id)
             }
         }
     }
@@ -84,48 +83,6 @@ priv fn draw_slots(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.J
                 .Err(why) => problem(mut v, p, .Some(why.clone())),
             }
         }
-    }
-}
-
-priv fn draw_things(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, id: core.domain.WorkspaceId) {
-    let groups = core.client.thing_groups(net, id)
-    for i in 0..groups.len() {
-        let group = groups[i]
-        let here = group.from == id
-        v.col_at("things", i, ui.Box {}) { mut v =>
-            section(mut v, p, if here { "Things" } else { "From ${group.from_name}" })
-            for n in 0..group.things.len() {
-                let thing = group.things[n]
-                let action: Option<(str, Msg)> = if here || thing.kind == "device" { .None } else { .Some(("Turn off here", Msg.TurnOffHere(thing.id.clone()))) }
-                thing_row(mut v, app, p, net, n, thing, action)
-            }
-        }
-    }
-    let off = core.client.things_off_here(net, id)
-    if off.len() == 0 { return }
-    v.col("off", ui.Box {}) { mut v =>
-        section(mut v, p, "Off here")
-        for n in 0..off.len() { thing_row(mut v, app, p, net, n, off[n], .Some(("Turn on", Msg.TurnOnHere(off[n].id.clone())))) }
-    }
-}
-
-priv fn section(mut v: ui.View<Msg>, p: Palette, label: str) {
-    v.row("label", ui.Box { pad: ui.Insets { left: 16.0, top: 24.0, bottom: 4.0 } }) { mut v =>
-        say(mut v, "text", label, TEXT_XS, MEDIUM, p.muted_foreground)
-    }
-}
-
-priv fn thing_row(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, ix: u64, thing: core.domain.Thing, move action: Option<(str, Msg)>) {
-    let color = if thing.disabled { p.muted_foreground } else { p.foreground }
-    v.row_ix(ix, ui.Box { h: .Fixed(40.0), gap: 12.0, align: .Center, style: row_style(mut v, p, false), pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
-        v.on_click(.Show(.Thing { network: net.id.clone(), id: thing.id.clone() }))
-        v.describe_label("Open ${thing.name}")
-        draw_icon(mut v, "icon", thing_icon_in(net, thing), 16.0, p.muted_foreground)
-        say_within(mut v, "name", thing.name, if app.state.viewport == .Phone { 150.0 } else { 360.0 }, TEXT_SM, MEDIUM, color)
-        if device_is_online(net, thing) { dot(mut v, "online", p.success) }
-        v.space()
-        if action is .Some((label, msg)) { quiet_button(mut v, "toggle", label, TEXT_XS, p.muted_foreground, p.foreground, msg.clone()) }
-        if app.state.viewport == .Desktop { say(mut v, "kind", kind_name(thing.kind), TEXT_XS, REGULAR, p.muted_foreground) }
     }
 }
 

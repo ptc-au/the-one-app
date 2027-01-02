@@ -195,15 +195,15 @@ test "the same workspace ID on two networks is two pages" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
     assert s.app.state.view == page(acme_id(), "product")
-    assert s.says("Open Roadmap")
+    assert s.says("Switch workspace: Product")
 
     assert s.click("Seeds")
     assert s.app.state.view == page(garden_id(), "product")
-    assert !s.says("Open Roadmap")
+    assert s.says("Switch workspace: Seeds")
 
     assert s.click("Product")
     assert s.app.state.view == page(acme_id(), "product")
-    assert s.says("Open Roadmap")
+    assert s.says("Switch workspace: Product")
 }
 
 test "an unsent draft stays on the page it was typed on" {
@@ -303,7 +303,7 @@ test "a thread starts on a usable device, and opens once the server has it" {
 
     assert s.click("Opus 5.6")
     assert s.says("Codex") && s.says("Antigravity") && s.says("Pi") && s.says("OpenCode") && s.says("Cursor")
-    assert s.type_in("Search models...", "astra") && s.click("GPT-6.3-Astra")
+    assert s.type_in("Search models…", "astra") && s.click("GPT-6.3-Astra")
     assert s.click("This device")
     assert !s.says("Yours")
     assert s.click("Studio Mac mini")
@@ -492,18 +492,17 @@ test "a picker opens right under its chip, by pointer and by keyboard" {
 test "an inherited Thing is turned off in one workspace, and on again" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
-    let page_scroll = ui.Id.root().child("root").child("window").child("body").child("page").child("page")
-    let _ = s.scene.set_host_scroll(page_scroll, 240.0, .Settled, 0u64)
-    s.redraw()
-    assert s.says("Tracker") && s.says("Writing style") && !s.says("Off here")
-    assert s.click("Turn off here")
+    let product = ws("product")
+    assert core.client.things_off_here(s.app.state.networks[0], product).is_empty()
+    s.app.update(.TurnOffHere(core.domain.ThingId.new("tracker")))
     let commands = s.serve()?
     assert commands.len() == 1
-    assert commands[0] is .CreateThing { workspace_id, override_of, disabled, .. } && workspace_id == ws("product") && override_of.is_some() && disabled
-    assert s.says("Off here")
-    assert s.click("Turn on")
+    assert commands[0] is .CreateThing { workspace_id, override_of, disabled, .. } && workspace_id == product && override_of.is_some() && disabled
+    let off = core.client.things_off_here(s.app.state.networks[0], product)
+    assert off.len() == 1 && off[0].name == "Tracker"
+    s.app.update(.TurnOnHere(off[0].id.clone()))
     assert s.serve()?.len() == 1
-    assert !s.says("Off here")
+    assert core.client.things_off_here(s.app.state.networks[0], product).is_empty()
 }
 
 test "a thread folds completed steps by real created_at_ms and expands on click, while showing live steps while working" {
@@ -1042,8 +1041,7 @@ test "Slice 10C: model picker dispatches ConfigureThread with harness and model"
     s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
     s.redraw()
     assert s.click("OpenCode")
-    assert s.says("Claude Code") && s.says("Sonnet 5.6")
-    assert s.click("Sonnet 5.6")
+    assert s.click("Claude Code") && s.click("Sonnet 5.6")
     assert s.serve()? == [core.domain.Command.ConfigureThread {
         thread_id: chat("s3"),
         actor_id: .None,
@@ -1398,7 +1396,7 @@ test "Wave 3: Inbox cards use stable keys, show full commands + all >4 options, 
     assert s.says("Server unreachable")
 }
 
-test "Wave 3: Mac Cmd+C does not send Ctrl+C, terminal paste emits TerminalPaste, ACP & rapid model switch, Share no-nav, multiline resize, no device override" {
+test "Wave 3: Mac Cmd+C does not send Ctrl+C, terminal paste emits TerminalPaste, ACP & rapid model switch, Share no-nav, multiline resize" {
     // 1. Mac Cmd+C must NOT send ^C; Ctrl+C on Mac DOES send ^C; Linux Cmd/Ctrl+C sends ^C.
     assert encode_terminal_key(.Char { ch: 'c' }, ui.Mods { cmd: true }, true) == ""
     assert encode_terminal_key(.Char { ch: 'v' }, ui.Mods { cmd: true }, true) == ""
@@ -1448,28 +1446,6 @@ test "Wave 3: Mac Cmd+C does not send Ctrl+C, terminal paste emits TerminalPaste
     s.app.update(.Resized { w: 1280.0, h: 820.0 })
     s.redraw()
     assert s.app.draft() == "line one\nline two"
-
-    // 6. Inherited Device Thing in workspace does NOT show "Turn off here".
-    s.app.update(.Show(.Workspace { network: acme_id(), id: ws("product") }))
-    s.redraw()
-    // Add an inherited device thing in global workspace and verify no TurnOffHere action is offered for it.
-    let seq = s.app.state.networks[0].sync.last_seq + 1
-    let _ = s.app.receive(acme_id(), .EventBatch { events: [
-        core.domain.SequencedEvent {
-            seq,
-            event: .ThingCreated {
-                id: core.domain.ThingId.new("dev-thing-global"),
-                workspace_id: core.domain.WorkspaceId.global(),
-                kind: "device",
-                name: "Global Mac Studio",
-                payload_json: "{}",
-                override_of: .None,
-                disabled: false,
-            },
-        },
-    ] })
-    s.redraw()
-    assert s.says("Global Mac Studio")
 }
 
 test "Slice 11B: channels lifecycle — create, unread to read, post, reactions, split thread replies, @mention agent, search, archive & restore" {
@@ -2783,8 +2759,8 @@ test "Slice T1: searchable model picker with 260 OpenCode models, Show all toggl
     let _ = s.app.receive(acme_id(), .DeviceProvidersUpdated { device_id: dev.clone(), providers: live_provs })
     assert core.client.models_for_device(s.app.state.networks[0], .Some(dev.clone()), "opencode").len() == 260
 
-    // Open thread s3 (opencode) and open model picker: OpenCode starts collapsed to 8 + "Show all 260 models";
-    // uninstalled/disabled Cursor is hidden because it is not the thread's selected harness.
+    // Open thread s3 (opencode) and open model picker: OpenCode starts collapsed to 7 + "Show all 260 models";
+    // uninstalled Cursor is hidden.
     s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
     s.app.update(.OpenScopedPicker {
         picker: .Harness,
@@ -2796,7 +2772,7 @@ test "Slice T1: searchable model picker with 260 OpenCode models, Show all toggl
     assert !s.says("Cursor") && !s.says("Not installed")
     assert !s.says("DeepSeek V4.1 Flash")
 
-    // On thread s5 (whose currently selected harness IS cursor), Cursor remains visible with its "Not installed" badge.
+    // It is hidden on thread s5 too, which runs with Cursor.
     s.app.update(.Show(.Thread { network: acme_id(), id: chat("s5") }))
     s.app.update(.OpenScopedPicker {
         picker: .Harness,
@@ -2804,7 +2780,8 @@ test "Slice T1: searchable model picker with 260 OpenCode models, Show all toggl
         at: Spot { x: 400.0, y: 700.0, h: 28.0 },
     })
     s.redraw()
-    assert s.says("Cursor") && s.says("Not installed")
+    assert s.app.picker_choice() is .Some(c) && !c.providers.any(|p| p.id == "cursor")
+    assert !s.says("Not installed")
 
     // Return to thread s3 for expansion + search assertions.
     s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))

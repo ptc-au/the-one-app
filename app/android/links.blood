@@ -16,6 +16,7 @@ priv enum NetCmd {
     SaveChannelRead { network: core.client.JoinedNetwork, channel: core.domain.ChannelId },
     ForgetNetwork(core.client.NetworkId),
     SaveTheme(core.client.ThemeMode),
+    SaveProviderPrefs(core.client.ProviderPrefs),
     ReadSecret {
         req_id: u64,
         network: core.client.NetworkId,
@@ -49,6 +50,7 @@ priv enum NetCmd {
 priv enum Said {
     Restored(Vec<core.client.JoinedNetwork>),
     RestoredTheme(core.client.ThemeMode),
+    RestoredProviderPrefs(core.client.ProviderPrefs),
     RestoredPinned { network: core.client.NetworkId, threads: Vec<core.domain.ThreadId> },
     Joined(Result<core.client.JoinedNetwork, str>),
     Up(core.client.NetworkId),
@@ -612,6 +614,11 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
             if (try core.client.load_theme()) is .Ok(.Some(mode)) {
                 tell(owner, .RestoredTheme(mode))
             }
+            match try core.client.load_provider_prefs() {
+                .Ok(.Some(prefs)) => tell(owner, .RestoredProviderPrefs(prefs)),
+                .Ok(.None) => {},
+                .Err(e) => log_warn("load_provider_prefs failed: $e"),
+            }
             if (try core.client.load_networks()) is .Ok(saved) && !saved.is_empty() {
                 for net in saved {
                     if (try core.client.load_pinned_threads(net.id)) is .Ok(pins) && !pins.is_empty() {
@@ -749,6 +756,13 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
                     match try core.client.save_theme(mode) {
                         .Ok(_) => { dirty = true },
                         .Err(e) => log_warn("save_theme failed: $e"),
+                    }
+                },
+                .Ok(.SaveProviderPrefs(prefs)) => {
+                    got_any = true
+                    match try core.client.save_provider_prefs(prefs) {
+                        .Ok(_) => { dirty = true },
+                        .Err(e) => log_warn("save_provider_prefs failed: $e"),
                     }
                 },
                 .Ok(.ReadSecret { req_id, network, base_url, token, person_id, device_id, thing_id }) => {

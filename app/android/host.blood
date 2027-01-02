@@ -252,6 +252,7 @@ priv fn apply_news(mut host: AndroidHost, move news: Said) needs { Bridge } {
     match move news {
         .Restored(saved) => { let _ = apply_restored(mut host.state.app, host.demo, move saved) },
         .RestoredTheme(mode) => { host.state.app.state.theme = mode },
+        .RestoredProviderPrefs(prefs) => host.state.app.restore_provider_prefs(prefs),
         .RestoredPinned { network, threads } => { host.state.app.restore_pinned_threads(network, move threads) },
         .Joined(result) => {
             // Joining again may bring a new token, which the network's link gets with the next Connect.
@@ -449,6 +450,7 @@ priv fn carry_out_effects(mut host: AndroidHost, handle: u64) needs { Bridge, ui
                 send_cmd(host.owner, .ForgetNetwork(network.clone()))
             },
             .SaveTheme { mode } => send_cmd(host.owner, .SaveTheme(mode)),
+            .SaveProviderPrefs { prefs } => send_cmd(host.owner, .SaveProviderPrefs(prefs.clone())),
             .ReadSecret { req_id, network, thing_id } => {
                 if host.state.app.state.network(network) is .Some(net) {
                     send_cmd(host.owner, .ReadSecret {

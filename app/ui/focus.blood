@@ -36,9 +36,9 @@ fn App.field_id(app: App, field: Focus, root: ui.Id) -> ui.Id {
         .Form => ["float", "popover", "dialog-scroll", "name"],
         .ThreadSchedule => ["float", "popover", "dialog-scroll", "thread-sched-cron"],
         .ModelSearch => if app.state.viewport == .Phone {
-            ["float", "popover", "sheet-scroll", "model-picker-search"]
+            ["float", "popover", "sheet-scroll", "search", "model-picker-search"]
         } else {
-            ["float", "popover", "model-picker-search"]
+            ["float", "popover", "cols", "models", "search", "model-picker-search"]
         },
         .Composer => {
             let in_side = app.has_active_split() && app.split_focused
@@ -180,6 +180,10 @@ pub fn App.take_reveal_scroll(mut app: App, focused: ui.Id = ui.Id.none(), base:
     let aux = app.scroll_aux
     app.scroll_aux = .None
     if aux == .None { return .None }
+    if aux == .ModelRow {
+        let list = walk_id(base, ["root", "float", "popover", "cols", "models"], ["list"])
+        return .Some((list, list.child("rows").child("m${app.model_picker_at ?? 0}")))
+    }
     let in_side = app.has_active_split() && match (aux, app.split) {
         (.VaultRotate, .Some(.Thing { network, id })) => app.secret_rotate_form is .Some(rf) && rf.network == network && rf.thing_id == id,
         (.DocComments, .Some(.Thing { network, id })) => app.doc_comments_open(network, id) && !(app.state.view is .Thing { network: mn, id: mid } && mn == network && mid == id),
@@ -214,7 +218,7 @@ pub fn App.take_reveal_scroll(mut app: App, focused: ui.Id = ui.Id.none(), base:
             }
             .Some((scroll_id, target_id))
         },
-        .None => .None,
+        .ModelRow | .None => .None,
     }
 }
 
@@ -542,14 +546,8 @@ pub fn App.thread_schedule_field_id(app: App, base: ui.Id = ui.Id.root()) -> ui.
     walk_id(base, ["root", "float", "popover", "dialog-scroll"], ["thread-sched-cron"])
 }
 
-/// The scene `ui.Id` of the "Search models..." input inside the AI Provider & Model picker (desktop popover & phone sheet).
-pub fn App.model_search_field_id(app: App, base: ui.Id = ui.Id.root()) -> ui.Id {
-    if app.state.viewport == .Phone {
-        walk_id(base, ["root", "float", "popover", "sheet-scroll"], ["model-picker-search"])
-    } else {
-        walk_id(base, ["root", "float", "popover"], ["model-picker-search"])
-    }
-}
+/// The scene `ui.Id` of the field that searches the model picker.
+pub fn App.model_search_field_id(app: App, base: ui.Id = ui.Id.root()) -> ui.Id { app.field_id(.ModelSearch, base.child("root")) }
 
 /// The text of the field that a phone's keyboard types in.
 pub fn App.field_text(app: App, focused: ui.Id = ui.Id.none(), base: ui.Id = ui.Id.root()) -> str {

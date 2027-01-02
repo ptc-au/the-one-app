@@ -45,6 +45,7 @@ fn App.go(mut app: App, page: core.client.ActiveView, beside: bool = false) {
         }
     }
     app.state.show(page.clone())
+    if page is .Workspace { .. } { app.use_provider_defaults() }
     app.arrived(beside)
 }
 

@@ -1,0 +1,336 @@
+namespace app.ui
+
+/// The providers that can be managed, in the order they are listed everywhere.
+priv const PROVIDERS: [str; 6] = ["claude-code", "codex", "antigravity", "opencode", "pi", "cursor"]
+
+/// Takes in the choices that were saved on this device.
+pub fn App.restore_provider_prefs(mut app: App, move prefs: core.client.ProviderPrefs) {
+    app.provider_prefs = prefs
+    app.use_provider_defaults()
+}
+
+fn App.save_provider_prefs(mut app: App) {
+    app.effects.push(.SaveProviderPrefs { prefs: app.provider_prefs.clone() })
+    app.use_provider_defaults()
+}
+
+/// The providers of a device that a picker offers: installed there, and not turned off by the device or the person.
+fn App.offered_providers(app: App, all: [core.domain.ServerProvider]) -> Vec<core.domain.ServerProvider> {
+    let on = [p.clone() for p in all if p.installed && p.state != .Disabled && app.provider_prefs.is_enabled(p.id)]
+    let out: Vec<core.domain.ServerProvider> = []
+    for id in PROVIDERS {
+        for p in on { if p.id == id { out.push(p.clone()) } }
+    }
+    for p in on { if !PROVIDERS.any(|id| id == p.id) { out.push(p.clone()) } }
+    out
+}
+
+/// What a provider starts with: the person's defaults where the device has them, or else the provider's own.
+fn App.provider_default(app: App, providers: [core.domain.ServerProvider], id: str) -> (Option<str>, Map<str, str>) {
+    let saved = app.provider_prefs.default_models.get_cloned(id)
+    let model: Option<str> = .None
+    for provider in providers {
+        if provider.id != id { continue }
+        for m in provider.models {
+            if saved == .Some(m.slug.clone()) { model = .Some(m.slug.clone()); break }
+            if model.is_none() || m.is_default { model = .Some(m.slug.clone()) }
+        }
+    }
+    (model, app.options_on_pick(providers, "", id, model, Map.new()))
+}
+
+/// The options to go on with when `from` changes to `to`. Another provider starts at its default effort if it has one.
+fn App.options_on_pick(app: App, providers: [core.domain.ServerProvider], from: str, to: str, model: Option<str>, options: Map<str, str>) -> Map<str, str> {
+    let next = options.clone()
+    if from != to
+        && app.provider_prefs.default_efforts.get_cloned(to) is .Some(effort)
+        && find_selected_model(providers, to, model) is .Some(m)
+        && core.domain.reasoning_option_of(m) is .Some(option)
+    {
+        next.insert(core.domain.option_descriptor_id(option), effort)
+    }
+    prune_model_options(providers, to, model, next)
+}
+
+/// Gives the next thread its defaults, unless the person picked something for it. A provider that was turned off is left.
+fn App.use_provider_defaults(mut app: App) {
+    let providers = match app.open_workspace_or_thread() {
+        .Some((net, workspace)) => core.client.providers_for_device(net, app.run_device(net, workspace).map({ move d => d.id })),
+        .None => [p for id in PROVIDERS if app.catalog_provider(id) is .Some(p)],
+    }
+    let prefs = app.provider_prefs
+    if !prefs.is_enabled(app.harness) {
+        let .Some(next) = app.offered_providers(providers).get_cloned(0) else { return }
+        app.harness = next.id
+    } else if app.run_picked || !prefs.default_models.contains(app.harness) && !prefs.default_efforts.contains(app.harness) {
+        return
+    }
+    let (model, options) = app.provider_default(providers, app.harness)
+    app.model = model
+    app.model_options = options
+    app.effort = core.domain.synced_effort_from_options(app.model_options)
+    app.run_picked = false
+}
+
+fn App.pick_default_model(mut app: App, provider: str, model: str) {
+    if model.is_empty() {
+        let _ = app.provider_prefs.default_models.remove(provider)
+    } else {
+        app.provider_prefs.default_models.insert(provider.clone(), model.clone())
+    }
+    app.save_provider_prefs()
+}
+
+fn App.pick_default_effort(mut app: App, provider: str, effort: Option<str>) {
+    match effort {
+        .Some(value) => { app.provider_prefs.default_efforts.insert(provider.clone(), value.clone()) },
+        .None => { let _ = app.provider_prefs.default_efforts.remove(provider) },
+    }
+    app.save_provider_prefs()
+}
+
+/// A provider as this device has it, or else as another device of the network does, or else as the app knows it.
+fn App.catalog_provider(app: App, id: str) -> Option<core.domain.ServerProvider> {
+    if app.settings_network() is .Some(net) {
+        let devices: Vec<core.domain.DeviceId> = [net.device_id.clone()]
+        for d in listed_devices(net) { devices.push(d.id.clone()) }
+        for device in devices {
+            for provider in net.sync.device_providers.get_cloned(device) ?? [] {
+                if provider.id == id && provider.installed && provider.models.len() > 0 { return .Some(provider.clone()) }
+            }
+        }
+    }
+    core.domain.builtin_provider_snapshot(id)
+}
+
+@derive(Copy, Eq)
+priv enum ProviderStatus { SignedIn, NotSignedIn, Installed, NotInstalled, Offline, Unknown }
+
+fn ProviderStatus.label(s: ProviderStatus) -> str {
+    match s {
+        .SignedIn => "Signed in",
+        .NotSignedIn => "Not signed in",
+        .Installed => "Installed",
+        .NotInstalled => "Not installed",
+        .Offline => "Offline",
+        .Unknown => "Unknown",
+    }
+}
+
+fn ProviderStatus.color(s: ProviderStatus, p: Palette) -> ui.Color {
+    match s {
+        .SignedIn | .Installed => p.success,
+        .NotSignedIn => p.warning,
+        .NotInstalled | .Offline | .Unknown => p.border,
+    }
+}
+
+priv struct ProviderOn { device: core.domain.Device, status: ProviderStatus }
+
+/// How a provider is on each device of the network that can run one.
+priv fn provider_statuses(net: core.client.JoinedNetwork, id: str) -> Vec<ProviderOn> {
+    let out: Vec<ProviderOn> = []
+    for device in listed_devices(net) {
+        if !device.capabilities.run_harness { continue }
+        let known = net.sync.device_providers.get_cloned(device.id) ?? []
+        let status: ProviderStatus = if known.is_empty() { if device.online { .Unknown } else { .Offline } } else { .NotInstalled }
+        for provider in known {
+            if provider.id != id || !provider.installed { continue }
+            status = match provider.auth_status {
+                .Authenticated => .SignedIn,
+                .Unauthenticated => .NotSignedIn,
+                .Unknown => .Installed,
+            }
+        }
+        out.push(ProviderOn { device: device.clone(), status })
+    }
+    out
+}
+
+/// The command that the provider's own site gives for installing it.
+priv fn install_command(id: str, platform: core.domain.DevicePlatform) -> str {
+    let windows = platform == .Windows
+    match id {
+        "claude-code" => if windows { "irm https://claude.ai/install.ps1 | iex" } else { "curl -fsSL https://claude.ai/install.sh | bash" },
+        "codex" => if windows { "irm https://chatgpt.com/codex/install.ps1 | iex" } else { "curl -fsSL https://chatgpt.com/codex/install.sh | sh" },
+        "antigravity" => if windows { "irm https://antigravity.google/cli/install.ps1 | iex" } else { "curl -fsSL https://antigravity.google/cli/install.sh | bash" },
+        "opencode" => if windows { "npm install -g opencode-ai" } else { "curl -fsSL https://opencode.ai/install | bash" },
+        "pi" => "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+        "cursor" => if windows { "irm 'https://cursor.com/install?win32=true' | iex" } else { "curl https://cursor.com/install -fsS | bash" },
+        _ => "",
+    }
+}
+
+priv fn draw_settings_providers(mut v: ui.View<Msg>, app: App, p: Palette, pane_w: f32) {
+    settings_header(mut v, p, "Providers", "")
+    let net = app.settings_network()
+    if net is .Some(one) { settings_network_bar(mut v, app, p, one.id) }
+    let compact = app.state.viewport == .Phone || pane_w < 480.0
+    v.col("providers", ui.Box {}) { mut v =>
+        for id in PROVIDERS {
+            let on = match net { .Some(one) => provider_statuses(one, id), .None => [] }
+            v.col(id, ui.Box { pad: ui.Insets { bottom: if compact { 0.0 } else { 8.0 } } }) { mut v =>
+                if compact { provider_card(mut v, app, p, net, id, on, pane_w) } else { provider_block(mut v, app, p, net, id, on, pane_w) }
+            }
+            rule(mut v, "line-$id", p.border)
+        }
+    }
+}
+
+/// Whether the devices are known, and none of them has the provider.
+priv fn is_nowhere(on: [ProviderOn]) -> bool {
+    on.len() > 0 && !on.any(|one| one.status != .NotInstalled)
+}
+
+priv fn provider_toggle(mut v: ui.View<Msg>, app: App, p: Palette, id: str) {
+    let on = app.provider_prefs.is_enabled(id)
+    draw_toggle_switch(mut v, p, "toggle", "Use ${harness_name(id)}", on, .ToggleProvider(id.clone()))
+    v.describe_switch(on)
+}
+
+/// A provider on a wide page, with every device under it.
+priv fn provider_block(mut v: ui.View<Msg>, app: App, p: Palette, net: Option<view core.client.JoinedNetwork>, id: str, on: [ProviderOn], pane_w: f32) {
+    let nowhere = is_nowhere(on)
+    v.row("head", ui.Box { h: .Fixed(44.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        draw_mark(mut v, app, id, 16.0)
+        say(mut v, "name", harness_name(id), TEXT_BASE, REGULAR, p.foreground)
+        v.space()
+        if nowhere {
+            install_part(mut v, app, p, id, on[0], "any", 200.0)
+        } else {
+            defaults_button(mut v, app, p, id, pane_w - 260.0)
+        }
+        provider_toggle(mut v, app, p, id)
+    }
+    if nowhere { return }
+    if net is .Some(one) { provider_devices(mut v, app, p, one, id, on, pane_w - 44.0, 36.0) }
+}
+
+/// A provider on a narrow page. A tap opens its defaults and its devices.
+priv fn provider_card(mut v: ui.View<Msg>, app: App, p: Palette, net: Option<view core.client.JoinedNetwork>, id: str, on: [ProviderOn], pane_w: f32) {
+    let open = app.settings.open_provider == id
+    v.row("head", ui.Box { h: .Fixed(64.0), gap: 12.0, align: .Center, style: row_style(mut v, p, false), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.on_click(.ToggleProviderDetails(id.clone()))
+        v.describe_label("${harness_name(id)} details")
+        draw_mark(mut v, app, id, 20.0)
+        v.col("about", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+            say(mut v, "name", harness_name(id), TEXT_BASE, REGULAR, p.foreground)
+            if on.len() > 0 {
+                let (status, where) = summary_of(net, on)
+                let text = if where.is_empty() { status.label() } else { "${status.label()} · $where" }
+                let fits = v.measure_text(text, font_for(TEXT_XS, MEDIUM)) <= pane_w - 192.0
+                v.row("status", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    dot(mut v, "dot", status.color(p))
+                    say(mut v, "text", if fits { text } else { status.label() }, TEXT_XS, MEDIUM, p.muted_foreground)
+                }
+            }
+        }
+        v.space()
+        provider_toggle(mut v, app, p, id)
+        draw_icon(mut v, "way", if open { .ChevronDown } else { .ChevronRight }, 16.0, p.muted_foreground)
+    }
+    if !open { return }
+    v.col("more", ui.Box { pad: ui.Insets { bottom: 8.0 } }) { mut v =>
+        if !is_nowhere(on) {
+            v.row("defaults", ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                say(mut v, "label", "Default", TEXT_SM, REGULAR, p.muted_foreground)
+                v.space()
+                defaults_button(mut v, app, p, id, pane_w - 120.0)
+            }
+        }
+        if net is .Some(one) { provider_devices(mut v, app, p, one, id, on, pane_w - 16.0, 8.0) }
+    }
+}
+
+/// The best status among the devices, and where it is.
+priv fn summary_of(net: Option<view core.client.JoinedNetwork>, on: [ProviderOn]) -> (ProviderStatus, str) {
+    let order: [ProviderStatus; 6] = [.SignedIn, .Installed, .NotSignedIn, .Unknown, .NotInstalled, .Offline]
+    for status in order {
+        let found = [one.device.clone() for one in on if one.status == status]
+        if found.is_empty() { continue }
+        if status != .SignedIn && status != .Installed && status != .NotSignedIn { return (status, "") }
+        if found.len() > 1 { return (status, "${found.len()} devices") }
+        return (status, match net { .Some(one) => device_display_name(one, found[0]), .None => "" })
+    }
+    (.Unknown, "")
+}
+
+/// A provider's default model and effort, which opens the list to choose them from.
+priv fn defaults_button(mut v: ui.View<Msg>, app: App, p: Palette, id: str, room: f32) {
+    let .Some(provider) = app.catalog_provider(id) else { return }
+    let (slug, options) = app.provider_default([provider.clone()], id)
+    let label = match find_selected_model([provider], id, slug) {
+        .Some(model) => {
+            let effort: Option<str> = match core.domain.reasoning_option_of(model) {
+                .Some(option) => core.domain.option_choice_label(option, options.get_cloned(core.domain.option_descriptor_id(option)) ?? ""),
+                .None => .None,
+            }
+            let name = core.domain.model_short_label(model)
+            if effort is .Some(level) { "$name · $level" } else { name }
+        },
+        .None => "Default",
+    }
+    let chosen = app.picker == .Some(.ProviderDefaults) && app.settings.defaults_for == id
+    v.row("defaults-open", ui.Box { w: .Hug, h: .Fixed(28.0), gap: 6.0, align: .Center, style: row_style(mut v, p, chosen), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.on_click(.OpenProviderDefaults { provider: id.clone(), at: Spot { x: v.vp().w / 2.0 - 132.0, y: v.vp().h / 3.0 } })
+        v.describe_label("${harness_name(id)} default: $label")
+        say_within(mut v, "text", label, room, TEXT_SM, REGULAR, p.muted_foreground)
+        draw_icon(mut v, "down", .ChevronDown, 16.0, p.muted_foreground)
+    }
+    let provider_id = id.clone()
+    v.on_input_masked(ui.InputMask.of(.Down).with(.Key)) { move e =>
+        match e.kind {
+            .Down { button: .Left, .. } | .Key { key: .Enter | .Space, .. } => .Send(.OpenProviderDefaults { provider: provider_id.clone(), at: below(e) }),
+            _ => .Pass,
+        }
+    }
+}
+
+priv fn provider_devices(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, id: str, on: [ProviderOn], w: f32, left: f32) {
+    for i in 0..on.len() {
+        let one = on[i]
+        let name = device_display_name(net, one.device)
+        // Too narrow for a name beside "Not installed" and its button.
+        if w < 300.0 && one.status == .NotInstalled {
+            v.row_at("device", i, ui.Box { h: .Fixed(32.0), gap: 8.0, align: .Center, pad: ui.Insets { left, right: 8.0 } }) { mut v =>
+                draw_icon(mut v, "icon", device_icon_for_network(net, one.device), 14.0, p.muted_foreground)
+                say_within(mut v, "name", name, w - 40.0, TEXT_SM, REGULAR, p.muted_foreground)
+            }
+            v.row_at("missing", i, ui.Box { h: .Fixed(32.0), gap: 8.0, align: .Center, pad: ui.Insets { left: left + 22.0, right: 8.0 } }) { mut v =>
+                install_part(mut v, app, p, id, one, one.device.id.as_str().to_owned(), w - 80.0)
+            }
+            continue
+        }
+        v.row_at("device", i, ui.Box { h: .Fixed(32.0), gap: 8.0, align: .Center, pad: ui.Insets { left, right: 8.0 } }) { mut v =>
+            draw_icon(mut v, "icon", device_icon_for_network(net, one.device), 14.0, p.muted_foreground)
+            let beside: f32 = if one.status == .NotInstalled { 190.0 } else { 60.0 + v.measure_text(one.status.label(), font_for(TEXT_SM, REGULAR)) }
+            say_within(mut v, "name", name, std.num.max(40.0, w - beside), TEXT_SM, REGULAR, p.muted_foreground)
+            v.space()
+            if one.status == .NotInstalled {
+                install_part(mut v, app, p, id, one, one.device.id.as_str().to_owned(), w - 80.0)
+            } else {
+                dot(mut v, "dot", one.status.color(p))
+                say(mut v, "status", one.status.label(), TEXT_SM, REGULAR, p.muted_foreground)
+            }
+        }
+    }
+}
+
+/// "Not installed" with a button that copies the command for it, and says so once it has.
+priv fn install_part(mut v: ui.View<Msg>, app: App, p: Palette, id: str, on: ProviderOn, place: str, room: f32) {
+    let key = "install:$id:$place"
+    if app.is_copied(key) {
+        draw_icon(mut v, "copied", .Check, 14.0, p.success)
+        say_within(mut v, "status", "Copied install command", room, TEXT_SM, REGULAR, p.foreground)
+        v.describe_live_polite()
+        return
+    }
+    dot(mut v, "dot", on.status.color(p))
+    say(mut v, "status", on.status.label(), TEXT_SM, REGULAR, p.muted_foreground)
+    let style = v.style(ui.Style { border: .Some(p.border), border_w: 1.0, radius: 6.0, hover_bg: .Some(p.accent), pressed_bg: .Some(p.accent) })
+    v.row("install", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, style, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        v.on_click(.CopyText { key, text: install_command(id, on.device.platform) })
+        v.describe_label("Install")
+        say(mut v, "text", "Install", TEXT_XS, MEDIUM, p.foreground)
+    }
+}

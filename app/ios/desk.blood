@@ -16,6 +16,7 @@ priv enum Job {
     SaveChannelRead { net: core.client.JoinedNetwork, channel: core.domain.ChannelId },
     ForgetNetwork(core.client.NetworkId),
     SaveTheme(core.client.ThemeMode),
+    SaveProviderPrefs(core.client.ProviderPrefs),
     SetThreadPin { network: core.client.NetworkId, thread_id: core.domain.ThreadId, pinned: bool, pinned_at_ms: i64 },
 }
 
@@ -23,6 +24,7 @@ priv enum Job {
 priv struct Cached {
     networks: Result<Vec<core.client.JoinedNetwork>, str>,
     theme: Option<core.client.ThemeMode> = .None,
+    provider_prefs: Option<core.client.ProviderPrefs> = .None,
     pinned: Map<core.client.NetworkId, Vec<core.domain.ThreadId>> = Map.new(),
 }
 
@@ -221,13 +223,14 @@ priv fn keep_on_disk(desk: Desk)
     provide { sql.sqlite.Open("${desk.data}/networks.db", .{}) } {
         core.client.migrate_cache()?
         let theme = core.client.load_theme()?
+        let provider_prefs = core.client.load_provider_prefs()?
         let loaded = core.client.load_networks()?
         let pinned: Map<core.client.NetworkId, Vec<core.domain.ThreadId>> = Map.new()
         for net in loaded {
             let pins = core.client.load_pinned_threads(net.id)?
             pinned.insert(net.id.clone(), move pins)
         }
-        let _ = desk.cached.send(Cached { networks: .Ok(move loaded), theme, pinned })
+        let _ = desk.cached.send(Cached { networks: .Ok(move loaded), theme, provider_prefs, pinned })
         app.links.Wake.wake()
         serve(desk.jobs, desk.said)
     }
@@ -257,6 +260,7 @@ priv fn save(job: Job) needs { sql.Db } fails { core.client.CacheError } {
         .SaveChannelRead { net, channel } => core.client.save_channel_read(net, channel)?,
         .ForgetNetwork(id) => core.client.forget_network(id)?,
         .SaveTheme(mode) => core.client.save_theme(mode)?,
+        .SaveProviderPrefs(prefs) => core.client.save_provider_prefs(prefs)?,
         .SetThreadPin { network, thread_id, pinned, pinned_at_ms } => {
             if pinned {
                 core.client.pin_thread(network, thread_id, pinned_at_ms)?
@@ -341,7 +345,7 @@ priv fn serve(jobs: std.sync.Channel<Job>, said: std.sync.Sink<app.links.Said>)
                     workers = stop_worker_for_network(move workers, id)
                     save(.ForgetNetwork(id.clone())) catch { core.client.CacheError.Sql(e) => std.sys.Stdio.eprintln("one: couldn't save to the cache: $e") }
                 },
-                .SaveNetwork(_) | .SaveMessages { .. } | .SaveLog { .. } | .SaveChannelMessages { .. } | .SaveChannelLog { .. } | .SaveChannelRead { .. } | .SaveTheme(_) | .SetThreadPin { .. } => {
+                .SaveNetwork(_) | .SaveMessages { .. } | .SaveLog { .. } | .SaveChannelMessages { .. } | .SaveChannelLog { .. } | .SaveChannelRead { .. } | .SaveTheme(_) | .SaveProviderPrefs(_) | .SetThreadPin { .. } => {
                     save(job) catch { core.client.CacheError.Sql(e) => std.sys.Stdio.eprintln("one: couldn't save to the cache: $e") }
                 },
             }

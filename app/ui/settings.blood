@@ -6,6 +6,7 @@ pub enum SettingsSection {
     Preferences,
     Shortcuts,
     Updates,
+    Providers,
     General,
     People,
     Plugins,
@@ -28,6 +29,10 @@ pub struct SettingsState {
     pub people_filter: str = "",
     pub plugins_query: str = "",
     pub plugins_filter: str = "",
+    /// On a narrow page, the provider whose details are open.
+    pub open_provider: str = "",
+    /// The provider that the open list of defaults is for.
+    pub defaults_for: str = "",
 }
 
 pub fn SettingsState.new() -> SettingsState {
@@ -52,6 +57,7 @@ priv fn settings_section_name(section: SettingsSection) -> str {
         .Preferences => "Preferences",
         .Shortcuts => "Keyboard shortcuts",
         .Updates => "Updates",
+        .Providers => "Providers",
         .General => "General",
         .People => "People and groups",
         .Plugins => "Plugins",
@@ -66,6 +72,7 @@ priv fn settings_section_icon(section: SettingsSection) -> Icon {
         .Preferences => .Monitor,
         .Shortcuts => .Terminal,
         .Updates => .CircleArrowUp,
+        .Providers => .Bot,
         .General => .Settings,
         .People => .UserPlus,
         .Plugins => .LayoutGrid,
@@ -202,6 +209,7 @@ priv fn draw_settings_index(mut v: ui.View<Msg>, app: App, p: Palette, w: f32) {
             settings_nav_row(mut v, app, p, .Preferences, phone)
             settings_nav_row(mut v, app, p, .Shortcuts, phone)
             settings_nav_row(mut v, app, p, .Updates, phone)
+            settings_nav_row(mut v, app, p, .Providers, phone)
             v.spacer("gap1", .Fill, .Fixed(8.0))
             settings_group_label(mut v, p, "Network")
             settings_nav_row(mut v, app, p, .General, phone)
@@ -250,6 +258,7 @@ priv fn draw_settings_detail(mut v: ui.View<Msg>, app: App, p: Palette, pane_w: 
         .Preferences => draw_settings_preferences(mut v, app, p, pane_w),
         .Shortcuts => draw_settings_shortcuts(mut v, app, p, pane_w),
         .Updates => draw_settings_updates(mut v, app, p, pane_w),
+        .Providers => draw_settings_providers(mut v, app, p, pane_w),
         .General => draw_settings_general(mut v, app, p, pane_w),
         .People => draw_settings_people(mut v, app, p, pane_w),
         .Plugins => draw_settings_plugins(mut v, app, p, pane_w),

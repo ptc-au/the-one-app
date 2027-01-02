@@ -1,0 +1,43 @@
+namespace core.client
+
+@derive(Eq, Show, std.Json)
+pub struct FavoriteModel { pub provider_id: str, pub model_id: str }
+
+/// What this person chose about AI providers. Kept on this device only.
+@derive(Eq, Show, std.Json)
+pub struct ProviderPrefs {
+    pub disabled_providers: Vec<str> = [],
+    /// In the order they were starred.
+    pub favorites: Vec<FavoriteModel> = [],
+    /// Model ID by provider ID.
+    pub default_models: Map<str, str> = Map.new(),
+    /// The chosen value of a model's reasoning option by provider ID.
+    pub default_efforts: Map<str, str> = Map.new(),
+}
+
+pub fn ProviderPrefs.is_enabled(prefs: ProviderPrefs, provider_id: str) -> bool {
+    !prefs.disabled_providers.contains(provider_id)
+}
+
+pub fn ProviderPrefs.toggle_provider(mut prefs: ProviderPrefs, provider_id: str) {
+    if prefs.is_enabled(provider_id) {
+        prefs.disabled_providers.push(provider_id.clone())
+    } else {
+        prefs.disabled_providers.retain { one => one != provider_id }
+    }
+}
+
+pub fn ProviderPrefs.is_favorite(prefs: ProviderPrefs, provider_id: str, model_id: str) -> bool {
+    for one in prefs.favorites {
+        if one.provider_id == provider_id && one.model_id == model_id { return true }
+    }
+    false
+}
+
+pub fn ProviderPrefs.toggle_favorite(mut prefs: ProviderPrefs, provider_id: str, model_id: str) {
+    if prefs.is_favorite(provider_id, model_id) {
+        prefs.favorites.retain { one => one.provider_id != provider_id || one.model_id != model_id }
+    } else {
+        prefs.favorites.push(FavoriteModel { provider_id: provider_id.clone(), model_id: model_id.clone() })
+    }
+}

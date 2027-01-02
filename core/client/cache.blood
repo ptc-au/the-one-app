@@ -289,6 +289,21 @@ pub fn load_theme() -> Option<ThemeMode> needs { sql.Db } fails { CacheError } {
     }
 }
 
+pub fn save_provider_prefs(prefs: ProviderPrefs) needs { sql.Db } fails { CacheError } {
+    let _ = sql"""
+        INSERT INTO prefs (key, value) VALUES ('provider_prefs', ${std.json.encode(prefs)})
+        ON CONFLICT (key) DO UPDATE SET value = excluded.value
+    """.exec() catch { e => fail CacheError.Sql(e) }
+}
+
+/// The saved provider choices. Ones that can't be read count as none saved, so that they don't keep the app from opening.
+pub fn load_provider_prefs() -> Option<ProviderPrefs> needs { sql.Db } fails { CacheError } {
+    let rows = sql"SELECT value FROM prefs WHERE key = 'provider_prefs'".query_as<PrefRow>() catch { e => fail CacheError.Sql(e) }
+    let .Some(row) = rows.get_cloned(0) else { return .None }
+    let prefs = std.json.decode<ProviderPrefs>(row.value) catch { std.json.Bad { .. } => return .None }
+    .Some(prefs)
+}
+
 /// Keeps a network, its snapshot and what was read in its channels. A new one goes last in the order. When its server has
 /// a new database, the messages, read marks and pins from the old one are dropped.
 pub fn save_network(net: JoinedNetwork) needs { sql.Db } fails { CacheError } {

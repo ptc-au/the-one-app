@@ -464,10 +464,17 @@ priv fn layer(mut v: ui.View<Msg>, dim: bool, box: ui.Box, body: |mut ui.View<Ms
     }
 }
 
+/// Whether what opens at `spot` goes above it: low in the window, or where `h` doesn't fit under it.
+priv fn opens_over(window_h: f32, spot: Spot, h: f32) -> bool {
+    if spot.h <= 0.0 { return false }
+    let under = window_h - spot.y - 8.0
+    spot.y > window_h * 0.6 || (h > under && spot.y - spot.h > under)
+}
+
 /// Puts `body` over the page at a spot, kept inside the window.
-priv fn floating(mut v: ui.View<Msg>, p: Palette, spot: Spot, w: f32, pad: ui.Insets, body: |mut ui.View<Msg>| -> ()) {
+priv fn floating(mut v: ui.View<Msg>, p: Palette, spot: Spot, w: f32, pad: ui.Insets, h: f32, body: |mut ui.View<Msg>| -> ()) {
     let x = std.num.clamp(spot.x, 8.0, std.num.max(8.0, v.vp().w - w - 8.0))
-    let over = spot.h > 0.0 && spot.y > v.vp().h * 0.6
+    let over = opens_over(v.vp().h, spot, h)
     let box = if over {
         ui.Box { justify: .End, pad: ui.Insets { left: x, bottom: v.vp().h - spot.y + spot.h + 8.0 } }
     } else {
@@ -483,25 +490,37 @@ priv fn floating(mut v: ui.View<Msg>, p: Palette, spot: Spot, w: f32, pad: ui.In
 
 /// A sheet that comes up from the bottom of a phone. Scrolls cleanly when the keyboard shrinks the viewport.
 priv fn sheet(mut v: ui.View<Msg>, app: App, p: Palette, title: str, body: |mut ui.View<Msg>| -> ()) {
+    sheet_with_foot(mut v, app, p, title, false, 0.0, body, { mut _ => })
+}
+
+/// A sheet with an optional Done, and a foot of `foot_h` that stays put while `body` scrolls.
+priv fn sheet_with_foot(mut v: ui.View<Msg>, app: App, p: Palette, title: str, done: bool, foot_h: f32, body: |mut ui.View<Msg>| -> (), foot: |mut ui.View<Msg>| -> ()) {
     let visible_h = app.visible_h(v.vp().h)
     let compact = visible_h <= 260.0
     let pad_v: f32 = if compact { 12.0 } else { 20.0 }
     let gap_h: f32 = if compact { 8.0 } else { 12.0 }
     let overhead: f32 = if compact { 60.0 } else { 88.0 }
+    // A foot is tall enough to need no space under it.
+    let foot_pad = if foot_h > 0.0 { pad_v } else { 0.0 }
     layer(mut v, true, ui.Box { justify: .End }) { mut v =>
         let style = v.style(ui.Style {
             overlay: true, bg: .Some(p.popover), border: .Some(p.border), border_w: 1.0,
             radii: .Some(ui.CornerRadii { tl: 20.0, tr: 20.0, br: 0.0, bl: 0.0 }),
         })
-        let max_body_h = std.num.max(56.0, visible_h - app.bars.top - app.bars.bottom - overhead)
-        v.col("popover", ui.Box { style, pad: ui.Insets { left: 20.0, top: pad_v, right: 20.0, bottom: pad_v + app.bars.bottom } }) { mut v =>
+        let max_body_h = std.num.max(56.0, visible_h - app.bars.top - app.bars.bottom - overhead - foot_h + foot_pad)
+        v.col("popover", ui.Box { style, pad: ui.Insets { left: 20.0, top: pad_v, right: 20.0, bottom: pad_v - foot_pad + app.bars.bottom } }) { mut v =>
             v.on_click(.Ignore)
-            say(mut v, "title", title, TEXT_XL, SEMIBOLD, p.popover_foreground)
-            v.describe_heading()
+            v.row("top", ui.Box { align: .Center }) { mut v =>
+                say(mut v, "title", title, TEXT_XL, SEMIBOLD, p.popover_foreground)
+                v.describe_heading()
+                v.space()
+                if done { quiet_button(mut v, "done", "Done", TEXT_BASE, p.popover_foreground, p.popover_foreground, .CloseFloating) }
+            }
             v.spacer("gap", .Fill, .Fixed(gap_h))
             v.scroll("sheet-scroll", ui.Box { max_h: max_body_h }) { mut v =>
                 body(mut v)
             }
+            foot(mut v)
         }
     }
 }
