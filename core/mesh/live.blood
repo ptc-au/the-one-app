@@ -45,7 +45,7 @@ priv fn share_all(own: Vec<std.sys.Waker>) -> Vec<std.sys.Waker> {
 }
 
 /// Runs `body` with the network to itself.
-priv fn Driver.lock<T: ?Discard>(d: view Driver, body: (mut Net) -> T) -> T {
+fn Driver.lock<T: ?Discard>(d: view Driver, body: (mut Net) -> T) -> T {
     d.take_turn()
     defer d.turn.release(1)
     d.net.with(body)
@@ -159,10 +159,14 @@ fn Driver.connect(d: view Driver, home: u64, addr: str, alpn: str, timeout_ms: u
             if (net.links[i].run { mut ep => p2p_endpoint.me_public_key(ep) }) == peer_key {
                 fail .Protocol { message: "this is the address of this endpoint" }
             }
+            check_peer_relays(net.links[i], peer.relays)?
             let key = match net.find_link(home, peer.relays)? {
                 .Some(key) => key,
                 .None => {
-                    let link = open_dial_link(net.next_key(), mut net.links[i], peer.relays)?
+                    if net.links.len_linear() >= MAX_LINKS { net.prune_unused_links() }
+                    if net.links.len_linear() >= MAX_LINKS { fail .Native { message: "too many open links" } }
+                    let home_idx = net.link_index(home)?
+                    let link = open_dial_link(net.next_key(), mut net.links[home_idx], peer.relays)?
                     net.add_link(move link)
                 },
             }
@@ -181,7 +185,7 @@ fn Driver.connect(d: view Driver, home: u64, addr: str, alpn: str, timeout_ms: u
     }
 }
 
-priv fn Driver.write(d: view Driver, stream: u64, data: [u8], timeout_ms: u64)
+fn Driver.write(d: view Driver, stream: u64, data: [u8], timeout_ms: u64)
     needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
     fails { MeshError }
 {
@@ -224,14 +228,14 @@ priv fn Driver.peer_id(d: view Driver, conn: u64) -> str fails { MeshError } {
     d.lock { mut net => try { net.peer_id(conn)? } }?
 }
 
-priv fn Driver.finish(d: view Driver, stream: u64)
+fn Driver.finish(d: view Driver, stream: u64)
     needs { crypto.Crypto, std.sys.Clock, std.sys.Net, std.sys.Poll }
     fails { MeshError }
 {
     d.lock { mut net => try { net.finish(stream)? } }?
 }
 
-priv fn Driver.accept(d: view Driver, ep: u64, timeout_ms: u64) -> u64
+fn Driver.accept(d: view Driver, ep: u64, timeout_ms: u64) -> u64
     needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
     fails { MeshError }
 {
@@ -243,7 +247,7 @@ priv fn Driver.accept(d: view Driver, ep: u64, timeout_ms: u64) -> u64
     }
 }
 
-priv fn Driver.open_bi(d: view Driver, conn: u64, timeout_ms: u64) -> u64
+fn Driver.open_bi(d: view Driver, conn: u64, timeout_ms: u64) -> u64
     needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
     fails { MeshError }
 {
@@ -255,7 +259,7 @@ priv fn Driver.open_bi(d: view Driver, conn: u64, timeout_ms: u64) -> u64
     }
 }
 
-priv fn Driver.accept_bi(d: view Driver, conn: u64, timeout_ms: u64) -> u64
+fn Driver.accept_bi(d: view Driver, conn: u64, timeout_ms: u64) -> u64
     needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
     fails { MeshError }
 {

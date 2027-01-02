@@ -138,7 +138,7 @@ priv fn accept_bi_error(conn: Connection, timeout_ms: u64) -> Option<MeshError> 
 }
 
 /// What a caller can rely on from any `Mesh`, run against both the real one and the fake.
-priv fn exercise_mesh() needs { Mesh, std.test.Asserts } fails { MeshError } {
+priv fn exercise_mesh() needs { Mesh, std.sys.Clock, std.test.Asserts } fails { MeshError } {
     let a = start()?
     defer Mesh.stop(move a)
     let b = start()?
@@ -164,7 +164,7 @@ priv fn exchange_frames(
     a: Endpoint,
     a_conn: Connection,
     b_conn: Connection,
-) needs { Mesh, std.test.Asserts } fails { MeshError } {
+) needs { Mesh, std.sys.Clock, std.test.Asserts } fails { MeshError } {
     let a_stream = Mesh.open_bi(a_conn, WAIT_MS)?
     defer Mesh.close_stream(move a_stream)
     assert accept_bi_error(b_conn, 0) is .Some(.Timeout)
@@ -196,7 +196,7 @@ priv fn exchange_frames(
 priv fn close_unfinished(
     a_conn: Connection,
     b_conn: Connection,
-) needs { Mesh, std.test.Asserts } fails { MeshError } {
+) needs { Mesh, std.sys.Clock, std.test.Asserts } fails { MeshError } {
     let a_stream = Mesh.open_bi(a_conn, WAIT_MS)?
     errdefer Mesh.close_stream(move a_stream)
     send_frame(a_stream, MeshFrame.Ping { nonce: 1 }, WAIT_MS)?
@@ -212,7 +212,7 @@ priv fn close_unfinished(
 priv fn open_without_writing(
     a_conn: Connection,
     b_conn: Connection,
-) needs { Mesh, std.test.Asserts } fails { MeshError } {
+) needs { Mesh, std.sys.Clock, std.test.Asserts } fails { MeshError } {
     write_nothing(a_conn, b_conn)?
     expect_closed_stream(b_conn)?
 }
@@ -227,7 +227,7 @@ priv fn write_nothing(
     assert accept_bi_error(b_conn, 100) is .Some(.Timeout)
 }
 
-priv fn expect_closed_stream(conn: Connection) needs { Mesh, std.test.Asserts } fails { MeshError } {
+priv fn expect_closed_stream(conn: Connection) needs { Mesh, std.sys.Clock, std.test.Asserts } fails { MeshError } {
     let stream = Mesh.accept_bi(conn, WAIT_MS)?
     defer Mesh.close_stream(move stream)
     let decoder = FrameDecoder.new()
@@ -242,7 +242,7 @@ priv fn close_all(move streams: Vec<BiStream>) needs { Mesh } {
 priv fn interleave_streams(
     a_conn: Connection,
     b_conn: Connection,
-) needs { Mesh, std.test.Asserts } fails { MeshError } {
+) needs { Mesh, std.sys.Clock, std.test.Asserts } fails { MeshError } {
     let count = 16u64
     let asking = Vec.new_linear<BiStream>()
     defer close_all(move asking)
@@ -294,7 +294,7 @@ priv fn send_and_close(a_conn: Connection, b_conn: Connection) -> BiStream needs
 }
 
 /// Stops an endpoint that has a live connection, and returns its ID and key.
-priv fn stop_while_connected(a: Endpoint) -> (str, str) needs { Mesh, std.test.Asserts } fails { MeshError } {
+priv fn stop_while_connected(a: Endpoint) -> (str, str) needs { Mesh, std.sys.Clock, std.test.Asserts } fails { MeshError } {
     let b = start()?
     errdefer Mesh.stop(move b)
     let identity = (Mesh.endpoint_id(b)?, Mesh.secret_hex(b)?)
@@ -312,7 +312,7 @@ priv fn stop_while_connected(a: Endpoint) -> (str, str) needs { Mesh, std.test.A
     identity
 }
 
-priv fn exercise_restart() needs { Mesh, std.test.Asserts } fails { MeshError } {
+priv fn exercise_restart() needs { Mesh, std.sys.Clock, std.test.Asserts } fails { MeshError } {
     let a = start()?
     defer Mesh.stop(move a)
     let (id, secret) = stop_while_connected(a)?
@@ -322,7 +322,7 @@ priv fn exercise_restart() needs { Mesh, std.test.Asserts } fails { MeshError } 
 }
 
 test "memory mesh honours the contract" {
-    provide { Mesh.Memory } {
+    provide { std.sys.Clock.Test, Mesh.Memory } {
         exercise_mesh()?
         exercise_restart()?
     }
@@ -397,7 +397,7 @@ priv fn wait_for_relay(ep: Endpoint) -> str needs { Mesh } fails { MeshError } {
 }
 
 /// Uses the signaling of a third endpoint as the relay.
-priv fn connect_through_relay() needs { Mesh, std.test.Asserts } fails { MeshError } {
+priv fn connect_through_relay() needs { Mesh, std.sys.Clock, std.test.Asserts } fails { MeshError } {
     let relay = start()?
     defer Mesh.stop(move relay)
     let url = wait_for_relay(relay)?
@@ -417,7 +417,7 @@ priv fn connect_through_relay() needs { Mesh, std.test.Asserts } fails { MeshErr
 }
 
 /// Opens more streams in turn than a connection can have at once.
-priv fn reuse_streams() needs { Mesh, std.test.Asserts } fails { MeshError } {
+priv fn reuse_streams() needs { Mesh, std.sys.Clock, std.test.Asserts } fails { MeshError } {
     let a = start()?
     defer Mesh.stop(move a)
     let b = start()?
@@ -439,14 +439,14 @@ priv fn reuse_streams() needs { Mesh, std.test.Asserts } fails { MeshError } {
     }
 }
 
-priv fn answer_ping(stream: BiStream) needs { Mesh } fails { MeshError } {
+priv fn answer_ping(stream: BiStream) needs { Mesh, std.sys.Clock } fails { MeshError } {
     let decoder = FrameDecoder.new()
     let .Some(.Ping { nonce }) = recv_frame(stream, mut decoder, WAIT_MS)? else { fail malformed("expected a ping") }
     send_frame(stream, MeshFrame.Pong { nonce }, WAIT_MS)?
     Mesh.finish(stream)?
 }
 
-priv fn serve_pings(addrs: std.sync.Channel<str>, pings: u64) -> Result<(), MeshError> needs { Mesh } {
+priv fn serve_pings(addrs: std.sync.Channel<str>, pings: u64) -> Result<(), MeshError> needs { Mesh, std.sys.Clock } {
     try {
         let ep = start()?
         defer Mesh.stop(move ep)
@@ -463,7 +463,7 @@ priv fn serve_pings(addrs: std.sync.Channel<str>, pings: u64) -> Result<(), Mesh
     }
 }
 
-priv fn send_pings(addrs: std.sync.Channel<str>, pings: u64) -> Result<(), MeshError> needs { Mesh } {
+priv fn send_pings(addrs: std.sync.Channel<str>, pings: u64) -> Result<(), MeshError> needs { Mesh, std.sys.Clock } {
     try {
         let addr = match addrs.recv_timeout(WAIT_MS * NS_PER_MS) {
             .Ok(addr) => addr,
@@ -486,7 +486,7 @@ priv fn send_pings(addrs: std.sync.Channel<str>, pings: u64) -> Result<(), MeshE
     }
 }
 
-priv fn use_from_many_tasks() needs { Mesh, std.tasks.Tasks } fails { MeshError } {
+priv fn use_from_many_tasks() needs { Mesh, std.sys.Clock, std.tasks.Tasks } fails { MeshError } {
     let addrs = std.sync.Channel.unbounded<str>()
     defer std.sync.Channel.release(move addrs)
     let errors: Vec<MeshError> = []
@@ -590,7 +590,7 @@ priv fn accept_peer_error(ep: Endpoint, expected_id: str) -> Option<MeshError> n
 }
 
 /// An endpoint that waits for one peer turns another one away, and then still takes the right one.
-priv fn turn_away_impostor() needs { Mesh, std.test.Asserts } fails { MeshError } {
+priv fn turn_away_impostor() needs { Mesh, std.sys.Clock, std.test.Asserts } fails { MeshError } {
     let (host, friend, impostor) = (start()?, start()?, start()?)
     defer Mesh.stop(move host)
     defer Mesh.stop(move friend)
@@ -611,7 +611,7 @@ priv fn turn_away_impostor() needs { Mesh, std.test.Asserts } fails { MeshError 
 priv fn expect_stream(conn: Connection) needs { Mesh } fails { MeshError } { Mesh.close_stream(Mesh.accept_bi(conn, WAIT_MS)?) }
 
 test "both meshes turn away a peer with another endpoint ID before any frame" {
-    provide { Mesh.Memory } { turn_away_impostor()? }
+    provide { std.sys.Clock.Test, Mesh.Memory } { turn_away_impostor()? }
     provide { std.sys.Host, crypto.Unaudited, Mesh.Live } {
         turn_away_impostor()?
         assert Mesh.live_handles() == 0
@@ -633,5 +633,183 @@ test "a dialled connection that leads to another endpoint gets no handle" {
             assert (try net.add_connection(link, id, wrong)) is .Err(.Protocol { .. }) && !net.has_connection(link, id)
             assert (try net.add_connection(link, id, .Some(real))) is .Ok(_)
         }
+    }
+}
+
+/// H-07: trickling 1 byte every 35 ms must not defeat a 120 ms total `recv_frame` deadline.
+priv fn trickle_sender(addr: str) -> Result<(), MeshError> needs { Mesh, std.sys.Clock } {
+    try {
+        let a = start()?
+        defer Mesh.stop(move a)
+        let a_conn = Mesh.connect(a, addr, ALPN, WAIT_MS)?
+        defer Mesh.close_connection(move a_conn)
+        let a_stream = Mesh.open_bi(a_conn, WAIT_MS)?
+        defer Mesh.close_stream(move a_stream)
+        let wire = encoded([MeshFrame.Ping { nonce: 42 }])?
+        for i in 0..wire.len() {
+            let _ = try Mesh.write(a_stream, wire.view_range(i, i + 1), WAIT_MS)
+            std.sys.Clock.sleep(std.time.millis(35))
+        }
+    }
+}
+
+priv fn recv_frame_slowloris() needs { Mesh, std.sys.Clock, std.tasks.Tasks, std.test.Asserts } fails { MeshError } {
+    let b = start()?
+    defer Mesh.stop(move b)
+    let addr = Mesh.addr(b)?
+    let got: Result<Option<MeshFrame>, MeshError> = .Ok(.None)
+    let elapsed_ns = 0u64
+    scope {
+        let writer = fork { trickle_sender(addr) }
+        defer { let _ = writer.join_ok() }
+        let b_conn = Mesh.accept(b, WAIT_MS)?
+        defer Mesh.close_connection(move b_conn)
+        let b_stream = Mesh.accept_bi(b_conn, WAIT_MS)?
+        defer Mesh.close_stream(move b_stream)
+        let decoder = FrameDecoder.new()
+        let t0 = std.sys.Clock.now()
+        got = try recv_frame(b_stream, mut decoder, 120)
+        elapsed_ns = std.sys.Clock.now().saturating_sub(t0)
+    }
+    assert got is .Err(.Timeout)
+    // Total trickle would take ~455 ms; a single 120 ms deadline must trip well before 400 ms.
+    assert elapsed_ns < 400 * NS_PER_MS
+}
+
+test "recv_frame enforces a single total deadline against trickling peers" {
+    provide { std.sys.Host, crypto.Unaudited, std.tasks.PoolTasks, Mesh.Live } {
+        recv_frame_slowloris()?
+        assert Mesh.live_handles() == 0
+    }
+}
+
+/// H-08: finished + closed (abandoned) streams are reclaimed once `ABANDONED_GRACE_NS` elapses.
+test "abandoned streams are reclaimed after grace period" {
+    provide { std.sys.Host, std.os.Libc, crypto.Unaudited } {
+        let d = Driver.new()
+        defer d.close()
+        let config = EndpointConfig { alpn: ALPN, relay: .Direct }
+        let (a, b) = (d.start(config)?, d.start(config)?)
+        let a_conn = d.connect(a, d.addr(b)?, ALPN, WAIT_MS)?
+        let b_conn = d.accept(b, WAIT_MS)?
+        let a_stream = d.open_bi(a_conn, WAIT_MS)?
+        d.write(a_stream, b"hi", WAIT_MS)?
+        let b_stream = d.accept_bi(b_conn, WAIT_MS)?
+        d.finish(a_stream)?
+        d.lock { mut net => net.close_stream(a_stream) }
+
+        d.lock { mut net =>
+            // Still present as abandoned while peer keeps its half open.
+            let .Some(s) = net.streams.get_view(a_stream) else { assert false; return }
+            assert s.abandoned
+            let at = s.abandoned_at_ns
+            assert net.streams.contains(b_stream)
+
+            // Before grace period expires: still retained.
+            net.reap_abandoned(at + ABANDONED_GRACE_NS - 1)
+            assert net.streams.contains(a_stream)
+
+            // At grace period: reclaimed cleanly.
+            net.reap_abandoned(at + ABANDONED_GRACE_NS)
+            assert !net.streams.contains(a_stream)
+        }
+    }
+}
+
+/// H-09: `connect` rejects >8 relays, excess dial links, and non-wss / private-IP relays on public/custom homes.
+test "connect rejects too many relays and private or plaintext relays on non-local home" {
+    provide { std.sys.Host, std.os.Libc, crypto.Unaudited } {
+        let d = Driver.new()
+        defer d.close()
+        let other_id = "ab".repeat(32)
+
+        // 1. > MAX_PEER_RELAYS (8) rejected by parse_addr / connect.
+        let too_many: Vec<str> = []
+        for i in 0u64..=MAX_PEER_RELAYS { too_many.push("wss://relay$i.example.com/ws") }
+        let too_many_addr = std.json.encode(PeerAddr { id: other_id.clone(), relays: too_many })
+        assert (try parse_addr(too_many_addr)) is .Err(.Protocol { .. })
+
+        // 2. Public home rejects ws:// and loopback/private/link-local/RFC1918/IPv6-local relays.
+        let pub_ep = d.start(EndpointConfig { alpn: ALPN, relay: .Public })?
+        let custom_ep = d.start(EndpointConfig { alpn: ALPN, relay: .Custom { url: "wss://relay.example.com/ws" } })?
+        let disallowed: Vec<str> = [
+            "ws://127.0.0.1:9000/ws",
+            "wss://127.0.0.1:9000/ws",
+            "wss://localhost:9000/ws",
+            "wss://[::1]:9000/ws",
+            "wss://10.0.0.1/ws",
+            "wss://172.16.0.1/ws",
+            "wss://172.31.255.1/ws",
+            "wss://192.168.1.1/ws",
+            "wss://169.254.169.254/ws",
+            "wss://0.0.0.0/ws",
+            "wss://[fc00::1]/ws",
+            "wss://[fe80::1]/ws",
+            "ws://relay.other.example.com/ws",
+        ]
+        for url in disallowed {
+            let addr = std.json.encode(PeerAddr { id: other_id.clone(), relays: [url.clone()] })
+            assert (try d.connect(pub_ep, addr, ALPN, 10)) is .Err(.Protocol { .. })
+            assert (try d.connect(custom_ep, addr, ALPN, 10)) is .Err(.Protocol { .. })
+        }
+
+        // 3. Excess dial links beyond MAX_LINKS are rejected cleanly.
+        let direct = d.start(EndpointConfig { alpn: ALPN, relay: .Direct })?
+        d.lock_links { mut net =>
+            try {
+                let i = net.link_index(direct)?
+                while net.links.len_linear() < MAX_LINKS {
+                    let n = net.links.len_linear()
+                    let link = open_dial_link(net.next_key(), mut net.links[i], ["ws://127.0.0.1:${40000 + n}/ws"])?
+                    // Mark as actively dialing so prune_unused_links does not reclaim it.
+                    link.dialing = 1
+                    let _ = net.add_link(move link)
+                }
+                assert net.links.len_linear() == MAX_LINKS
+            }
+        }?
+        let extra_addr = std.json.encode(PeerAddr { id: other_id, relays: ["ws://127.0.0.1:49999/ws"] })
+        assert (try d.connect(direct, extra_addr, ALPN, 10)) is .Err(.Native { .. })
+        // Reset synthetic dialing counters so close() is clean.
+        d.lock_links { mut net =>
+            for i in 0..net.links.len_linear() { net.links[i].dialing = 0 }
+        }
+    }
+}
+
+/// H-16: `link.arriving` is capped at `MAX_PENDING` (64) and excess arriving connections are aborted.
+test "link arriving queue is capped at MAX_PENDING" {
+    provide { std.sys.Host, std.os.Libc, crypto.Unaudited } {
+        let d = Driver.new()
+        defer d.close()
+        let config = EndpointConfig { alpn: ALPN, relay: .Direct }
+        let (a, b) = (d.start(config)?, d.start(config)?)
+        let b_addr = d.addr(b)?
+
+        // Pre-fill b's arriving queue to MAX_PENDING.
+        d.lock { mut net =>
+            try {
+                let i = net.link_index(b)?
+                for raw in 1u64..=MAX_PENDING {
+                    net.links[i].arriving.push(p2p_core.ConnId { slot: raw.to_u32(), gen: 1 })
+                }
+                assert net.links[i].arriving.len() == MAX_PENDING
+            }
+        }?
+
+        // Another peer attempting to connect must not push `arriving` past MAX_PENDING, and
+        // its excess connection is drained and aborted by `b` rather than queued.
+        if (try d.connect(a, b_addr, ALPN, 400)) is .Ok(conn) {
+            d.lock_links { mut net => net.close_connection(conn) }
+        }
+        d.lock { mut net =>
+            try {
+                let i = net.link_index(b)?
+                assert net.links[i].arriving.len() == MAX_PENDING
+            }
+        }?
+        // None of the 64 synthetic slots are live, and `a`'s excess connection was aborted,
+        // so `accept` must not return `a`.
+        assert (try d.accept(b, 0)) is .Err(.Timeout)
     }
 }

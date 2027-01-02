@@ -2,6 +2,7 @@ namespace core.mesh
 
 priv const NS_PER_MS: u64 = 1_000_000
 priv const MAX_PENDING: u64 = 64
+priv const MAX_PEER_RELAYS: u64 = 8
 priv const PENDING_TTL_NS: u64 = 30_000_000_000
 // How long a wait may ignore the clock of `Signaling`, which drops clients that never sign in.
 priv const SIGNALING_WAIT_MS: u64 = 1_000
@@ -32,11 +33,106 @@ priv linear struct Link {
 
 priv fn parse_addr(addr: str) -> (PeerAddr, [u8; 32]) fails { MeshError } {
     let peer = std.json.decode<PeerAddr>(addr) catch { _ => fail MeshError.Protocol { message: "bad address: $addr" } }
+    if peer.relays.len() > MAX_PEER_RELAYS {
+        fail .Protocol { message: "too many relays in address: ${peer.relays.len()} (max $MAX_PEER_RELAYS)" }
+    }
     for url in peer.relays {
         if p2p_endpoint.me_parse_relay_url(url) is .Err(_) { fail .Protocol { message: "bad relay URL in address: $addr" } }
     }
     let key = parse_key(peer.id) ?? fail .Protocol { message: "bad endpoint ID in address: $addr" }
     (peer, key)
+}
+
+priv fn is_private_or_local_ipv4(ip: std.sys.Ipv4Addr) -> bool {
+    let o = ip.octets()
+    let (a, b) = (o[0], o[1])
+    a == 0
+        || a == 10
+        || (a == 100 && b >= 64 && b <= 127)
+        || a == 127
+        || (a == 169 && b == 254)
+        || (a == 172 && b >= 16 && b <= 31)
+        || (a == 192 && b == 168)
+        || a >= 224
+}
+
+priv fn is_private_or_local_ipv6(ip: std.sys.Ipv6Addr) -> bool {
+    let o = ip.octets()
+    let all_zero = true
+    for i in 0u64..15 { if o[i] != 0 { all_zero = false } }
+    // :: (unspecified) and ::1 (loopback)
+    if all_zero && (o[15] == 0 || o[15] == 1) { return true }
+    // fc00::/7 (unique local)
+    if (o[0] & 0xfe) == 0xfc { return true }
+    // fe80::/10 (link-local)
+    if o[0] == 0xfe && (o[1] & 0xc0) == 0x80 { return true }
+    // ff00::/8 (multicast)
+    if o[0] == 0xff { return true }
+    // ::ffff:0:0/96 (IPv4-mapped IPv6)
+    let v4_mapped = true
+    for i in 0u64..10 { if o[i] != 0 { v4_mapped = false } }
+    if v4_mapped && o[10] == 0xff && o[11] == 0xff {
+        return is_private_or_local_ipv4(std.sys.Ipv4Addr.from_octets([o[12], o[13], o[14], o[15]]))
+    }
+    false
+}
+
+priv fn strip_trailing_dot(host: str) -> str {
+    let end = host.len()
+    while end > 0 && host.byte(end - 1) == '.' { end = end - 1 }
+    host[0..end].clone()
+}
+
+priv fn is_loopback_host(host: str) -> bool {
+    let h = strip_trailing_dot(host)
+    if std.text.eq_ignore_ascii_case(h, "localhost") || std.text.lower(h).ends_with(".localhost") {
+        return true
+    }
+    match try std.sys.IpAddr.parse(h) {
+        .Ok(.V4(ip)) => ip.octets()[0] == 127,
+        .Ok(.V6(ip)) => ip == std.sys.Ipv6Addr.LOCALHOST,
+        .Err(_) => false,
+    }
+}
+
+priv fn is_private_or_local_host(host: str) -> bool {
+    let h = strip_trailing_dot(host)
+    if std.text.eq_ignore_ascii_case(h, "localhost") || std.text.lower(h).ends_with(".localhost") {
+        return true
+    }
+    match try std.sys.IpAddr.parse(h) {
+        .Ok(.V4(ip)) => is_private_or_local_ipv4(ip),
+        .Ok(.V6(ip)) => is_private_or_local_ipv6(ip),
+        .Err(_) => false,
+    }
+}
+
+priv fn Link.is_loopback_home(link: Link) -> bool {
+    if link.signaling is .Some(_) { return true }
+    if link.relays.is_empty() { return false }
+    for url in link.relays {
+        let .Ok(parsed) = p2p_endpoint.me_parse_relay_url(url) else { return false }
+        if !is_loopback_host(parsed.host) { return false }
+    }
+    true
+}
+
+/// Rejects plaintext (`ws://`) or loopback/private/link-local peer relays when the home link is
+/// neither `.Direct` nor a loopback test relay.
+fn check_peer_relays(home: Link, relays: Vec<str>) fails { MeshError } {
+    if home.is_loopback_home() { return }
+    for url in relays {
+        if home.relays.contains(url) { continue }
+        let .Ok(parsed) = p2p_endpoint.me_parse_relay_url(url) else {
+            fail .Protocol { message: "bad relay URL: $url" }
+        }
+        if !parsed.tls {
+            fail .Protocol { message: "non-wss relay URL rejected: $url" }
+        }
+        if is_private_or_local_host(parsed.host) {
+            fail .Protocol { message: "private or local relay URL rejected: $url" }
+        }
+    }
 }
 
 priv fn parse_key(hex: str) -> Option<[u8; 32]> {
@@ -170,11 +266,18 @@ fn Link.step(mut link: Link, max_ms: u64) -> bool
 {
     let arrived: Vec<p2p_core.ConnId> = []
     let wait_ms = if link.signaling is .Some(_) { std.num.min(max_ms, SIGNALING_WAIT_MS) } else { max_ms }
+    let space = MAX_PENDING.saturating_sub(link.arriving.len())
     let busy = link.run { mut ep =>
         let busy = p2p_endpoint.me_step(mut ep, wait_ms)
         // `Net` looks at the connections and streams themselves.
         while p2p_endpoint.me_poll_event(mut ep) is .Some(_) {}
-        while p2p_endpoint.me_try_accept(mut ep) is .Some(conn) { arrived.push(conn.id) }
+        while p2p_endpoint.me_try_accept(mut ep) is .Some(conn) {
+            if arrived.len() < space {
+                arrived.push(conn.id)
+            } else {
+                p2p_endpoint.me_abort_conn(mut ep, conn.id, .LocalClose, 0)
+            }
+        }
         busy
     }
     for id in arrived { link.arriving.push(id) }

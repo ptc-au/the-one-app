@@ -144,17 +144,23 @@ pub fn send_frame(stream: BiStream, frame: MeshFrame, timeout_ms: u64) needs { M
     Mesh.write(stream, out.view_of(), timeout_ms)?
 }
 
-/// Returns `.None` once the peer has finished. `timeout_ms` limits each wait for more bytes, and
-/// a frame that is partly here when it runs out stays in `decoder` for the next call.
+/// Returns `.None` once the peer has finished. `timeout_ms` is a single total deadline for the
+/// whole frame, and a frame that is partly here when it runs out stays in `decoder` for the next call.
 pub fn recv_frame(
     stream: BiStream,
     mut decoder: FrameDecoder,
     timeout_ms: u64,
-) -> Option<MeshFrame> needs { Mesh } fails { MeshError } {
+) -> Option<MeshFrame> needs { Mesh, std.sys.Clock } fails { MeshError } {
     if decoder.next()? is .Some(frame) { return .Some(move frame) }
+    let deadline = std.sys.Clock.now().saturating_add(timeout_ms.saturating_mul(NS_PER_MS))
     let chunk = std.bytes.Bytes.zeroed(READ_BYTES)
+    let first = true
     loop {
-        let n = Mesh.read(stream, mut chunk.slice_mut(0, READ_BYTES), timeout_ms)?
+        let left_ns = deadline.saturating_sub(std.sys.Clock.now())
+        if !first && left_ns == 0 { fail .Timeout }
+        let left_ms = if left_ns == 0 { 0u64 } else { (left_ns + NS_PER_MS - 1) / NS_PER_MS }
+        first = false
+        let n = Mesh.read(stream, mut chunk.slice_mut(0, READ_BYTES), left_ms)?
         if n == 0 {
             if decoder.has_partial() { fail malformed("stream ended inside a frame") }
             return .None

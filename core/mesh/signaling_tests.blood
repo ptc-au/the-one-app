@@ -1,7 +1,7 @@
 namespace core.mesh
 
 priv const UPGRADE: str =
-    "GET /ws HTTP/1.1\r\nHost: localhost\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+    "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
 
 priv fn dial(port: u16, hello: [u8]) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
     let localhost = std.sys.Ipv4Addr.from_octets([127u8, 0, 0, 1])
@@ -76,5 +76,103 @@ priv fn exercise_clients()
 test "signaling drops clients that stall, flood or send bad bytes" {
     provide { std.sys.Host, crypto.Unaudited } {
         provide { std.sys.Clock.Test } { exercise_clients()? }
+    }
+}
+
+/// H-01: closing client that keeps writing cannot grow `rx` unboundedly and is evicted at `CLOSING_DEADLINE_NS`.
+priv fn closing_client_bounded_and_evicted()
+    needs {
+        crypto.Crypto, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Net, std.sys.Poll, std.test.Asserts,
+    }
+    fails { std.sys.IoError }
+{
+    let s = Signaling.open([8u8; 32])?
+    defer s.close()
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller) catch { _ => assert false }
+
+    let hello = std.bytes.of_str("${UPGRADE}\r\n")
+    let client = dial(s.port, hello.view_of())?
+    defer std.sys.Net.close_quiet(move client)
+    let _ = s.step(mut poller)
+    assert s.clients.len_linear() == 1
+    let .Some(peer) = s.clients[0].peer else { assert false; return }
+
+    // Transition the client to closing with buffered unsent tx so it does not drain immediately.
+    let t0 = std.sys.Clock.now()
+    s.deliver([p2p_relay.SigOut.Disconnect { peer, reason: "policy" }], t0)
+    assert s.clients[0].closing
+    assert s.clients[0].closing_since_ns == .Some(t0)
+    assert !s.clients[0].tx.is_empty()
+
+    // While closing, the client keeps writing data without reading; `receive` must refuse to read
+    // so `rx` stays bounded at 0.
+    let spam = std.bytes.Bytes.zeroed(8_192)
+    std.sys.Net.send(client, spam.view_of())?
+    assert !s.clients[0].receive()
+    assert s.clients[0].rx.len() == 0
+
+    // Just before the closing deadline, a client with unsent tx is still retained.
+    s.drop_finished(mut poller, t0 + CLOSING_DEADLINE_NS - 1)
+    assert s.clients.len_linear() == 1
+
+    // At the closing deadline, it is evicted cleanly even though tx never drained.
+    std.sys.Clock.Test.advance(std.time.seconds(5))
+    s.drop_finished(mut poller, std.sys.Clock.now())
+    assert s.clients.len_linear() == 0
+}
+
+test "signaling bounds rx and evicts closing peers past closing deadline" {
+    provide { std.sys.Host, crypto.Unaudited } {
+        provide { std.sys.Clock.Test } { closing_client_bounded_and_evicted()? }
+    }
+}
+
+/// H-17: non-WebSocket HTTP requests and unmasked client frames are rejected.
+priv fn reject_non_ws_and_unmasked()
+    needs {
+        crypto.Crypto, std.sys.Clock, std.sys.Net, std.sys.Poll, std.test.Asserts,
+    }
+    fails { std.sys.IoError }
+{
+    let s = Signaling.open([9u8; 32])?
+    defer s.close()
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller) catch { _ => assert false }
+
+    // 1. Plain HTTP request / missing Upgrade / wrong Upgrade / wrong Sec-WebSocket-Version.
+    let bad_requests: Vec<str> = [
+        "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        "GET /ws HTTP/1.1\r\nHost: localhost\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+        "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: h2c\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+        "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 12\r\n\r\n",
+        "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+    ]
+    for req in bad_requests {
+        let fd = dial(s.port, std.bytes.of_str(req).view_of())?
+        defer std.sys.Net.close_quiet(move fd)
+        let _ = s.step(mut poller)
+        assert s.clients.len_linear() == 0
+    }
+
+    // 2. Valid case-insensitive Upgrade: WebSocket + Sec-WebSocket-Version: 13 succeeds.
+    let valid = "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpGrAdE: WebSocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSeC-WeBsOcKeT-VeRsIoN: 13\r\n\r\n"
+    let client = dial(s.port, std.bytes.of_str(valid).view_of())?
+    defer std.sys.Net.close_quiet(move client)
+    let _ = s.step(mut poller)
+    assert s.clients.len_linear() == 1
+    assert s.clients[0].peer is .Some(_)
+
+    // 3. Unmasked client frame is rejected and client is dropped immediately.
+    let unmasked = std.bytes.Bytes.new()
+    http.ws_encode_frame_into(mut unmasked, true, OP_PING, b"hi", .None)
+    std.sys.Net.send(client, unmasked.view_of())?
+    let _ = s.step(mut poller)
+    assert s.clients.len_linear() == 0
+}
+
+test "signaling rejects non-websocket upgrades and unmasked client frames" {
+    provide { std.sys.Host, crypto.Unaudited } {
+        provide { std.sys.Clock.Test } { reject_non_ws_and_unmasked()? }
     }
 }

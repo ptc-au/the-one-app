@@ -2,6 +2,10 @@ namespace core.mesh
 
 // Received bytes kept per stream until they are read. Past this, the peer has to wait.
 priv const MAX_UNREAD: u64 = 1_048_576
+// Maximum number of links (home + dial-only) open at once on a `Net`.
+priv const MAX_LINKS: u64 = 32
+// Grace period before an abandoned (finished + locally closed) stream is reclaimed.
+priv const ABANDONED_GRACE_NS: u64 = 30_000_000_000
 // With several links, a wait looks at each in turn, less often the longer nothing happens.
 priv const MIN_PAUSE_MS: u64 = 1
 priv const MAX_PAUSE_MS: u64 = 16
@@ -26,6 +30,7 @@ priv struct LiveStream {
     finished: bool,
     /// Closed here after `finish`. What was written still has to arrive, so it can't be reset.
     abandoned: bool,
+    abandoned_at_ns: u64,
 }
 
 /// Every endpoint of one `Mesh.Live` with its connections and streams, by handle.
@@ -155,7 +160,25 @@ fn Net.step(mut net: Net, max_ms: u64) -> bool
     }
     net.pause_ms = if busy { MIN_PAUSE_MS } else { std.num.min(net.pause_ms * 2, MAX_PAUSE_MS) }
     if busy { for key in net.streams.keys() { net.receive(key) } }
+    net.reap_abandoned(std.sys.Clock.now())
     busy
+}
+
+/// Reclaims abandoned streams whose grace window has elapsed so a silent peer cannot leak them.
+fn Net.reap_abandoned(mut net: Net, now: u64) needs { crypto.Crypto, std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let expired: Vec<u64> = []
+    for key in net.streams.keys_view() {
+        if net.streams.get_view(key) is .Some(s)
+            && s.abandoned
+            && now.saturating_sub(s.abandoned_at_ns) >= ABANDONED_GRACE_NS
+        {
+            expired.push(key)
+        }
+    }
+    for key in expired {
+        net.reset(key)
+        let _ = net.streams.remove(key)
+    }
 }
 
 /// Takes what has arrived on a stream.
@@ -163,7 +186,14 @@ priv fn Net.receive(mut net: Net, key: u64) needs { crypto.Crypto, std.sys.Clock
     let .Some(s) = net.streams.remove(key) else { return }
     let .Some(i) = net.find_index(s.link) else { return }
     net.links[i].run { mut ep => s.fill(mut ep) }
-    if s.abandoned && s.receive != .Open { return }
+    if s.abandoned {
+        if s.receive != .Open { return }
+        if std.sys.Clock.now().saturating_sub(s.abandoned_at_ns) >= ABANDONED_GRACE_NS {
+            let at = s.stream
+            net.links[i].run { mut ep => p2p_endpoint.me_reset_stream(mut ep, at.conn, at.id, 0) }
+            return
+        }
+    }
     net.streams.insert(key, move s)
 }
 
@@ -213,6 +243,31 @@ priv fn Net.close_unused_link(mut net: Net, key: u64)
         if net.connections.get_view(conn) is .Some(c) && c.link == key { return }
     }
     net.close_link(i)
+}
+
+/// Closes every dial-only link that has no active connections or in-flight dials.
+fn Net.prune_unused_links(mut net: Net)
+    needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random }
+{
+    let i = 0u64
+    while i < net.links.len_linear() {
+        let key = net.links[i].key
+        let unused = key != net.links[i].home && net.links[i].dialing == 0
+        let has_conn = false
+        if unused {
+            for conn in net.connections.keys_view() {
+                if net.connections.get_view(conn) is .Some(c) && c.link == key {
+                    has_conn = true
+                    break
+                }
+            }
+        }
+        if unused && !has_conn {
+            net.close_link(i)
+        } else {
+            i = i + 1
+        }
+    }
 }
 
 /// Finds the link that can reach a peer: the home link when the peer uses the same relay.
@@ -298,6 +353,7 @@ priv fn Net.add_stream(mut net: Net, connection: u64, link: u64, stream: p2p_end
         announced,
         finished: false,
         abandoned: false,
+        abandoned_at_ns: 0,
     })
     key
 }
@@ -407,8 +463,10 @@ fn Net.close_stream(mut net: Net, stream: u64) needs { crypto.Crypto, std.sys.Cl
         let _ = net.streams.remove(stream)
         return
     }
+    let now = std.sys.Clock.now()
     let _ = net.streams.modify(stream) { mut s =>
         s.abandoned = true
+        s.abandoned_at_ns = now
         s.rx.clear()
     }
     net.receive(stream)
