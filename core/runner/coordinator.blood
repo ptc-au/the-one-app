@@ -183,7 +183,7 @@ pub fn Coordinator.synced(mut c: Coordinator, snapshot: core.domain.Snapshot, se
     c.seen_seq = seq
     c.owned = Set.new()
     c.come_online(snapshot, mut out)
-    flush_pending_mentions(mut c, snapshot, mut out)
+    flush_pending_mentions(mut c, snapshot, [], mut out)
     for thread in snapshot.threads.values_view() {
         let _ = c.note_owner(thread.id, thread.device_id)
         if thread.cancel_requested { c.halted.insert(thread.id.clone()) } else { let _ = c.halted.remove(thread.id) }
@@ -236,6 +236,7 @@ pub fn Coordinator.observe(
     events: [core.domain.SequencedEvent],
 ) -> Vec<Action> {
     let out: Vec<Action> = []
+    flush_pending_mentions(mut c, snapshot, events, mut out)
     for item in events {
         if item.seq <= c.seen_seq || item.seq > seq { continue }
         c.seen_seq = item.seq
@@ -267,7 +268,7 @@ pub fn Coordinator.observe(
             // What an AI Agent says starts nothing, or two of them could go on forever.
             .ChannelMessagePosted { id, channel_id, parent_id, author_id, agent_thing_id, content, parts, .. } => {
                 if agent_thing_id.is_some() {
-                    if !c.pending_mentions.is_empty() || c.is_offline_enrolled(snapshot) {
+                    if !c.pending_mentions.is_empty() && c.pending_replies.len() < MAX_PENDING_REPLIES {
                         c.pending_replies.insert(id.clone())
                     }
                     continue
@@ -331,10 +332,7 @@ pub fn Coordinator.observe(
             },
             // Only this runner knows whether the device is online, so what the server made of a lost connection doesn't count.
             .DeviceEnrolled { id, .. } | .DeviceOnlineChanged { id, .. } => {
-                if id == c.device_id {
-                    c.come_online(snapshot, mut out)
-                    flush_pending_mentions(mut c, snapshot, mut out)
-                }
+                if id == c.device_id { c.come_online(snapshot, mut out) }
             },
             _ => {},
         }

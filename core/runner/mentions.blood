@@ -4,8 +4,10 @@ namespace core.runner
 priv const MAX_REPLY_BYTES: u64 = 262_144
 // What a prompt holds of the thread, next to its first message.
 priv const MAX_HISTORY_BYTES: u64 = 65_536
-// Upper bound on live channel messages held while waiting for this device's online confirmation.
+// Upper bound on live channel mentions held while waiting for this device's online confirmation.
 priv const MAX_PENDING_MENTIONS: u64 = 256
+// Upper bound on agent reply IDs tracked while `pending_mentions` is non-empty.
+priv const MAX_PENDING_REPLIES: u64 = 1_024
 
 /// Where an AI Agent was mentioned or has a scheduled run, and what it is told besides the thread.
 @derive(Eq, Show)
@@ -66,10 +68,12 @@ priv fn hear_in_channel(
     said: ChannelWords,
     was_posted: (core.domain.ChannelMessageId) -> bool,
     mut out: Vec<Action>,
+    check_answer: bool = true,
 ) {
     if !c.heard_in_channels.insert(said.id.clone()) { return }
     let .Some(channel) = snapshot.channels.get_view(said.channel_id) else { return }
-    if channel.archived || was_shut_out(snapshot, channel, said.author_id) || answer_agent(mut c, snapshot, said, mut out) { return }
+    if channel.archived || was_shut_out(snapshot, channel, said.author_id) { return }
+    if check_answer && answer_agent(mut c, snapshot, said, mut out) { return }
     for (agent, config) in core.domain.find_mentioned_agents(snapshot, channel.workspace_id, said.text) {
         if !config.mention_trigger { continue }
         let .Some(device) = device_for(snapshot, channel.workspace_id, config, said.author_id, .Some(channel.id.clone())) else { continue }
@@ -87,8 +91,8 @@ priv fn hear_in_channel(
 }
 
 /// Handles a live channel message while this enrolled device is still marked offline in `snapshot`:
-/// answers any active waiting agent immediately, and otherwise defers the message without poisoning
-/// `heard_in_channels` until the server confirms this device is online.
+/// answers any active waiting agent immediately, and otherwise defers messages that mention an
+/// enabled agent without poisoning `heard_in_channels` until the server confirms this device is online.
 priv fn defer_in_channel(
     mut c: Coordinator,
     snapshot: core.domain.Snapshot,
@@ -103,23 +107,38 @@ priv fn defer_in_channel(
         c.heard_in_channels.insert(said.id.clone())
         return
     }
-    for e in events {
-        if e.event is .ChannelMessagePosted { id: posted, agent_thing_id: .Some(_), .. } {
-            c.pending_replies.insert(posted.clone())
-        }
-    }
+    let mentioned = core.domain.find_mentioned_agents(snapshot, channel.workspace_id, said.text)
+    if !mentioned.any({ pair => pair.1.mention_trigger }) { return }
     if c.pending_mentions.len() < MAX_PENDING_MENTIONS && !c.pending_mentions.any({ p => p.id == said.id }) {
         c.pending_mentions.push(move said)
+    }
+    if !c.pending_mentions.is_empty() {
+        for e in events {
+            if c.pending_replies.len() >= MAX_PENDING_REPLIES { break }
+            if e.event is .ChannelMessagePosted { id: posted, agent_thing_id: .Some(_), .. } {
+                c.pending_replies.insert(posted.clone())
+            }
+        }
     }
 }
 
 /// Evaluates deferred live channel mentions once this device is confirmed online in `snapshot`.
-priv fn flush_pending_mentions(mut c: Coordinator, snapshot: core.domain.Snapshot, mut out: Vec<Action>) {
-    if c.pending_mentions.is_empty() || c.stopping || !c.is_online_enrolled(snapshot) { return }
-    let pending = std.mem.replace(mut c.pending_mentions, [])
+/// Never re-runs `answer_agent` (which already ran when each message originally arrived).
+priv fn flush_pending_mentions(
+    mut c: Coordinator,
+    snapshot: core.domain.Snapshot,
+    events: [core.domain.SequencedEvent],
+    mut out: Vec<Action>,
+) {
+    if !c.is_online_enrolled(snapshot) { return }
     let replies = std.mem.replace(mut c.pending_replies, Set.new())
+    if c.pending_mentions.is_empty() || c.stopping { return }
+    let pending = std.mem.replace(mut c.pending_mentions, [])
     for said in move pending {
-        hear_in_channel(mut c, snapshot, said, { reply => replies.contains(reply) }, mut out)
+        hear_in_channel(mut c, snapshot, said, { reply =>
+            replies.contains(reply)
+                || events.any { e => e.event is .ChannelMessagePosted { id: posted, .. } && posted == reply }
+        }, mut out, false)
     }
 }
 

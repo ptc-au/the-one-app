@@ -739,3 +739,133 @@ test "during reconnect while offline, permission replies answer immediately and 
     let back = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: true })?
     assert only_start(back) is .Some(follow) && follow.text == "@Campus follow up"
 }
+
+test "flushed deferred mentions never answer a later permission or free-text question" {
+    let w = World.with_agent(core.domain.AgentConfig { device_id: .None, ..campus() })?
+    let _ = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new("desktop"), online: false })?
+    let .Some(turn) = only_start(w.post("m-1", "", "@Campus start")?) else { assert false; return }
+
+    // Go offline before the agent asks any question.
+    let _ = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: false })?
+
+    // Earlier messages in the thread (both plain chat and @Campus-prefixed) arrive while no question is open.
+    assert w.post("m-2", "m-1", "Allow once")?.is_empty()
+    assert w.post("m-3", "m-1", "@Campus Allow once")?.is_empty()
+
+    // Later, while still offline, the agent asks a destructive permission question.
+    let _ = w.serve(w.hear(turn.thread_id, .Asked { summary: "Delete the database?", options: choices(), question_seq: 1 }))?
+
+    // Coming online flushes deferred mentions, which MUST NOT emit any Answer action.
+    let back = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: true })?
+    assert !back.any({ a => a is .Answer { .. } })
+
+    // Repeat for a free-text question: earlier "lunch anyone?" / "@Campus lunch anyone?" must not answer it.
+    let _ = w.hear(turn.thread_id, .QuestionWithdrawn { question_seq: 1 })
+    let _ = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: false })?
+    assert w.post("m-4", "m-1", "lunch anyone?")?.is_empty()
+    assert w.post("m-5", "m-1", "@Campus lunch anyone?")?.is_empty()
+    let _ = w.serve(w.hear(turn.thread_id, .Asked { summary: "Which server?", options: [], question_seq: 2, allow_free_text: true }))?
+    let back2 = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: true })?
+    assert !back2.any({ a => a is .Answer { .. } })
+}
+
+test "pending_replies only records while mentions are pending, stays bounded, and clears on online" {
+    let w = World.with_agent(core.domain.AgentConfig { device_id: .None, ..campus() })?
+    let _ = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new("desktop"), online: false })?
+    let _ = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: false })?
+
+    // 600 agent posts while offline with zero pending mentions must leave pending_replies empty.
+    for i in 0u64..600u64 {
+        let _ = w.run(.PostChannelMessage {
+            id: said_id("bot-empty-$i"), channel_id: general(), parent_id: .None,
+            author_id: .None, agent_thing_id: .Some(core.domain.ThingId.new("campus")), content: "status $i", parts: [],
+        })?
+    }
+    assert w.c.pending_replies.is_empty()
+
+    // Once a real mention is pending, agent replies are recorded up to MAX_PENDING_REPLIES.
+    assert w.post("m-1", "", "@Campus hi")?.is_empty()
+    for i in 0u64..(MAX_PENDING_REPLIES + 50u64) {
+        let _ = w.run(.PostChannelMessage {
+            id: said_id("bot-cap-$i"), channel_id: general(), parent_id: .None,
+            author_id: .None, agent_thing_id: .Some(core.domain.ThingId.new("campus")), content: "reply $i", parts: [],
+        })?
+    }
+    assert w.c.pending_replies.len() == MAX_PENDING_REPLIES
+
+    // Coming online clears pending_replies cleanly.
+    let _ = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: true })?
+    assert w.c.pending_replies.is_empty()
+}
+
+test "ordinary human chat while offline never crowds out a later @mention" {
+    let w = World.with_agent(core.domain.AgentConfig { device_id: .None, ..campus() })?
+    let _ = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new("desktop"), online: false })?
+    let _ = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: false })?
+
+    for i in 0u64..300u64 {
+        assert w.post("chat-$i", "", "just chatting $i")?.is_empty()
+    }
+    assert w.c.pending_mentions.is_empty()
+
+    assert w.post("m-real", "", "@Campus hi")?.is_empty()
+    assert w.c.pending_mentions.len() == 1
+
+    let back = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: true })?
+    assert only_start(back) is .Some(turn) && turn.text == "@Campus hi"
+}
+
+test "online batch skips deferred mention answered later in the same batch and preserves mention order" {
+    // Part A: same EventBatch has DeviceOnlineChanged(self, true) followed by another device's reply to the held mention.
+    let w = World.with_agent(core.domain.AgentConfig { device_id: .None, ..campus() })?
+    let _ = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new("desktop"), online: false })?
+    let _ = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: false })?
+    assert w.post("m-held", "", "@Campus check")?.is_empty()
+    assert w.c.pending_mentions.len() == 1
+
+    let digest = std.crypto.sha256(std.bytes.of_str("m-held\ncampus"))
+    let reply_msg_id = said_id("mention-${std.enc.hex_32(digest)}-1")
+    let ev_online = core.domain.SequencedEvent {
+        seq: w.seq + 1,
+        event: .DeviceOnlineChanged { id: core.domain.DeviceId.new(LAPTOP), online: true },
+    }
+    let ev_reply = core.domain.SequencedEvent {
+        seq: w.seq + 2,
+        event: .ChannelMessagePosted {
+            id: reply_msg_id, channel_id: general(), parent_id: .Some(said_id("m-held")),
+            author_id: .None, agent_thing_id: .Some(core.domain.ThingId.new("campus")), content: "Done", parts: [], seq: 2,
+        },
+    }
+    core.domain.apply_event(mut w.snapshot, ev_online.event)
+    core.domain.apply_event(mut w.snapshot, ev_reply.event)
+    w.seq += 2
+    let acts = w.c.observe(w.snapshot, w.seq, [ev_online, ev_reply])
+    assert !acts.any({ a => a is .Start(_) })
+
+    // Part B: held mention "one" runs before new mention "two" arriving in the same online EventBatch.
+    let w2 = World.with_agent(core.domain.AgentConfig { device_id: .None, ..campus() })?
+    let _ = w2.run(.SetDeviceOnline { id: core.domain.DeviceId.new("desktop"), online: false })?
+    let _ = w2.run(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: false })?
+    assert w2.post("m-root", "", "thread start")?.is_empty()
+    assert w2.post("m-one", "m-root", "@Campus one")?.is_empty()
+
+    let ev_two = core.domain.SequencedEvent {
+        seq: w2.seq + 1,
+        event: .ChannelMessagePosted {
+            id: said_id("m-two"), channel_id: general(), parent_id: .Some(said_id("m-root")),
+            author_id: .Some(ada()), agent_thing_id: .None, content: "@Campus two", parts: [], seq: 3,
+        },
+    }
+    let ev_online2 = core.domain.SequencedEvent {
+        seq: w2.seq + 2,
+        event: .DeviceOnlineChanged { id: core.domain.DeviceId.new(LAPTOP), online: true },
+    }
+    core.domain.apply_event(mut w2.snapshot, ev_two.event)
+    core.domain.apply_event(mut w2.snapshot, ev_online2.event)
+    w2.seq += 2
+    let batch_acts = w2.c.observe(w2.snapshot, w2.seq, [ev_two, ev_online2])
+    let .Some(first) = only_start(batch_acts) else { assert false; return }
+    assert first.text == "@Campus one"
+    let next_acts = w2.hear(first.thread_id, ended(.Completed))
+    assert only_start(next_acts) is .Some(second) && second.text == "@Campus two"
+}

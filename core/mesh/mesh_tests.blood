@@ -862,8 +862,8 @@ test "link arriving queue is capped at MAX_PENDING" {
 }
 
 /// H-16 deterministic unit test: `Link.step` prunes dead entries mixed with live entries
-/// without dropping live ones, and enforces `MAX_PENDING` when live entries fill the queue.
-test "Link.step prunes mixed dead entries and preserves live entries up to MAX_PENDING" {
+/// without dropping live ones.
+test "Link.step prunes mixed dead entries while keeping live entries intact" {
     provide { std.sys.Host, std.os.Libc, crypto.Unaudited } {
         let d = Driver.new()
         defer d.close()
