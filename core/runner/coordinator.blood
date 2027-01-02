@@ -589,6 +589,8 @@ priv fn Coordinator.come_online(c: Coordinator, snapshot: core.domain.Snapshot, 
     out.push(.Post(.SetDeviceOnline { id: c.device_id.clone(), online: true }))
     for w in c.work {
         if !c.runs(snapshot, w.thread_id) { continue }
+        if w.state is .Running { cancel_requested: true } { continue }
+        if snapshot.threads.get_view(w.thread_id) is .Some(t) && t.cancel_requested { continue }
         out.push(set_status(w.thread_id, match w.state {
             .Running { .. } => .Working,
             .WaitingPermission { summary, .. } => .NeedsYou { summary: summary.clone() },

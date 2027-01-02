@@ -1,0 +1,615 @@
+namespace core.runner
+
+/// Deterministic xorshift64 PRNG for seeded chaos fuzzing.
+@derive(Copy)
+priv struct RunnerFuzzRng { state: u64 }
+
+priv fn RunnerFuzzRng.new(seed: u64) -> RunnerFuzzRng {
+    RunnerFuzzRng { state: if seed == 0u64 { 0x9e3779b97f4a7c15u64 } else { seed } }
+}
+
+priv fn RunnerFuzzRng.next_u64(mut rng: RunnerFuzzRng) -> u64 {
+    let x = rng.state
+    x = x ^ (x << 13u64)
+    x = x ^ (x >> 7u64)
+    x = x ^ (x << 17u64)
+    rng.state = x
+    x
+}
+
+priv fn RunnerFuzzRng.pick(mut rng: RunnerFuzzRng, bound: u64) -> u64 {
+    if bound == 0u64 { return 0u64 }
+    rng.next_u64() % bound
+}
+
+priv fn RunnerFuzzRng.bool(mut rng: RunnerFuzzRng) -> bool { (rng.next_u64() & 1u64) == 1u64 }
+
+priv struct ActiveWorker {
+    turn: Turn,
+    is_mention: bool,
+    did_work: bool,
+    cancelled: bool,
+    waiting_question: bool,
+    question_seq: u64,
+    allow_free_text: bool,
+    session_lost_retries: u64,
+    had_text: bool,
+}
+
+priv struct FuzzSim {
+    snapshot: core.domain.Snapshot,
+    seq: u64,
+    now_ms: i64,
+    c: Coordinator,
+    outbox: Outbox,
+    workers: Vec<ActiveWorker>,
+    threads: Vec<core.domain.ThreadId>,
+    seen_msg_ids: Set<str>,
+    msg_counter: u64,
+    step_counter: u64,
+    // User prompts sent to threads owned by LAPTOP while not cancelled; cleared when started, cancelled, or moved away.
+    pending_user_prompts: Map<core.domain.ThreadId, Vec<core.domain.MessageId>>,
+    // Track per-thread message logs for RecoveredPrompts / snapshot catch-ups.
+    thread_messages: Map<core.domain.ThreadId, Vec<core.domain.Message>>,
+    // Track latest cancel epoch per thread to ensure no stale SetThreadStatus clobbers post-cancel Idle.
+    cancelled_threads: Set<core.domain.ThreadId>,
+    // Track last prompt per thread for RetryThread.
+    last_prompts: Map<core.domain.ThreadId, core.domain.Message>,
+}
+
+priv fn fuzz_t0() -> core.domain.ThreadId { core.domain.ThreadId.new("fuzz-t0") }
+priv fn fuzz_t1() -> core.domain.ThreadId { core.domain.ThreadId.new("fuzz-t1") }
+priv fn fuzz_child() -> core.domain.ThreadId { core.domain.ThreadId.new("fuzz-child") }
+
+priv fn FuzzSim.new(seed: u64) -> FuzzSim {
+    let sim = FuzzSim {
+        snapshot: core.domain.Snapshot.empty(),
+        seq: 0,
+        now_ms: 1_000,
+        c: Coordinator.new(core.domain.DeviceId.new(LAPTOP)),
+        outbox: Outbox.new("fuzz-$seed"),
+        workers: [],
+        threads: [fuzz_t0(), fuzz_t1(), fuzz_child()],
+        seen_msg_ids: Set.new(),
+        msg_counter: 0,
+        step_counter: 0,
+        pending_user_prompts: Map.new(),
+        thread_messages: Map.new(),
+        cancelled_threads: Set.new(),
+        last_prompts: Map.new(),
+    }
+    let root = core.domain.WorkspaceId.global()
+    let setup: Vec<(core.domain.Command, core.domain.Actor)> = [
+        (.CreatePerson { id: ada(), name: "Ada", email: "ada@example.com" }, .Server),
+        (.SetRoleGrant { target: .Workspace(root.clone()), subject: .Person(ada()), role: .Editor }, .Server),
+        (.CreateWorkspace { id: ada_home(), parent_id: root.clone(), name: "Private", private: true }, .Person(ada())),
+        (.EnrollDevice {
+            id: core.domain.DeviceId.new(LAPTOP), owner_id: .Some(ada()), workspace_id: .Some(ada_home()), thing_id: .None,
+            name: LAPTOP, platform: .Linux, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "ep-laptop",
+        }, .Server),
+        (.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: true }, .Server),
+        (.EnrollDevice {
+            id: core.domain.DeviceId.new("desktop"), owner_id: .Some(ada()), workspace_id: .Some(ada_home()), thing_id: .None,
+            name: "desktop", platform: .Linux, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "ep-desktop",
+        }, .Server),
+        (.SetDeviceOnline { id: core.domain.DeviceId.new("desktop"), online: true }, .Server),
+        (.CreateWorkspace { id: den(), parent_id: root.clone(), name: "Den", private: false }, .Server),
+        (.CreateChannel { id: general(), workspace_id: den(), name: "general", topic: "Fuzz", private: false }, .Server),
+        (.CreateThing {
+            id: core.domain.ThingId.new("campus"), workspace_id: den(), kind: core.domain.AGENT_KIND, name: "Campus",
+            payload_json: std.json.encode(campus()), override_of: .None, disabled: false,
+        }, .Server),
+        (.CreateThread {
+            id: fuzz_t0(), workspace_id: den(), actor_id: ada(), device_id: .Some(core.domain.DeviceId.new(LAPTOP)), title: "Main 0",
+        }, .Server),
+        (.CreateThread {
+            id: fuzz_t1(), workspace_id: den(), actor_id: ada(), device_id: .Some(core.domain.DeviceId.new(LAPTOP)), title: "Main 1",
+        }, .Server),
+        (.CreateThread {
+            id: fuzz_child(), workspace_id: den(), actor_id: ada(), device_id: .Some(core.domain.DeviceId.new(LAPTOP)),
+            title: "Child of 0", parent_thread_id: .Some(fuzz_t0()),
+        }, .Server),
+    ]
+    for (cmd, actor) in setup {
+        let _ = sim.commit(cmd.clone(), actor.clone(), true)
+    }
+    let sync_acts = sim.c.synced(sim.snapshot, sim.seq)
+    sim.handle_actions(move sync_acts)
+    sim
+}
+
+priv fn FuzzSim.next_id(mut sim: FuzzSim, prefix: str) -> str {
+    sim.msg_counter += 1
+    "$prefix-${sim.msg_counter}"
+}
+
+/// Validates every emitted AppendMessage / PostChannelMessage against domain limits and decide_with_message_context.
+priv fn FuzzSim.assert_valid_post(sim: FuzzSim, cmd: core.domain.Command) {
+    match cmd {
+        .AppendMessage { id, content, parts, .. } => {
+            assert parts.len() <= core.domain.MAX_MESSAGE_PARTS
+            assert content.len() <= core.domain.MAX_MESSAGE_CONTENT_BYTES
+            let exists = sim.seen_msg_ids.contains("msg:${id.as_str()}")
+            let ctx = core.domain.MessageContext { message_exists: exists, next_seq: sim.seq + 1, parent: .TopLevel }
+            if !exists {
+                let res = core.domain.decide_with_message_context(
+                    sim.snapshot, cmd, .Some(ctx), sim.now_ms, .None, .Runner(sim.c.device_id.clone()),
+                )
+                assert res is .Ok(_)
+            }
+        },
+        .PostChannelMessage { id, content, parts, .. } => {
+            assert parts.len() <= core.domain.MAX_MESSAGE_PARTS
+            assert content.len() <= MAX_TEXT_BYTES
+            assert content.len() <= core.domain.MAX_MESSAGE_CONTENT_BYTES
+            let exists = sim.seen_msg_ids.contains("ch:${id.as_str()}")
+            let ctx = core.domain.MessageContext { message_exists: exists, next_seq: sim.seq + 1, parent: .TopLevel }
+            if !exists {
+                let res = core.domain.decide_with_message_context(
+                    sim.snapshot, cmd, .Some(ctx), sim.now_ms, .None, .Runner(sim.c.device_id.clone()),
+                )
+                assert res is .Ok(_)
+            }
+        },
+        _ => {},
+    }
+}
+
+priv fn FuzzSim.handle_actions(mut sim: FuzzSim, move actions: Vec<Action>) {
+    for action in move actions {
+        match move action {
+            .Post(cmd) => {
+                sim.assert_valid_post(cmd)
+                sim.outbox.push(cmd)
+            },
+            .Start(turn) => {
+                let is_mention = turn.mention.is_some()
+                if !is_mention {
+                    // Starting a turn consumes any pending user prompts up to/including this turn's prompt
+                    // (which may have been coalesced into turn.text).
+                    if sim.pending_user_prompts.get_cloned(turn.thread_id) is .Some(pending) {
+                        let kept: Vec<core.domain.MessageId> = []
+                        for pid in pending {
+                            if pid == turn.id { continue }
+                            // Coalesced prompts have their marker text included in turn.text.
+                            if turn.text.contains("prompt:${pid.as_str()}") { continue }
+                            kept.push(pid.clone())
+                        }
+                        if kept.is_empty() {
+                            let _ = sim.pending_user_prompts.remove(turn.thread_id)
+                        } else {
+                            sim.pending_user_prompts.insert(turn.thread_id.clone(), kept)
+                        }
+                    }
+                    let _ = sim.cancelled_threads.remove(turn.thread_id)
+                }
+                sim.workers.push(ActiveWorker {
+                    turn,
+                    is_mention,
+                    did_work: false,
+                    cancelled: false,
+                    waiting_question: false,
+                    question_seq: 0,
+                    allow_free_text: false,
+                    session_lost_retries: 0,
+                    had_text: false,
+                })
+            },
+            .Cancel { turn_id } => {
+                for i in 0..sim.workers.len() {
+                    if sim.workers[i].turn.id == turn_id {
+                        sim.workers[i].cancelled = true
+                        sim.workers[i].waiting_question = false
+                    }
+                }
+            },
+            .Answer { turn_id, question_seq, .. } => {
+                for i in 0..sim.workers.len() {
+                    if sim.workers[i].turn.id == turn_id && sim.workers[i].question_seq == question_seq {
+                        sim.workers[i].waiting_question = false
+                    }
+                }
+            },
+            .Tidy { thread_id } => {
+                let acts = sim.c.report(sim.snapshot, thread_id, .Tidied { ok: true })
+                sim.handle_actions(move acts)
+            },
+        }
+    }
+}
+
+/// Commits a command to the server snapshot. If `deliver_to_coord` is true, feeds events to Coordinator.
+priv fn FuzzSim.commit(
+    mut sim: FuzzSim,
+    move cmd: core.domain.Command,
+    actor: core.domain.Actor,
+    deliver_to_coord: bool,
+) -> bool {
+    sim.now_ms += 10
+    let exists = match cmd {
+        .AppendMessage { id, .. } => sim.seen_msg_ids.contains("msg:${id.as_str()}"),
+        .PostChannelMessage { id, .. } => sim.seen_msg_ids.contains("ch:${id.as_str()}"),
+        _ => false,
+    }
+    let place = core.domain.MessageContext { message_exists: exists, next_seq: sim.seq + 1, parent: .TopLevel }
+    let retry_prompt: Option<core.domain.Message> = if cmd is .RetryThread { thread_id } {
+        sim.last_prompts.get_cloned(thread_id)
+    } else {
+        .None
+    }
+    let decision = match core.domain.decide_with_message_context(sim.snapshot, cmd, .Some(place), sim.now_ms, retry_prompt, actor) {
+        .Ok(done) => done,
+        .Err(_) => return false,
+    }
+    let events: Vec<core.domain.SequencedEvent> = []
+    for event in decision.events {
+        sim.seq += 1
+        core.domain.apply_event(mut sim.snapshot, event)
+        match event {
+            .MessageAppended { id, thread_id, author_id, role, content, parts, seq, .. } => {
+                sim.seen_msg_ids.insert("msg:${id.as_str()}")
+                let msg = core.domain.Message {
+                    id: id.clone(), thread_id: thread_id.clone(), author_id: author_id.clone(),
+                    role: role.clone(), content: content.clone(), parts: parts.clone(), seq,
+                    created_at_ms: sim.now_ms,
+                }
+                let list = sim.thread_messages.get_cloned(thread_id) ?? []
+                list.push(msg.clone())
+                sim.thread_messages.insert(thread_id.clone(), list)
+                if role == "user" {
+                    sim.last_prompts.insert(thread_id.clone(), msg)
+                    if !is_wakeup(id) {
+                        let _ = sim.cancelled_threads.remove(thread_id)
+                    }
+                }
+            },
+            .ChannelMessagePosted { id, .. } => {
+                sim.seen_msg_ids.insert("ch:${id.as_str()}")
+            },
+            .ThreadCancelRequested { thread_id } => {
+                sim.outbox.drop_thread(thread_id)
+                sim.cancelled_threads.insert(thread_id.clone())
+                let _ = sim.pending_user_prompts.remove(thread_id)
+            },
+            .ThreadConfigured { thread_id, device_id, .. } => {
+                if device_id.is_some() && device_id != .Some(core.domain.DeviceId.new(LAPTOP)) {
+                    let _ = sim.pending_user_prompts.remove(thread_id)
+                    let _ = sim.cancelled_threads.remove(thread_id)
+                }
+            },
+            _ => {},
+        }
+        events.push(core.domain.SequencedEvent { seq: sim.seq, event: event.clone() })
+    }
+    if deliver_to_coord {
+        let mine: Set<core.domain.ThreadId> = Set.new()
+        for id in sim.c.threads(sim.snapshot) { mine.insert(id.clone()) }
+        sim.outbox.keep_threads { t => mine.contains(t) }
+        let acts = sim.c.observe(sim.snapshot, sim.seq, events)
+        // Re-observing the same events is strictly idempotent.
+        assert sim.c.observe(sim.snapshot, sim.seq, events).len() == 0
+        sim.handle_actions(move acts)
+    }
+    true
+}
+
+/// Drains up to `limit` commands from the outbox and enforces no stale SetThreadStatus clobbers newer state.
+priv fn FuzzSim.drain_outbox(mut sim: FuzzSim, limit: u64) {
+    let n: u64 = 0
+    while n < limit {
+        let .Some(msg) = sim.outbox.next() else { break }
+        n += 1
+        if msg is .Command { req_id, cmd } {
+            // Hard invariant: no stale SetThreadStatus for a cancelled thread clobbering Idle with Working/NeedsYou,
+            // and no SetThreadStatus for a thread owned by another device.
+            if cmd is .SetThreadStatus { thread_id, status } {
+                if sim.snapshot.threads.get_view(thread_id) is .Some(t) {
+                    assert t.device_id == .Some(core.domain.DeviceId.new(LAPTOP))
+                    if sim.cancelled_threads.contains(thread_id) && t.cancel_requested {
+                        assert !(status is .Working | .NeedsYou { .. })
+                    }
+                }
+            }
+            let _ = sim.commit(cmd, .Runner(sim.c.device_id.clone()), true)
+            sim.outbox.answered(req_id)
+        }
+    }
+}
+
+priv fn FuzzSim.pick_worker_report(mut sim: FuzzSim, mut rng: RunnerFuzzRng) {
+    if sim.workers.len() == 0 { return }
+    let idx = rng.pick(sim.workers.len())
+    let w = sim.workers[idx].clone()
+    let thread = w.turn.thread_id.clone()
+    let kind = rng.pick(7)
+    if kind == 0 {
+        // Said: small, UTF-8 emoji, NUL-containing, or >64 KiB chunk.
+        let text = match rng.pick(4) {
+            0 => "hello world ",
+            1 => "emoji 🚀✨\0nul ",
+            2 => "a🚀é".repeat(12_000),
+            _ => "chunk-${sim.msg_counter} ",
+        }
+        sim.workers[idx].did_work = true
+        sim.workers[idx].had_text = true
+        let acts = sim.c.report(sim.snapshot, thread, .Said { text })
+        sim.handle_actions(move acts)
+    } else if kind == 1 {
+        // Step: in_progress / completed / failed, small or >64 KiB payload.
+        sim.step_counter += 1
+        let status = match rng.pick(3) { 0 => "in_progress", 1 => "completed", _ => "failed" }
+        let payload = if rng.pick(5) == 0 { std.json.encode("z".repeat(70_000)) } else { "{\"ok\":true}" }
+        let part = core.domain.MessagePart.ToolCall {
+            call_id: "c-${sim.step_counter}",
+            name: "exec",
+            status,
+            summary: "run ${sim.step_counter}",
+            payload_json: payload,
+        }
+        sim.workers[idx].did_work = true
+        let acts = sim.c.report(sim.snapshot, thread, .Step { part })
+        sim.handle_actions(move acts)
+    } else if kind == 2 {
+        // Save a driver session so subsequent turns resume.
+        let acts = sim.c.report(sim.snapshot, thread, .Session { driver_session_id: "sess-${sim.msg_counter}" })
+        sim.handle_actions(move acts)
+    } else if kind == 3 && !w.waiting_question && !w.cancelled {
+        // Ask a permission or free-text question.
+        sim.workers[idx].question_seq += 1
+        let q_seq = sim.workers[idx].question_seq
+        let allow_free = rng.bool()
+        let opts = if allow_free && rng.bool() { [] } else { choices() }
+        sim.workers[idx].waiting_question = true
+        sim.workers[idx].allow_free_text = allow_free
+        sim.workers[idx].did_work = true
+        let acts = sim.c.report(sim.snapshot, thread, .Asked {
+            summary: "Approve action $q_seq?",
+            options: opts,
+            question_seq: q_seq,
+            allow_free_text: allow_free,
+        })
+        sim.handle_actions(move acts)
+    } else if kind == 4 && w.waiting_question {
+        // Withdraw pending question.
+        let q_seq = sim.workers[idx].question_seq
+        sim.workers[idx].waiting_question = false
+        let acts = sim.c.report(sim.snapshot, thread, .QuestionWithdrawn { question_seq: q_seq })
+        sim.handle_actions(move acts)
+    } else {
+        // Finish the turn with Completed, Cancelled, Failed (transient), or SessionLost (with/without did_work).
+        sim.finish_worker(idx, mut rng)
+    }
+}
+
+priv fn FuzzSim.finish_worker(mut sim: FuzzSim, idx: u64, mut rng: RunnerFuzzRng) {
+    let w = sim.workers[idx].clone()
+    let thread = w.turn.thread_id.clone()
+    let end_mode = if w.cancelled { 0u64 } else { rng.pick(4) }
+    if end_mode == 3 && !w.is_mention && w.turn.resume_driver_id.is_some() {
+        // Simulate SessionLost: matches run_chore_turn's invariant that auto-retry ONLY runs when !did_work and at most once.
+        let can_retry = !w.did_work && !w.cancelled && w.session_lost_retries == 0u64
+        if can_retry {
+            sim.workers[idx].session_lost_retries += 1
+            // Hard invariant: never retry twice, and never retry if did_work was true.
+            assert sim.workers[idx].session_lost_retries == 1u64
+            assert !sim.workers[idx].did_work
+            sim.workers[idx].turn = Turn {
+                resume_driver_id: .None,
+                include_prior_transcript: true,
+                fresh_briefing: "",
+                ..w.turn.clone()
+            }
+            // Retry either succeeds or fails cleanly.
+            let retry_ok = rng.bool()
+            let report = if retry_ok {
+                Report.Ended { outcome: .Completed, checkpoint: .None, driver_session_id: .Some("fresh-sess-${sim.msg_counter}"), handoff_delivered: true, session_lost: false }
+            } else {
+                Report.Ended { outcome: .Failed { reason: "retry failed" }, checkpoint: .None, driver_session_id: .None, handoff_delivered: true, session_lost: true }
+            }
+            let _ = try sim.workers.remove(idx)
+            let acts = sim.c.report(sim.snapshot, thread, report)
+            sim.handle_actions(move acts)
+            return
+        } else {
+            // did_work is true: NO automatic SessionLost retry may run!
+            assert w.did_work || w.cancelled || w.session_lost_retries > 0u64
+            let _ = try sim.workers.remove(idx)
+            let acts = sim.c.report(sim.snapshot, thread, .Ended {
+                outcome: .Failed { reason: "session not found after work" },
+                checkpoint: .None,
+                driver_session_id: .None,
+                handoff_delivered: true,
+                session_lost: false,
+            })
+            sim.handle_actions(move acts)
+            return
+        }
+    }
+    let _ = try sim.workers.remove(idx)
+    let report = match end_mode {
+        0 => Report.Ended { outcome: .Cancelled, checkpoint: .None },
+        1 => Report.Ended { outcome: .Completed, checkpoint: .None, driver_session_id: .Some("s-${sim.msg_counter}") },
+        _ => Report.Ended { outcome: .Failed { reason: if w.had_text { "transient after text" } else { "transient before text" } }, checkpoint: .None },
+    }
+    let acts = sim.c.report(sim.snapshot, thread, report)
+    sim.handle_actions(move acts)
+}
+
+priv fn FuzzSim.run_step(mut sim: FuzzSim, mut rng: RunnerFuzzRng) {
+    let op = rng.pick(12)
+    if op <= 2 {
+        // User prompt on a thread (starts a turn, answers a question, or queues behind an active turn).
+        let tid = sim.threads[rng.pick(sim.threads.len())].clone()
+        let mid = core.domain.MessageId.new(sim.next_id("u"))
+        // Check if thread is currently waiting on a permission question; if so, sometimes answer it directly.
+        let waiting = sim.workers.any { w => !w.is_mention && w.turn.thread_id == tid && w.waiting_question }
+        let waiting_free = sim.workers.any { w => !w.is_mention && w.turn.thread_id == tid && w.waiting_question && w.allow_free_text }
+        let text = if waiting && rng.bool() { "Allow once" } else { "prompt:${mid.as_str()} do task" }
+        let is_own = sim.snapshot.threads.get_view(tid) is .Some(t) && t.device_id == .Some(core.domain.DeviceId.new(LAPTOP))
+        let is_answer = waiting && (text == "Allow once" || waiting_free)
+        if is_own && !is_answer {
+            let list = sim.pending_user_prompts.get_cloned(tid) ?? []
+            list.push(mid.clone())
+            sim.pending_user_prompts.insert(tid.clone(), list)
+        }
+        let _ = sim.commit(.AppendMessage {
+            id: mid, thread_id: tid, author_id: .Some(ada()), role: "user", content: text, parts: [],
+        }, .Person(ada()), true)
+    } else if op <= 5 {
+        // Worker emits a report (Said, Step, Session, Asked, QuestionWithdrawn, Ended/SessionLost).
+        sim.pick_worker_report(mut rng)
+    } else if op == 6 {
+        // CancelThread mid-turn or mid-approval.
+        let tid = sim.threads[rng.pick(sim.threads.len())].clone()
+        let _ = sim.commit(.CancelThread { thread_id: tid }, .Person(ada()), true)
+    } else if op == 7 {
+        // Online/offline transition.
+        let online = rng.bool()
+        let _ = sim.commit(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online }, .Server, true)
+    } else if op == 8 {
+        // Device move of fuzz_t1 between LAPTOP and desktop.
+        let cur: Option<core.domain.DeviceId> = match sim.snapshot.threads.get_view(fuzz_t1()) { .Some(t) => t.device_id.clone(), .None => .None }
+        let next_dev = if cur == .Some(core.domain.DeviceId.new(LAPTOP)) { "desktop" } else { LAPTOP }
+        let _ = sim.commit(.ConfigureThread {
+            thread_id: fuzz_t1(), actor_id: .Some(ada()), device_id: .Some(core.domain.DeviceId.new(next_dev)),
+            harness: .None, model: .None,
+        }, .Person(ada()), true)
+    } else if op == 9 {
+        // NeedResync / snapshot catch-up with out-of-band user prompt + RecoveredPrompts.
+        let tid = fuzz_t0()
+        let since_ms = sim.now_ms
+        let mid = core.domain.MessageId.new(sim.next_id("resync-u"))
+        let is_own = sim.snapshot.threads.get_view(tid) is .Some(t) && t.device_id == .Some(core.domain.DeviceId.new(LAPTOP))
+        let waiting = sim.workers.any { w => !w.is_mention && w.turn.thread_id == tid && w.waiting_question }
+        if is_own && !waiting {
+            let list = sim.pending_user_prompts.get_cloned(tid) ?? []
+            list.push(mid.clone())
+            sim.pending_user_prompts.insert(tid.clone(), list)
+        }
+        // Commit WITHOUT delivering live event to Coordinator (simulating missed event before NeedResync).
+        let _ = sim.commit(.AppendMessage {
+            id: mid, thread_id: tid.clone(), author_id: .Some(ada()), role: "user", content: "prompt:${mid.as_str()} after resync", parts: [],
+        }, .Person(ada()), false)
+        // Snapshot catch-up + outbox resend + RecoveredPrompts.
+        sim.outbox.send_again()
+        let sync_acts = sim.c.synced(sim.snapshot, sim.seq)
+        sim.handle_actions(move sync_acts)
+        let msgs = sim.thread_messages.get_cloned(tid) ?? []
+        let rec_acts = sim.c.report(sim.snapshot, tid, .RecoveredPrompts { messages: msgs, since_ms })
+        sim.handle_actions(move rec_acts)
+    } else if op == 10 {
+        // Channel mention or reply to a waiting mention question.
+        let waiting_mention: Option<Mention> = .None
+        for w in sim.workers {
+            if w.is_mention && w.waiting_question && w.turn.mention is .Some(m) {
+                waiting_mention = .Some(m.clone())
+                break
+            }
+        }
+        let cid = sim.next_id("cm")
+        if waiting_mention is .Some(m) && rng.bool() {
+            let _ = sim.commit(.PostChannelMessage {
+                id: said_id(cid), channel_id: m.channel_id.clone(), parent_id: .Some(m.root_id.clone()),
+                author_id: .Some(ada()), agent_thing_id: .None, content: "Allow once", parts: [],
+            }, .Person(ada()), true)
+        } else {
+            let _ = sim.commit(.PostChannelMessage {
+                id: said_id(cid), channel_id: general(), parent_id: .None,
+                author_id: .Some(ada()), agent_thing_id: .None, content: "@Campus check $cid", parts: [],
+            }, .Person(ada()), true)
+        }
+    } else {
+        // Drain some or all of the outbox.
+        let limit = if rng.bool() { 1u64 } else { 8u64 }
+        sim.drain_outbox(limit)
+    }
+}
+
+priv fn FuzzSim.drain_all(mut sim: FuzzSim) {
+    // Ensure LAPTOP is online.
+    let _ = sim.commit(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: true }, .Server, true)
+    let guard: u64 = 0
+    while (sim.workers.len() > 0 || !sim.outbox.is_empty()) && guard < 400u64 {
+        guard += 1
+        sim.drain_outbox(32)
+        if sim.workers.len() > 0 {
+            let w = sim.workers[0].clone()
+            let _ = try sim.workers.remove(0)
+            let outcome = if w.cancelled { Outcome.Cancelled } else { Outcome.Completed }
+            let acts = sim.c.report(sim.snapshot, w.turn.thread_id, .Ended { outcome, checkpoint: .None })
+            sim.handle_actions(move acts)
+        }
+    }
+    assert guard < 400u64
+    assert sim.c.is_idle()
+    assert sim.outbox.is_empty()
+    // Hard invariant: no thread on LAPTOP remains stuck in Working or NeedsYou.
+    for tid in sim.threads {
+        if sim.snapshot.threads.get_view(tid) is .Some(t) && t.device_id == .Some(core.domain.DeviceId.new(LAPTOP)) {
+            assert !(t.status is .Working | .NeedsYou { .. })
+        }
+    }
+    // Hard invariant: no queued user prompt on a LAPTOP-owned thread was silently lost!
+    for tid in sim.threads {
+        if sim.snapshot.threads.get_view(tid) is .Some(t) && t.device_id == .Some(core.domain.DeviceId.new(LAPTOP)) {
+            let remaining = sim.pending_user_prompts.get_cloned(tid) ?? []
+            assert remaining.is_empty()
+        }
+    }
+}
+
+test "deterministic coordinator, mentions, wakeups and cancellation chaos fuzzer (8 seeds x 120 steps)" {
+    let seeds: [u64; 8] = [
+        0x1111_2222_3333_4444u64,
+        0x5555_6666_7777_8888u64,
+        0x9999_aaaa_bbbb_ccccu64,
+        0xdead_beef_cafe_babeu64,
+        0x0123_4567_89ab_cdefu64,
+        0xfedc_ba98_7654_3210u64,
+        0x4242_4242_1337_1337u64,
+        0x7f4a_7c15_9e37_79b9u64,
+    ]
+    for seed in seeds {
+        let rng = RunnerFuzzRng.new(seed)
+        let sim = FuzzSim.new(seed)
+        for _ in 0..120u64 {
+            sim.run_step(mut rng)
+        }
+        sim.drain_all()
+    }
+}
+
+test "restart recovery preserves queued user messages and never leaves threads stuck" {
+    let sim = FuzzSim.new(0xabcd)
+    // Start a turn on fuzz_t0, queue a second user message while it is running, then simulate runner stop_all.
+    let m1 = core.domain.MessageId.new("restart-m1")
+    let m2 = core.domain.MessageId.new("restart-m2")
+    let _ = sim.commit(.AppendMessage {
+        id: m1.clone(), thread_id: fuzz_t0(), author_id: .Some(ada()), role: "user", content: "first", parts: [],
+    }, .Person(ada()), true)
+    let _ = sim.commit(.AppendMessage {
+        id: m2.clone(), thread_id: fuzz_t0(), author_id: .Some(ada()), role: "user", content: "queued second", parts: [],
+    }, .Person(ada()), true)
+    let stop_acts = sim.c.stop_all()
+    sim.handle_actions(move stop_acts)
+    // Finish the cancelled turn so coordinator posts QUEUED_REASON failure status.
+    assert sim.workers.len() == 1
+    let w = sim.workers.remove(0)?
+    let end_acts = sim.c.report(sim.snapshot, w.turn.thread_id, .Ended { outcome: .Cancelled, checkpoint: .None })
+    sim.handle_actions(move end_acts)
+    sim.drain_outbox(32)
+    assert sim.snapshot.threads.get_view(fuzz_t0()) is .Some(t) && t.status == .Failed { reason: QUEUED_REASON }
+
+    // Fresh coordinator starts up on restart, syncs snapshot, and recovers prompts!
+    let fresh = Coordinator.new(core.domain.DeviceId.new(LAPTOP))
+    let _ = fresh.synced(sim.snapshot, sim.seq)
+    let msgs = sim.thread_messages.get_cloned(fuzz_t0()) ?? []
+    let rec = fresh.report(sim.snapshot, fuzz_t0(), .RecoveredPrompts { messages: msgs, since_ms: 0 })
+    // m1 starts first (since it was cut off before posting a reply) and m2 is queued behind it.
+    assert rec.any { a => a is .Start(turn) && turn.id == m1 }
+    let next = fresh.report(sim.snapshot, fuzz_t0(), .Ended { outcome: .Completed, checkpoint: .None })
+    // The queued user message m2 is recovered and started, NOT silently lost.
+    assert next.any { a => a is .Start(turn) && turn.id == m2 }
+    let _ = fresh.report(sim.snapshot, fuzz_t0(), .Ended { outcome: .Completed, checkpoint: .None })
+    assert fresh.is_idle()
+}

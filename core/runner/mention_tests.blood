@@ -372,3 +372,42 @@ test "a computer that can't hear a private channel isn't the one to answer there
     assert device_for(w.snapshot, den(), config, .Some(ada()), .Some(general())) == .Some(core.domain.DeviceId.new("b-den"))
     assert device_for(w.snapshot, den(), config, .Some(ada()), .Some(hush)) == .Some(core.domain.DeviceId.new("desktop"))
 }
+
+test "a 1.2 MiB UTF-8 channel mention reply splits cleanly at char boundaries and passes domain validation" {
+    let w = World.with_agent(campus())?
+    let acts = w.post("m-big", "", "@Campus dump huge utf8 report")?
+    let .Some(turn) = only_start(acts) else { assert false; return }
+
+    // 7-byte unit ("a🚀é" = 1 + 4 + 2 = 7 bytes) is coprime with 65_536 so 4-byte emojis and 2-byte accented
+    // characters land directly across 64 KiB chunk boundaries. 180_000 * 7 = 1_260_000 bytes (~1.20 MiB > 1 MiB).
+    let unit = "a🚀é"
+    let block = unit.repeat(1_000)
+    let big = block.repeat(180)
+    assert big.len() == 1_260_000u64
+
+    let posted: Vec<core.domain.Command> = []
+    for a in w.hear(turn.thread_id, .Said { text: big.clone() }) {
+        if a is .Post(cmd) { posted.push(cmd.clone()) }
+    }
+    for a in w.hear(turn.thread_id, ended(.Completed)) {
+        if a is .Post(cmd) { posted.push(cmd.clone()) }
+    }
+
+    assert posted.len() >= 20u64
+    let rebuilt = std.text.Builder.new()
+    let seq: u64 = 2
+    for cmd in posted {
+        assert cmd is .PostChannelMessage { content, parts, .. }
+            && content.len() > 0u64
+            && content.len() <= MAX_TEXT_BYTES
+            && parts.len() <= core.domain.MAX_MESSAGE_PARTS
+        if cmd is .PostChannelMessage { content, .. } {
+            rebuilt.push_str(content)
+        }
+        let ctx = core.domain.MessageContext { message_exists: false, next_seq: seq, parent: .TopLevel }
+        assert core.domain.decide_with_message_context(w.snapshot, cmd, .Some(ctx), 100) is .Ok(_)
+        seq += 1
+    }
+    assert rebuilt.finish() == big
+    assert w.c.is_idle()
+}

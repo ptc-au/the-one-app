@@ -373,40 +373,88 @@ priv fn add_failure(mut w: MentionWork, reason: str) {
     w.parts.push(.Text { text: "I couldn't finish this. ${reason.trim()}" })
 }
 
-/// Posts what the agent said and did since its last reply, chunked within `MAX_MESSAGE_PARTS`.
+priv fn mention_part_bytes(part: core.domain.MessagePart) -> u64 {
+    core.domain.MESSAGE_PART_OVERHEAD_BYTES + match part {
+        .Text { text } => text.len(),
+        .ThingRef { thing_id, kind, name } => thing_id.as_str().len() + kind.len() + name.len(),
+        .Checkpoint { checkpoint_id, label, .. } => checkpoint_id.len() + label.len(),
+        .ToolCall { call_id, name, status, summary, payload_json } =>
+            call_id.len() + name.len() + status.len() + summary.len() + payload_json.len(),
+        .Mention { kind, id, label } => kind.len() + id.len() + label.len(),
+        .Question { prompt, options } => {
+            let total = prompt.len()
+            for opt in options { total += opt.len() }
+            total
+        },
+    }
+}
+
+priv fn emit_mention_chunk(
+    mut w: MentionWork,
+    move chunk: Vec<core.domain.MessagePart>,
+    texts: Vec<str>,
+    mut out: Vec<Action>,
+) {
+    if chunk.len() == 0 { return }
+    w.posted += 1
+    out.push(.Post(.PostChannelMessage {
+        id: reply_id(w, w.posted),
+        channel_id: w.place.channel_id.clone(),
+        parent_id: if w.place.scheduled && w.posted == 1 { .None } else { .Some(w.place.root_id.clone()) },
+        author_id: .None,
+        agent_thing_id: .Some(w.place.agent_id.clone()),
+        content: std.text.join(texts, "\n\n"),
+        parts: chunk,
+    }))
+}
+
+/// Posts what the agent said and did since its last reply, chunked within `MAX_MESSAGE_PARTS`,
+/// `MAX_TEXT_BYTES` (64 KiB) per message content, and `MAX_MESSAGE_TOTAL_BYTES`.
 priv fn post_reply(mut w: MentionWork, mut out: Vec<Action>) {
     w.bytes = 0
     let all_parts: Vec<core.domain.MessagePart> = []
     for part in std.mem.replace(mut w.parts, []) {
         if part is .Text { text } {
-            if text.trim().is_empty() { continue }
-            all_parts.push(.Text { text: text.trim().clone() })
+            let rest = text.trim().clone()
+            while rest.len() > 0 {
+                let end = if rest.len() > MAX_TEXT_BYTES { rest.floor_char_boundary(MAX_TEXT_BYTES) } else { rest.len() }
+                all_parts.push(.Text { text: rest[0..end].clone() })
+                rest = rest[end..rest.len()].clone()
+            }
         } else {
             all_parts.push(part.clone())
         }
     }
     if all_parts.len() == 0 { return }
-    let at: u64 = 0
-    while at < all_parts.len() {
-        let end = std.num.min(at + core.domain.MAX_MESSAGE_PARTS, all_parts.len())
-        let chunk: Vec<core.domain.MessagePart> = []
-        let texts: Vec<str> = []
-        for j in at..end {
-            if all_parts[j] is .Text { text } { texts.push(text.clone()) }
-            chunk.push(all_parts[j].clone())
+    let chunk: Vec<core.domain.MessagePart> = []
+    let texts: Vec<str> = []
+    let content_bytes: u64 = 0
+    let parts_bytes: u64 = 0
+    for part in move all_parts {
+        let add_content: u64 = if part is .Text { text } {
+            (if texts.len() > 0 { 2u64 } else { 0u64 }) + text.len()
+        } else {
+            0u64
         }
-        w.posted += 1
-        out.push(.Post(.PostChannelMessage {
-            id: reply_id(w, w.posted),
-            channel_id: w.place.channel_id.clone(),
-            parent_id: if w.place.scheduled && w.posted == 1 { .None } else { .Some(w.place.root_id.clone()) },
-            author_id: .None,
-            agent_thing_id: .Some(w.place.agent_id.clone()),
-            content: std.text.join(texts, "\n\n"),
-            parts: chunk,
-        }))
-        at = end
+        let add_part = mention_part_bytes(part)
+        let fits_parts = chunk.len() < core.domain.MAX_MESSAGE_PARTS
+        let fits_content = content_bytes + add_content <= MAX_TEXT_BYTES
+        let fits_total = content_bytes + add_content + parts_bytes + add_part <= core.domain.MAX_MESSAGE_TOTAL_BYTES
+        if chunk.len() > 0 && (!fits_parts || !fits_content || !fits_total) {
+            emit_mention_chunk(mut w, std.mem.replace(mut chunk, []), texts, mut out)
+            texts = []
+            content_bytes = 0
+            parts_bytes = 0
+        }
+        if part is .Text { text } {
+            if texts.len() > 0 { content_bytes += 2u64 }
+            content_bytes += text.len()
+            texts.push(text.clone())
+        }
+        parts_bytes += add_part
+        chunk.push(part)
     }
+    emit_mention_chunk(mut w, chunk, texts, mut out)
 }
 
 /// Whether the channel is still open, the agent is still on in it, its schedule (if any) is still enabled,

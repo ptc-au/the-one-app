@@ -1,0 +1,416 @@
+namespace core.harness
+
+/// Deterministic xorshift64 PRNG for seeded harness chaos fuzzing.
+@derive(Copy)
+priv struct HarnessFuzzRng { state: u64 }
+
+priv fn HarnessFuzzRng.new(seed: u64) -> HarnessFuzzRng {
+    HarnessFuzzRng { state: if seed == 0u64 { 0x9e3779b97f4a7c15u64 } else { seed } }
+}
+
+priv fn HarnessFuzzRng.next_u64(mut rng: HarnessFuzzRng) -> u64 {
+    let x = rng.state
+    x = x ^ (x << 13u64)
+    x = x ^ (x >> 7u64)
+    x = x ^ (x << 17u64)
+    rng.state = x
+    x
+}
+
+priv fn HarnessFuzzRng.pick(mut rng: HarnessFuzzRng, bound: u64) -> u64 {
+    if bound == 0u64 { return 0u64 }
+    rng.next_u64() % bound
+}
+
+priv fn HarnessFuzzRng.bool(mut rng: HarnessFuzzRng) -> bool { (rng.next_u64() & 1u64) == 1u64 }
+
+priv const SENTINEL_RAW: str = "ONE_TEST_SECRET_9f8e7d6c5b4a"
+priv const SENTINEL_SK: str = "sk-proj-test1234567890abcdef"
+priv const SENTINEL_GHP: str = "ghp_test1234567890abcdefghijklmnop"
+priv const SENTINEL_JWT: str = "secret_jwt_token_value"
+priv const SENTINEL_BEARER: str = "Bearer secret_jwt_token_value"
+
+priv const ALL_SENTINELS: [str; 4] = [
+    SENTINEL_RAW,
+    SENTINEL_SK,
+    SENTINEL_GHP,
+    SENTINEL_JWT,
+]
+
+priv fn assert_no_sentinel_leak(text: str) {
+    for tok in ALL_SENTINELS {
+        assert !text.contains(tok)
+    }
+}
+
+priv fn assert_valid_tool_part(part: core.domain.MessagePart, check_all_sentinels: bool) {
+    if part is .ToolCall { summary, payload_json, .. } {
+        assert (try std.json.Value.parse(payload_json)) is .Ok(_)
+        if check_all_sentinels {
+            assert_no_sentinel_leak(summary)
+            assert_no_sentinel_leak(payload_json)
+        } else {
+            assert !summary.contains(SENTINEL_SK)
+            assert !summary.contains(SENTINEL_GHP)
+            assert !summary.contains(SENTINEL_JWT)
+            assert !payload_json.contains(SENTINEL_SK)
+            assert !payload_json.contains(SENTINEL_GHP)
+            assert !payload_json.contains(SENTINEL_JWT)
+        }
+    }
+}
+
+priv fn fuzz_atom(mut rng: HarnessFuzzRng) -> str {
+    match rng.pick(16) {
+        0 => "hello world",
+        1 => "a🚀é中👨‍👩‍👧‍👦",
+        2 => "\x1b[31mred\x1b[0m",
+        3 => "\x1b]0;window title\x07after",
+        4 => "\x1b(B\x01\x02\x07\x0d\x0a\x1f",
+        5 => "nul\0byte\0here",
+        6 => SENTINEL_SK,
+        7 => SENTINEL_GHP,
+        8 => SENTINEL_BEARER,
+        9 => "secret=$SENTINEL_RAW",
+        10 => "password=\"$SENTINEL_RAW\"",
+        11 => "https://user:$SENTINEL_RAW@example.com/path?token=$SENTINEL_RAW",
+        12 => "/Users/alice/projects/app",
+        13 => "\\\"escaped\\\\\\\"quote\\\"",
+        14 => "\x1b[38;5;196msk-proj-\x1b[0mtest1234567890abcdef",
+        _ => "token: $SENTINEL_RAW\nauthorization: $SENTINEL_BEARER",
+    }
+}
+
+priv fn fuzz_nested_json(depth: u64, leaf: str, arr: bool) -> str {
+    let out = std.text.Builder.new()
+    for _ in 0..depth {
+        out.push_str(if arr { "[" } else { "{\"k\":" })
+    }
+    out.push_str(std.json.encode(leaf))
+    for _ in 0..depth {
+        out.push_str(if arr { "]" } else { "}" })
+    }
+    out.finish()
+}
+
+priv fn fuzz_chaos_line(mut rng: HarnessFuzzRng) -> str {
+    let kind = rng.pick(12)
+    let a = fuzz_atom(mut rng)
+    let b = fuzz_atom(mut rng)
+    if kind == 0 {
+        // Malformed / truncated JSON.
+        match rng.pick(6) {
+            0 => "{",
+            1 => "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"$a",
+            2 => "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":",
+            3 => "not json at all $a $b",
+            4 => "[1, 2, 3, \"$a\"",
+            _ => "{\"a\":\0, \"b\": \"$b\"}",
+        }
+    } else if kind == 1 {
+        // Deeply nested JSON (depth 20..48).
+        let depth = 20u64 + rng.pick(28)
+        fuzz_nested_json(depth, "$a $b", rng.bool())
+    } else if kind == 2 {
+        // Claude stream-json assistant/tool/control/result envelope.
+        let subtype = rng.pick(5)
+        if subtype == 0 {
+            "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(a)}},{\"type\":\"tool_use\",\"id\":\"tu-1\",\"name\":\"Bash\",\"input\":{\"command\":${std.json.encode(b)}}}]}}"
+        } else if subtype == 1 {
+            "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"tu-1\",\"content\":${std.json.encode(a)},\"is_error\":true}]}}"
+        } else if subtype == 2 {
+            "{\"type\":\"control_request\",\"request_id\":\"req-1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":${std.json.encode(a)}}}}"
+        } else if subtype == 3 {
+            "{\"type\":\"result\",\"subtype\":\"error\",\"is_error\":true,\"result\":${std.json.encode(a)},\"errors\":[${std.json.encode(b)}]}"
+        } else {
+            "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":${std.json.encode(a)}}"
+        }
+    } else if kind == 3 {
+        // ACP JSON-RPC session/update or permission request.
+        let subtype = rng.pick(4)
+        if subtype == 0 {
+            "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"tc-1\",\"title\":${std.json.encode(a)},\"kind\":\"execute\",\"status\":\"in_progress\",\"rawInput\":{\"arg\":${std.json.encode(b)}}}}}"
+        } else if subtype == 1 {
+            "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"tc-1\",\"status\":\"completed\",\"rawOutput\":{\"stdout\":${std.json.encode(a)},\"stderr\":${std.json.encode(b)}}}}}"
+        } else if subtype == 2 {
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"toolCallId\":\"tc-1\",\"title\":${std.json.encode(a)},\"kind\":\"execute\",\"rawInput\":{\"command\":${std.json.encode(b)}}},\"options\":[{\"optionId\":\"o1\",\"name\":\"Allow\",\"kind\":\"allow_once\"}]}}"
+        } else {
+            "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":${std.json.encode(a)}}}}}"
+        }
+    } else if kind == 4 {
+        // OpenCode SSE event payload.
+        let subtype = rng.pick(3)
+        if subtype == 0 {
+            "{\"type\":\"message.part.updated\",\"properties\":{\"part\":{\"sessionID\":\"s1\",\"type\":\"tool\",\"callID\":\"oc-1\",\"tool\":\"bash\",\"state\":{\"status\":\"completed\",\"input\":{\"command\":${std.json.encode(a)}},\"output\":${std.json.encode(b)}}}}}"
+        } else if subtype == 1 {
+            "{\"type\":\"permission.asked\",\"properties\":{\"sessionID\":\"s1\",\"id\":\"p1\",\"permission\":\"bash\",\"patterns\":[${std.json.encode(a)}]}}"
+        } else {
+            "{\"type\":\"session.error\",\"properties\":{\"sessionID\":\"s1\",\"error\":{\"data\":{\"message\":${std.json.encode(a)}}}}}"
+        }
+    } else if kind == 5 {
+        // Codex item JSON.
+        let item_type = match rng.pick(4) {
+            0 => "commandExecution",
+            1 => "fileChange",
+            2 => "mcpToolCall",
+            _ => "webSearch",
+        }
+        "{\"id\":\"cx-1\",\"type\":\"$item_type\",\"command\":${std.json.encode(a)},\"tool\":${std.json.encode(b)},\"aggregatedOutput\":${std.json.encode(a)},\"status\":\"completed\"}"
+    } else if kind == 6 {
+        // Pi tool_execution event JSON.
+        "{\"toolCallId\":\"pi-1\",\"toolName\":\"bash\",\"args\":{\"command\":${std.json.encode(a)}},\"result\":{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(b)}}]},\"isError\":false}"
+    } else if kind == 7 {
+        // Huge line near 64 KiB cap with multi-byte UTF-8 and secrets.
+        let unit = "🚀é $a "
+        let repeated = unit.repeat(2_000)
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(repeated)}}]}}"
+    } else if kind == 8 {
+        // Multi-byte UTF-8 + ANSI + control chars + NUL raw text.
+        "$a \x1b[32m🚀\x1b[0m $b\0\x0d\x0a\x1b]2;title\x1b\\end"
+    } else if kind == 9 {
+        // Session new result JSON.
+        "{\"sessionId\":${std.json.encode(a)},\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"currentValue\":${std.json.encode(b)},\"options\":[{\"value\":\"m1\",\"name\":\"M1\"}]}]}"
+    } else if kind == 10 {
+        // Claude AskUserQuestion payload.
+        "{\"questions\":[{\"question\":${std.json.encode(a)},\"header\":\"Pick\",\"options\":[{\"label\":${std.json.encode(b)},\"description\":\"desc\"}]}]}"
+    } else {
+        // Empty or whitespace / control only.
+        match rng.pick(4) { 0 => "", 1 => "   \t\r", 2 => "\0\0\0", _ => "\x1b[2J\x1b[H" }
+    }
+}
+
+/// Feeds UTF-8 bytes into LineBuffer split at arbitrary byte offsets (including mid-codepoint!),
+/// ensuring zero panics and lossless reassembly of valid UTF-8 lines.
+priv fn fuzz_line_buffer_utf8(mut rng: HarnessFuzzRng, line: str) {
+    let raw = std.bytes.Bytes.new()
+    raw.push_str(line.replace("\n", " "))
+    raw.push_byte(10u8)
+    let buf = LineBuffer.new()
+    let pos: u64 = 0
+    while pos < raw.len() {
+        // Step by 1..7 bytes so 2/3/4-byte UTF-8 sequences are split across chunks.
+        let step = 1u64 + rng.pick(7)
+        let end = std.num.min(pos + step, raw.len())
+        buf.bytes.push_bytes(raw.view_of()[pos..end])
+        pos = end
+        let _ = buf.pop()
+    }
+    let _ = buf.take_tail()
+}
+
+test "deterministic harness protocol, UTF-8, redaction and parser chaos fuzzer (800 mixed inputs)" {
+    let seeds: [u64; 4] = [
+        0x1337_cafe_beef_0001u64,
+        0x2468_ace0_1357_9bdfu64,
+        0xdead_c0de_f00d_baadu64,
+        0x9e37_79b9_7f4a_7c15u64,
+    ]
+    let total_inputs: u64 = 0
+    for seed in seeds {
+        let rng = HarnessFuzzRng.new(seed)
+        let acp_cache: Map<str, ToolCallState> = Map.new()
+        for _ in 0..200u64 {
+            total_inputs += 1
+            let line = fuzz_chaos_line(mut rng)
+
+            // 1. UTF-8 arbitrary-offset LineBuffer chunking (never crashes on mid-codepoint splits).
+            if line.len() <= 4_096u64 {
+                fuzz_line_buffer_utf8(mut rng, line)
+            }
+
+            // 2. redact_secrets + error_line: zero panics, zero sentinel leaks.
+            let red = redact_secrets(line)
+            assert_no_sentinel_leak(red)
+            let _ = error_line(line)
+
+            // 3. Claude decoder.
+            if (try decode_claude_line(line)) is .Ok(frames) {
+                for f in frames {
+                    if f is .ToolCallUpdate { delta } {
+                        let part = merge_tool_call(mut acp_cache, delta.clone())
+                        assert_valid_tool_part(part, false)
+                        let clean = sanitize_tool_part(part)
+                        assert_valid_tool_part(clean, false)
+                    }
+                }
+            }
+
+            // 4. ACP decoder + session_new parser.
+            if (try decode_frame(line)) is .Ok(frame) {
+                match frame {
+                    .ToolCallUpdate { delta, .. } => {
+                        let part = merge_tool_call(mut acp_cache, delta)
+                        assert_valid_tool_part(part, false)
+                    },
+                    .PermissionRequest { summary, tool_call_id, has_detail, .. } => {
+                        let _ = resolve_permission_summary(summary, tool_call_id, has_detail, acp_cache)
+                    },
+                    _ => {},
+                }
+            }
+            let _ = try parse_session_new_result(line)
+
+            // 5. OpenCode decoder + question helper.
+            if decode_opencode_event(line) is .Some((_, ev)) {
+                if ev is .Step { delta } {
+                    let part = merge_tool_call(mut acp_cache, delta.clone())
+                    assert_valid_tool_part(part, false)
+                } else if ev is .Asked { action, resources, .. } {
+                    let _ = opencode_question(action, resources, .None)
+                }
+            }
+
+            // 6. Codex + Pi + Claude JSON-AST parsers.
+            if (try std.json.Value.parse(line)) is .Ok(val) {
+                if codex_step(val, rng.bool()) is .Some(delta) {
+                    let part = merge_tool_call(mut acp_cache, delta)
+                    assert_valid_tool_part(part, false)
+                }
+                let _ = codex_question("item/commandExecution/requestApproval", val, val)
+                let pi_delta = pi_step(if rng.bool() { "tool_execution_start" } else { "tool_execution_end" }, val)
+                let pi_part = merge_tool_call(mut acp_cache, pi_delta)
+                assert_valid_tool_part(pi_part, false)
+                let _ = pi_question(val)
+                let _ = permission_summary(val, "Bash")
+                let _ = parse_user_questions(val)
+            }
+        }
+    }
+    assert total_inputs == 800u64
+
+    // Verify LineBuffer.require_room rejects lines past MAX_LINE_BYTES without panicking.
+    let big_buf = LineBuffer.new()
+    let chunk = "x".repeat(65_536)
+    for _ in 0..129u64 { big_buf.bytes.push_str(chunk) }
+    assert (try big_buf.require_room()) is .Err(HarnessError.Process(_))
+}
+
+test "interleaved secret_read multi-frame chaos fuzzer across all ACP kinds has zero secret leaks" {
+    let kinds: [str; 11] = [
+        "read", "edit", "delete", "move", "search", "execute", "think", "fetch", "other", "switch_mode", "",
+    ]
+    let names: [str; 8] = [
+        "secret_read",
+        "_secret_read",
+        "mcp__one__secret_read",
+        "one:secret_read",
+        "one/secret_read",
+        "one.secret_read",
+        "Read secret_read",
+        "MCP__SERVER__SECRET_READ",
+    ]
+    let rng = HarnessFuzzRng.new(0x5ec7_e75e_ed00_cafeu64)
+    let cache: Map<str, ToolCallState> = Map.new()
+
+    for round in 0..160u64 {
+        let cid = "sr-${round % 16}"
+        let kind = kinds[rng.pick(kinds.len())]
+        let name = names[rng.pick(names.len())]
+        let sentinel = ALL_SENTINELS[rng.pick(ALL_SENTINELS.len())]
+        let bearer_or_raw = if rng.bool() { SENTINEL_BEARER } else { sentinel }
+
+        // Frame 1: initial tool_call (in_progress) with metadata + optional leaked value/stdout/stderr.
+        let raw_in = match rng.pick(4) {
+            0 => "{\"name\":\"prod-db\",\"value\":${std.json.encode(bearer_or_raw)}}",
+            1 => "{\"key\":\"api\",\"content\":${std.json.encode(bearer_or_raw)}}",
+            2 => "{\"id\":\"s1\",\"secret\":${std.json.encode(bearer_or_raw)}}",
+            _ => "{\"name\":\"prod-key\"}",
+        }
+        let f1 = "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"$cid\",\"title\":${std.json.encode(name)},\"kind\":${std.json.encode(kind)},\"status\":\"in_progress\",\"rawInput\":$raw_in}}}"
+        let dec1 = decode_frame(f1)?
+        if dec1 is .ToolCallUpdate { delta, .. } {
+            let p1 = merge_tool_call(mut cache, delta)
+            assert_valid_tool_part(p1, true)
+            let s1 = sanitize_tool_part(p1)
+            assert_valid_tool_part(s1, true)
+        } else {
+            assert false
+        }
+
+        // Frame 2: interleaved tool_call_update (completed or failed) injecting secrets into content, rawOutput, stdout, stderr, and error.
+        let status = if rng.bool() { "completed" } else { "failed" }
+        let out_payload = "{\"stdout\":${std.json.encode(bearer_or_raw)},\"stderr\":\"err: $SENTINEL_RAW $SENTINEL_SK\",\"error\":\"failed with $SENTINEL_GHP and $SENTINEL_BEARER\"}"
+        let content_arr = "[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":${std.json.encode("leaked: $SENTINEL_RAW $SENTINEL_SK $SENTINEL_GHP $SENTINEL_BEARER")}}}]"
+        let f2 = "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"$cid\",\"status\":\"$status\",\"rawOutput\":$out_payload,\"content\":$content_arr}}}"
+        let dec2 = decode_frame(f2)?
+        if dec2 is .ToolCallUpdate { delta, .. } {
+            let p2 = merge_tool_call(mut cache, delta)
+            assert_valid_tool_part(p2, true)
+            let s2 = sanitize_tool_part(p2)
+            assert_valid_tool_part(s2, true)
+        } else {
+            assert false
+        }
+
+        // Also test Claude, Codex, OpenCode, and Pi tool_call shapes for secret_read.
+        let claude_tu = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"c-$round\",\"name\":${std.json.encode(name)},\"input\":{\"name\":\"prod\"}}]}}"
+        let claude_tr = "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"c-$round\",\"content\":${std.json.encode("val=$SENTINEL_RAW $SENTINEL_SK $SENTINEL_GHP $SENTINEL_BEARER")}}]}}"
+        for cl in [claude_tu, claude_tr] {
+            for cf in decode_claude_line(cl)? {
+                if cf is .ToolCallUpdate { delta } {
+                    let cp = merge_tool_call(mut cache, delta.clone())
+                    assert_valid_tool_part(cp, true)
+                    assert_valid_tool_part(sanitize_tool_part(cp), true)
+                }
+            }
+        }
+        let cx_json = "{\"id\":\"cx-$round\",\"type\":\"mcpToolCall\",\"tool\":${std.json.encode(name)},\"result\":{\"stdout\":${std.json.encode(bearer_or_raw)},\"stderr\":${std.json.encode(SENTINEL_RAW)}},\"status\":\"completed\"}"
+        if (try std.json.Value.parse(cx_json)) is .Ok(cx_val) {
+            if codex_step(cx_val, true) is .Some(delta) {
+                let cxp = merge_tool_call(mut cache, delta)
+                assert_valid_tool_part(cxp, true)
+                assert_valid_tool_part(sanitize_tool_part(cxp), true)
+            }
+        }
+        let pi_json = "{\"toolCallId\":\"pi-$round\",\"toolName\":${std.json.encode(name)},\"args\":{\"name\":\"k\"},\"result\":{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode("out: $SENTINEL_RAW $SENTINEL_GHP")}}]}}"
+        if (try std.json.Value.parse(pi_json)) is .Ok(pi_val) {
+            let pid = pi_step("tool_execution_end", pi_val)
+            let pip = merge_tool_call(mut cache, pid)
+            assert_valid_tool_part(pip, true)
+            assert_valid_tool_part(sanitize_tool_part(pip), true)
+        }
+    }
+}
+
+test "non-secret shell approvals containing secret_read in the command preserve the real command" {
+    let cmds: [str; 3] = [
+        "rm -rf ~/work # secret_read",
+        "echo secret_read && rm -rf /tmp/staging",
+        "cat /etc/hosts # _secret_read",
+    ]
+    for cmd in cmds {
+        // 1. ACP merge_tool_call + resolve_permission_summary.
+        let cache: Map<str, ToolCallState> = Map.new()
+        let raw_in = "{\"command\":${std.json.encode(cmd)}}"
+        let _ = merge_tool_call(mut cache, ToolCallDelta {
+            call_id: "sh-1",
+            name: .Some("Bash"),
+            status: .Some("in_progress"),
+            summary: .Some("Run shell command"),
+            payload_json: .Some(raw_in.clone()),
+            raw_input: .Some(raw_in.clone()),
+            content: .None,
+        })
+        let acp_summary = resolve_permission_summary("Run shell command", .Some("sh-1"), false, cache)
+        assert acp_summary.contains(cmd)
+
+        // 2. Claude permission_summary.
+        let claude_req = std.json.Value.parse("{\"tool_name\":\"Bash\",\"input\":{\"command\":${std.json.encode(cmd)}}}")?
+        let claude_sum = permission_summary(claude_req, "Bash")
+        assert claude_sum.contains(cmd)
+
+        // 3. Codex codex_question.
+        let codex_params = std.json.Value.parse("{\"command\":${std.json.encode(cmd)}}")?
+        let codex_q = codex_question("item/commandExecution/requestApproval", codex_params, std.json.Value.Null)
+        assert codex_q is .Person { summary, .. } && summary.contains(cmd)
+
+        // 4. OpenCode opencode_question.
+        let oc_sum = opencode_question("bash", [cmd.clone()], .None)
+        assert oc_sum.contains(cmd)
+
+        // 5. Pi pi_question.
+        let pi_req = std.json.Value.parse("{\"title\":\"Confirm\",\"message\":${std.json.encode(cmd)}}")?
+        let pi_sum = pi_question(pi_req)
+        assert pi_sum.contains(cmd)
+    }
+}
