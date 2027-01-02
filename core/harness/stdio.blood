@@ -1,6 +1,95 @@
 namespace core.harness
 
 priv const WRITE_POLL_NS: u64 = 5_000_000
+/// A flood of error output is held by the standard library while nobody reads it, so the next look comes sooner.
+priv const FLOOD_POLL_NS: u64 = 1_000_000
+/// Longer than any message of an agent, such as one with a screenshot in it.
+priv const MAX_LINE_BYTES: u64 = 8_388_608
+priv const STDERR_TAIL_BYTES: u64 = 65_536
+priv const SIGTERM: i32 = 15i32
+
+/// What an agent printed that nobody has taken yet.
+priv struct LineBuffer {
+    bytes: std.bytes.Bytes,
+    // Where the next line starts, and how far it was searched for its end.
+    start: u64,
+    searched: u64,
+}
+
+fn LineBuffer.new() -> LineBuffer { LineBuffer { bytes: std.bytes.Bytes.new(), start: 0, searched: 0 } }
+
+fn LineBuffer.len(b: LineBuffer) -> u64 { b.bytes.len() - b.start }
+
+/// The next whole line. One that isn't UTF-8 is skipped, like one that isn't JSON.
+fn LineBuffer.pop(mut b: LineBuffer) -> Option<str> {
+    while true {
+        let end = std.bytes.find_byte(b.bytes.view_of(), b.searched, b.bytes.len(), 10u8)
+        if end == b.bytes.len() { break }
+        let line = try std.bytes.to_str(b.bytes.view_of()[b.start..end])
+        b.start = end + 1
+        b.searched = b.start
+        if line is .Ok(text) { return .Some(text) }
+    }
+    // Moving the rest once for each read, and not for each line, keeps many short lines cheap.
+    if b.start > 0 {
+        b.bytes.consume(b.start)
+        b.start = 0
+    }
+    b.searched = b.bytes.len()
+    .None
+}
+
+/// What is left once the output has ended without a last newline.
+fn LineBuffer.take_tail(mut b: LineBuffer) -> Option<str> {
+    let tail = try std.bytes.to_str(b.bytes.view_of()[b.start..b.bytes.len()])
+    b.bytes.clear()
+    b.start = 0
+    b.searched = 0
+    if tail is .Ok(text) && text.len() > 0 { .Some(text) } else { .None }
+}
+
+fn LineBuffer.require_room(b: LineBuffer) fails { HarnessError } {
+    if b.len() > MAX_LINE_BYTES { fail HarnessError.Process("it printed more than ${MAX_LINE_BYTES / 1_048_576} MiB without a pause") }
+}
+
+/// The end of an agent's error output, which is where it says what went wrong.
+priv struct StderrTail { bytes: std.bytes.Bytes, seen: u64 }
+
+fn StderrTail.new() -> StderrTail { StderrTail { bytes: std.bytes.Bytes.new(), seen: 0 } }
+
+fn StderrTail.read(mut t: StderrTail, mut child: std.sys.IoChild, timeout_ns: u64) -> u64 fails { std.sys.IoError } {
+    let n = child.read_stderr_within(mut t.bytes, timeout_ns)?
+    t.seen += n
+    let len = t.bytes.len()
+    if len > 2 * STDERR_TAIL_BYTES {
+        let kept = std.bytes.Bytes.new()
+        kept.push_bytes(t.bytes.view_of()[len - STDERR_TAIL_BYTES..len])
+        t.bytes = kept
+    }
+    n
+}
+
+/// Takes in what is there now, and returns whether there was anything.
+fn StderrTail.drain(mut t: StderrTail, mut child: std.sys.IoChild, max_reads: u64) -> bool {
+    let found = false
+    for _ in 0..max_reads {
+        match try t.read(mut child, 0) {
+            .Ok(0) | .Err(_) => break,
+            .Ok(_) => { found = true },
+        }
+    }
+    found
+}
+
+/// Half a line could be the end of a secret without the start that gives it away, so one that was cut is left out.
+fn StderrTail.into_text(move t: StderrTail) -> str {
+    let StderrTail { bytes, seen } = move t
+    if seen > bytes.len() {
+        let len = bytes.len()
+        bytes.consume(std.num.min(std.bytes.find_byte(bytes.view_of(), 0, len, 10u8) + 1, len))
+    }
+    bytes.into_str_lossy()
+}
 
 /// Writes one line to an agent that may be slow to read it, and returns whether the agent got all of it. Once the turn
 /// is cancelled it keeps trying for `patience_ns`. An agent that closed its input says why on its way out, so the
@@ -8,8 +97,8 @@ priv const WRITE_POLL_NS: u64 = 5_000_000
 priv fn write_line(
     mut child: std.sys.IoChild,
     line: str,
-    mut pending: std.bytes.Bytes,
-    mut stderr_buf: std.bytes.Bytes,
+    mut pending: LineBuffer,
+    mut stderr_buf: StderrTail,
     patience_ns: u64,
     should_cancel: || -> bool,
 ) -> bool fails { HarnessError } {
@@ -34,11 +123,12 @@ priv fn write_line(
 /// Takes in what the agent says while its input is full. It may be waiting for that before it reads on.
 priv fn keep_reading(
     mut child: std.sys.IoChild,
-    mut pending: std.bytes.Bytes,
-    mut stderr_buf: std.bytes.Bytes,
+    mut pending: LineBuffer,
+    mut stderr_buf: StderrTail,
 ) fails { HarnessError } {
-    drain_stderr_bounded(mut child, mut stderr_buf, 8u64)
-    let n = child.read_stdout_within(mut pending, WRITE_POLL_NS) catch {
+    pending.require_room()?
+    let _ = stderr_buf.drain(mut child, 8)
+    let n = child.read_stdout_within(mut pending.bytes, WRITE_POLL_NS) catch {
         std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => return,
         e => fail HarnessError.Process("read stdout: $e"),
     }
@@ -52,36 +142,12 @@ priv fn has_exited(mut child: std.sys.IoChild) -> bool {
     (try child.try_wait()) is .Ok(.Some(_))
 }
 
-priv fn drain_stderr_bounded(
-    mut child: std.sys.IoChild,
-    mut stderr_buf: std.bytes.Bytes,
-    max_reads: u64,
-) {
-    for _ in 0..max_reads {
-        match try child.read_stderr_within(mut stderr_buf, 1_000_000u64) {
-            .Ok(0) => break,
-            .Ok(_) => {},
-            .Err(_) => break,
-        }
-    }
-}
-
 priv fn exit_to_code(ex: std.sys.Exit) -> i32 {
     match ex {
         std.sys.Exit.Code { code } => code.to_i32(),
         std.sys.Exit.Signal { number } => -(number.to_i32()),
         std.sys.Exit.Unknown => -1i32,
     }
-}
-
-/// The next whole line. One that isn't UTF-8 is skipped, like one that isn't JSON.
-priv fn pop_pending_line(mut pending: std.bytes.Bytes) -> Option<str> {
-    while std.bytes.find_byte_opt(pending.view_of(), 10u8) is .Some(end) {
-        let line = try std.bytes.to_str(pending.view_of()[0..end])
-        pending.consume(end + 1)
-        if line is .Ok(text) { return .Some(text) }
-    }
-    .None
 }
 
 /// What an agent said within one poll.
@@ -95,34 +161,83 @@ priv fn require_held(bytes: u64, max: u64) fails { HarnessError } {
     if bytes > max { fail HarnessError.Process("it printed too much") }
 }
 
-/// Fails once more than `max_held` bytes wait here: a line without an end, and the whole error output.
+/// Fails once more than `max_held` bytes came: a line without an end, and the whole error output.
 priv fn hear_line(
     mut child: std.sys.IoChild,
-    mut pending: std.bytes.Bytes,
-    mut stderr_buf: std.bytes.Bytes,
+    mut pending: LineBuffer,
+    mut stderr_buf: StderrTail,
     max_held: u64 = std.u64.MAX,
 ) -> Heard fails { HarnessError } {
-    require_held(pending.len() + stderr_buf.len(), max_held)?
-    if pop_pending_line(mut pending) is .Some(line) { return .Line { text: line } }
-    let n = child.read_stdout_within(mut pending, READ_POLL_NS) catch {
-        std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => {
-            drain_stderr_bounded(mut child, mut stderr_buf, 8u64)
-            return .Quiet
+    require_held(pending.len() + stderr_buf.seen, max_held)?
+    if pending.pop() is .Some(line) { return .Line { text: line } }
+    pending.require_room()?
+    let wait_ns = if stderr_buf.drain(mut child, 8) { FLOOD_POLL_NS } else { READ_POLL_NS }
+    let n = match try child.read_stdout_within(mut pending.bytes, wait_ns) {
+        .Ok(n) => n,
+        .Err(std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. }) => {
+            if !has_exited(mut child) { return .Quiet }
+            // What it printed on its way out may still be there. After that, only a tool that it left behind can hold
+            // its output open.
+            child.read_stdout_within(mut pending.bytes, 0) catch {
+                std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => 0,
+                e => fail HarnessError.Process("read stdout: $e"),
+            }
         },
-        e => fail HarnessError.Process("read stdout: $e"),
+        .Err(e) => fail HarnessError.Process("read stdout: $e"),
     }
-    let line = if n == 0u64 { take_tail(mut pending) } else { pop_pending_line(mut pending) }
+    let line = if n == 0u64 { pending.take_tail() } else { pending.pop() }
     match line {
         .Some(text) => .Line { text },
         .None => if n == 0u64 { .Gone } else { .Quiet },
     }
 }
 
-/// What is left once the output has ended without a last newline.
-priv fn take_tail(mut pending: std.bytes.Bytes) -> Option<str> {
-    let tail = try std.bytes.to_str(pending.view_of())
-    pending.clear()
-    if tail is .Ok(text) && text.len() > 0 { .Some(text) } else { .None }
+priv fn send_sigterm(child: std.sys.IoChild) needs { std.sys.Process } {
+    // One that has already left can't be signalled, which is fine.
+    std.sys.Process.kill(child.pid().to_u64(), SIGTERM) catch { std.os.Errno { .. } => return }
+}
+
+/// Waits for an agent whose input is closed, and returns its exit code unless it had to be killed. What it started and
+/// left running ends with it.
+priv fn wait_cli_exit(
+    move child: std.sys.IoChild,
+    mut stderr_buf: StderrTail,
+    force_kill: bool,
+    timeout_ns: u64,
+) -> Option<i32> needs { std.sys.Process } {
+    let code: Option<i32> = if force_kill { .None } else { wait_to_leave(mut child, mut stderr_buf, timeout_ns) }
+    let _ = stderr_buf.drain(mut child, 64)
+    child.abort()
+    code
+}
+
+/// Signals one that stays for half of the time. Its tools can run in groups of their own, and being killed would leave
+/// it no time to end them.
+priv fn wait_to_leave(mut child: std.sys.IoChild, mut stderr_buf: StderrTail, timeout_ns: u64) -> Option<i32>
+    needs { std.sys.Process }
+{
+    let began = std.perf.now_ns()
+    let signalled = false
+    while true {
+        match try child.try_wait() {
+            .Ok(.Some(exit)) => return .Some(exit_to_code(exit)),
+            .Ok(.None) => {},
+            .Err(_) => return .None,
+        }
+        let waited = std.perf.now_ns() - began
+        if waited >= timeout_ns { return .None }
+        if !signalled && waited >= timeout_ns / 2 {
+            signalled = true
+            send_sigterm(child)
+        }
+        // One that still prints can't leave until someone reads it.
+        let _ = stderr_buf.drain(mut child, 8)
+        let ignored = std.bytes.Bytes.new()
+        let n = child.read_stdout_within(mut ignored, WRITE_POLL_NS) catch { std.sys.IoError { .. } => continue }
+        // A closed output answers at once, so this is what keeps the loop from spinning.
+        if n == 0 { let _ = child.wait_within(WRITE_POLL_NS) catch { std.sys.IoError { .. } => return .None } }
+    }
+    .None
 }
 
 /// Asks a person, and stops waiting for them once the agent is gone.

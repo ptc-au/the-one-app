@@ -134,14 +134,14 @@ pub fn run_cli(command: str, args: [str], timeout_ns: u64, give_up: || -> bool, 
     }
     child.close_stdin()
     let until = std.perf.now_ns() + timeout_ns
-    let stderr_buf = std.bytes.Bytes.new()
+    let stderr_buf = StderrTail.new()
     let printed = try read_until_exit(mut child, mut stderr_buf, max_bytes, { => give_up() || std.perf.now_ns() >= until })
     let in_time = printed is .Ok(.Some(_))
     let code = wait_cli_exit(move child, mut stderr_buf, !in_time, 0)
     match printed {
         .Ok(.Some(text)) => {
             if code == .Some(0) { return .Ok(text) }
-            .Err(error_line(stderr_buf.into_str_lossy()) ?? "exited with code ${code ?? -1}")
+            .Err(error_line(stderr_buf.into_text()) ?? "exited with code ${code ?? -1}")
         },
         .Ok(.None) => .Err("didn't answer in time"),
         .Err(e) => .Err(e.why()),
@@ -149,19 +149,19 @@ pub fn run_cli(command: str, args: [str], timeout_ns: u64, give_up: || -> bool, 
 }
 
 /// Everything that a program prints until it ends, or nothing when it is given up on before that.
-priv fn read_until_exit(mut child: std.sys.IoChild, mut stderr_buf: std.bytes.Bytes, max_bytes: u64, give_up: || -> bool) -> Option<str>
+priv fn read_until_exit(mut child: std.sys.IoChild, mut stderr_buf: StderrTail, max_bytes: u64, give_up: || -> bool) -> Option<str>
     fails { HarnessError }
 {
-    let pending = std.bytes.Bytes.new()
+    let pending = LineBuffer.new()
     let printed = ""
     let ended = false
     while !give_up() {
         if ended {
             if has_exited(mut child) { return .Some(printed) }
             // Waiting for the exit would take in all of the error output, however much there is.
-            match try child.read_stderr_within(mut stderr_buf, READ_POLL_NS) {
+            match try stderr_buf.read(mut child, READ_POLL_NS) {
                 .Ok(0) => { let _ = child.wait_within(READ_POLL_NS) catch { e => fail HarnessError.Process("wait: $e") } },
-                .Ok(_) => require_held(printed.len() + stderr_buf.len(), max_bytes)?,
+                .Ok(_) => require_held(printed.len() + stderr_buf.seen, max_bytes)?,
                 .Err(std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. }) => {},
                 .Err(e) => fail HarnessError.Process("read stderr: $e"),
             }
@@ -211,7 +211,7 @@ priv fn probe_claude(command: str, cwd: str, give_up: || -> bool) -> std.json.Va
         ("CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL", "1"),
     ]))
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { e => fail HarnessError.Process("couldn't start: $e") }
-    let stderr_buf = std.bytes.Bytes.new()
+    let stderr_buf = StderrTail.new()
     let answer = try ask_claude_to_initialize(mut child, mut stderr_buf, { => give_up() || std.perf.now_ns() >= until })
     child.close_stdin()
     // One that closed its output is on its way out, and says why with its exit.
@@ -219,15 +219,15 @@ priv fn probe_claude(command: str, cwd: str, give_up: || -> bool) -> std.json.Va
     let code = wait_cli_exit(move child, mut stderr_buf, stuck, PROBE_STOP_NS)
     match answer? {
         .Some(found) => found,
-        .None => fail HarnessError.Process(error_line(stderr_buf.into_str_lossy()) ?? "exited with code ${code ?? -1}"),
+        .None => fail HarnessError.Process(error_line(stderr_buf.into_text()) ?? "exited with code ${code ?? -1}"),
     }
 }
 
 /// Nothing when Claude ends before it answers.
-priv fn ask_claude_to_initialize(mut child: std.sys.IoChild, mut stderr_buf: std.bytes.Bytes, give_up: || -> bool) -> Option<std.json.Value>
+priv fn ask_claude_to_initialize(mut child: std.sys.IoChild, mut stderr_buf: StderrTail, give_up: || -> bool) -> Option<std.json.Value>
     fails { HarnessError }
 {
-    let pending = std.bytes.Bytes.new()
+    let pending = LineBuffer.new()
     let _ = write_line(mut child, encode_claude_request("initialize"), mut pending, mut stderr_buf, 0, give_up)?
     let printed: u64 = 0
     while !give_up() {
@@ -253,7 +253,7 @@ priv fn ask_claude_to_initialize(mut child: std.sys.IoChild, mut stderr_buf: std
 priv fn claude_provider(move base: core.domain.ServerProvider, answer: Result<std.json.Value, HarnessError>) -> core.domain.ServerProvider {
     let found = match answer {
         .Ok(found) => found,
-        .Err(e) => return core.domain.ServerProvider { state: .Warning, message: .Some(clip_provider_str("claude didn't list its models: ${e.why()}")), ..base },
+        .Err(e) => return core.domain.ServerProvider { state: .Warning, message: .Some(clip_provider_str(redact_secrets("claude didn't list its models: ${e.why()}"))), ..base },
     }
     let live = claude_models(json_list(found, "models"))
     let models = if live.is_empty() { base.models.clone() } else { live }
@@ -435,7 +435,7 @@ pub fn probe_local_providers(cwd: str, give_up: || -> bool, version_ns: u64 = VE
         let live = match listed {
             .Ok(models) => models,
             .Err(e) => {
-                let why = clip_provider_str("$bin doesn't work: ${e.why()}")
+                let why = clip_provider_str(redact_secrets("$bin doesn't work: ${e.why()}"))
                 out.push(core.domain.ServerProvider { state: .Error, message: .Some(why), ..base })
                 continue
             },

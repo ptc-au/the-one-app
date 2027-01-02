@@ -22,7 +22,7 @@ fn TurnLog.new(config: AcpThreadConfig) -> TurnLog {
         steps: Map.new(),
         hidden_steps: Map.new(),
         spoke: false,
-        cancel: CancelState { sent: false, grace_expired: false, deadline_ns: 0, grace_ns: config.cancel_grace_ns },
+        cancel: CancelState.new(config),
         completed: false,
         over: false,
         error: .None,
@@ -74,7 +74,10 @@ fn TurnLog.ask(
 ) -> Option<str> {
     l.emit(.NeedsYou { summary: summary.clone() }, on_event)
     if l.cancel.sent { return .None }
-    ask_person(mut child, summary, options, on_permission)
+    let asked_at = std.perf.now_ns()
+    let choice = ask_person(mut child, summary, options, on_permission)
+    l.cancel.forgive(std.perf.now_ns() - asked_at)
+    choice
 }
 
 /// Whether there is nothing left to wait for. Notices a stop, and the end of the grace that it gives.

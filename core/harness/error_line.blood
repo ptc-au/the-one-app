@@ -1,19 +1,82 @@
 namespace core.harness
 
 priv const ERROR_SIGNS: [str; 4] = ["error:", "fatal:", "enoent", "eacces"]
+priv const EXIT_SUMMARIES: [str; 3] = ["exit status ", "exit code ", "exited with code "]
+priv const MAX_ERROR_LINE_BYTES: u64 = 512
 
-/// The line of a program's error output that says what went wrong, which is the last one when none looks like an error.
-/// Node.js ends with its stack and version instead.
+/// The line of a program's error output that says what went wrong, which is the last one that looks like an error, or
+/// else the last one. Node.js ends with its stack and version instead. It comes without secrets.
 pub fn error_line(stderr: str) -> Option<str> {
-    let last: Option<str> = .None
-    for raw in stderr.lines() {
+    let lines: Vec<str> = []
+    for raw in strip_terminal_codes(stderr).lines() {
         let line = raw.trim()
-        if is_stack_noise(line) { continue }
-        let low = std.text.lower(line)
-        for sign in ERROR_SIGNS { if low.contains(sign) { return .Some(line.clone()) } }
-        last = .Some(line.clone())
+        if !is_stack_noise(line) { lines.push(one_space(line)) }
     }
-    last
+    if lines.is_empty() { return .None }
+    let last = lines.len() - 1
+    // A launcher only says that the program failed. The lines before that say why.
+    if is_exit_summary(lines[last]) {
+        let from = if last > 2 { last - 2 } else { 0 }
+        let joined = redact_secrets(std.text.join(lines.slice(from, last + 1), " | "))
+        return .Some(keep_end(joined))
+    }
+    let found = last_line(lines, { line => is_labelled_error(line) }) ?? last_line(lines, { line => has_error_sign(line) }) ?? lines[last].clone()
+    .Some(keep_start(redact_secrets(found)))
+}
+
+priv fn last_line(lines: [str], wanted: str -> bool) -> Option<str> {
+    let i = lines.len()
+    while i > 0 {
+        i -= 1
+        if wanted(lines[i]) { return .Some(lines[i].clone()) }
+    }
+    .None
+}
+
+/// Such as `Error: …`, `TypeError: …`, `Error [ERR_MODULE_NOT_FOUND]: …` and `fatal: …`.
+priv fn is_labelled_error(line: str) -> bool {
+    let low = std.text.lower(line)
+    let word = low.skip_bytes(0, { b => b >= 97 && b <= 122 })
+    let label = low[0..word]
+    if label != "fatal" && !label.ends_with("error") { return false }
+    let rest = low[word..low.len()].trim_start()
+    if rest.starts_with("[") {
+        let .Ok(end) = try rest.find("]") else { return false }
+        rest = rest[end + 1..rest.len()].clone()
+    }
+    rest.starts_with(":") && rest.trim().len() > 1
+}
+
+priv fn has_error_sign(line: str) -> bool {
+    let low = std.text.lower(line)
+    ERROR_SIGNS.any({ sign => low.contains(sign) })
+}
+
+/// Whether a line ends like `exit status 1`.
+priv fn is_exit_summary(line: str) -> bool {
+    let low = std.text.lower(line)
+    let text = if low.ends_with(".") { low[0..low.len() - 1].clone() } else { low }
+    let digits = text.rskip_bytes(text.len(), { b => is_digit(b) })
+    if digits == text.len() { return false }
+    EXIT_SUMMARIES.any({ summary => text[0..digits].ends_with(summary) })
+}
+
+priv fn one_space(line: str) -> str {
+    let words: Vec<str> = []
+    for word in line.replace("\t", " ").split(" ") { if !word.is_empty() { words.push(word.clone()) } }
+    std.text.join(words, " ")
+}
+
+priv fn keep_start(line: str) -> str {
+    if line.len() <= MAX_ERROR_LINE_BYTES { return line.clone() }
+    "${line[0..line.floor_char_boundary(MAX_ERROR_LINE_BYTES - 1)]}…"
+}
+
+priv fn keep_end(line: str) -> str {
+    if line.len() <= MAX_ERROR_LINE_BYTES { return line.clone() }
+    let from = line.len() + 1 - MAX_ERROR_LINE_BYTES
+    while !line.is_char_boundary(from) { from += 1 }
+    "…${line[from..line.len()]}"
 }
 
 priv fn is_stack_noise(line: str) -> bool {

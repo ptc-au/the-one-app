@@ -47,6 +47,8 @@ priv struct CodexTurnParams {
 @std.Json(rename_all: "camelCase")
 priv struct CodexInterruptParams { thread_id: str, turn_id: str }
 
+priv const INTERRUPT_RETRY_NS: u64 = 50_000_000
+
 /// The headers by which the One App knows whose turn its tools are used in.
 priv fn mcp_headers(config: AcpThreadConfig) -> Map<str, str> {
     let headers: Map<str, str> = Map.new()
@@ -195,7 +197,13 @@ priv struct CodexTurn {
     log: TurnLog,
     thread_id: Option<str>,
     turn_id: Option<str>,
-    interrupted: bool,
+    // Codex answered `turn/start`. What it says about a turn before that has to wait, because it may be another turn.
+    answered: bool,
+    waiting: Vec<(str, std.json.Value)>,
+    // Codex said that the turn runs. Before that it can refuse to interrupt it.
+    running: bool,
+    interrupt_id: Option<i64>,
+    interrupt_at_ns: u64,
     // The messages that came in pieces, which are whole when they end.
     streamed: Set<str>,
 }
@@ -214,9 +222,14 @@ pub fn run_codex_app_server(
         log: TurnLog.new(config),
         thread_id: config.resume_driver_id.clone(),
         turn_id: .None,
-        interrupted: false,
+        answered: false,
+        waiting: [],
+        running: false,
+        interrupt_id: .None,
+        interrupt_at_ns: 0,
         streamed: Set.new(),
     }
+    server.start_by_ns = turn.log.cancel.start_by_ns
     let talked = try turn.talk(mut server, config, prompt, on_event, on_permission, should_cancel)
     if talked is .Err(e) { turn.log.stopped_by(e, should_cancel()) }
     let (exit_code, stderr) = server.stop(turn.log.cancel.grace_expired, turn.log.patience(config))
@@ -232,7 +245,7 @@ priv fn CodexTurn.talk(
     on_event: HarnessEvent -> bool,
     on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
     should_cancel: || -> bool,
-) fails { HarnessError } {
+) needs { std.sys.Process } fails { HarnessError } {
     t.log.emit(.TurnStarted, on_event)
     if t.log.cancel.sent || should_cancel() {
         t.log.start_cancel()
@@ -243,19 +256,20 @@ priv fn CodexTurn.talk(
     t.thread_id = .Some(thread_id.clone())
     t.log.emit(.DriverSession { driver_session_id: thread_id.clone() }, on_event)
     let asked = server.ask("turn/start", codex_turn_params(config, thread_id, prompt), 0, should_cancel)?
+    server.start_by_ns = std.u64.MAX
     while !t.log.is_over(should_cancel) {
-        if t.log.cancel.sent && !t.interrupted && t.turn_id is .Some(turn_id) {
-            t.interrupted = true
-            let _ = server.ask(
-                "turn/interrupt", CodexInterruptParams { thread_id: thread_id.clone(), turn_id: turn_id.clone() },
-                t.log.cancel.grace_ns, { => true },
-            )?
-        }
+        if t.log.cancel.sent { t.stop(mut server, thread_id)? }
         match server.hear()? {
             .Message(.Answer { id, result, error }) => {
+                if t.interrupt_id == Option<i64>.Some(id) && error.is_some() {
+                    t.interrupt_id = .None
+                    t.interrupt_at_ns = std.perf.now_ns() + INTERRUPT_RETRY_NS
+                }
                 if id != asked { continue }
                 if error is .Some(why) { fail HarnessError.Protocol("turn/start failed: $why") }
                 t.turn_id = json_str(json_at(result, "turn"), "id")
+                t.answered = true
+                for (method, params) in std.mem.replace(mut t.waiting, []) { t.notice(method, params, on_event) }
             },
             .Message(.Notice { method, params }) => t.notice(method, params, on_event),
             .Message(.Request { id, method, params }) => t.answer(mut server, id, method, params, on_event, on_permission, should_cancel)?,
@@ -263,6 +277,19 @@ priv fn CodexTurn.talk(
             .Gone => return,
         }
     }
+}
+
+/// Asks Codex to end the turn, again when it refused, and signals it when it hasn't by half of its grace.
+priv fn CodexTurn.stop(mut t: CodexTurn, mut server: CodexServer, thread_id: str) needs { std.sys.Process } fails { HarnessError } {
+    terminate_late(server.child, mut t.log.cancel)
+    let .Some(turn_id) = t.turn_id else { return }
+    let waited = t.log.cancel.grace_ns - std.num.min(t.log.cancel.time_left(), t.log.cancel.grace_ns)
+    let can_be_interrupted = t.running || waited >= t.log.cancel.grace_ns / 4
+    if t.interrupt_id.is_some() || !can_be_interrupted || std.perf.now_ns() < t.interrupt_at_ns { return }
+    t.interrupt_id = .Some(server.ask(
+        "turn/interrupt", CodexInterruptParams { thread_id: thread_id.clone(), turn_id: turn_id.clone() },
+        t.log.cancel.time_left() / 2, { => true },
+    )?)
 }
 
 /// Goes on with the thread of the last turn while Codex has it, and otherwise starts one.
@@ -293,7 +320,16 @@ priv fn CodexTurn.notice(mut t: CodexTurn, method: str, params: std.json.Value, 
         if method == "item/started" && codex_step(json_at(params, "item"), false) is .Some(step) { t.log.hide_step(from, step) }
         return
     }
+    if !t.answered {
+        t.waiting.push((method.clone(), params.clone()))
+        return
+    }
+    // A turn from before this one can still have something to say.
+    let item_turn = json_str(params, "turnId")
+    let about = if item_turn.is_some() { item_turn } else { json_str(json_at(params, "turn"), "id") }
+    if about.is_some() && t.turn_id.is_some() && about != t.turn_id { return }
     match method {
+        "turn/started" => { t.running = true },
         "item/agentMessage/delta" => {
             let id = json_str(params, "itemId") ?? ""
             t.log.say(json_str(params, "delta") ?? "", t.streamed.insert(id), on_event)

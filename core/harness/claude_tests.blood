@@ -77,6 +77,25 @@ test "Claude's session is known before it says anything" {
     }
 }
 
+test "a Claude turn that failed says why, in whichever field that is" {
+    for (fields, why) in [
+        ("\"subtype\":\"success\",\"is_error\":false,\"result\":\"Hi.\"", Option<str>.None),
+        ("\"subtype\":\"success\",\"is_error\":false,\"terminal_reason\":\"completed\",\"api_error_status\":null,\"errors\":[]", .None),
+        ("\"subtype\":\"success\",\"is_error\":true,\"result\":\"Invalid API key\"", .Some("Invalid API key")),
+        ("\"subtype\":\"success\",\"is_error\":true,\"result\":\"\"", .Some("Claude turn failed")),
+        ("\"subtype\":\"success\",\"is_error\":true,\"api_error_status\":529,\"result\":\"Overloaded\"", .Some("Claude's API is overloaded (529). Try again shortly.")),
+        ("\"subtype\":\"success\",\"is_error\":false,\"api_error_status\":529", .Some("Claude's API is overloaded (529). Try again shortly.")),
+        ("\"subtype\":\"success\",\"is_error\":false,\"api_error_status\":500,\"result\":\"Half\"", .Some("Claude's API answered with HTTP status 500")),
+        ("\"subtype\":\"success\",\"is_error\":false,\"terminal_reason\":\"api_error\",\"result\":\"Half\"", .Some("Claude gave up after repeated API errors")),
+        ("\"subtype\":\"error_during_execution\",\"is_error\":true,\"errors\":[\"No conversation found\",\"Try again\"]", .Some("No conversation found\nTry again")),
+        ("\"subtype\":\"error_during_execution\",\"is_error\":false,\"errors\":[\"[ede_diagnostic] x\"]", .Some("error_during_execution")),
+        ("\"subtype\":\"error_max_turns\",\"is_error\":false", .Some("error_max_turns")),
+    ] {
+        let frames = decode_claude_line("{\"type\":\"result\",$fields}")?
+        assert frames[frames.len() - 1] is .TurnResult { is_error, error_message, .. } && is_error == why.is_some() && error_message == why
+    }
+}
+
 test "what was chosen for Claude's model reaches it, and nothing that would ask people less" {
     let claude = lookup_driver("claude-code")?
     for (option, value, flag, wanted) in [

@@ -2,8 +2,9 @@ namespace core.harness
 
 priv const DEFAULT_SHUTDOWN_TIMEOUT_NS: u64 = 3_000_000_000
 priv const DEFAULT_CANCEL_GRACE_NS: u64 = 1_000_000_000
+priv const DEFAULT_START_TIMEOUT_NS: u64 = 30_000_000_000
 priv const MCP_TOKEN_ENV: str = "ONE_MCP_TOKEN"
-priv const READ_POLL_NS: u64 = 50_000_000
+priv const READ_POLL_NS: u64 = 20_000_000
 
 @derive(Eq, Show)
 pub struct AcpThreadConfig {
@@ -24,6 +25,8 @@ pub struct AcpThreadConfig {
     pub resume_driver_id: Option<str> = .None,
     pub shutdown_timeout_ns: u64 = DEFAULT_SHUTDOWN_TIMEOUT_NS,
     pub cancel_grace_ns: u64 = DEFAULT_CANCEL_GRACE_NS,
+    /// How long the agent may take until it has the prompt. The turn itself has no limit.
+    pub start_timeout_ns: u64 = DEFAULT_START_TIMEOUT_NS,
 }
 
 @derive(Eq, Show)
@@ -67,9 +70,17 @@ pub struct PermissionOption {
 @derive(Eq, Show)
 pub enum AcpFrame {
     Response { id: jsonrpc.Id, result_json: Option<str>, error: Option<jsonrpc.RpcError> },
-    Event { event: HarnessEvent },
-    ToolCallUpdate { delta: ToolCallDelta },
-    PermissionRequest { id: jsonrpc.Id, summary: str, options: Vec<PermissionOption>, tool_call_id: Option<str> = .None, has_detail: bool = false },
+    /// `session_id` is the session that it is about, which can be that of a subagent.
+    Event { event: HarnessEvent, session_id: Option<str> = .None },
+    ToolCallUpdate { delta: ToolCallDelta, session_id: Option<str> = .None },
+    PermissionRequest {
+        id: jsonrpc.Id,
+        summary: str,
+        options: Vec<PermissionOption>,
+        tool_call_id: Option<str> = .None,
+        has_detail: bool = false,
+        session_id: Option<str> = .None,
+    },
     InvalidRequest { id: jsonrpc.Id, message: str },
     UnknownRequest { id: jsonrpc.Id, method: str },
     IgnoredNotification { method: str },
@@ -206,7 +217,9 @@ priv struct AcpSessionUpdateWire {
 }
 
 @derive(std.Json)
+@std.Json(rename_all: "camelCase")
 priv struct AcpSessionUpdateParamsWire {
+    session_id: Option<std.json.Value> = .None,
     update: Option<AcpSessionUpdateWire> = .None,
 }
 
@@ -230,6 +243,7 @@ priv struct AcpPermissionOptionWire {
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
 priv struct AcpPermissionParamsWire {
+    session_id: Option<std.json.Value> = .None,
     tool_call: Option<std.json.Value> = .None,
     options: Option<Vec<std.json.Value>> = .None,
 }
@@ -560,13 +574,13 @@ priv fn non_null_json(val: Option<std.json.Value>) -> Option<str> {
     }
 }
 
-priv fn decode_session_update(move update: AcpSessionUpdateWire) -> Option<AcpFrame> {
+priv fn decode_session_update(move update: AcpSessionUpdateWire, move session_id: Option<str>) -> Option<AcpFrame> {
     let .Some(kind) = as_opt_str(update.session_update) else { return .None }
     if kind == "agent_message_chunk" {
         if update.content is .Some(content) {
             if (try std.json.decode<AcpMessageContentWire>(std.json.encode(content))) is .Ok(msg) {
                 if msg.text is .Some(text) {
-                    return .Some(AcpFrame.Event { event: HarnessEvent.TextDelta { text } })
+                    return .Some(AcpFrame.Event { event: HarnessEvent.TextDelta { text }, session_id })
                 }
             }
         }
@@ -588,6 +602,7 @@ priv fn decode_session_update(move update: AcpSessionUpdateWire) -> Option<AcpFr
         }
         return .Some(AcpFrame.ToolCallUpdate {
             delta: ToolCallDelta { call_id, name, status, summary, payload_json, raw_input, content },
+            session_id,
         })
     }
     .None
@@ -618,6 +633,7 @@ priv fn decode_permission_request(
     let options: Vec<PermissionOption> = []
     let tool_call_id: Option<str> = .None
     let has_detail = false
+    let session_id: Option<str> = .None
     if params_raw is .Some(raw) {
         let wire = std.json.decode<AcpPermissionParamsWire>(raw) catch {
             bad => return AcpFrame.InvalidRequest {
@@ -625,6 +641,7 @@ priv fn decode_permission_request(
                 message: "session/request_permission params: ${bad.format()}",
             },
         }
+        session_id = as_opt_str(wire.session_id)
         if wire.tool_call is .Some(tc_val) {
             if (try std.json.decode<AcpPermissionToolCallWire>(std.json.encode(tc_val))) is .Ok(tc) {
                 tool_call_id = as_opt_str(tc.tool_call_id)
@@ -651,7 +668,7 @@ priv fn decode_permission_request(
             }
         }
     }
-    AcpFrame.PermissionRequest { id: id.clone(), summary, options, tool_call_id, has_detail }
+    AcpFrame.PermissionRequest { id: id.clone(), summary, options, tool_call_id, has_detail, session_id }
 }
 
 priv fn cached_tool_detail(state: ToolCallState) -> str {
@@ -734,7 +751,7 @@ pub fn decode_frame(line: str) -> AcpFrame fails { HarnessError } {
                 let .Some(update) = params.update else {
                     return AcpFrame.IgnoredNotification { method: notification.method.clone() }
                 }
-                match decode_session_update(move update) {
+                match decode_session_update(move update, as_opt_str(params.session_id)) {
                     .Some(frame) => move frame,
                     .None => AcpFrame.IgnoredNotification { method: notification.method.clone() },
                 }
@@ -765,6 +782,35 @@ priv struct CancelState {
     deadline_ns: u64,
     grace_ns: u64,
     signalled: bool = false,
+    /// When the agent has to have the prompt.
+    start_by_ns: u64 = std.u64.MAX,
+}
+
+fn CancelState.new(config: AcpThreadConfig) -> CancelState {
+    let now = std.perf.now_ns()
+    CancelState {
+        sent: false,
+        grace_expired: false,
+        deadline_ns: 0,
+        grace_ns: config.cancel_grace_ns,
+        start_by_ns: if config.start_timeout_ns < std.u64.MAX - now { now + config.start_timeout_ns } else { std.u64.MAX },
+    }
+}
+
+fn CancelState.is_late(c: CancelState) -> bool { std.perf.now_ns() >= c.start_by_ns }
+
+/// The agent has the prompt, so it can take as long as it needs.
+fn CancelState.started(mut c: CancelState) { c.start_by_ns = std.u64.MAX }
+
+/// An agent isn't slow while a person thinks about an answer.
+fn CancelState.forgive(mut c: CancelState, waited_ns: u64) {
+    if c.start_by_ns < std.u64.MAX - waited_ns { c.start_by_ns += waited_ns }
+}
+
+/// What is left of the grace to stop.
+fn CancelState.time_left(c: CancelState) -> u64 {
+    let now = std.perf.now_ns()
+    if c.deadline_ns > now { c.deadline_ns - now } else { 0 }
 }
 
 /// Gives the agent its grace to stop.
@@ -775,8 +821,8 @@ fn CancelState.start(mut c: CancelState) {
 
 priv fn trigger_cancel(
     mut child: std.sys.IoChild,
-    mut pending: std.bytes.Bytes,
-    mut stderr_buf: std.bytes.Bytes,
+    mut pending: LineBuffer,
+    mut stderr_buf: StderrTail,
     acp_sid: Option<str>,
     mut cancel: CancelState,
 ) fails { HarnessError } {
@@ -792,19 +838,20 @@ priv fn trigger_cancel(
 priv fn write_reply(
     mut child: std.sys.IoChild,
     line: str,
-    mut pending: std.bytes.Bytes,
-    mut stderr_buf: std.bytes.Bytes,
+    mut pending: LineBuffer,
+    mut stderr_buf: StderrTail,
     cancel: CancelState,
     should_cancel: || -> bool,
 ) fails { HarnessError } {
-    let written = write_line(mut child, line, mut pending, mut stderr_buf, cancel.grace_ns, { => cancel.sent || should_cancel() })?
+    let written = write_line(mut child, line, mut pending, mut stderr_buf, cancel.grace_ns, { => cancel.sent || should_cancel() || cancel.is_late() })?
     if !written { fail HarnessError.Process("the agent stopped reading its input") }
 }
 
 priv fn read_next_line_poll(
     mut child: std.sys.IoChild,
-    mut pending: std.bytes.Bytes,
-    mut stderr_buf: std.bytes.Bytes,
+    mut pending: LineBuffer,
+    mut stderr_buf: StderrTail,
+    step: str,
     acp_sid: Option<str>,
     mut cancel: CancelState,
     should_cancel: || -> bool,
@@ -818,24 +865,12 @@ priv fn read_next_line_poll(
             cancel.grace_expired = true
             return PollLine.CancelGraceExpired
         }
-        if pop_pending_line(mut pending) is .Some(line) {
-            return PollLine.Line { text: move line }
+        match hear_line(mut child, mut pending, mut stderr_buf)? {
+            .Line { text } => return PollLine.Line { text },
+            .Gone => return PollLine.Eof,
+            .Quiet => {},
         }
-        let n = child.read_stdout_within(mut pending, READ_POLL_NS) catch {
-            e => {
-                if e.kind == std.sys.IoKind.TimedOut {
-                    drain_stderr_bounded(mut child, mut stderr_buf, 8u64)
-                    continue
-                }
-                fail HarnessError.Process("read stdout: $e")
-            },
-        }
-        if n == 0u64 {
-            return match take_tail(mut pending) {
-                .Some(text) => PollLine.Line { text },
-                .None => PollLine.Eof,
-            }
-        }
+        if !cancel.sent && cancel.is_late() { fail HarnessError.Protocol("the agent didn't answer $step in time") }
     }
     PollLine.Eof
 }
@@ -845,15 +880,22 @@ priv fn emit_event(
     mut events: Vec<HarnessEvent>,
     on_event: HarnessEvent -> bool,
 ) -> bool {
-    let keep_going = on_event(ev)
-    events.push(ev.clone())
+    let shown: HarnessEvent = if ev is .TurnFailed { reason } { .TurnFailed { reason: redact_secrets(reason) } } else { ev.clone() }
+    let keep_going = on_event(shown)
+    events.push(shown)
     keep_going
+}
+
+/// The session that an update is from, when that isn't the turn's own. Some agents leave it out.
+priv fn other_session(own: Option<str>, from: Option<str>) -> Option<str> {
+    if own.is_some() && from.is_some() && own != from { from.clone() } else { .None }
 }
 
 priv fn wait_for_response(
     mut child: std.sys.IoChild,
-    mut pending: std.bytes.Bytes,
-    mut stderr_buf: std.bytes.Bytes,
+    mut pending: LineBuffer,
+    mut stderr_buf: StderrTail,
+    step: str,
     expected_id: jsonrpc.Id,
     acp_sid: Option<str>,
     mut cancel: CancelState,
@@ -865,7 +907,7 @@ priv fn wait_for_response(
 ) -> Option<(Option<str>, Option<jsonrpc.RpcError>)> needs { std.sys.Process } fails { HarnessError } {
     while true {
         let line = match read_next_line_poll(
-            mut child, mut pending, mut stderr_buf, acp_sid, mut cancel, should_cancel,
+            mut child, mut pending, mut stderr_buf, step, acp_sid, mut cancel, should_cancel,
         )? {
             PollLine.Line { text } => move text,
             PollLine.Eof | PollLine.CancelGraceExpired => return .None,
@@ -877,31 +919,44 @@ priv fn wait_for_response(
             e => fail e,
         }
         match frame {
-            AcpFrame.Event { event } => {
+            AcpFrame.Event { event, session_id } => {
+                // What a subagent says is for the agent that started it.
+                if other_session(acp_sid, session_id).is_some() { continue }
                 let keep_going = emit_event(event, mut events, on_event)
                 if !keep_going {
                     trigger_cancel(mut child, mut pending, mut stderr_buf, acp_sid, mut cancel)?
                 }
             },
-            AcpFrame.ToolCallUpdate { delta } => {
+            AcpFrame.ToolCallUpdate { delta, session_id } => {
+                // People only see a subagent's step when it asks for something.
+                if other_session(acp_sid, session_id) is .Some(from) {
+                    let _ = merge_tool_call(mut tool_calls, ToolCallDelta { call_id: "$from/${delta.call_id}", ..delta.clone() })
+                    continue
+                }
                 let part = merge_tool_call(mut tool_calls, delta.clone())
                 let keep_going = emit_event(HarnessEvent.Part { part: move part }, mut events, on_event)
                 if !keep_going {
                     trigger_cancel(mut child, mut pending, mut stderr_buf, acp_sid, mut cancel)?
                 }
             },
-            AcpFrame.PermissionRequest { id, summary, options, tool_call_id, has_detail } => {
+            AcpFrame.PermissionRequest { id, summary, options, tool_call_id, has_detail, session_id } => {
                 if options.len() == 0 {
                     write_reply(mut child, encode_permission_response(id, .None)?, mut pending, mut stderr_buf, cancel, should_cancel)?
                     continue
                 }
-                let full_summary = resolve_permission_summary(summary, tool_call_id, has_detail, tool_calls)
+                let step_id: Option<str> = match (other_session(acp_sid, session_id), tool_call_id) {
+                    (.Some(from), .Some(call)) => .Some("$from/$call"),
+                    _ => tool_call_id.clone(),
+                }
+                let full_summary = resolve_permission_summary(summary, step_id, has_detail, tool_calls)
                 let keep_going = emit_event(HarnessEvent.NeedsYou { summary: full_summary.clone() }, mut events, on_event)
+                let asked_at = std.perf.now_ns()
                 let choice: Option<str> = if keep_going && !cancel.sent {
                     ask_person(mut child, full_summary, options.view_of(), on_permission)
                 } else {
                     .None
                 }
+                cancel.forgive(std.perf.now_ns() - asked_at)
                 write_reply(mut child, encode_permission_response(id, choice)?, mut pending, mut stderr_buf, cancel, should_cancel)?
                 if !keep_going {
                     trigger_cancel(mut child, mut pending, mut stderr_buf, acp_sid, mut cancel)?
@@ -970,12 +1025,31 @@ priv fn thread_vars(config: AcpThreadConfig) -> Vec<(str, str)> {
     overrides
 }
 
+priv const ACP_RESOURCE_NOT_FOUND: i32 = -32002
+priv const ACP_METHOD_NOT_FOUND: i32 = -32601
+priv const MISSING_SIGNS: [str; 6] = ["not found", "no such", "unknown", "does not exist", "doesn't exist", "no longer exists"]
+
+/// Whether an agent refused to load a session because it doesn't have it any more. After any other error the session may
+/// still be there, and starting a new one would lose what was said in it.
+priv fn is_missing_session(err: jsonrpc.RpcError) -> bool {
+    if err.code == ACP_RESOURCE_NOT_FOUND { return true }
+    if err.code == ACP_METHOD_NOT_FOUND { return false }
+    // Some agents only say why in the data.
+    for text in [err.message.clone(), err.data.clone() ?? ""] {
+        let low = std.text.lower(text)
+        if low.trim() == "not found" { return true }
+        let names_it = ["session", "resource", "conversation", "thread"].any({ name => low.contains(name) })
+        if names_it && MISSING_SIGNS.any({ sign => low.contains(sign) }) { return true }
+    }
+    false
+}
+
 /// Goes on with the session of the thread's last turn when the agent can, and otherwise starts one. Returns why not when
 /// there is neither.
 priv fn open_session(
     mut child: std.sys.IoChild,
-    mut pending: std.bytes.Bytes,
-    mut stderr_buf: std.bytes.Bytes,
+    mut pending: LineBuffer,
+    mut stderr_buf: StderrTail,
     config: AcpThreadConfig,
     can_load: bool,
     mut next_id: i64,
@@ -995,7 +1069,7 @@ priv fn open_session(
             mut pending, mut stderr_buf, cancel, should_cancel,
         )?
         let reply = wait_for_response(
-            mut child, mut pending, mut stderr_buf, load_id, .None, mut cancel,
+            mut child, mut pending, mut stderr_buf, "session/load", load_id, .None, mut cancel,
             mut old_calls, mut old_events, { _ev => true }, { _summary, _opts, _has_exited => .None }, should_cancel,
         )?
         match reply {
@@ -1007,8 +1081,7 @@ priv fn open_session(
                 }
                 return .Ok(session_info(sid, options))
             },
-            // The agent doesn't have it any more.
-            .Some((_, .Some(_))) => {},
+            .Some((_, .Some(err))) => if !is_missing_session(err) { return .Err("session/load failed: ${err.message}") },
         }
     }
     let new_id = jsonrpc.Id.int(next_id)
@@ -1021,7 +1094,7 @@ priv fn open_session(
         mut pending, mut stderr_buf, cancel, should_cancel,
     )?
     let reply = wait_for_response(
-        mut child, mut pending, mut stderr_buf, new_id, .None, mut cancel,
+        mut child, mut pending, mut stderr_buf, "session/new", new_id, .None, mut cancel,
         mut old_calls, mut old_events, { _ev => true }, { _summary, _opts, _has_exited => .None }, should_cancel,
     )?
     match reply {
@@ -1034,8 +1107,8 @@ priv fn open_session(
 /// Sets the model and its options. Returns why not, when the agent refuses one.
 priv fn set_session_options(
     mut child: std.sys.IoChild,
-    mut pending: std.bytes.Bytes,
-    mut stderr_buf: std.bytes.Bytes,
+    mut pending: LineBuffer,
+    mut stderr_buf: StderrTail,
     config: AcpThreadConfig,
     info: SessionNewInfo,
     mut next_id: i64,
@@ -1063,7 +1136,7 @@ priv fn set_session_options(
             mut pending, mut stderr_buf, cancel, should_cancel,
         )?
         let reply = wait_for_response(
-            mut child, mut pending, mut stderr_buf, request_id, .Some(info.session_id.clone()), mut cancel,
+            mut child, mut pending, mut stderr_buf, "session/set_config_option", request_id, .Some(info.session_id.clone()), mut cancel,
             mut tool_calls, mut events, on_event, on_permission, should_cancel,
         )?
         match reply {
@@ -1102,17 +1175,12 @@ priv fn run_acp_stdio_stream(
 
     let events: Vec<HarnessEvent> = []
     let tool_calls: Map<str, ToolCallState> = Map.new()
-    let pending = std.bytes.Bytes.new()
-    let stderr_buf = std.bytes.Bytes.new()
+    let pending = LineBuffer.new()
+    let stderr_buf = StderrTail.new()
     let stop_reason: Option<str> = .None
     let turn_error: Option<str> = .None
     let acp_sid_opt: Option<str> = .None
-    let cancel = CancelState {
-        sent: false,
-        grace_expired: false,
-        deadline_ns: 0u64,
-        grace_ns: config.cancel_grace_ns,
-    }
+    let cancel = CancelState.new(config)
     let next_id = 1i64
 
     let protocol_res = try {
@@ -1120,7 +1188,7 @@ priv fn run_acp_stdio_stream(
         next_id = next_id + 1i64
         write_reply(mut child, encode_initialize(init_id)?, mut pending, mut stderr_buf, cancel, should_cancel)?
         let init_reply = wait_for_response(
-            mut child, mut pending, mut stderr_buf, init_id, .None, mut cancel,
+            mut child, mut pending, mut stderr_buf, "initialize", init_id, .None, mut cancel,
             mut tool_calls, mut events, on_event, on_permission, should_cancel,
         )?
         let opened: Result<SessionNewInfo, str> = match init_reply {
@@ -1152,15 +1220,20 @@ priv fn run_acp_stdio_stream(
                         let prompt_id = jsonrpc.Id.int(next_id)
                         let sent = write_line(
                             mut child, encode_session_prompt(prompt_id, info.session_id, prompt)?,
-                            mut pending, mut stderr_buf, 0u64, should_cancel,
+                            mut pending, mut stderr_buf, 0u64, { => should_cancel() || cancel.is_late() },
                         )?
+                        if !sent && !should_cancel() {
+                            child.close_stdin()
+                            fail HarnessError.Protocol("the agent didn't take session/prompt in time")
+                        }
+                        cancel.started()
                         if !sent {
                             // Half a prompt is in the way of a `session/cancel`.
                             signal_cli_cancel(child, mut cancel)
                             child.close_stdin()
                         }
                         let prompt_reply = wait_for_response(
-                            mut child, mut pending, mut stderr_buf, prompt_id, acp_sid_opt, mut cancel,
+                            mut child, mut pending, mut stderr_buf, "session/prompt", prompt_id, acp_sid_opt, mut cancel,
                             mut tool_calls, mut events, on_event, on_permission, should_cancel,
                         )?
                         match prompt_reply {
@@ -1183,7 +1256,7 @@ priv fn run_acp_stdio_stream(
     }
 
     if protocol_res is .Err(e) {
-        let err_msg = "$e"
+        let err_msg = e.why()
         if !cancel.sent {
             if acp_sid_opt is .Some(sid) {
                 if (try trigger_cancel(mut child, mut pending, mut stderr_buf, .Some(sid.clone()), mut cancel)) is .Err(ce) {
@@ -1194,33 +1267,9 @@ priv fn run_acp_stdio_stream(
         turn_error = .Some(move err_msg)
     }
 
-    // If cancel grace expired, kill immediately; otherwise close stdin and wait bounded timeout.
     child.close_stdin()
-    drain_stderr_bounded(mut child, mut stderr_buf, 64u64)
-    let exit_code: Option<i32> = if cancel.grace_expired {
-        child.abort()
-        .None
-    } else {
-        let exit_opt = child.wait_within(config.shutdown_timeout_ns) catch {
-            std.sys.IoError { .. } => .None,
-        }
-        drain_stderr_bounded(mut child, mut stderr_buf, 64u64)
-        match exit_opt {
-            .Some(ex) => {
-                let code = exit_to_code(ex)
-                let _ = child.close_exit() catch {
-                    std.sys.IoError { .. } => ex,
-                }
-                .Some(code)
-            },
-            .None => {
-                child.abort()
-                .None
-            },
-        }
-    }
-
-    let stderr_str = stderr_buf.into_str_lossy()
+    let exit_code = wait_cli_exit(move child, mut stderr_buf, cancel.grace_expired, config.shutdown_timeout_ns)
+    let stderr_str = stderr_buf.into_text()
 
     if turn_error is .Some(reason) {
         let _ = emit_event(HarnessEvent.TurnFailed { reason }, mut events, on_event)
@@ -1233,16 +1282,8 @@ priv fn run_acp_stdio_stream(
     } else if stop_reason == .Some("cancelled") || cancel.sent {
         let _ = emit_event(HarnessEvent.TurnCancelled { reason: "cancelled" }, mut events, on_event)
     } else if stop_reason == .Some("end_turn") {
-        // An already-finished end_turn reply stays TurnCompleted even if shutdown had to kill a slow child.
-        if exit_code is .Some(code) && code != 0i32 {
-            let _ = emit_event(
-                HarnessEvent.TurnFailed { reason: "ACP process exited with code $code" },
-                mut events,
-                on_event,
-            )
-        } else {
-            let _ = emit_event(HarnessEvent.TurnCompleted, mut events, on_event)
-        }
+        // The agent was done, so how it leaves doesn't matter any more.
+        let _ = emit_event(HarnessEvent.TurnCompleted, mut events, on_event)
     } else if stop_reason is .Some(other_reason) {
         let _ = emit_event(HarnessEvent.TurnFailed { reason: "stopReason: $other_reason" }, mut events, on_event)
     } else if exit_code is .Some(code) && code != 0i32 {
@@ -1261,7 +1302,9 @@ priv fn run_acp_stdio_stream(
         let _ = emit_event(HarnessEvent.TurnCompleted, mut events, on_event)
     }
 
-    AcpTurnResult { events, stop_reason, exit_code, stderr: move stderr_str, driver_session_id: acp_sid_opt }
+    // A session that couldn't be opened this time is still the thread's session.
+    let driver_session_id = if acp_sid_opt.is_some() { acp_sid_opt } else { config.resume_driver_id.clone() }
+    AcpTurnResult { events, stop_reason, exit_code, stderr: move stderr_str, driver_session_id }
 }
 
 /// Convenience wrapper for `run_prompt_stream` when the caller doesn't need live

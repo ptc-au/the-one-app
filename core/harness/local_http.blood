@@ -10,6 +10,9 @@ pub struct LocalRequest {
     pub authorization: str,
     /// JSON.
     pub body: Option<str> = .None,
+    /// How long to wait for the whole answer. Whoever sends the request has a limit of its own, which counts when this is
+    /// longer or left out.
+    pub timeout_ns: Option<u64> = .None,
 }
 
 @derive(Eq, Show)

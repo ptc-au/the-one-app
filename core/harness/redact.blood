@@ -1,0 +1,219 @@
+namespace core.harness
+
+priv const REDACTED: str = "[REDACTED]"
+/// How keys start, and how many more characters make one. Shorter ones are words, such as `sk-learn`.
+priv const KEY_STARTS: [(str, u64); 10] = [
+    ("sk-", 8), ("ghp_", 1), ("gho_", 1), ("ghu_", 1), ("ghs_", 1), ("ghr_", 1), ("github_pat_", 1), ("xox", 6), ("AIza", 1), ("eyJ", 16),
+]
+/// What the name of a secret ends with, without its dashes and underscores.
+priv const SECRET_NAMES: [str; 8] = ["token", "apikey", "authorization", "credential", "credentials", "password", "passwd", "secret"]
+priv const AUTH_SCHEMES: [str; 4] = ["bearer", "basic", "token", "apikey"]
+priv const HOMES: [str; 2] = ["/Users/", "/home/"]
+
+/// Takes out colours and the other codes for a terminal, which could split a word or hide one. A carriage return starts
+/// a new line, as it does on a screen.
+priv fn strip_terminal_codes(text: str) -> str {
+    let out = std.text.Builder.new()
+    let chars: Vec<u32> = []
+    for c in text.chars() {
+        let scalar: u32 = c
+        chars.push(scalar)
+    }
+    let i = 0u64
+    while i < chars.len() {
+        let c = chars[i]
+        i += 1
+        // A code that starts with an escape has a one-character form from 0x80 on.
+        let code = if c == 0x1b && i < chars.len() {
+            let next = chars[i]
+            i += 1
+            if next >= 0x40 && next < 0x60 { next + 0x40 } else { skip_to_final(chars, mut i, next) }
+        } else {
+            c
+        }
+        match code {
+            0x9b => {
+                while i < chars.len() && is_code_part(chars[i]) { i += 1 }
+                if i < chars.len() && chars[i] >= 0x40 && chars[i] < 0x7f { i += 1 }
+            },
+            0x90 | 0x98 | 0x9d | 0x9e | 0x9f => skip_code_text(chars, mut i),
+            0x0d => out.push_str("\n"),
+            0x09 | 0x0a => { let _ = out.push_scalar(code) },
+            _ => if code >= 0x20 && (code < 0x7f || code >= 0xa0) { let _ = out.push_scalar(code) },
+        }
+    }
+    out.finish()
+}
+
+/// The parameters of a code, before the letter that ends it.
+priv fn is_code_part(c: u32) -> bool { c >= 0x20 && c < 0x40 }
+
+/// Skips the rest of a short code such as `ESC ( B`, and returns something that prints nothing.
+priv fn skip_to_final(chars: [u32], mut i: u64, first: u32) -> u32 {
+    let c = first
+    while c >= 0x20 && c < 0x30 && i < chars.len() {
+        c = chars[i]
+        i += 1
+    }
+    0
+}
+
+/// Skips text that is for the terminal, such as a window title. Without an end it stops at the end of the line.
+priv fn skip_code_text(chars: [u32], mut i: u64) {
+    while i < chars.len() {
+        let c = chars[i]
+        if c == 0x0a { return }
+        i += 1
+        if c == 0x07 || c == 0x9c { return }
+        if c == 0x1b && i < chars.len() && chars[i] == 0x5c {
+            i += 1
+            return
+        }
+    }
+}
+
+/// Takes keys, passwords and the names of home folders out of something that people and other computers get to see. It
+/// has to come before the text is cut, because half a key no longer looks like one.
+pub fn redact_secrets(text: str) -> str {
+    let clean = strip_terminal_codes(text)
+    let out = std.text.Builder.new()
+    let i = 0u64
+    while i < clean.len() {
+        if clean.matches_at(i, "://") {
+            i = redact_url(clean, i + 3, mut out)
+        } else if is_word_byte(clean.byte(i)) {
+            i = redact_word(clean, i, mut out)
+        } else if home_end(clean, i) is .Some(end) {
+            out.push_str("~")
+            i = end
+        } else {
+            let next = i + 1
+            while !clean.is_char_boundary(next) { next += 1 }
+            out.push_str(clean[i..next])
+            i = next
+        }
+    }
+    out.finish()
+}
+
+/// Goes on after `://`. The login comes out, and so does everything after the path, which often has a token in it.
+priv fn redact_url(text: str, from: u64, mut out: std.text.Builder) -> u64 {
+    out.push_str("://")
+    let host_end = text.skip_bytes(from, { b => !ends_url(b) && b != 47 && b != 63 && b != 35 })
+    let host = match try text[from..host_end].rfind("@") {
+        .Ok(at) => {
+            out.push_str("$REDACTED@")
+            from + at + 1
+        },
+        .Err(_) => from,
+    }
+    out.push_str(text[host..host_end])
+    // The path is read like other text, because it can have a key or a home folder in it.
+    let path_end = text.skip_bytes(host_end, { b => !ends_url(b) && b != 63 && b != 35 })
+    if path_end == text.len() || ends_url(text.byte(path_end)) { return host_end }
+    out.push_str(redact_secrets(text[host_end..path_end]))
+    out.push_str("${text[path_end..path_end + 1]}$REDACTED")
+    text.skip_bytes(path_end, { b => !ends_url(b) })
+}
+
+priv fn redact_word(text: str, start: u64, mut out: std.text.Builder) -> u64 {
+    let end = text.skip_bytes(start, { b => is_word_byte(b) || b == 45 })
+    let word = text[start..end].clone()
+    if key_start(word) is .Some(at) {
+        out.push_str(word[0..at])
+        out.push_str(REDACTED)
+        // A JSON Web Token has dots between its parts.
+        return if matches_key(word, at, "eyJ", 0) { text.skip_bytes(end, { b => is_word_byte(b) || b == 45 || b == 46 }) } else { end }
+    }
+    out.push_str(word)
+    let name = std.text.lower(word).replace("_", "").replace("-", "")
+    if name == "bearer" {
+        let value = text.skip_bytes(end, { b => b == 32 || b == 9 })
+        let value_end = text.skip_bytes(value, { b => !ends_value(b) })
+        if value == end || value == value_end { return end }
+        out.push_str(" $REDACTED")
+        return value_end
+    }
+    if !SECRET_NAMES.any({ secret => name.ends_with(secret) }) { return end }
+    redact_value(text, end, name.ends_with("authorization"), mut out)
+}
+
+/// Takes out what a name has after its `:` or `=`, if there is anything. The name and the value can have quotes, which
+/// have backslashes before them when JSON is in a string.
+priv fn redact_value(text: str, name_end: u64, is_authorization: bool, mut out: std.text.Builder) -> u64 {
+    let sign = text.skip_bytes(text.skip_bytes(name_end, { b => is_quote(b) || b == 92 }), { b => b == 32 || b == 9 })
+    if sign == text.len() || (text.byte(sign) != 58 && text.byte(sign) != 61) { return name_end }
+    let before = text.skip_bytes(sign + 1, { b => b == 32 || b == 9 })
+    let opening = text.skip_bytes(before, { b => b == 92 })
+    let quote: Option<u8> = if opening < text.len() && is_quote(text.byte(opening)) { .Some(text.byte(opening)) } else { .None }
+    let value = if quote.is_some() { opening + 1 } else { before }
+    let scheme_end = text.skip_bytes(value, { b => is_word_byte(b) })
+    let scheme = std.text.lower(text[value..scheme_end])
+    let has_scheme = is_authorization && AUTH_SCHEMES.any({ known => scheme == known })
+    if has_scheme { value = text.skip_bytes(scheme_end, { b => b == 32 }) }
+    let end = match quote {
+        .Some(mark) => quote_end(text, value, mark, opening > before),
+        // Other schemes have several parts.
+        .None => if is_authorization && !has_scheme {
+            text.skip_bytes(value, { b => b != 10 })
+        } else {
+            text.skip_bytes(value, { b => !ends_value(b) })
+        },
+    }
+    if value == end { return name_end }
+    out.push_str(text[name_end..value])
+    out.push_str(REDACTED)
+    end
+}
+
+/// Where a quoted value ends. A backslash belongs to the value, unless the quote that opened it has one too.
+priv fn quote_end(text: str, value: u64, quote: u8, escaped: bool) -> u64 {
+    let i = value
+    while i < text.len() && text.byte(i) != 10 && text.byte(i) != quote {
+        if text.byte(i) == 92 {
+            if escaped { return i }
+            if i + 1 < text.len() && text.byte(i + 1) != 10 { i += 1 }
+        }
+        i += 1
+    }
+    while !text.is_char_boundary(i) { i += 1 }
+    i
+}
+
+/// Where a key starts in a word: at its start, or after a dash.
+priv fn key_start(word: str) -> Option<u64> {
+    for at in 0..word.len() {
+        if at > 0 && word.byte(at - 1) != 45 { continue }
+        for (start, min) in KEY_STARTS { if matches_key(word, at, start, min) { return .Some(at) } }
+    }
+    .None
+}
+
+priv fn matches_key(word: str, at: u64, start: str, min: u64) -> bool {
+    word.matches_at(at, start) && word.len() >= at + start.len() + min
+}
+
+/// Where the home folder that starts at `at` ends, before what is in it.
+priv fn home_end(text: str, at: u64) -> Option<u64> {
+    if at > 0 && is_word_byte(text.byte(at - 1)) { return .None }
+    for home in HOMES {
+        if !text.matches_at(at, home) { continue }
+        let name = at + home.len()
+        let end = text.skip_bytes(name, { b => !ends_value(b) && b != 47 && b != 58 && b != 41 && b != 93 && b != 62 })
+        if end > name { return .Some(end) }
+    }
+    .None
+}
+
+priv fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+
+priv fn is_word_byte(b: u8) -> bool { is_digit(b) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 }
+
+priv fn is_quote(b: u8) -> bool { b == 34 || b == 39 || b == 96 }
+
+priv fn is_space(b: u8) -> bool { b == 32 || (b >= 9 && b <= 13) }
+
+priv fn ends_url(b: u8) -> bool { is_space(b) || is_quote(b) || b == 60 || b == 62 || b == 92 }
+
+/// Whitespace, a quote, or one of `,;&`.
+priv fn ends_value(b: u8) -> bool { is_space(b) || is_quote(b) || b == 44 || b == 59 || b == 38 }

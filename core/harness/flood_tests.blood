@@ -1,0 +1,135 @@
+namespace core.harness
+
+/// An agent for each protocol that prints a lot before it ends its turn, or without an end.
+priv const FLOOD: str = r#"
+import json, os, sys
+protocol, mode, notes = sys.argv[1], os.environ["MODE"], os.environ["NOTES"]
+with open(os.path.join(notes, "pid"), "w") as f: f.write(str(os.getpid()))
+def send(**message): print(json.dumps(message), flush=True)
+def flood(when="before"):
+    if (mode == "after") != (when == "after"): return
+    out = sys.stdout.buffer
+    if mode == "lines":
+        for _ in range(40): out.write(b"{\"noise\":1}\n" * 10000)
+    elif mode == "one line":
+        # Its size is what an agent may send.
+        out.write(b"{\"noise\":\"" + b"x" * 6000000 + b"\"}\n")
+    elif mode in ("no end", "after"):
+        while True: out.write(b"x" * 1048576); out.flush()
+    else:
+        for i in range(40): os.write(2, b"y" * 1048575 + b"\n")
+        os.write(2, b"Error: the last words\n")
+    out.flush()
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method, mid = msg.get("method"), msg.get("id")
+    if protocol == "pi":
+        send(type="response", command=msg["type"], success=True, data={"sessionFile": "s"})
+        if msg["type"] == "prompt":
+            flood()
+            send(type="agent_settled", aborted=False)
+            flood("after")
+    elif protocol == "claude":
+        if msg["type"] == "control_request":
+            flood()
+            send(type="result", subtype="success", is_error=False, stop_reason="end_turn", result="")
+            flood("after")
+    elif protocol == "acp":
+        if method == "session/prompt": flood()
+        send(jsonrpc="2.0", id=mid, result={"protocolVersion": 1, "agentCapabilities": {}, "sessionId": "s", "stopReason": "end_turn"})
+        if method == "session/prompt": flood("after")
+    elif method == "turn/start":
+        send(id=mid, result={"turn": {"id": "turn"}})
+        flood()
+        send(method="turn/completed", params={"threadId": "t", "turn": {"id": "turn", "status": "completed"}})
+        flood("after")
+    elif mid: send(id=mid, result={"thread": {"id": "t"}})
+"#
+
+priv fn flooded(mode: str, protocol: (str, ProtocolKind)) -> AcpTurnResult
+    needs { LocalHttp, std.sys.Process, std.sys.Env, std.sys.Fs }
+    fails { HarnessError, std.sys.IoError, std.Malformed, std.sys.Nonzero }
+{
+    let temp = std.test.TempDir.with_prefix("one-flood")?
+    defer temp.close_quiet()
+    let dir = temp.path().clone()
+    std.sys.Fs.write_atomic("$dir/flood.py", std.bytes.of_str(FLOOD).view_of())?
+    let (name, kind) = protocol
+    let driver = DriverSpec.new(name, name, "python3", ["$dir/flood.py", name.clone()], kind, HarnessCapabilities.minimal())
+    let began = std.perf.now_ns()
+    let done = run_acp_prompt(driver, life_config(dir, mode), "hi")?
+    assert std.perf.now_ns() < began + 10_000_000_000
+    assert has_left(dir, "pid")?
+    done
+}
+
+test "a flood of lines, or one huge line, doesn't hold up a turn" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        for mode in ["lines", "one line"] {
+            for protocol in LIVES[0..4] { assert ending(flooded(mode, protocol)?) == .TurnCompleted }
+        }
+    }
+}
+
+test "a line without an end fails the turn before it fills the memory" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        for protocol in LIVES[0..4] {
+            assert ending(flooded("no end", protocol)?) is .TurnFailed { reason } && reason.contains("more than 8 MiB without a pause")
+        }
+    }
+}
+
+test "a flood after the answer doesn't change how the turn ended" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        for protocol in LIVES[0..4] { assert ending(flooded("after", protocol)?) == .TurnCompleted }
+    }
+}
+
+test "only the end of a flood of error output is kept" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        for protocol in LIVES[0..4] {
+            let done = flooded("errors", protocol)?
+            assert ending(done) == .TurnCompleted
+            assert done.stderr.len() <= 2 * STDERR_TAIL_BYTES && error_line(done.stderr) == .Some("Error: the last words")
+        }
+    }
+}
+
+test "a long line that comes in pieces is searched only once" {
+    let pending = LineBuffer.new()
+    let piece = "x".repeat(1_024)
+    let began = std.perf.now_ns()
+    for _ in 0..8_000u64 {
+        pending.bytes.push_str(piece)
+        assert pending.pop().is_none()
+        pending.require_room()?
+    }
+    // Searching all of it each time would read 32 GiB.
+    assert std.perf.now_ns() < began + 1_000_000_000
+    pending.bytes.push_str("\nnext\nhal")
+    assert pending.pop() is .Some(long) && long.len() == 8_192_000
+    assert pending.pop() == .Some("next") && pending.pop().is_none()
+    pending.bytes.push_str("f")
+    assert pending.pop().is_none() && pending.take_tail() == .Some("half") && pending.take_tail().is_none()
+
+    pending.bytes.push_str("x".repeat(MAX_LINE_BYTES))
+    assert (try pending.require_room()) is .Ok(_)
+    pending.bytes.push_str("x")
+    assert (try pending.require_room()) is .Err(_)
+}
+
+priv fn tail_of(text: str, seen: u64) -> StderrTail {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(text)
+    StderrTail { bytes, seen }
+}
+
+test "an error output that was cut doesn't start with a part of a line" {
+    let cut = tail_of("t-of-a-key\nError: last", 1_000_000)
+    assert cut.into_text() == "Error: last"
+    let whole = tail_of("first\nlast", 10)
+    assert whole.into_text() == "first\nlast"
+    let endless = tail_of("a key without an end", 1_000_000)
+    assert endless.into_text() == ""
+}

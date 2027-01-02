@@ -3,8 +3,8 @@ namespace core.harness
 /// A running `pi --mode rpc`. It takes commands and gives answers and events, one JSON object on each line.
 priv linear struct PiServer {
     child: std.sys.IoChild,
-    pending: std.bytes.Bytes,
-    stderr_buf: std.bytes.Bytes,
+    pending: LineBuffer,
+    stderr_buf: StderrTail,
     max_held: u64,
 }
 
@@ -27,7 +27,7 @@ fn PiServer.start(command: str, args: [str], cwd: str, move env: Vec<str>, max_h
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
         e => fail HarnessError.Process("spawn $command: $e"),
     }
-    PiServer { child, pending: std.bytes.Bytes.new(), stderr_buf: std.bytes.Bytes.new(), max_held }
+    PiServer { child, pending: LineBuffer.new(), stderr_buf: StderrTail.new(), max_held }
 }
 
 /// Pi ends once its input is closed. Returns its exit code, unless it had to be killed, and its error output.
@@ -35,7 +35,7 @@ fn PiServer.stop(move s: PiServer, kill: bool, timeout_ns: u64) -> (Option<i32>,
     let PiServer { child, stderr_buf, .. } = move s
     child.close_stdin()
     let code = wait_cli_exit(move child, mut stderr_buf, kill, timeout_ns)
-    (code, stderr_buf.into_str_lossy())
+    (code, stderr_buf.into_text())
 }
 
 /// What isn't JSON, such as what an extension prints, is nothing.

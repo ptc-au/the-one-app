@@ -3,9 +3,11 @@ namespace core.harness
 /// A running `codex app-server`. It speaks JSON-RPC, one message on each line.
 priv linear struct CodexServer {
     child: std.sys.IoChild,
-    pending: std.bytes.Bytes,
-    stderr_buf: std.bytes.Bytes,
+    pending: LineBuffer,
+    stderr_buf: StderrTail,
     max_held: u64,
+    // When the last request that a turn can't begin without has to be answered.
+    start_by_ns: u64,
     next_id: i64,
 }
 
@@ -65,7 +67,7 @@ fn CodexServer.start(command: str, args: [str], cwd: str, move env: Vec<str>, ma
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
         e => fail HarnessError.Process("spawn $command: $e"),
     }
-    CodexServer { child, pending: std.bytes.Bytes.new(), stderr_buf: std.bytes.Bytes.new(), max_held, next_id: 1 }
+    CodexServer { child, pending: LineBuffer.new(), stderr_buf: StderrTail.new(), max_held, start_by_ns: std.u64.MAX, next_id: 1 }
 }
 
 /// Codex ends once its input is closed. Returns its exit code, unless it had to be killed, and its error output.
@@ -73,7 +75,7 @@ fn CodexServer.stop(move s: CodexServer, kill: bool, timeout_ns: u64) -> (Option
     let CodexServer { child, stderr_buf, .. } = move s
     child.close_stdin()
     let code = wait_cli_exit(move child, mut stderr_buf, kill, timeout_ns)
-    (code, stderr_buf.into_str_lossy())
+    (code, stderr_buf.into_text())
 }
 
 fn CodexServer.hear(mut s: CodexServer) -> CodexHeard fails { HarnessError } {
@@ -96,7 +98,15 @@ fn CodexServer.ask<P: std.Json>(mut s: CodexServer, method: str, params: P, pati
 {
     let id = s.next_id
     s.next_id += 1
-    s.write("{\"id\":$id,\"method\":\"$method\",\"params\":${std.json.encode(params)}}", patience_ns, give_up)?
+    let start_by = s.start_by_ns
+    let sent = try s.write(
+        "{\"id\":$id,\"method\":\"$method\",\"params\":${std.json.encode(params)}}", patience_ns,
+        { => give_up() || std.perf.now_ns() >= start_by },
+    )
+    if sent is .Err(e) {
+        s.require_in_time(method, give_up)?
+        fail e.clone()
+    }
     id
 }
 
@@ -116,8 +126,13 @@ fn CodexServer.call<P: std.Json>(mut s: CodexServer, method: str, params: P, giv
             .Message(.Notice { .. }) | .Quiet => {},
             .Gone => fail HarnessError.Protocol("Codex stopped before it answered $method"),
         }
+        s.require_in_time(method, give_up)?
     }
     fail HarnessError.Protocol("gave up waiting for $method")
+}
+
+fn CodexServer.require_in_time(s: CodexServer, method: str, give_up: || -> bool) fails { HarnessError } {
+    if std.perf.now_ns() >= s.start_by_ns && !give_up() { fail HarnessError.Protocol("Codex didn't answer $method in time") }
 }
 
 priv fn codex_refusal(id: str, method: str) -> str {

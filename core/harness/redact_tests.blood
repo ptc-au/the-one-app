@@ -1,0 +1,111 @@
+namespace core.harness
+
+test "what goes wrong is found in what each kind of launcher prints" {
+    let gateway = "проверить токен LLM: Get \"https://llm-gateway.example/api/models\": dial tcp: lookup llm-gateway.example: no such host"
+    for (text, wanted) in [
+        // T3 Code's own cases.
+        ("""
+            file:///usr/local/lib/node_modules/@openai/codex/bin/codex.js:107
+              throw new Error(
+                    ^
+
+            Error: Missing optional dependency @openai/codex-darwin-arm64. Reinstall Codex: npm install -g @openai/codex@latest
+                at findCodexExecutable (file:///usr/local/lib/node_modules/@openai/codex/bin/codex.js:107:9)
+                at file:///usr/local/lib/node_modules/@openai/codex/bin/codex.js:112:20
+
+            Node.js v26.8.2
+            """, "Error: Missing optional dependency @openai/codex-darwin-arm64. Reinstall Codex: npm install -g @openai/codex@latest"),
+        (
+            "node:internal/modules/esm/resolve:873\n  throw new ERR_MODULE_NOT_FOUND(\n\nError [ERR_MODULE_NOT_FOUND]: Cannot find package 'x'\n    at packageResolve (node:internal/modules/esm/resolve:873:9)\n",
+            "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'x'",
+        ),
+        ("error: unexpected argument 'app-server' found\n\nUsage: codex [OPTIONS]\n", "error: unexpected argument 'app-server' found"),
+        ("ERROR: Missing dependency\nUsage: codex [OPTIONS]\n", "ERROR: Missing dependency"),
+        ("WARNING: proceeding without PATH aliases\nMissing OpenAI API key.\n", "Missing OpenAI API key."),
+        (
+            "Starting provider\n$gateway\nне удалось отправить метрики на сервер: no such host\nОшибка: ошибка запуска плагина: exit status 1",
+            "$gateway | не удалось отправить метрики на сервер: no such host | Ошибка: ошибка запуска плагина: exit status 1",
+        ),
+        (
+            "oauth2: \"invalid_request\"\nError: provider launcher exited with code 1.",
+            "oauth2: \"invalid_request\" | Error: provider launcher exited with code 1.",
+        ),
+        (
+            "Error: starting provider\nlookup failed: no such host\nОшибка: exit status 1",
+            "Error: starting provider | lookup failed: no such host | Ошибка: exit status 1",
+        ),
+        ("Error: command failed with exit code 1\n", "Error: command failed with exit code 1"),
+        ("\u{1b}[31m  Error:\t  config.toml   is invalid \u{1b}[0m\r\n", "Error: config.toml is invalid"),
+        ("\u{9b}31mError: invalid config\u{9b}0m\nUsage: codex [OPTIONS]\n", "Error: invalid config"),
+        ("Error: ${"x".repeat(1_000)}", "Error: ${"x".repeat(504)}…"),
+        // An early line that only says "error" doesn't hide the one that matters.
+        ("error: starting\nloading\nError: the disk is full\nbye", "Error: the disk is full"),
+        ("error: starting up\nTypeError: x is not a function\n    at run (a.js:1:2)", "TypeError: x is not a function"),
+        ("\u{1b}[1mer\u{1b}[0mror: split by a colour", "error: split by a colour"),
+        // A link's text, and the title of the window.
+        ("\u{1b}]0;Error: a title\u{7}Error: real", "Error: real"),
+        ("Error: real\n\u{1b}]8;;https://x.test\u{1b}\\docs\u{1b}]8;;\u{1b}\\", "Error: real"),
+    ] { assert error_line(text) == .Some(wanted.clone()) }
+
+    let launcher = "${"x".repeat(1_000)}\noauth2: invalid_request\nError: launcher exited with code 1\n"
+    let end = " | oauth2: invalid_request | Error: launcher exited with code 1"
+    assert error_line(launcher) == .Some("…${"x".repeat(511 - end.len())}$end")
+    assert error_line("\n \t\r\n\u{1b}[0m\n").is_none()
+}
+
+test "a secret comes out before a line is cut" {
+    let start = "Error: ${"x".repeat(490)}"
+    for secret in [
+        "sk-ant-api03-abcdefghijklmnopqrstuvwxyz", "Bearer abcdefghijklmnopqrstuvwxyz", "https://ada:abcdefghijklmnopq@example.test/",
+        "api_key=abcdefghijklmnopqrstuvwxyz", "ghp_abcdefghijklmnopqrstuvwxyz",
+    ] {
+        let line = error_line("$start $secret") ?? ""
+        assert line.contains("xxx") && !line.contains("abc") && line.len() <= MAX_ERROR_LINE_BYTES + 2
+    }
+    // The end of a launcher's lines is cut at their start.
+    let joined = error_line("token=abcdefgh${"y".repeat(470)}\nError: exited with code 1") ?? ""
+    assert joined == "token=[REDACTED] | Error: exited with code 1"
+}
+
+test "secrets and home folders come out of what people see" {
+    for (text, shown) in [
+        ("Authorization: Bearer secret-token-value", "Authorization: Bearer [REDACTED]"),
+        ("authorization: Basic dXNlcjpwYXNz", "authorization: Basic [REDACTED]"),
+        ("Authorization: Digest user=a, response=b", "Authorization: [REDACTED]"),
+        ("sent Bearer abc.def-ghi, then left", "sent Bearer [REDACTED], then left"),
+        ("x-api-key: ant-api-key-value", "x-api-key: [REDACTED]"),
+        ("key=sk-abcdefghijklmnopqrstuv", "key=[REDACTED]"),
+        ("anthropic=sk-ant-api03-AbCdEf_GhIjKlMnOpQr-StUvWx_yz0123456789-AA", "anthropic=[REDACTED]"),
+        ("openai=sk-proj-AbCdEfGhIj_KlMnOpQrStUv-WxYz_0123456789", "openai=[REDACTED]"),
+        ("ghp_abc123 gho_abc123 xoxb-1234567-abc AIzaSyA-123_x", "[REDACTED] [REDACTED] [REDACTED] [REDACTED]"),
+        ("jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc-_x done", "jwt [REDACTED] done"),
+        ("clone https://ada:hunter2@example.test/repo.git failed", "clone https://[REDACTED]@example.test/repo.git failed"),
+        ("https://token@example.test", "https://[REDACTED]@example.test"),
+        ("https://example.test/path?access_token=url-secret#fragment ok", "https://example.test/path?[REDACTED] ok"),
+        ("Visit http://localhost:5733/pair#token=ABCDEF for pairing", "Visit http://localhost:5733/pair#[REDACTED] for pairing"),
+        ("oauth refresh failed: client_secret=client-value refresh_token=refresh-value", "oauth refresh failed: client_secret=[REDACTED] refresh_token=[REDACTED]"),
+        ("{\"client_secret\":\"json value\"} clientSecret: camel-value", "{\"client_secret\":\"[REDACTED]\"} clientSecret: [REDACTED]"),
+        ("X-Auth-Token: header-value max_tokens=4096", "X-Auth-Token: [REDACTED] max_tokens=4096"),
+        ("{\\\"token\\\":\\\"in a string\\\",\\\"n\\\":1}", "{\\\"token\\\":\\\"[REDACTED]\\\",\\\"n\\\":1}"),
+        ("password = 'two words' next", "password = '[REDACTED]' next"),
+        ("bad config at /Users/ada/.cursor/cli.json", "bad config at ~/.cursor/cli.json"),
+        ("open '/home/ada': denied, file:///home/ada/x", "open '~': denied, file://~/x"),
+        ("sk-\u{1b}[0mabcdefghijklmnop", "[REDACTED]"),
+        // What only looks like a secret.
+        ("pip install sk-learn", "pip install sk-learn"),
+        ("the token is missing", "the token is missing"),
+        ("/srv/home/ada/x and /usr/home", "/srv/home/ada/x and /usr/home"),
+        ("Größe: 5 €, café", "Größe: 5 €, café"),
+    ] { assert redact_secrets(text) == shown }
+}
+
+test "why a turn failed comes without secrets" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-stdio")?
+        defer temp.close_quiet()
+        write_agent(temp.path())?
+        let driver = agent(temp.path(), "acp", .AcpStdio)
+        let done = run_acp_prompt(driver, setup(temp.path(), "leak", .Some("old")), "hi")?
+        assert ending(done) is .TurnFailed { reason } && reason.contains("Bearer [REDACTED] at ~/x") && !reason.contains("hunter2")
+    }
+}

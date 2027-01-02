@@ -14,7 +14,7 @@ priv const AGENT: str = """
 import json, os, signal, sys, time
 mode, protocol = os.environ["MODE"], sys.argv[1]
 def send(**message): print(json.dumps(message), flush=True)
-def update(text): send(jsonrpc="2.0", method="session/update", params={"sessionId": "s", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}})
+def update(text, sid="old"): send(jsonrpc="2.0", method="session/update", params={"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}})
 def garble(): sys.stdout.buffer.write(b"\\xff\\xfe not text\\n"); sys.stdout.flush()
 
 if protocol == "acp":
@@ -28,6 +28,9 @@ if protocol == "acp":
             update("said before")
             if mode == "lost":
                 send(jsonrpc="2.0", id=mid, error={"code": -32602, "message": "Resource not found"})
+            elif mode in ("broken", "leak"):
+                why = "disk is full" if mode == "broken" else "Bearer hunter2 at /home/ada/x"
+                send(jsonrpc="2.0", id=mid, error={"code": -32603, "message": "Internal error: " + why})
             else:
                 session = params["sessionId"]
                 send(jsonrpc="2.0", id=mid, result=None)
@@ -41,7 +44,13 @@ if protocol == "acp":
                 time.sleep(0.2)
                 sys.exit(3)
             if mode == "garble": garble()
-            update(params["sessionId"] + " " + str(len(params["prompt"][0]["text"])))
+            if mode == "child":
+                update("Root.", params["sessionId"])
+                update("Child.", "a-child")
+                update(" Root again.", params["sessionId"])
+                send(jsonrpc="2.0", id=mid, result={"stopReason": "end_turn"})
+                continue
+            update(params["sessionId"] + " " + str(len(params["prompt"][0]["text"])), params["sessionId"])
             send(jsonrpc="2.0", id=mid, result={"stopReason": "end_turn"})
 elif protocol == "claude":
     if mode == "deaf": time.sleep(20)
@@ -186,6 +195,34 @@ test "an ACP or Codex turn goes on with the last session when the agent still ha
             assert ending(done) == .TurnCompleted && done.driver_session_id == .Some(session.clone())
             assert texts(done) == ["$session 2"]
         }
+    }
+}
+
+test "an ACP session that can't be loaded for now fails the turn, and isn't replaced" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-stdio")?
+        defer temp.close_quiet()
+        write_agent(temp.path())?
+        let done = run_acp_prompt(agent(temp.path(), "acp", .AcpStdio), setup(temp.path(), "broken", .Some("old")), "hi")?
+        assert ending(done) is .TurnFailed { reason } && reason.contains("Internal error: disk is full")
+        assert done.driver_session_id == .Some("old") && texts(done).is_empty()
+        assert !done.events.any({ event => event is .DriverSession { driver_session_id: "new" } })
+    }
+    for (code, message, data, missing) in [
+        (-32002i32, "Resource not found: old", Option<str>.None, true), (-32602, "Session not found", .None, true),
+        (-32603, "Internal error", .Some("{\"details\":\"no such session\"}"), true), (-32000, "Unknown conversation old", .None, true),
+        (-32603, "Internal error: disk is full", .None, false), (-32603, "Internal error", .Some("config file not found"), false),
+        (-32601, "Method not found: session/load", .None, false), (-32000, "Authentication required", .None, false),
+    ] { assert is_missing_session(jsonrpc.RpcError { code, message: message.clone(), data: data.clone() }) == missing }
+}
+
+test "what an ACP subagent says isn't part of the answer" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-stdio")?
+        defer temp.close_quiet()
+        write_agent(temp.path())?
+        let done = run_acp_prompt(agent(temp.path(), "acp", .AcpStdio), setup(temp.path(), "child"), "hi")?
+        assert ending(done) == .TurnCompleted && texts(done) == ["Root.", " Root again."]
     }
 }
 

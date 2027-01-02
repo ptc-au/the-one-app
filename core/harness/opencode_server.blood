@@ -1,16 +1,16 @@
 namespace core.harness
 
-/// Its plugins and login may take a while to load on a busy computer.
-priv const OPENCODE_START_NS: u64 = 20_000_000_000
 priv const OPENCODE_RETRY_NS: u64 = 250_000_000
 priv const OPENCODE_RETRIES: u64 = 40
 
 /// A running `opencode serve`, which only whoever has its password can use.
 priv linear struct OpenCodeServer {
     child: std.sys.IoChild,
-    stderr_buf: std.bytes.Bytes,
+    stderr_buf: StderrTail,
     url: str,
     authorization: str,
+    // When everything that a turn can't begin without has to be answered.
+    start_by_ns: u64,
 }
 
 /// Starts a server on a free port. It stops when its input closes, so it can't outlive this process.
@@ -33,7 +33,7 @@ fn OpenCodeServer.start(
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
         e => fail HarnessError.Process("spawn $command: $e"),
     }
-    let stderr_buf = std.bytes.Bytes.new()
+    let stderr_buf = StderrTail.new()
     let found = try opencode_address(mut child, mut stderr_buf, give_up)
     match found {
         .Ok(url) => OpenCodeServer {
@@ -41,6 +41,7 @@ fn OpenCodeServer.start(
             stderr_buf,
             url,
             authorization: "Basic ${std.enc.base64_str(std.bytes.of_str("opencode:$password"), .Standard)}",
+            start_by_ns: std.u64.MAX,
         },
         .Err(e) => {
             child.abort()
@@ -49,21 +50,20 @@ fn OpenCodeServer.start(
     }
 }
 
-priv fn opencode_address(mut child: std.sys.IoChild, mut stderr_buf: std.bytes.Bytes, give_up: || -> bool) -> str fails { HarnessError } {
-    let pending = std.bytes.Bytes.new()
-    let until = std.perf.now_ns() + OPENCODE_START_NS
-    while !give_up() && std.perf.now_ns() < until {
+priv fn opencode_address(mut child: std.sys.IoChild, mut stderr_buf: StderrTail, give_up: || -> bool) -> str fails { HarnessError } {
+    let pending = LineBuffer.new()
+    while !give_up() {
         match hear_line(mut child, mut pending, mut stderr_buf, MAX_PRINTED_BYTES)? {
             .Line { text } => if local_address(text) is .Some(url) { return url },
             .Quiet => {},
             .Gone => {
-                drain_stderr_bounded(mut child, mut stderr_buf, 64)
-                let why = std.bytes.to_str(stderr_buf.view_of()) ?? ""
-                fail HarnessError.Process("opencode serve stopped before it listened: ${why.trim()}")
+                let _ = stderr_buf.drain(mut child, 64)
+                let printed = std.mem.replace(mut stderr_buf, StderrTail.new()).into_text()
+                fail HarnessError.Process("opencode serve stopped before it listened: ${error_line(printed) ?? "it didn't say why"}")
             },
         }
     }
-    fail HarnessError.Process("opencode serve didn't say where it listens")
+    fail HarnessError.Process("opencode serve didn't say in time where it listens")
 }
 
 /// The address in what `opencode serve` prints once it listens, as JSON or in a sentence.
@@ -80,7 +80,7 @@ fn OpenCodeServer.stop(move s: OpenCodeServer, kill: bool, timeout_ns: u64) -> (
     let OpenCodeServer { child, stderr_buf, .. } = move s
     child.close_stdin()
     let code = wait_cli_exit(move child, mut stderr_buf, kill, timeout_ns)
-    (code, stderr_buf.into_str_lossy())
+    (code, stderr_buf.into_text())
 }
 
 /// The path of something that depends on the folder that an agent works in.
@@ -93,18 +93,46 @@ priv fn in_folder(path: str, cwd: str) -> str {
 priv fn path_part(id: str) -> str { std.enc.percent_encode(std.bytes.of_str(id), .Component) }
 
 /// Sends a request. OpenCode answers 503 while it is still loading.
-fn OpenCodeServer.request(mut s: OpenCodeServer, method: LocalMethod, path: str, body: Option<str>, give_up: || -> bool) -> LocalReply
-    needs { LocalHttp }
-    fails { HarnessError }
-{
-    let asked = LocalRequest { method, url: "${s.url}$path", authorization: s.authorization.clone(), body: body.clone() }
-    let reply = LocalHttp.request(asked)?
+fn OpenCodeServer.request(
+    mut s: OpenCodeServer,
+    method: LocalMethod,
+    path: str,
+    body: Option<str>,
+    give_up: || -> bool,
+    timeout_ns: Option<u64> = .None,
+) -> LocalReply needs { LocalHttp } fails { HarnessError } {
+    let reply = s.request_once(method, path, body, timeout_ns)?
     for _ in 0..OPENCODE_RETRIES {
         if reply.status != 503 || give_up() { break }
         s.pause()?
-        reply = LocalHttp.request(asked)?
+        reply = s.request_once(method, path, body, timeout_ns)?
     }
     reply
+}
+
+priv fn OpenCodeServer.request_once(
+    s: OpenCodeServer,
+    method: LocalMethod,
+    path: str,
+    body: Option<str>,
+    timeout_ns: Option<u64>,
+) -> LocalReply needs { LocalHttp } fails { HarnessError } {
+    let now = std.perf.now_ns()
+    let for_start: Option<u64> = if s.start_by_ns == std.u64.MAX { .None } else { .Some(std.num.max(s.start_by_ns, now) - now) }
+    let asked = LocalRequest {
+        method,
+        url: "${s.url}$path",
+        authorization: s.authorization.clone(),
+        body: body.clone(),
+        timeout_ns: if timeout_ns.is_some() { timeout_ns } else { for_start },
+    }
+    match try LocalHttp.request(asked) {
+        .Ok(reply) => reply,
+        .Err(e) => {
+            if std.perf.now_ns() >= s.start_by_ns { fail HarnessError.Protocol("OpenCode didn't answer $method $path in time") }
+            fail e.clone()
+        },
+    }
 }
 
 /// Sends a request that has to work, and returns what it answers as JSON.

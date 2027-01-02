@@ -1,6 +1,5 @@
 namespace core.harness
 
-priv const SIGTERM: i32 = 15i32
 priv const MAX_DESCRIPTION_BYTES: u64 = 200
 
 @derive(std.Json)
@@ -308,6 +307,45 @@ pub enum ClaudeFrame {
     Ignored,
 }
 
+/// Why a turn failed, or nothing when it didn't. Claude can call a failed request to its API a success, and say so only
+/// in one of the other fields.
+priv fn claude_result_error(result: std.json.Value) -> Option<str> {
+    let is_error = json_bool(result, "is_error") == .Some(true)
+    let subtype = json_str(result, "subtype") ?? ""
+    let status = std.json.decode<i64>(std.json.encode(json_at(result, "api_error_status"))) ?? 0
+    let bad_ending = claude_bad_ending(json_str(result, "terminal_reason") ?? "")
+    // These are for whoever works on Claude Code.
+    let listed = json_texts(result, "errors").filter { text => !text.trim().is_empty() && !text.starts_with("[ede_diagnostic]") }
+    let named_error = !subtype.is_empty() && subtype != "success"
+    if !is_error && !named_error && status < 400 && bad_ending.is_none() && listed.is_empty() { return .None }
+
+    if !listed.is_empty() { return .Some(std.text.join(listed, "\n")) }
+    if status == 529 { return .Some("Claude's API is overloaded (529). Try again shortly.") }
+    // Without an error this is what Claude answered so far.
+    if (is_error || named_error) && filled_text(json_str(result, "result")) is .Some(said) { return .Some(said) }
+    if status >= 400 { return .Some("Claude's API answered with HTTP status $status") }
+    if bad_ending is .Some(why) { return .Some(why) }
+    .Some(if named_error { subtype } else { "Claude turn failed" })
+}
+
+/// What went wrong for the reasons to stop that aren't a good end.
+priv fn claude_bad_ending(reason: str) -> Option<str> {
+    match reason {
+        "api_error" => .Some("Claude gave up after repeated API errors"),
+        "model_error" => .Some("Claude's model answered with an error"),
+        "image_error" => .Some("Claude couldn't read an image in the conversation"),
+        "prompt_too_long" | "blocking_limit" => .Some("The conversation is too long for the model"),
+        "rapid_refill_breaker" => .Some("The conversation filled up again right after Claude made it shorter"),
+        "budget_exhausted" => .Some("The turn used up its token budget"),
+        "malformed_tool_use_exhausted" => .Some("Claude gave up after repeated broken tool calls"),
+        "structured_output_retry_exhausted" => .Some("Claude couldn't answer in the wanted format"),
+        "tool_deferred_unavailable" => .Some("A tool that Claude was waiting for is gone"),
+        "turn_setup_failed" => .Some("Claude couldn't start the turn"),
+        "aborted_streaming" | "aborted_tools" => .Some("Claude was stopped before it finished"),
+        _ => .None,
+    }
+}
+
 /// Decodes one JSONL line from `claude -p --output-format stream-json --input-format stream-json --verbose --include-partial-messages`
 /// into zero or more structured `ClaudeFrame`s.
 pub fn decode_claude_line(line: str) -> Vec<ClaudeFrame> fails { HarnessError } {
@@ -441,18 +479,10 @@ pub fn decode_claude_line(line: str) -> Vec<ClaudeFrame> fails { HarnessError } 
         return out
     }
     if kind == "result" {
-        let is_err = json_bool(val, "is_error") ?? false
         let subtype = json_str(val, "subtype") ?? ""
         let stop_reason = json_str(val, "stop_reason")
-        let failed = is_err || subtype.starts_with("error")
-        let error_message: Option<str> = if failed {
-            match json_str(val, "result") {
-                .Some(msg) => if msg.len() > 0 { .Some(msg) } else if subtype.len() > 0 { .Some(subtype.clone()) } else { .Some("Claude turn failed") },
-                .None => if subtype.len() > 0 { .Some(subtype.clone()) } else { .Some("Claude turn failed") },
-            }
-        } else {
-            .None
-        }
+        let error_message = claude_result_error(val)
+        let failed = error_message.is_some()
         let resolved_stop: Option<str> = match stop_reason {
             .Some(sr) => if sr.len() > 0 { .Some(sr) } else if !failed && subtype == "success" { .Some("end_turn") } else { .None },
             .None => if !failed && subtype == "success" { .Some("end_turn") } else { .None },
@@ -487,8 +517,7 @@ priv fn signal_cli_cancel(child: std.sys.IoChild, mut cancel: CancelState) needs
     if !cancel.sent { cancel.start() }
     if cancel.signalled { return }
     cancel.signalled = true
-    // Best-effort SIGTERM; ESRCH if the child already exited is fine.
-    std.sys.Process.kill(child.pid().to_u64(), SIGTERM) catch { std.os.Errno { .. } => return }
+    send_sigterm(child)
 }
 
 /// Signals an agent that hasn't stopped by half of its grace. Its tools can run in groups of their own, and being
@@ -500,8 +529,8 @@ priv fn terminate_late(child: std.sys.IoChild, mut cancel: CancelState) needs { 
 /// Asks Claude to stop, which it does at once unless it is stuck.
 priv fn interrupt_claude(
     mut child: std.sys.IoChild,
-    mut pending: std.bytes.Bytes,
-    mut stderr_buf: std.bytes.Bytes,
+    mut pending: LineBuffer,
+    mut stderr_buf: StderrTail,
     mut cancel: CancelState,
 ) fails { HarnessError } {
     if cancel.sent { return }
@@ -511,74 +540,41 @@ priv fn interrupt_claude(
 
 priv fn poll_cli_line(
     mut child: std.sys.IoChild,
-    mut pending: std.bytes.Bytes,
-    mut stderr_buf: std.bytes.Bytes,
+    mut pending: LineBuffer,
+    mut stderr_buf: StderrTail,
     mut cancel: CancelState,
-    post_result_deadline_ns: Option<u64>,
+    mut after_result: AfterResult,
     should_cancel: || -> bool,
 ) -> CliPollLine needs { std.sys.Process } fails { HarnessError } {
     while true {
-        if !cancel.sent && should_cancel() { interrupt_claude(mut child, mut pending, mut stderr_buf, mut cancel)? }
+        // A turn that has its result can't be stopped any more.
+        if !after_result.began && !cancel.sent && should_cancel() { interrupt_claude(mut child, mut pending, mut stderr_buf, mut cancel)? }
         terminate_late(child, mut cancel)
         let now = std.perf.now_ns()
         if cancel.sent && now >= cancel.deadline_ns {
             cancel.grace_expired = true
             return CliPollLine.CancelGraceExpired
         }
-        if post_result_deadline_ns is .Some(deadline) && now >= deadline {
-            return CliPollLine.PostResultTimeout
-        }
-        if pop_pending_line(mut pending) is .Some(line) {
-            return CliPollLine.Line { text: move line }
-        }
-        let n = child.read_stdout_within(mut pending, READ_POLL_NS) catch {
-            e => {
-                if e.kind == std.sys.IoKind.TimedOut {
-                    drain_stderr_bounded(mut child, mut stderr_buf, 8u64)
-                    continue
-                }
-                fail HarnessError.Process("read stdout: $e")
-            },
-        }
-        if n == 0u64 {
-            return match take_tail(mut pending) {
-                .Some(text) => CliPollLine.Line { text },
-                .None => CliPollLine.Eof,
+        if after_result.began {
+            if now >= after_result.kill_at_ns { return CliPollLine.PostResultTimeout }
+            if now >= after_result.signal_at_ns {
+                after_result.signal_at_ns = std.u64.MAX
+                send_sigterm(child)
             }
         }
+        match hear_line(mut child, mut pending, mut stderr_buf)? {
+            .Line { text } => return CliPollLine.Line { text },
+            .Gone => return CliPollLine.Eof,
+            .Quiet => {},
+        }
+        if !cancel.sent && cancel.is_late() { fail HarnessError.Protocol("Claude didn't answer initialize in time") }
     }
     CliPollLine.Eof
 }
 
-priv fn wait_cli_exit(
-    move child: std.sys.IoChild,
-    mut stderr_buf: std.bytes.Bytes,
-    force_kill: bool,
-    shutdown_timeout_ns: u64,
-) -> Option<i32> needs { std.sys.Process } {
-    drain_stderr_bounded(mut child, mut stderr_buf, 64u64)
-    if force_kill {
-        child.abort()
-        return .None
-    }
-    let exit_opt = child.wait_within(shutdown_timeout_ns) catch {
-        std.sys.IoError { .. } => .None,
-    }
-    drain_stderr_bounded(mut child, mut stderr_buf, 64u64)
-    match exit_opt {
-        .Some(ex) => {
-            let code = exit_to_code(ex)
-            let _ = child.close_exit() catch {
-                std.sys.IoError { .. } => ex,
-            }
-            .Some(code)
-        },
-        .None => {
-            child.abort()
-            .None
-        },
-    }
-}
+/// The time that Claude gets to leave after its result.
+@derive(Copy)
+priv struct AfterResult { began: bool, signal_at_ns: u64, kill_at_ns: u64 }
 
 /// Runs native `claude` CLI in bidirectional `stream-json` mode with `--permission-prompt-tool stdio`.
 pub fn run_claude_stream_json(
@@ -612,22 +608,17 @@ pub fn run_claude_stream_json(
 
     let events: Vec<HarnessEvent> = []
     let tool_calls: Map<str, ToolCallState> = Map.new()
-    let pending = std.bytes.Bytes.new()
-    let stderr_buf = std.bytes.Bytes.new()
+    let pending = LineBuffer.new()
+    let stderr_buf = StderrTail.new()
     let stop_reason: Option<str> = .None
     let turn_error: Option<str> = .None
     let driver_session_id: Option<str> = .None
     let saw_result = false
     let saw_text = false
     let saw_stream_text_delta = false
-    let post_result_deadline_ns: Option<u64> = .None
+    let after_result = AfterResult { began: false, signal_at_ns: 0, kill_at_ns: 0 }
     let post_result_timed_out = false
-    let cancel = CancelState {
-        sent: false,
-        grace_expired: false,
-        deadline_ns: 0u64,
-        grace_ns: config.cancel_grace_ns,
-    }
+    let cancel = CancelState.new(config)
 
     let keep_going = emit_event(HarnessEvent.TurnStarted, mut events, on_event)
     if !keep_going || should_cancel() {
@@ -638,7 +629,8 @@ pub fn run_claude_stream_json(
         let stream_res = try {
             // Claude takes these in either order.
             for line in [encode_claude_user_message(claude_prompt(config, prompt)), encode_claude_request("initialize")] {
-                if write_line(mut child, line, mut pending, mut stderr_buf, 0u64, should_cancel)? { continue }
+                if write_line(mut child, line, mut pending, mut stderr_buf, 0u64, { => should_cancel() || cancel.is_late() })? { continue }
+                if !should_cancel() { fail HarnessError.Protocol("Claude didn't take the prompt in time") }
                 // Half a line is in the way of an interrupt.
                 signal_cli_cancel(child, mut cancel)
                 child.close_stdin()
@@ -646,7 +638,7 @@ pub fn run_claude_stream_json(
             }
             while true {
                 let line = match poll_cli_line(
-                    mut child, mut pending, mut stderr_buf, mut cancel, post_result_deadline_ns, should_cancel,
+                    mut child, mut pending, mut stderr_buf, mut cancel, mut after_result, should_cancel,
                 )? {
                     CliPollLine.Line { text } => move text,
                     CliPollLine.Eof | CliPollLine.CancelGraceExpired => break,
@@ -660,6 +652,7 @@ pub fn run_claude_stream_json(
                     HarnessError.MalformedFrame(_) => continue,
                     e => fail e,
                 }
+                cancel.started()
                 let saw_assistant = false
                 for frame in frames {
                     match frame {
@@ -728,7 +721,12 @@ pub fn run_claude_stream_json(
                         ClaudeFrame.TurnResult { is_error, stop_reason: sr, error_message, permission_denials } => {
                             saw_result = true
                             child.close_stdin()
-                            post_result_deadline_ns = .Some(std.perf.now_ns() + config.shutdown_timeout_ns)
+                            let now = std.perf.now_ns()
+                            after_result = AfterResult {
+                                began: true,
+                                signal_at_ns: now + config.shutdown_timeout_ns / 2,
+                                kill_at_ns: now + config.shutdown_timeout_ns,
+                            }
                             if sr is .Some(r) {
                                 stop_reason = .Some(r.clone())
                             }
@@ -772,7 +770,7 @@ pub fn run_claude_stream_json(
                 }
             }
         }
-        if stream_res is .Err(e) && !cancel.sent { turn_error = .Some("$e") }
+        if stream_res is .Err(e) && !cancel.sent && !saw_result { turn_error = .Some(e.why()) }
     }
 
     child.close_stdin()
@@ -782,7 +780,7 @@ pub fn run_claude_stream_json(
         cancel.grace_expired || post_result_timed_out,
         config.shutdown_timeout_ns,
     )
-    let stderr_str = stderr_buf.into_str_lossy()
+    let stderr_str = stderr_buf.into_text()
 
     if turn_error is .Some(reason) {
         let _ = emit_event(HarnessEvent.TurnFailed { reason }, mut events, on_event)
@@ -795,15 +793,8 @@ pub fn run_claude_stream_json(
     } else if cancel.sent {
         let _ = emit_event(HarnessEvent.TurnCancelled { reason: "cancelled" }, mut events, on_event)
     } else if saw_result {
-        if exit_code is .Some(code) && code != 0i32 {
-            let _ = emit_event(
-                HarnessEvent.TurnFailed { reason: "Claude CLI exited with code $code" },
-                mut events,
-                on_event,
-            )
-        } else {
-            let _ = emit_event(HarnessEvent.TurnCompleted, mut events, on_event)
-        }
+        // Claude was done, so how it leaves doesn't matter any more.
+        let _ = emit_event(HarnessEvent.TurnCompleted, mut events, on_event)
     } else if exit_code is .Some(code) && code != 0i32 {
         let _ = emit_event(
             HarnessEvent.TurnFailed { reason: "Claude CLI exited with code $code" },

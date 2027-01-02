@@ -18,11 +18,11 @@ priv fn pi_session_folder(path: str) -> Option<str> needs { std.sys.Fs } {
     let .Ok(meta) = try std.sys.Fs.stat(path) else { return .None }
     if meta.kind != .File { return .None }
     let .Ok(fd) = try std.sys.Fs.open(path, .Read) else { return .None }
-    let start = std.bytes.Bytes.new()
-    let read = try std.sys.Fs.read_at(fd, 0, PI_HEADER_BYTES, mut start)
+    let start = LineBuffer.new()
+    let read = try std.sys.Fs.read_at(fd, 0, PI_HEADER_BYTES, mut start.bytes)
     std.sys.Fs.close_quiet(move fd)
     if read is .Err(_) { return .None }
-    let header = std.json.Value.parse(pop_pending_line(mut start) ?? "") ?? std.json.Value.Null
+    let header = std.json.Value.parse(start.pop() ?? "") ?? std.json.Value.Null
     if json_str(header, "type") == .Some("session") { json_str(header, "cwd") } else { .None }
 }
 
@@ -151,11 +151,13 @@ priv fn PiTurn.talk(
     should_cancel: || -> bool,
 ) needs { std.sys.Process } fails { HarnessError } {
     t.log.emit(.TurnStarted, on_event)
-    server.write(PI_GET_STATE, 0, should_cancel)?
+    server.write(PI_GET_STATE, 0, { => should_cancel() || t.log.cancel.is_late() })?
     while !t.log.is_over(should_cancel) {
         if t.log.cancel.sent {
             if !t.prompted { return }
             t.stop(mut server)?
+        } else if t.log.cancel.is_late() {
+            fail HarnessError.Protocol("Pi didn't answer get_state in time")
         }
         match server.hear()? {
             .Message(message) => match json_str(message, "type") ?? "" {
@@ -211,7 +213,10 @@ priv fn PiTurn.answered(
         if t.log.cancel.sent { return }
     }
     t.prompted = true
-    server.write(std.json.encode(PiPrompt { kind: "prompt", message: prompt.clone() }), 0, should_cancel)?
+    server.write(
+        std.json.encode(PiPrompt { kind: "prompt", message: prompt.clone() }), 0, { => should_cancel() || t.log.cancel.is_late() },
+    )?
+    t.log.cancel.started()
 }
 
 priv fn PiTurn.notice(mut t: PiTurn, kind: str, event: std.json.Value, on_event: HarnessEvent -> bool) {

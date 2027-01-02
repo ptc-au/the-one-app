@@ -179,15 +179,19 @@ pub fn run_opencode_http(
         let OpenCodeTurn { log, session_id, .. } = move turn
         return log.finish("OpenCode", .None, "", session_id, on_event)
     }
-    let server = match try OpenCodeServer.start(driver.command, driver.args, config.cwd, thread_vars(config), should_cancel) {
+    let start_by = turn.log.cancel.start_by_ns
+    let server = match try OpenCodeServer.start(
+        driver.command, driver.args, config.cwd, thread_vars(config), { => should_cancel() || std.perf.now_ns() >= start_by },
+    ) {
         .Ok(started) => started,
         .Err(e) => {
-            if !should_cancel() { fail e }
-            turn.log.start_cancel()
+            if !should_cancel() && std.perf.now_ns() < start_by { fail e }
+            turn.log.stopped_by(e, should_cancel())
             let OpenCodeTurn { log, session_id, .. } = move turn
             return log.finish("OpenCode", .None, "", session_id, on_event)
         },
     }
+    server.start_by_ns = start_by
     let talked = try turn.talk(mut server, config, prompt, on_event, on_permission, should_cancel)
     if talked is .Err(e) { turn.log.stopped_by(e, should_cancel()) }
     let (exit_code, stderr) = server.stop(turn.log.cancel.grace_expired, turn.log.patience(config))
@@ -203,28 +207,41 @@ priv fn OpenCodeTurn.talk(
     on_event: HarnessEvent -> bool,
     on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
     should_cancel: || -> bool,
-) needs { LocalHttp } fails { HarnessError } {
+) needs { LocalHttp, std.sys.Process } fails { HarnessError } {
+    let start_by = server.start_by_ns
     LocalHttp.listen("${server.url}/api/event", server.authorization)?
-    add_opencode_tools(mut server, config, should_cancel)?
-    let session = open_opencode_session(mut server, config, should_cancel)?
+    add_opencode_tools(mut server, config, { => should_cancel() || std.perf.now_ns() >= start_by })?
+    let session = open_opencode_session(mut server, config, { => should_cancel() || std.perf.now_ns() >= start_by })?
     t.session_id = .Some(session.clone())
     t.log.emit(.DriverSession { driver_session_id: session.clone() }, on_event)
     if should_cancel() { return t.log.start_cancel() }
     let said = std.json.encode(OpenCodePromptBody { text: prompt.replace("\0", "") })
-    let _ = server.call(.Post, "/api/session/${path_part(session)}/prompt", .Some(said), should_cancel)?
+    let _ = server.call(
+        .Post, "/api/session/${path_part(session)}/prompt", .Some(said), { => should_cancel() || std.perf.now_ns() >= start_by },
+    )?
+    server.start_by_ns = std.u64.MAX
     while !t.log.is_over(should_cancel) {
-        if t.log.cancel.sent && !t.interrupted {
-            t.interrupted = true
-            let _ = server.request(.Post, "/api/session/${path_part(session)}/interrupt", .None, { => true })?
-        }
+        if t.log.cancel.sent { t.stop(mut server, session) }
         match LocalHttp.next_event()? {
             .Said { data } => if decode_opencode_event(data) is .Some((from, event)) {
                 t.hear(mut server, session, from, event, on_event, on_permission)?
             },
-            .Quiet => drain_stderr_bounded(mut server.child, mut server.stderr_buf, 8),
+            .Quiet => {},
             .Ended => return,
         }
+        let _ = server.stderr_buf.drain(mut server.child, 8)
     }
+}
+
+/// Asks OpenCode to end the turn, and signals it when it doesn't answer or hasn't ended it by half of its grace.
+priv fn OpenCodeTurn.stop(mut t: OpenCodeTurn, mut server: OpenCodeServer, session: str) needs { LocalHttp, std.sys.Process } {
+    if !t.interrupted {
+        t.interrupted = true
+        let path = "/api/session/${path_part(session)}/interrupt"
+        let asked = try server.request(.Post, path, .None, { => true }, .Some(t.log.cancel.time_left() / 2))
+        if asked is .Err(_) { signal_cli_cancel(server.child, mut t.log.cancel) }
+    }
+    terminate_late(server.child, mut t.log.cancel)
 }
 
 /// Lets OpenCode use the One App's tools as whoever the turn is for.
@@ -300,9 +317,9 @@ priv fn OpenCodeTurn.hear(
             let question = opencode_question(action, resources, t.log.step_of(subagent, call_id))
             let choice = t.log.ask(mut server.child, question, allow_or_deny(), on_event, on_permission)
             let decision = opencode_decision(choice == .Some("allow"), action)
-            return settle(mut server, .Post, "/api/session/${path_part(from)}/permission/${path_part(id)}/reply", .Some(std.json.encode(decision)))?
+            return settle(mut server, .Post, "/api/session/${path_part(from)}/permission/${path_part(id)}/reply", .Some(std.json.encode(decision)), t.log.cancel)?
         },
-        .Form { id } => return settle(mut server, .Delete, "/api/session/${path_part(from)}/form/${path_part(id)}", .None)?,
+        .Form { id } => return settle(mut server, .Delete, "/api/session/${path_part(from)}/form/${path_part(id)}", .None, t.log.cancel)?,
         .Step { delta } if subagent.is_some() => return t.log.hide_step(from, delta),
         _ => if subagent.is_some() { return },
     }
@@ -340,7 +357,10 @@ priv fn opencode_decision(allowed: bool, action: str) -> OpenCodeDecision {
 }
 
 /// Answers something that OpenCode waits for. It may have stopped waiting already.
-priv fn settle(mut server: OpenCodeServer, method: LocalMethod, path: str, body: Option<str>) needs { LocalHttp } fails { HarnessError } {
-    let reply = server.request(method, path, body, { => true })?
+priv fn settle(mut server: OpenCodeServer, method: LocalMethod, path: str, body: Option<str>, cancel: CancelState)
+    needs { LocalHttp }
+    fails { HarnessError }
+{
+    let reply = server.request(method, path, body, { => true }, if cancel.sent { .Some(cancel.time_left() / 2) } else { .None })?
     if reply.status >= 400 && reply.status != 404 && reply.status != 409 { fail HarnessError.Protocol("$method $path: ${opencode_refusal(reply)}") }
 }

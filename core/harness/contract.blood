@@ -100,9 +100,31 @@ fn HarnessError.why(e: HarnessError) -> str {
     }
 }
 
+/// What a Claude Code session sets for the programs that it starts. An agent that gets these acts as part of that
+/// session. The last one would make an Electron app that an agent starts run as Node.js.
+priv const PARENT_SESSION_VARS: [str; 14] = [
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_HOST_SESSION_ID",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_DESKTOP_APP_VERSION",
+    "CLAUDE_EFFORT",
+    "CLAUDE_PID",
+    "CLAUDE_AGENT_SDK_VERSION",
+    "ELECTRON_RUN_AS_NODE",
+]
+
+/// The environment of a program that is started from here: this process's own, without what is about the session that it
+/// runs in, and with `overrides`.
 priv fn merged_env(overrides: [(str, str)]) -> Vec<str> needs { std.sys.Env } {
     let entries: Vec<str> = []
     for pair in std.sys.Env.vars() {
+        if PARENT_SESSION_VARS.any({ name => pair.0 == name }) { continue }
         let overridden = for ov in overrides {
             if ov.0 == pair.0 { break true }
         } else {

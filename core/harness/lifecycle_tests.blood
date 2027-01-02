@@ -1,0 +1,294 @@
+namespace core.harness
+
+/// An agent for each protocol, which starts a tool and then does what `MODE` says.
+priv const LIFE: str = r#"
+import json, os, signal, subprocess, sys, threading, time
+protocol, mode, notes = sys.argv[1], os.environ["MODE"], os.environ["NOTES"]
+def note(name, text=""):
+    with open(os.path.join(notes, name), "w") as f: f.write(text)
+def send(**message): print(json.dumps(message), flush=True)
+def leave(*_):
+    tool.kill(); tool.wait()
+    note("terminated")
+    sys.exit(143)
+
+note("pid", str(os.getpid()))
+# The tool has the agent's output too, so the output stays open after the agent has left.
+tool = subprocess.Popen(["sleep", "60"], start_new_session=mode == "apart")
+note("tool", str(tool.pid))
+if mode == "apart": signal.signal(signal.SIGTERM, leave)
+if mode == "silent": time.sleep(60)
+
+def finish():
+    if mode == "late":
+        print("Error: too late to matter", file=sys.stderr, flush=True)
+        sys.exit(7)
+
+if protocol == "acp":
+    for line in sys.stdin:
+        msg = json.loads(line)
+        method, mid = msg.get("method"), msg.get("id")
+        if method == "initialize": send(jsonrpc="2.0", id=mid, result={"protocolVersion": 1, "agentCapabilities": {}})
+        elif method == "session/new": send(jsonrpc="2.0", id=mid, result={"sessionId": "s"})
+        elif method == "session/prompt":
+            send(jsonrpc="2.0", method="session/update", params={"sessionId": "s", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Done."}}})
+            send(jsonrpc="2.0", id=mid, result={"stopReason": "end_turn"})
+            finish()
+elif protocol == "claude":
+    for line in sys.stdin:
+        msg = json.loads(line)
+        if msg["type"] == "control_request":
+            send(type="control_response", response={"subtype": "success", "request_id": msg["request_id"]})
+            send(type="assistant", message={"content": [{"type": "text", "text": "Done."}]})
+            send(type="result", subtype="success", is_error=False, stop_reason="end_turn", result="Done.")
+            finish()
+elif protocol == "pi":
+    for line in sys.stdin:
+        kind = json.loads(line)["type"]
+        send(type="response", command=kind, success=True, data={"sessionFile": "s"})
+        if kind == "prompt":
+            send(type="message_start", message={"role": "assistant"})
+            send(type="message_end", message={"role": "assistant", "content": [{"type": "text", "text": "Done."}], "stopReason": "stop"})
+            send(type="agent_settled", aborted=False)
+            finish()
+elif protocol == "opencode":
+    print("listening on http://127.0.0.1:9", flush=True)
+    sys.stdin.read()
+    finish()
+else:
+    started, interrupts = threading.Event(), []
+    def notice(method, **params): send(method=method, params={"threadId": "t", **params})
+    def turn(status="completed", tid="turn-1"): return {"id": tid, "status": status, "error": None}
+    def start():
+        notice("turn/started", turn=turn("inProgress"))
+        started.set()
+    for line in sys.stdin:
+        msg = json.loads(line)
+        method, mid = msg.get("method"), msg.get("id")
+        if method == "initialize": send(id=mid, result={})
+        elif method == "thread/start": send(id=mid, result={"thread": {"id": "t"}})
+        elif method == "turn/start":
+            if mode == "stale":
+                notice("item/completed", turnId="turn-0", item={"id": "old", "type": "agentMessage", "text": "Old."})
+                notice("turn/completed", turn=turn(tid="turn-0"))
+            if mode == "eager":
+                notice("item/completed", turnId="turn-1", item={"id": "m", "type": "agentMessage", "text": "Done."})
+                notice("turn/completed", turn=turn())
+            send(id=mid, result={"turn": turn("inProgress")})
+            if mode == "eager": continue
+            if mode == "refuses":
+                threading.Timer(0.2, start).start()
+                continue
+            start()
+            if mode == "apart": continue
+            if mode == "stale": notice("turn/completed", turn=turn("failed", "turn-0"))
+            notice("item/completed", turnId="turn-1", item={"id": "m", "type": "agentMessage", "text": "Done."})
+            notice("turn/completed", turn=turn())
+            finish()
+        elif method == "turn/interrupt":
+            interrupts.append("running" if started.is_set() else "early")
+            note("interrupts", " ".join(interrupts))
+            if mode == "apart": send(id=mid, result={})
+            elif len(interrupts) < 3: send(id=mid, error={"code": -32600, "message": "no active turn to interrupt"})
+            else:
+                send(id=mid, result={})
+                notice("turn/completed", turn=turn("interrupted"))
+"#
+
+/// Answers as `opencode serve` does, and the turn succeeds at once.
+priv layer QuickServer: LocalHttp {
+    fn new_password() -> str fails { HarnessError } { "secret" }
+    fn request(_request: LocalRequest) -> LocalReply fails { HarnessError } { LocalReply { status: 200, body: "{\"data\":{\"id\":\"s\"}}" } }
+    fn listen(_url: str, _authorization: str) fails { HarnessError } {}
+    fn next_event() -> LocalEvent fails { HarnessError } {
+        .Said { data: "{\"type\":\"session.execution.succeeded\",\"data\":{\"sessionID\":\"s\"}}" }
+    }
+    fn stop_listening() {}
+}
+
+/// Takes a prompt, and then says nothing. `/interrupt` never gets an answer.
+priv layer StuckServer: LocalHttp needs { std.sys.Clock } {
+    fn new_password() -> str fails { HarnessError } { "secret" }
+    fn request(request: LocalRequest) -> LocalReply fails { HarnessError } {
+        if request.url.ends_with("/interrupt") {
+            std.sys.Clock.sleep(std.time.nanos(request.timeout_ns ?? 10_000_000_000))
+            fail HarnessError.Process("no answer in time")
+        }
+        LocalReply { status: 200, body: "{\"data\":{\"id\":\"s\"}}" }
+    }
+    fn listen(_url: str, _authorization: str) fails { HarnessError } {}
+    fn next_event() -> LocalEvent fails { HarnessError } {
+        std.sys.Clock.sleep(std.time.millis(5))
+        .Quiet
+    }
+    fn stop_listening() {}
+}
+
+/// OpenCode comes last, because its turns go over HTTP and not through what it prints.
+priv const LIVES: [(str, ProtocolKind); 5] = [
+    ("acp", .AcpStdio), ("claude", .ClaudeStreamJson), ("codex", .CodexJson), ("pi", .PiRpc), ("opencode", .OpenCodeHttp),
+]
+
+priv fn life(dir: str, name: str, protocol: ProtocolKind) -> DriverSpec needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic("$dir/life.py", std.bytes.of_str(LIFE).view_of())?
+    DriverSpec.new(name, name, "python3", ["$dir/life.py", name.clone()], protocol, HarnessCapabilities.minimal())
+}
+
+priv fn life_config(dir: str, mode: str) -> AcpThreadConfig {
+    AcpThreadConfig { cwd: dir.clone(), mcp_url: .None, thread_id: .None, extra_env: [("MODE", mode.clone()), ("NOTES", dir.clone())] }
+}
+
+/// Whether the process noted as `name` ends soon. One that doesn't is ended here, so that no test leaves it behind.
+priv fn has_left(dir: str, name: str) -> bool needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.sys.Nonzero } {
+    let pid = std.sys.Fs.read_text("$dir/$name")?
+    run_shell("""
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+            case "$$(ps -o stat= -p $pid)" in ''|Z*) echo gone; exit;; esac
+            sleep 0.1
+        done
+        kill -9 $pid
+        """)?.trim() == "gone"
+}
+
+test "a turn that ends well leaves no process behind" {
+    provide { QuickServer, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        for (name, protocol) in LIVES {
+            let temp = std.test.TempDir.with_prefix("one-life")?
+            defer temp.close_quiet()
+            let dir = temp.path().clone()
+            let done = run_acp_prompt(life(dir, name, protocol)?, life_config(dir, "stray"), "hi")?
+            assert ending(done) == .TurnCompleted && done.exit_code == .Some(0)
+            assert has_left(dir, "pid")? && has_left(dir, "tool")?
+        }
+    }
+}
+
+test "what an agent does after its answer doesn't change how the turn ended" {
+    provide { QuickServer, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        for (name, protocol) in LIVES {
+            let temp = std.test.TempDir.with_prefix("one-life")?
+            defer temp.close_quiet()
+            let dir = temp.path().clone()
+            let done = run_acp_prompt(life(dir, name, protocol)?, life_config(dir, "late"), "hi")?
+            assert ending(done) == .TurnCompleted && done.exit_code == .Some(7)
+            assert texts(done) == (if name == "opencode" { [] } else { ["Done."] })
+            assert !done.events.any({ event => event is .TurnFailed { .. } })
+            assert has_left(dir, "tool")?
+        }
+    }
+}
+
+test "an agent that never answers fails its turn in time, and nothing of it stays" {
+    provide { QuickServer, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        for (name, protocol) in LIVES {
+            let step = match name { "pi" => "get_state", "opencode" => "where it listens", _ => "initialize" }
+            let temp = std.test.TempDir.with_prefix("one-life")?
+            defer temp.close_quiet()
+            let dir = temp.path().clone()
+            let config = AcpThreadConfig { start_timeout_ns: 500_000_000, ..life_config(dir, "silent") }
+            let began = std.perf.now_ns()
+            let done = try run_acp_prompt(life(dir, name, protocol)?, config, "hi")
+            assert std.perf.now_ns() < began + 5_000_000_000
+            let .Ok(result) = done else { assert false; return }
+            assert ending(result) is .TurnFailed { reason } && reason.contains(step) && reason.contains("in time")
+            assert has_left(dir, "pid")? && has_left(dir, "tool")?
+        }
+    }
+}
+
+test "the limit for the start doesn't count the time of the turn itself" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-codex")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let config = AcpThreadConfig { start_timeout_ns: 800_000_000, ..codex_config(dir) }
+        let began = std.perf.now_ns()
+        // It waits until it is stopped, long after the limit.
+        let done = run_prompt_stream(
+            mock_codex(dir)?, config, "wait", { _ev => true }, { _s, _o, _gone => .None }, { => std.perf.now_ns() >= began + 1_500_000_000 },
+        )?
+        assert ending(done) is .TurnCancelled { .. } && texts(done) == ["Waiting."]
+    }
+}
+
+test "a stop gives Codex and OpenCode time to end tools in groups of their own" {
+    provide { std.sys.Clock.Live, StuckServer, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        for (name, protocol) in [("codex", ProtocolKind.CodexJson), ("opencode", .OpenCodeHttp)] {
+            let temp = std.test.TempDir.with_prefix("one-life")?
+            defer temp.close_quiet()
+            let dir = temp.path().clone()
+            let config = AcpThreadConfig { cancel_grace_ns: 1_000_000_000, ..life_config(dir, "apart") }
+            let began = std.perf.now_ns()
+            let done = run_prompt_stream(
+                life(dir, name, protocol)?, config, "hi", { event => !(event is .DriverSession { .. }) }, { _s, _o, _gone => .None }, { => false },
+            )?
+            // OpenCode's `/interrupt` hangs, which may take no more than a part of the grace.
+            assert std.perf.now_ns() < began + 3_000_000_000
+            assert ending(done) is .TurnCancelled { .. }
+            assert std.sys.Fs.exists("$dir/terminated")?
+            assert has_left(dir, "pid")? && has_left(dir, "tool")?
+        }
+    }
+}
+
+test "Codex is interrupted once its turn runs, and again when it refuses" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-life")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let config = AcpThreadConfig { cancel_grace_ns: 4_000_000_000, ..life_config(dir, "refuses") }
+        let done = run_prompt_stream(
+            life(dir, "codex", .CodexJson)?, config, "hi", { event => !(event is .DriverSession { .. }) }, { _s, _o, _gone => .None }, { => false },
+        )?
+        assert ending(done) == .TurnCancelled { reason: "cancelled" }
+        assert std.sys.Fs.read_text("$dir/interrupts")? == "running running running"
+        assert has_left(dir, "tool")?
+    }
+}
+
+test "only the end of Codex's own turn ends it, also when that comes early" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        for mode in ["stale", "eager"] {
+            let temp = std.test.TempDir.with_prefix("one-life")?
+            defer temp.close_quiet()
+            let dir = temp.path().clone()
+            let done = run_acp_prompt(life(dir, "codex", .CodexJson)?, life_config(dir, mode), "hi")?
+            assert ending(done) == .TurnCompleted && texts(done) == ["Done."]
+            assert has_left(dir, "tool")?
+        }
+    }
+}
+
+test "an agent doesn't get the session that the One App was started from" {
+    provide { std.sys.SystemEnv } {
+        let vars = std.sys.Env.snapshot()
+        for name in PARENT_SESSION_VARS { vars = vars.set(name, "parent")? }
+        vars = vars.set("KEPT", "yes")?
+        provide { std.sys.Env.Fixed(vars) } {
+            let env = merged_env([("CLAUDE_CODE_ENTRYPOINT", "chosen")])
+            assert env.contains("KEPT=yes") && env.contains("CLAUDE_CODE_ENTRYPOINT=chosen")
+            assert !env.any({ entry => entry.ends_with("=parent") })
+        }
+    }
+}
+
+test "CLAUDECODE reaches an agent only when it was chosen for it" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-env")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let shown = "import json, os, sys; open('$dir/seen', 'w').write(os.environ.get('CLAUDECODE', 'nothing')); sys.exit(1)"
+        let vars = std.sys.Env.snapshot().set("CLAUDECODE", "inherited")?
+        provide { std.sys.Env.Fixed(vars) } {
+            for (name, protocol) in LIVES[0..4] {
+                let driver = DriverSpec.new(name, name, "python3", ["-c", shown.clone()], protocol, HarnessCapabilities.minimal())
+                let _ = run_acp_prompt(driver, life_config(dir, "env"), "hi")?
+                assert std.sys.Fs.read_text("$dir/seen")? == "nothing"
+                let config = life_config(dir, "env")
+                config.extra_env.push(("CLAUDECODE", "chosen"))
+                let _ = run_acp_prompt(driver, config, "hi")?
+                assert std.sys.Fs.read_text("$dir/seen")? == "chosen"
+            }
+        }
+    }
+}
