@@ -24,7 +24,19 @@ for line in sys.stdin:
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
             send("stream_event", event={"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Not listening."}})
             time.sleep(60)
+        if prompt == "withdraw":
+            send("control_request", request_id="1", request={"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "echo hi"}})
+            # Numeric 1 must NOT withdraw string "1".
+            send("control_cancel_request", request_id=1)
+            time.sleep(0.08)
+            # Exact string "1" withdraws it cleanly.
+            send("control_cancel_request", request_id="1")
+            send("stream_event", event={"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Resumed."}})
+            send("result", subtype="success", is_error=False, stop_reason="end_turn", result="")
+            continue
         if prompt != "wait": send("result", subtype="success", is_error=False, stop_reason="end_turn", result="")
+    elif msg["type"] == "control_response":
+        note("control_response", json.dumps(msg))
     else:
         assert msg["type"] == "control_request"
         what = msg["request"]["subtype"]
@@ -90,6 +102,19 @@ test "a Claude turn that failed says why, in whichever field that is" {
         ("\"subtype\":\"error_during_execution\",\"is_error\":true,\"errors\":[\"No conversation found\",\"Try again\"]", .Some("No conversation found\nTry again")),
         ("\"subtype\":\"error_during_execution\",\"is_error\":false,\"errors\":[\"[ede_diagnostic] x\"]", .Some("error_during_execution")),
         ("\"subtype\":\"error_max_turns\",\"is_error\":false", .Some("error_max_turns")),
+        // HTTP 401 names login instead of generic API error; HTTP 403 preserves the permission error verbatim.
+        (
+            "\"subtype\":\"success\",\"is_error\":false,\"result\":\"API Error: 401 Credentials expired.\",\"terminal_reason\":\"api_error\"",
+            .Some("Authentication required. Run `claude auth login` and try again."),
+        ),
+        (
+            "\"subtype\":\"success\",\"is_error\":true,\"api_error_status\":401,\"result\":\"Unauthorized\"",
+            .Some("Authentication required. Run `claude auth login` and try again."),
+        ),
+        (
+            "\"subtype\":\"success\",\"is_error\":true,\"api_error_status\":403,\"result\":\"Failed to authenticate. API Error: 403 Your organization does not have access to this model.\",\"terminal_reason\":\"api_error\"",
+            .Some("Failed to authenticate. API Error: 403 Your organization does not have access to this model."),
+        ),
     ] {
         let frames = decode_claude_line("{\"type\":\"result\",$fields}")?
         assert frames[frames.len() - 1] is .TurnResult { is_error, error_message, .. } && is_error == why.is_some() && error_message == why
@@ -111,4 +136,67 @@ test "what was chosen for Claude's model reaches it, and nothing that would ask 
     let thinking = AcpThreadConfig { cwd: "/work", mcp_url: .None, thread_id: .None, extra_env: [] }
     thinking.model_options.insert("effort", "ultrathink")
     assert claude_prompt(thinking, "/compact") == "/compact" && claude_prompt(thinking, "Ultrathink:\nx") == "Ultrathink:\nx"
+}
+
+test "Claude drops unsupported options for known models and keeps them for unknown gateway models" {
+    let claude = lookup_driver("claude-code")?
+
+    // Haiku 4.5 (and dated ID) supports thinking, NOT effort or fastMode.
+    for haiku in ["claude-haiku-4-5", "claude-haiku-4-5-20251001"] {
+        let cfg = AcpThreadConfig { cwd: "/work", mcp_url: .None, thread_id: .None, model: .Some(haiku.clone()), extra_env: [] }
+        cfg.model_options.insert("effort", "high")
+        cfg.model_options.insert("fastMode", "true")
+        cfg.model_options.insert("thinking", "false")
+        let args = build_claude_args(claude, cfg, .None)
+        assert flag_value(args, "--effort").is_none()
+        assert flag_value(args, "--settings") == .Some("{\"alwaysThinkingEnabled\":false}")
+        let ultra = AcpThreadConfig { cwd: "/work", mcp_url: .None, thread_id: .None, model: .Some(haiku.clone()), extra_env: [] }
+        ultra.model_options.insert("effort", "ultrathink")
+        assert claude_prompt(ultra, "hi") == "hi"
+    }
+
+    // Opus 5.5 supports effort and fastMode, NOT thinking.
+    let opus = AcpThreadConfig { cwd: "/work", mcp_url: .None, thread_id: .None, model: .Some("claude-opus-5-5"), extra_env: [] }
+    opus.model_options.insert("effort", "high")
+    opus.model_options.insert("fastMode", "true")
+    opus.model_options.insert("thinking", "false")
+    let opus_args = build_claude_args(claude, opus, .None)
+    assert flag_value(opus_args, "--effort") == .Some("high")
+    assert flag_value(opus_args, "--settings") == .Some("{\"fastMode\":true}")
+
+    // Unknown / custom gateway models keep all explicit options unchanged.
+    for gw in ["gateway-route", "gateway-route[1m]"] {
+        let cfg = AcpThreadConfig { cwd: "/work", mcp_url: .None, thread_id: .None, model: .Some(gw.clone()), extra_env: [] }
+        cfg.model_options.insert("effort", "max")
+        cfg.model_options.insert("fastMode", "true")
+        cfg.model_options.insert("thinking", "false")
+        let args = build_claude_args(claude, cfg, .None)
+        assert flag_value(args, "--effort") == .Some("max")
+        let settings = flag_value(args, "--settings") ?? ""
+        assert settings.contains("\"fastMode\":true") && settings.contains("\"alwaysThinkingEnabled\":false")
+    }
+}
+
+test "Claude withdraws a pending approval on exact-typed control_cancel_request and resumes the turn" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-claude")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let saw_withdrawn = false
+        let done = run_prompt_stream(
+            mock_claude(dir)?, codex_config(dir), "withdraw", { _ev => true },
+            { _summary, _opts, gone =>
+                if wait_until(gone, std.perf.now_ns() + 2_000_000_000) {
+                    saw_withdrawn = true
+                    return .None
+                }
+                .Some("allow")
+            },
+            { => false },
+        )?
+        assert saw_withdrawn
+        assert ending(done) == .TurnCompleted
+        assert texts(done) == ["Working.", "Resumed."]
+        assert !std.sys.Fs.exists("$dir/control_response")?
+    }
 }

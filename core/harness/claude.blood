@@ -136,8 +136,27 @@ priv fn encode_claude_request(subtype: str) -> str {
     "{\"type\":\"control_request\",\"request_id\":\"one-$subtype\",\"request\":{\"subtype\":\"$subtype\"}}"
 }
 
+/// Looks up a Claude model in the built-in catalog (matching exact slug or dated prefix like `claude-haiku-4-5-20251001`).
+/// Unknown / custom gateway models return `.None` so their explicit options are preserved unchanged.
+priv fn claude_known_model(model: Option<str>) -> Option<core.domain.ServerProviderModel> {
+    let .Some(slug) = filled_text(model) else { return .None }
+    let .Some(provider) = builtin_provider_snapshot("claude-code") else { return .None }
+    for m in provider.models {
+        if m.slug == slug || slug.starts_with("${m.slug}-") { return .Some(m.clone()) }
+    }
+    .None
+}
+
+/// Whether `config`'s model allows `option_id`. Unknown / custom gateway models keep all options unchanged;
+/// known catalog models drop unsupported options (for example, `effort` and `fastMode` on Haiku 4.5).
+priv fn claude_model_supports(config: AcpThreadConfig, option_id: str) -> bool {
+    let .Some(known) = claude_known_model(config.model) else { return true }
+    known.options.any({ opt => option_descriptor_id(opt) == option_id })
+}
+
 /// Claude has no such effort. It thinks hardest when the prompt says so.
 priv fn claude_prompt(config: AcpThreadConfig, prompt: str) -> str {
+    if !claude_model_supports(config, "effort") { return prompt.clone() }
     let wanted = config.model_options.get_cloned("effort") == .Some("ultrathink")
     if wanted && !prompt.starts_with("/") && !prompt.starts_with("Ultrathink:") { "Ultrathink:\n$prompt" } else { prompt.clone() }
 }
@@ -146,6 +165,7 @@ priv fn claude_prompt(config: AcpThreadConfig, prompt: str) -> str {
 priv fn claude_settings(config: AcpThreadConfig) -> Option<str> {
     let chosen: Map<str, bool> = Map.new()
     for (option, setting) in [("fastMode", "fastMode"), ("thinking", "alwaysThinkingEnabled")] {
+        if !claude_model_supports(config, option) { continue }
         let value = config.model_options.get_cloned(option) ?? ""
         if value == "true" || value == "false" { chosen.insert(setting.clone(), value == "true") }
     }
@@ -203,6 +223,7 @@ priv fn write_claude_mcp_config(config: AcpThreadConfig) -> Option<str>
 
 /// Anything but a known effort is left out, and then the agent's own setting counts.
 priv fn push_effort(mut args: Vec<str>, config: AcpThreadConfig) {
+    if !claude_model_supports(config, "effort") { return }
     if chosen_effort(config) is .Some(effort) {
         args.push("--effort")
         args.push(effort)
@@ -313,16 +334,23 @@ priv fn claude_result_error(result: std.json.Value) -> Option<str> {
     let is_error = json_bool(result, "is_error") == .Some(true)
     let subtype = json_str(result, "subtype") ?? ""
     let status = std.json.decode<i64>(std.json.encode(json_at(result, "api_error_status"))) ?? 0
+    let status_opt: Option<i64> = if status > 0 { .Some(status) } else { .None }
     let bad_ending = claude_bad_ending(json_str(result, "terminal_reason") ?? "")
     // These are for whoever works on Claude Code.
     let listed = json_texts(result, "errors").filter { text => !text.trim().is_empty() && !text.starts_with("[ede_diagnostic]") }
     let named_error = !subtype.is_empty() && subtype != "success"
+    let said_opt = filled_text(json_str(result, "result"))
     if !is_error && !named_error && status < 400 && bad_ending.is_none() && listed.is_empty() { return .None }
+
+    // HTTP 401 (never 403!) needs a clear sign-in message rather than a generic API error.
+    let auth_failed = status == 401
+        || (status != 403 && ((said_opt is .Some(s) && is_auth_required_error(s, status_opt)) || listed.any({ l => is_auth_required_error(l, status_opt) })))
+    if auth_failed { return .Some(auth_required_message("Claude")) }
 
     if !listed.is_empty() { return .Some(std.text.join(listed, "\n")) }
     if status == 529 { return .Some("Claude's API is overloaded (529). Try again shortly.") }
     // Without an error this is what Claude answered so far.
-    if (is_error || named_error) && filled_text(json_str(result, "result")) is .Some(said) { return .Some(said) }
+    if (is_error || named_error) && said_opt is .Some(said) { return .Some(said) }
     if status >= 400 { return .Some("Claude's API answered with HTTP status $status") }
     if bad_ending is .Some(why) { return .Some(why) }
     .Some(if named_error { subtype } else { "Claude turn failed" })
@@ -572,6 +600,59 @@ priv fn poll_cli_line(
     CliPollLine.Eof
 }
 
+/// Whether `line` is a Claude `control_cancel_request` matching the exact JSON string `request_id`
+/// (numeric JSON IDs such as `1` never match string `"1"`).
+priv fn is_claude_cancel_for(line: str, request_id: str) -> bool {
+    let .Ok(val) = try std.json.Value.parse(line.trim()) else { return false }
+    if json_str(val, "type") != .Some("control_cancel_request") { return false }
+    json_field(val, "request_id") is .Some(std.json.Value.Str { value }) && value == request_id
+}
+
+/// Removes a matching `control_cancel_request` from `queued_lines[from..]` if one was already buffered.
+priv fn take_claude_cancel(mut queued_lines: Vec<str>, from: u64, request_id: str) -> bool {
+    for i in from..queued_lines.len() {
+        if is_claude_cancel_for(queued_lines[i], request_id) {
+            queued_lines[i] = ""
+            return true
+        }
+    }
+    false
+}
+
+/// Asks a person about a Claude `can_use_tool` request while draining stdout so a matching
+/// `control_cancel_request` (exact JSON string ID) withdraws the prompt immediately. Returns `(choice, withdrawn)`.
+priv fn ask_claude_person(
+    mut child: std.sys.IoChild,
+    mut pending: LineBuffer,
+    mut stderr_buf: StderrTail,
+    mut queued_lines: Vec<str>,
+    request_id: str,
+    summary: str,
+    options: [PermissionOption],
+    on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
+) -> (Option<str>, bool) {
+    let withdrawn = false
+    let choice = on_permission(summary, options, { =>
+        if withdrawn { return true }
+        while true {
+            match try poll_line_now(mut child, mut pending, mut stderr_buf) {
+                .Ok(.Line { text }) => {
+                    if is_claude_cancel_for(text, request_id) {
+                        withdrawn = true
+                        return true
+                    }
+                    queued_lines.push(text)
+                },
+                .Ok(.Quiet) => return has_exited(mut child),
+                .Ok(.Gone) => return true,
+                .Err(_) => return true,
+            }
+        }
+        false
+    })
+    (choice, withdrawn)
+}
+
 /// The time that Claude gets to leave after its result.
 @derive(Copy)
 priv struct AfterResult { began: bool, signal_at_ns: u64, kill_at_ns: u64 }
@@ -610,6 +691,8 @@ pub fn run_claude_stream_json(
     let tool_calls: Map<str, ToolCallState> = Map.new()
     let pending = LineBuffer.new()
     let stderr_buf = StderrTail.new()
+    let queued_lines: Vec<str> = []
+    let queued_idx = 0u64
     let stop_reason: Option<str> = .None
     let turn_error: Option<str> = .None
     let driver_session_id: Option<str> = .None
@@ -637,15 +720,25 @@ pub fn run_claude_stream_json(
                 break
             }
             while true {
-                let line = match poll_cli_line(
-                    mut child, mut pending, mut stderr_buf, mut cancel, mut after_result, should_cancel,
-                )? {
-                    CliPollLine.Line { text } => move text,
-                    CliPollLine.Eof | CliPollLine.CancelGraceExpired => break,
-                    CliPollLine.PostResultTimeout => {
-                        post_result_timed_out = true
-                        break
-                    },
+                let line = if queued_idx < queued_lines.len() {
+                    let next = queued_lines[queued_idx].clone()
+                    queued_idx += 1
+                    if queued_idx >= queued_lines.len() {
+                        queued_lines.clear()
+                        queued_idx = 0
+                    }
+                    move next
+                } else {
+                    match poll_cli_line(
+                        mut child, mut pending, mut stderr_buf, mut cancel, mut after_result, should_cancel,
+                    )? {
+                        CliPollLine.Line { text } => move text,
+                        CliPollLine.Eof | CliPollLine.CancelGraceExpired => break,
+                        CliPollLine.PostResultTimeout => {
+                            post_result_timed_out = true
+                            break
+                        },
+                    }
                 }
                 if line.trim().len() == 0 { continue }
                 let frames = decode_claude_line(line) catch {
@@ -689,21 +782,27 @@ pub fn run_claude_stream_json(
                         },
                         ClaudeFrame.ControlRequest { request_id, subtype, summary, input_json, .. } => {
                             if subtype == "can_use_tool" {
+                                if take_claude_cancel(mut queued_lines, queued_idx, request_id) { continue }
                                 let options: Vec<PermissionOption> = [
                                     PermissionOption { id: "allow", name: "Allow", kind: "allow_once" },
                                     PermissionOption { id: "deny", name: "Deny", kind: "reject_once" },
                                 ]
                                 let perm_keep_going = emit_event(HarnessEvent.NeedsYou { summary: summary.clone() }, mut events, on_event)
-                                let choice: Option<str> = if perm_keep_going && !cancel.sent {
-                                    ask_person(mut child, summary, options.view_of(), on_permission)
+                                let (choice, withdrawn): (Option<str>, bool) = if perm_keep_going && !cancel.sent {
+                                    ask_claude_person(
+                                        mut child, mut pending, mut stderr_buf, mut queued_lines,
+                                        request_id, summary, options.view_of(), on_permission,
+                                    )
                                 } else {
-                                    .None
+                                    (.None, false)
                                 }
-                                let allow = choice == .Some("allow")
-                                write_reply(
-                                    mut child, encode_claude_control_response(request_id, allow, input_json),
-                                    mut pending, mut stderr_buf, cancel, should_cancel,
-                                )?
+                                if !withdrawn {
+                                    let allow = choice == .Some("allow")
+                                    write_reply(
+                                        mut child, encode_claude_control_response(request_id, allow, input_json),
+                                        mut pending, mut stderr_buf, cancel, should_cancel,
+                                    )?
+                                }
                                 if !perm_keep_going {
                                     interrupt_claude(mut child, mut pending, mut stderr_buf, mut cancel)?
                                 }

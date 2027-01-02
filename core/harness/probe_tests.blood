@@ -190,3 +190,86 @@ test "only a Claude that has no token, key or other login is signed out" {
         assert claude_signed_in(std.json.Value.parse(account)?) == signed_in
     }
 }
+
+priv const CODEX_PROBE: str = r#"#!/usr/bin/env python3
+import json, os, sys
+if sys.argv[1:] == ["--version"]: sys.exit(print("codex 0.180.0"))
+assert sys.argv[1:] == ["app-server"]
+mode = os.environ["MODE"]
+if mode == "broken": sys.exit("Error: codex app-server crashed")
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "method" not in msg: continue
+    m, mid = msg["method"], msg.get("id")
+    if m == "initialize":
+        print(json.dumps({"id": mid, "result": {"userAgent": "codex/0.180.0"}}), flush=True)
+    elif m == "account/read":
+        if mode == "signed out":
+            print(json.dumps({"id": mid, "result": {"account": None, "requiresOpenaiAuth": True}}), flush=True)
+        elif mode == "no auth required":
+            print(json.dumps({"id": mid, "result": {"account": None, "requiresOpenaiAuth": False}}), flush=True)
+        else:
+            print(json.dumps({"id": mid, "result": {"account": {"email": "ada@example.com"}, "requiresOpenaiAuth": True}}), flush=True)
+    elif m == "model/list":
+        data = [] if mode == "empty" else [
+            {"model": "gpt-live", "displayName": "GPT Live", "isDefault": True, "supportedReasoningEfforts": [{"reasoningEffort": "high"}], "supportsFastMode": True}
+        ]
+        print(json.dumps({"id": mid, "result": {"data": data, "nextCursor": None}}), flush=True)
+"#
+
+priv const OPENCODE_PROBE: str = r#"#!/usr/bin/env python3
+import os, sys
+if sys.argv[1:] == ["--version"]: sys.exit(print("opencode 2.0.18"))
+mode = os.environ["MODE"]
+if sys.argv[1:2] == ["serve"]: sys.exit(1)
+if sys.argv[1:] == ["models"]:
+    if mode == "broken": sys.exit("Error: opencode models failed")
+    if mode == "empty": sys.exit(0)
+    print("openai/gpt-live")
+    sys.exit(0)
+sys.exit(1)
+"#
+
+priv fn probe_codex_and_opencode(dir: str, mode: str) -> (core.domain.ServerProvider, core.domain.ServerProvider)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs }
+    fails { std.NotFound, std.Malformed }
+{
+    let env = std.sys.Env.snapshot().set("HOME", dir)?.set("MODE", mode)?
+    provide { NoLocalHttp, std.sys.Env.Fixed(env) } {
+        let found = probe_local_providers(dir, { => false })
+        (provider_named(found, "codex")?, provider_named(found, "opencode")?)
+    }
+}
+
+test "Codex and OpenCode probes report signed-in, signed-out, broken, and empty honestly" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-probe")?
+        defer temp.close_quiet()
+        write_programs(temp.path(), [(name.clone(), "exit 1") for name in ["claude", "cursor-agent", "pi", "agy"]])?
+        for (name, script) in [("codex", CODEX_PROBE), ("opencode", OPENCODE_PROBE)] {
+            std.sys.Fs.write_atomic("${temp.path()}/.local/bin/$name", std.bytes.of_str(script).view_of())?
+        }
+        let _ = run_shell("chmod +x '${temp.path()}'/.local/bin/*")?
+
+        let (codex, oc) = probe_codex_and_opencode(temp.path(), "works")?
+        assert codex.state == .Ready && codex.auth_status == .Authenticated && codex.message.is_none()
+        assert [m.slug.clone() for m in codex.models] == ["gpt-live"]
+        assert codex.models[0].options.len() == 2 && codex.models[0].options[1] == fast_mode_option_descriptor()
+        assert oc.state == .Ready && [m.slug.clone() for m in oc.models] == ["openai/gpt-live"]
+
+        let (codex, _) = probe_codex_and_opencode(temp.path(), "signed out")?
+        assert codex.state == .Error && codex.auth_status == .Unauthenticated
+        assert codex.message == .Some("Codex CLI is not authenticated. Run `codex login` and try again.")
+
+        let (codex, _) = probe_codex_and_opencode(temp.path(), "no auth required")?
+        assert codex.state == .Ready && codex.auth_status == .Unknown && [m.slug.clone() for m in codex.models] == ["gpt-live"]
+
+        let (codex, oc) = probe_codex_and_opencode(temp.path(), "broken")?
+        assert codex.state == .Error && codex.models.is_empty() && codex.message is .Some(m) && m.contains("codex app-server crashed")
+        assert oc.state == .Error && oc.models.is_empty() && oc.message is .Some(m) && m.contains("opencode models failed")
+
+        let (codex, oc) = probe_codex_and_opencode(temp.path(), "empty")?
+        assert codex.state == .Warning && codex.models.is_empty() && codex.message == .Some("codex didn't list its models")
+        assert oc.state == .Error && oc.models.is_empty() && oc.message == .Some("OpenCode could not load its model list.")
+    }
+}

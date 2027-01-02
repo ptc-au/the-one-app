@@ -41,6 +41,8 @@ priv struct CodexTurnParams {
     input: Vec<CodexInput>,
     @std.Json(omit_empty)
     effort: Option<str> = .None,
+    @std.Json(omit_empty)
+    service_tier: Option<str> = .None,
 }
 
 @derive(std.Json)
@@ -84,7 +86,18 @@ priv fn codex_turn_params(config: AcpThreadConfig, thread_id: str, prompt: str) 
         thread_id: thread_id.clone(),
         input: [CodexInput { kind: "text", text: prompt.replace("\0", "") }],
         effort: chosen_effort(config),
+        service_tier: codex_service_tier(config),
     }
+}
+
+/// Returns `"fast"` when fast mode / fast service tier is enabled for Codex, or `.None` for standard tier.
+pub fn codex_service_tier(config: AcpThreadConfig) -> Option<str> {
+    if filled_text(config.model_options.get_cloned("serviceTier")) is .Some(tier) {
+        if std.text.lower(tier) == "fast" { return .Some("fast") }
+        return .None
+    }
+    if config.model_options.get_cloned("fastMode") == .Some("true") { return .Some("fast") }
+    .None
 }
 
 /// How hard the thread's model should think.
@@ -266,7 +279,7 @@ priv fn CodexTurn.talk(
                     t.interrupt_at_ns = std.perf.now_ns() + INTERRUPT_RETRY_NS
                 }
                 if id != asked { continue }
-                if error is .Some(why) { fail HarnessError.Protocol("turn/start failed: $why") }
+                if error is .Some(why) { fail HarnessError.Protocol(classify_auth_error("Codex", "turn/start failed: $why")) }
                 t.turn_id = json_str(json_at(result, "turn"), "id")
                 t.answered = true
                 for (method, params) in std.mem.replace(mut t.waiting, []) { t.notice(method, params, on_event) }
@@ -297,14 +310,14 @@ priv fn open_codex_thread(mut server: CodexServer, config: AcpThreadConfig, give
     if filled_text(config.resume_driver_id) is .Some(earlier) {
         match server.call("thread/resume", codex_thread_params(config, .Some(earlier.clone())), give_up)? {
             .Ok(_) => return earlier,
-            .Err(why) => if !why.contains("no rollout found") { fail HarnessError.Protocol(why) },
+            .Err(why) => if !why.contains("no rollout found") { fail HarnessError.Protocol(classify_auth_error("Codex", why)) },
         }
     }
     match server.call("thread/start", codex_thread_params(config, .None), give_up)? {
         .Ok(opened) => {
             json_str(json_at(opened, "thread"), "id") ?? fail HarnessError.Protocol("thread/start answered without a thread ID")
         },
-        .Err(why) => fail HarnessError.Protocol(why),
+        .Err(why) => fail HarnessError.Protocol(classify_auth_error("Codex", why)),
     }
 }
 
@@ -353,13 +366,50 @@ priv fn CodexTurn.notice(mut t: CodexTurn, method: str, params: std.json.Value, 
                 "interrupted" => t.log.start_cancel(),
                 _ => {
                     let why = json_str(json_at(ended, "error"), "message") ?? t.log.last_error.clone() ?? "Codex turn failed"
-                    t.log.error = .Some(why)
+                    t.log.error = .Some(classify_auth_error("Codex", why))
                 },
             }
             t.log.over = true
         },
         _ => {},
     }
+}
+
+/// Asks a person about a Codex approval request while draining stdout so a matching `serverRequest/resolved`
+/// (with exact JSON-typed ID equality) withdraws the prompt immediately. Returns `(choice, withdrawn)`.
+priv fn ask_codex_person(
+    mut log: TurnLog,
+    mut child: std.sys.IoChild,
+    mut pending: LineBuffer,
+    mut stderr_buf: StderrTail,
+    mut queued: Vec<CodexMessage>,
+    max_held: u64,
+    request_id: str,
+    summary: str,
+    on_event: HarnessEvent -> bool,
+    on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
+) -> (Option<str>, bool) {
+    let withdrawn = false
+    let choice = log.ask_until(summary, allow_or_deny(), on_event, on_permission, { =>
+        if withdrawn { return true }
+        while true {
+            match try codex_poll_now(mut child, mut pending, mut stderr_buf, max_held) {
+                .Ok(.Message(.Notice { method: n_method, params: n_params })) if n_method == "serverRequest/resolved" => {
+                    if json_field(n_params, "requestId") is .Some(rid) && std.json.encode(rid) == request_id {
+                        withdrawn = true
+                        return true
+                    }
+                    queued.push(.Notice { method: n_method, params: n_params })
+                },
+                .Ok(.Message(msg)) => queued.push(msg),
+                .Ok(.Quiet) => return has_exited(mut child),
+                .Ok(.Gone) => return true,
+                .Err(_) => return true,
+            }
+        }
+        false
+    })
+    (choice, withdrawn)
 }
 
 priv fn CodexTurn.answer(
@@ -378,7 +428,12 @@ priv fn CodexTurn.answer(
     }
     let line = match codex_question(method, params, item) {
         .Person { summary, allow, deny } => {
-            let choice = t.log.ask(mut server.child, summary, allow_or_deny(), on_event, on_permission)
+            if server.take_resolved(id) { return }
+            let (choice, withdrawn) = ask_codex_person(
+                mut t.log, mut server.child, mut server.pending, mut server.stderr_buf, mut server.queued,
+                server.max_held, id, summary, on_event, on_permission,
+            )
+            if withdrawn { return }
             "{\"id\":$id,\"result\":${if choice == .Some("allow") { allow } else { deny }}}"
         },
         .Nobody { answer } => "{\"id\":$id,\"result\":$answer}",

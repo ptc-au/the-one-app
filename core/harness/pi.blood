@@ -125,7 +125,8 @@ pub fn run_pi_rpc(
 ) -> AcpTurnResult needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { HarnessError } {
     let extension = write_private_file("one-pi", ".ts", PI_EXTENSION)?
     defer { remove_file_quiet(extension) }
-    let args = pi_args(driver, config, pi_session_args(config), extension)
+    let session_args = pi_session_args(config)
+    let args = pi_args(driver, config, session_args, extension)
     let server = PiServer.start(driver.command, args, config.cwd, pi_env(config))?
     let turn = PiTurn {
         log: TurnLog.new(config),
@@ -135,9 +136,24 @@ pub fn run_pi_rpc(
         messages: 0,
         streamed: Set.new(),
     }
+    turn.log.emit(.TurnStarted, on_event)
     let talked = try turn.talk(mut server, prompt, on_event, on_permission, should_cancel)
     if talked is .Err(e) { turn.log.stopped_by(e, should_cancel()) }
     let (exit_code, stderr) = server.stop(turn.log.cancel.grace_expired, turn.log.patience(config))
+
+    // If Pi rejected the saved session file and exited before answering `get_state`, respawn once without `--session`.
+    if !session_args.is_empty() && !turn.prompted && !turn.log.cancel.sent && !turn.log.over && talked is .Ok(()) {
+        turn.session_file = .None
+        turn.log.cancel = CancelState.new(config)
+        let fresh_args = pi_args(driver, config, [], extension)
+        let fresh_server = PiServer.start(driver.command, fresh_args, config.cwd, pi_env(config))?
+        let retry_talked = try turn.talk(mut fresh_server, prompt, on_event, on_permission, should_cancel)
+        if retry_talked is .Err(e) { turn.log.stopped_by(e, should_cancel()) }
+        let (retry_code, retry_stderr) = fresh_server.stop(turn.log.cancel.grace_expired, turn.log.patience(config))
+        let PiTurn { log, session_file, .. } = move turn
+        return log.finish("Pi", retry_code, retry_stderr, session_file, on_event)
+    }
+
     let PiTurn { log, session_file, .. } = move turn
     log.finish("Pi", exit_code, stderr, session_file, on_event)
 }
@@ -150,7 +166,6 @@ priv fn PiTurn.talk(
     on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
     should_cancel: || -> bool,
 ) needs { std.sys.Process } fails { HarnessError } {
-    t.log.emit(.TurnStarted, on_event)
     server.write(PI_GET_STATE, 0, { => should_cancel() || t.log.cancel.is_late() })?
     while !t.log.is_over(should_cancel) {
         if t.log.cancel.sent {

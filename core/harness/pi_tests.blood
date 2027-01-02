@@ -34,6 +34,8 @@ def leave(*_):
 signal.signal(signal.SIGTERM, leave)
 if os.environ.get("MODE") == "no start":
     sys.exit("Error: No API key found for anthropic")
+if os.environ.get("MODE") == "reject session" and "--session" in args:
+    sys.exit("Error: corrupt session file")
 send("extension_ui_request", id="s", method="setStatus", statusKey="x")
 print("an extension prints this", flush=True)
 sys.stdout.buffer.write(b"\xff\xfe{\n"); sys.stdout.flush()
@@ -252,5 +254,28 @@ test "a stop aborts Pi's turn, and leaves nothing running when Pi doesn't listen
         let config = AcpThreadConfig { resume_driver_id: .Some("/gone"), ..pi_config(dir) }
         let done = run_prompt_stream(driver, config, "work", { _ev => true }, { _s, _o, _gone => .None }, { => true })?
         assert ending(done) is .TurnCancelled { .. } && done.driver_session_id == .Some("/gone")
+    }
+}
+
+test "Pi respawns cleanly without --session when a saved session is rejected at spawn" {
+    provide { NoLocalHttp, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("one-pi-test")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let bad_session = "$dir/corrupt.jsonl"
+        std.sys.Fs.write_atomic(bad_session, std.bytes.of_str("{\"type\":\"session\",\"cwd\":\"$dir\"}\n").view_of())?
+        let config = AcpThreadConfig {
+            resume_driver_id: .Some(bad_session.clone()),
+            extra_env: [("NOTES", dir.clone()), ("MODE", "reject session")],
+            ..pi_config(dir)
+        }
+        let done = run_acp_prompt(mock_pi(dir)?, config, "retry")?
+        assert ending(done) == .TurnCompleted
+        assert texts(done) == ["Fine now."]
+        assert done.driver_session_id == .Some("$dir/new.jsonl")
+        assert pi_flag(dir, "--session").is_none()
+        let started_count = 0u64
+        for ev in done.events { if ev is .TurnStarted { started_count += 1 } }
+        assert started_count == 1
     }
 }

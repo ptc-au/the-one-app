@@ -179,6 +179,9 @@ priv struct AcpPermissionResponseResult {
 pub struct AcpConfigOption {
     pub id: Option<str> = .None,
     pub category: Option<str> = .None,
+    /// Flattened choice values advertised by the agent (from flat or grouped `options`).
+    /// Empty when the agent did not advertise a fixed choice list.
+    pub values: Vec<str> = [],
 }
 
 @derive(std.Json)
@@ -467,15 +470,41 @@ priv fn session_info(session_id: str, offered: [std.json.Value]) -> SessionNewIn
     SessionNewInfo { session_id: session_id.clone(), model_config_id: model_option(options), options }
 }
 
-priv fn config_options(offered: [std.json.Value]) -> Vec<AcpConfigOption> {
-    let out: Vec<AcpConfigOption> = []
-    for entry in offered {
-        if (try std.json.decode<AcpConfigOption>(std.json.encode(entry))) is .Ok(option) { out.push(option) }
+/// Flattens flat or grouped ACP `configOptions[*].options` entries into deduplicated non-empty choice values.
+priv fn decode_config_option_values(raw: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let std.json.Value.List { items } = raw else { return out }
+    for i in 0..items.len() {
+        let item = items[i]
+        if filled_text(json_str(item, "value")) is .Some(v) {
+            if seen.insert(v.clone()) { out.push(v) }
+        } else if json_field(item, "options") is .Some(std.json.Value.List { items: grouped }) {
+            for j in 0..grouped.len() {
+                if filled_text(json_str(grouped[j], "value")) is .Some(v) {
+                    if seen.insert(v.clone()) { out.push(v) }
+                }
+            }
+        }
     }
     out
 }
 
-/// What was chosen for the model, by the ID that the agent has for it. What the agent doesn't offer is left out.
+priv fn config_options(offered: [std.json.Value]) -> Vec<AcpConfigOption> {
+    let out: Vec<AcpConfigOption> = []
+    for entry in offered {
+        if !(entry is std.json.Value.Object { .. }) { continue }
+        out.push(AcpConfigOption {
+            id: json_str(entry, "id"),
+            category: json_str(entry, "category"),
+            values: decode_config_option_values(json_at(entry, "options")),
+        })
+    }
+    out
+}
+
+/// What was chosen for the model, by the ID that the agent has for it. What the agent doesn't offer
+/// or no longer accepts in its advertised choice list is left out cleanly.
 priv fn chosen_options(config: AcpThreadConfig, offered: [AcpConfigOption]) -> Vec<(str, str)> {
     let wanted = config.model_options.clone()
     // The same choice goes by either name.
@@ -486,7 +515,10 @@ priv fn chosen_options(config: AcpThreadConfig, offered: [AcpConfigOption]) -> V
         if id == "model" || option.category == .Some("model") { continue }
         let named = filled_text(wanted.get_cloned(id))
         let chosen = if named.is_some() { named } else { filled_text(wanted.get_cloned(option.category ?? "")) }
-        if chosen is .Some(value) { out.push((id, value)) }
+        if chosen is .Some(value) {
+            if !option.values.is_empty() && !option.values.contains(value) { continue }
+            out.push((id, value))
+        }
     }
     out
 }
@@ -1044,6 +1076,13 @@ priv fn is_missing_session(err: jsonrpc.RpcError) -> bool {
     false
 }
 
+priv fn acp_rpc_error_message(prefix: str, err: jsonrpc.RpcError) -> str {
+    if err.code == ACP_AUTH_REQUIRED || is_auth_required_error(err.message) {
+        return classify_auth_error("ACP", err.message, .None, .Some(err.code))
+    }
+    if prefix.is_empty() { err.message.clone() } else { "$prefix: ${err.message}" }
+}
+
 /// Goes on with the session of the thread's last turn when the agent can, and otherwise starts one. Returns why not when
 /// there is neither.
 priv fn open_session(
@@ -1081,7 +1120,7 @@ priv fn open_session(
                 }
                 return .Ok(session_info(sid, options))
             },
-            .Some((_, .Some(err))) => if !is_missing_session(err) { return .Err("session/load failed: ${err.message}") },
+            .Some((_, .Some(err))) => if !is_missing_session(err) { return .Err(acp_rpc_error_message("session/load failed", err)) },
         }
     }
     let new_id = jsonrpc.Id.int(next_id)
@@ -1099,7 +1138,7 @@ priv fn open_session(
     )?
     match reply {
         .None => .Err("ACP process closed stdout during session/new"),
-        .Some((_, .Some(err))) => .Err("session/new failed: ${err.message}"),
+        .Some((_, .Some(err))) => .Err(acp_rpc_error_message("session/new failed", err)),
         .Some((made, .None)) => .Ok(parse_session_new_result(made ?? "{}")?),
     }
 }
@@ -1141,7 +1180,7 @@ priv fn set_session_options(
         )?
         match reply {
             .None => return .Some("ACP process closed stdout during session/set_config_option"),
-            .Some((_, .Some(err))) => return .Some("set_config_option($option_id) failed: ${err.message}"),
+            .Some((_, .Some(err))) => return .Some(acp_rpc_error_message("set_config_option($option_id) failed", err)),
             .Some((now, .None)) => {
                 if (try std.json.decode<AcpConfigOptionsWire>(now ?? "{}")) is .Ok(wire) && !wire.config_options.is_empty() {
                     offered = config_options(wire.config_options)
@@ -1193,7 +1232,7 @@ priv fn run_acp_stdio_stream(
         )?
         let opened: Result<SessionNewInfo, str> = match init_reply {
             .None => .Err("ACP process closed stdout during initialize"),
-            .Some((_, .Some(err))) => .Err("initialize failed: ${err.message}"),
+            .Some((_, .Some(err))) => .Err(acp_rpc_error_message("initialize failed", err)),
             .Some((init_res, .None)) => open_session(
                 mut child, mut pending, mut stderr_buf, config, can_load_session(init_res ?? "{}"), mut next_id, mut cancel, should_cancel,
             )?,
@@ -1243,7 +1282,7 @@ priv fn run_acp_stdio_stream(
                                 }
                             },
                             .Some((_, .Some(err))) => {
-                                if !cancel.sent { turn_error = .Some(err.message.clone()) }
+                                if !cancel.sent { turn_error = .Some(acp_rpc_error_message("", err)) }
                             },
                             .Some((prompt_res, .None)) => {
                                 stop_reason = extract_stop_reason(prompt_res)

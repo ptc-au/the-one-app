@@ -77,15 +77,31 @@ priv fn codex_models(entries: [std.json.Value]) -> Vec<core.domain.ServerProvide
             // A thread can't be saved with any other one.
             if json_str(choice, "reasoningEffort") is .Some(effort) && core.domain.parse_effort(effort) == .Some(effort.clone()) { efforts.push(effort) }
         }
+        let options: Vec<core.domain.ProviderOptionDescriptor> = []
+        if !efforts.is_empty() { options.push(reasoning_option("effort", efforts, json_str(entry, "defaultReasoningEffort") ?? "")) }
+        let has_fast = json_bool(entry, "supportsFastMode") == .Some(true)
+            || json_texts(entry, "supportedServiceTiers").contains("fast")
+        if has_fast { options.push(fast_mode_option_descriptor()) }
         out.push(core.domain.ServerProviderModel {
             slug,
             short_name: .Some(name.clone()),
             name,
             is_default: json_bool(entry, "isDefault") == .Some(true),
-            options: if efforts.is_empty() { [] } else { [reasoning_option("effort", efforts, json_str(entry, "defaultReasoningEffort") ?? "")] },
+            options,
         })
     }
     out
+}
+
+/// Classifies Codex's `account/read` response into an honest authentication status.
+priv fn codex_auth_status(account_result: std.json.Value) -> core.domain.ProviderAuthStatus {
+    let has_account = match json_field(account_result, "account") {
+        .Some(std.json.Value.Null) | .None => false,
+        .Some(_) => true,
+    }
+    if has_account { return .Authenticated }
+    if json_bool(account_result, "requiresOpenaiAuth") == .Some(true) { return .Unauthenticated }
+    .Unknown
 }
 
 /// What the picker shows for the models in Claude's answer to `initialize`. Each one goes by its full ID, because an

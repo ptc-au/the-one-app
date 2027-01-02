@@ -72,10 +72,22 @@ fn TurnLog.ask(
     on_event: HarnessEvent -> bool,
     on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
 ) -> Option<str> {
+    l.ask_until(summary, options, on_event, on_permission, { => has_exited(mut child) })
+}
+
+/// Asks a person to choose, stopping once `gone()` reports the agent exited or withdrew the request.
+fn TurnLog.ask_until(
+    mut l: TurnLog,
+    summary: str,
+    options: [PermissionOption],
+    on_event: HarnessEvent -> bool,
+    on_permission: (str, [PermissionOption], || -> bool) -> Option<str>,
+    gone: || -> bool,
+) -> Option<str> {
     l.emit(.NeedsYou { summary: summary.clone() }, on_event)
     if l.cancel.sent { return .None }
     let asked_at = std.perf.now_ns()
-    let choice = ask_person(mut child, summary, options, on_permission)
+    let choice = on_permission(summary, options, gone)
     l.cancel.forgive(std.perf.now_ns() - asked_at)
     choice
 }

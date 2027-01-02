@@ -13,6 +13,10 @@ pub fn thought_level_option_descriptor() -> core.domain.ProviderOptionDescriptor
     core.domain.thought_level_option_descriptor()
 }
 
+pub fn fast_mode_option_descriptor() -> core.domain.ProviderOptionDescriptor {
+    .Boolean { id: "fastMode", label: "Fast Mode" }
+}
+
 pub fn model_short_label(model: core.domain.ServerProviderModel) -> str {
     core.domain.model_short_label(model)
 }

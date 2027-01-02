@@ -5,6 +5,7 @@ priv linear struct CodexServer {
     child: std.sys.IoChild,
     pending: LineBuffer,
     stderr_buf: StderrTail,
+    queued: Vec<CodexMessage>,
     max_held: u64,
     // When the last request that a turn can't begin without has to be answered.
     start_by_ns: u64,
@@ -67,7 +68,7 @@ fn CodexServer.start(command: str, args: [str], cwd: str, move env: Vec<str>, ma
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
         e => fail HarnessError.Process("spawn $command: $e"),
     }
-    CodexServer { child, pending: LineBuffer.new(), stderr_buf: StderrTail.new(), max_held, start_by_ns: std.u64.MAX, next_id: 1 }
+    CodexServer { child, pending: LineBuffer.new(), stderr_buf: StderrTail.new(), queued: [], max_held, start_by_ns: std.u64.MAX, next_id: 1 }
 }
 
 /// Codex ends once its input is closed. Returns its exit code, unless it had to be killed, and its error output.
@@ -79,11 +80,42 @@ fn CodexServer.stop(move s: CodexServer, kill: bool, timeout_ns: u64) -> (Option
 }
 
 fn CodexServer.hear(mut s: CodexServer) -> CodexHeard fails { HarnessError } {
+    if (try s.queued.remove(0)) is .Ok(msg) { return .Message(msg) }
     match hear_line(mut s.child, mut s.pending, mut s.stderr_buf, s.max_held)? {
         .Line { text } => match decode_codex_message(text) { .Some(message) => .Message(message), .None => .Quiet },
         .Quiet => .Quiet,
         .Gone => .Gone,
     }
+}
+
+/// Non-blocking poll for one decoded message from Codex, used while waiting for human approval.
+priv fn codex_poll_now(
+    mut child: std.sys.IoChild,
+    mut pending: LineBuffer,
+    mut stderr_buf: StderrTail,
+    max_held: u64,
+) -> CodexHeard fails { HarnessError } {
+    while true {
+        match poll_line_now(mut child, mut pending, mut stderr_buf, max_held)? {
+            .Line { text } => if decode_codex_message(text) is .Some(message) { return .Message(message) },
+            .Quiet => return .Quiet,
+            .Gone => return .Gone,
+        }
+    }
+    .Quiet
+}
+
+/// Checks whether a matching `serverRequest/resolved` for the exact JSON-typed `request_id_json`
+/// was already buffered in `s.queued`, removing it if found.
+fn CodexServer.take_resolved(mut s: CodexServer, request_id_json: str) -> bool {
+    for i in 0..s.queued.len() {
+        if s.queued[i] is .Notice { method: "serverRequest/resolved", params } {
+            if json_field(params, "requestId") is .Some(rid) && std.json.encode(rid) == request_id_json {
+                return match try s.queued.remove(i) { .Ok(_) => true, .Err(_) => false }
+            }
+        }
+    }
+    false
 }
 
 fn CodexServer.write(mut s: CodexServer, line: str, patience_ns: u64, give_up: || -> bool) fails { HarnessError } {

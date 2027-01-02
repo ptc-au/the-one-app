@@ -69,14 +69,62 @@ priv fn one_space(line: str) -> str {
 
 priv fn keep_start(line: str) -> str {
     if line.len() <= MAX_ERROR_LINE_BYTES { return line.clone() }
-    "${line[0..line.floor_char_boundary(MAX_ERROR_LINE_BYTES - 1)]}…"
+    "${line[0..line.floor_char_boundary(MAX_ERROR_LINE_BYTES - 3)]}…"
 }
 
 priv fn keep_end(line: str) -> str {
     if line.len() <= MAX_ERROR_LINE_BYTES { return line.clone() }
-    let from = line.len() + 1 - MAX_ERROR_LINE_BYTES
+    let from = line.len() + 3 - MAX_ERROR_LINE_BYTES
     while !line.is_char_boundary(from) { from += 1 }
     "…${line[from..line.len()]}"
+}
+
+priv const ACP_AUTH_REQUIRED: i32 = -32000
+
+/// Whether `low` (already lowercased) contains `code` as a standalone HTTP status code,
+/// not as a port number (`:401`) or part of a longer number (`4010`).
+priv fn has_http_status_code(low: str, code: str) -> bool {
+    let n = code.len()
+    if low.len() < n { return false }
+    let i = 0u64
+    while i + n <= low.len() {
+        if low.matches_at(i, code) {
+            let before_ok = i == 0 || (!is_digit(low.byte(i - 1)) && low.byte(i - 1) != 58u8)
+            let after_ok = i + n == low.len() || !is_digit(low.byte(i + n))
+            if before_ok && after_ok { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+/// Whether an error message or HTTP status indicates missing or expired authentication (HTTP 401 or ACP `auth_required`).
+/// HTTP 403 permission errors are never classified as sign-in errors.
+pub fn is_auth_required_error(message: str, http_status: Option<i64> = .None) -> bool {
+    if http_status == .Some(403) { return false }
+    if http_status == .Some(401) { return true }
+    let low = std.text.lower(message)
+    if has_http_status_code(low, "403") { return false }
+    has_http_status_code(low, "401") || low.contains("auth_required")
+}
+
+/// Actionable sign-in message for an authentication failure.
+pub fn auth_required_message(agent: str) -> str {
+    let how = match agent {
+        "Claude" => "Run `claude auth login` and try again.",
+        "Codex" => "Run `codex login` and try again.",
+        "OpenCode" => "Check your OpenCode credentials and try again.",
+        _ => "Sign in again with the provider's CLI or settings and try again.",
+    }
+    "Authentication required. $how"
+}
+
+/// Classifies a harness turn error: returns an actionable sign-in message for HTTP 401 or ACP `auth_required` (`-32000`),
+/// and leaves HTTP 403 permission errors and all other errors unchanged.
+pub fn classify_auth_error(agent: str, message: str, http_status: Option<i64> = .None, rpc_code: Option<i32> = .None) -> str {
+    if rpc_code == .Some(ACP_AUTH_REQUIRED) { return auth_required_message(agent) }
+    if is_auth_required_error(message, http_status) { return auth_required_message(agent) }
+    message.clone()
 }
 
 priv fn is_stack_noise(line: str) -> bool {

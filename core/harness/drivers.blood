@@ -10,9 +10,9 @@ pub fn builtin_drivers() -> Vec<DriverSpec> {
             args: [],
             protocol: ProtocolKind.ClaudeStreamJson,
             capabilities: HarnessCapabilities {
-                fork: true,
-                rollback: true,
-                steer: true,
+                fork: false,
+                rollback: false,
+                steer: false,
                 plan: true,
                 checkpoints: true,
             },
@@ -23,13 +23,7 @@ pub fn builtin_drivers() -> Vec<DriverSpec> {
             command: "codex",
             args: [],
             protocol: ProtocolKind.CodexJson,
-            capabilities: HarnessCapabilities {
-                fork: true,
-                rollback: true,
-                steer: true,
-                plan: true,
-                checkpoints: true,
-            },
+            capabilities: HarnessCapabilities.minimal(),
         },
         DriverSpec {
             id: "antigravity",
@@ -37,13 +31,7 @@ pub fn builtin_drivers() -> Vec<DriverSpec> {
             command: "agy",
             args: ["acp"],
             protocol: ProtocolKind.AcpStdio,
-            capabilities: HarnessCapabilities {
-                fork: true,
-                rollback: false,
-                steer: true,
-                plan: true,
-                checkpoints: true,
-            },
+            capabilities: HarnessCapabilities.minimal(),
         },
         DriverSpec {
             id: "pi",
@@ -51,13 +39,7 @@ pub fn builtin_drivers() -> Vec<DriverSpec> {
             command: "pi",
             args: ["--mode", "rpc"],
             protocol: ProtocolKind.PiRpc,
-            capabilities: HarnessCapabilities {
-                fork: true,
-                rollback: true,
-                steer: true,
-                plan: false,
-                checkpoints: true,
-            },
+            capabilities: HarnessCapabilities.minimal(),
         },
         DriverSpec {
             id: "opencode",
@@ -65,13 +47,7 @@ pub fn builtin_drivers() -> Vec<DriverSpec> {
             command: "opencode",
             args: [],
             protocol: ProtocolKind.OpenCodeHttp,
-            capabilities: HarnessCapabilities {
-                fork: false,
-                rollback: false,
-                steer: false,
-                plan: true,
-                checkpoints: true,
-            },
+            capabilities: HarnessCapabilities.minimal(),
         },
         DriverSpec {
             id: "cursor",
@@ -79,13 +55,7 @@ pub fn builtin_drivers() -> Vec<DriverSpec> {
             command: "cursor-agent",
             args: ["acp"],
             protocol: ProtocolKind.AcpStdio,
-            capabilities: HarnessCapabilities {
-                fork: false,
-                rollback: false,
-                steer: false,
-                plan: true,
-                checkpoints: true,
-            },
+            capabilities: HarnessCapabilities.minimal(),
         },
         DriverSpec {
             id: "acp",
@@ -93,13 +63,7 @@ pub fn builtin_drivers() -> Vec<DriverSpec> {
             command: "acp",
             args: [],
             protocol: ProtocolKind.AcpStdio,
-            capabilities: HarnessCapabilities {
-                fork: false,
-                rollback: false,
-                steer: false,
-                plan: false,
-                checkpoints: true,
-            },
+            capabilities: HarnessCapabilities.minimal(),
         },
     ]
 }

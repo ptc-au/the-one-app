@@ -336,7 +336,7 @@ priv fn OpenCodeTurn.hear(
             t.log.over = true
         },
         .Failed { why } => {
-            t.log.error = .Some(why.clone())
+            t.log.error = .Some(classify_auth_error("OpenCode", why))
             t.log.over = true
         },
         .Interrupted => {

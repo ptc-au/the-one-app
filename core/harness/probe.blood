@@ -272,20 +272,51 @@ priv fn claude_provider(move base: core.domain.ServerProvider, answer: Result<st
     core.domain.ServerProvider { state: .Ready, auth_status: .Authenticated, models, ..base }
 }
 
-/// The models that this computer's Codex offers, with the efforts that each one takes.
-priv fn probe_codex_models(command: str, cwd: str, give_up: || -> bool) -> Vec<core.domain.ServerProviderModel>
+priv struct CodexProbeResult {
+    auth_status: core.domain.ProviderAuthStatus,
+    models: Vec<core.domain.ServerProviderModel>,
+}
+
+/// Probes this computer's Codex app-server for its authentication status (`account/read`) and live model list.
+priv fn probe_codex(command: str, cwd: str, give_up: || -> bool) -> CodexProbeResult
     needs { std.sys.Env, std.sys.Process }
     fails { HarnessError }
 {
     let until = std.perf.now_ns() + PROBE_NS
     let server = CodexServer.start(command, [], cwd, merged_env([("PATH", expanded_search_path())]), MAX_PRINTED_BYTES)?
-    let listed = try list_codex_models(mut server, { => give_up() || std.perf.now_ns() >= until })
-    let _ = server.stop(listed is .Err(_), PROBE_STOP_NS)
-    codex_models(listed?)
+    let probed = try read_codex_probe(mut server, { => give_up() || std.perf.now_ns() >= until })
+    let (_, stderr) = server.stop(probed is .Err(_), PROBE_STOP_NS)
+    match probed {
+        .Ok(found) => found,
+        .Err(.Protocol(why)) if why.starts_with("Codex stopped before it answered") =>
+            fail HarnessError.Process(error_line(stderr) ?? why.clone()),
+        .Err(e) => fail e.clone(),
+    }
+}
+
+priv fn read_codex_probe(mut server: CodexServer, give_up: || -> bool) -> CodexProbeResult fails { HarnessError } {
+    if server.greet(give_up)? is .Err(why) { fail HarnessError.Protocol(why) }
+    let auth_status: core.domain.ProviderAuthStatus = match server.call("account/read", EmptyObj {}, give_up)? {
+        .Ok(account) => codex_auth_status(account),
+        .Err(why) => if why.contains("Method not found") || why.contains("-32601") {
+            .Unknown
+        } else {
+            fail HarnessError.Protocol(why)
+        },
+    }
+    if auth_status == .Unauthenticated {
+        return CodexProbeResult { auth_status: .Unauthenticated, models: [] }
+    }
+    let entries = list_codex_models_after_greet(mut server, give_up)?
+    CodexProbeResult { auth_status, models: codex_models(entries) }
 }
 
 priv fn list_codex_models(mut server: CodexServer, give_up: || -> bool) -> Vec<std.json.Value> fails { HarnessError } {
     if server.greet(give_up)? is .Err(why) { fail HarnessError.Protocol(why) }
+    list_codex_models_after_greet(mut server, give_up)?
+}
+
+priv fn list_codex_models_after_greet(mut server: CodexServer, give_up: || -> bool) -> Vec<std.json.Value> fails { HarnessError } {
     let out: Vec<std.json.Value> = []
     let cursor: Map<str, str> = Map.new()
     while true {
@@ -299,6 +330,69 @@ priv fn list_codex_models(mut server: CodexServer, give_up: || -> bool) -> Vec<s
         }
     }
     out
+}
+
+priv fn codex_provider(move base: core.domain.ServerProvider, probed: Result<CodexProbeResult, HarnessError>) -> core.domain.ServerProvider {
+    let found = match probed {
+        .Ok(found) => found,
+        .Err(e) => return core.domain.ServerProvider {
+            state: .Error,
+            auth_status: .Unknown,
+            message: .Some(clip_provider_str(redact_secrets("codex doesn't work: ${e.why()}"))),
+            models: [],
+            ..base
+        },
+    }
+    if found.auth_status == .Unauthenticated {
+        return core.domain.ServerProvider {
+            state: .Error,
+            auth_status: .Unauthenticated,
+            message: .Some("Codex CLI is not authenticated. Run `codex login` and try again."),
+            ..base
+        }
+    }
+    if found.models.is_empty() {
+        return core.domain.ServerProvider {
+            state: .Warning,
+            auth_status: found.auth_status,
+            message: .Some("codex didn't list its models"),
+            models: [],
+            ..base
+        }
+    }
+    core.domain.ServerProvider { state: .Ready, auth_status: found.auth_status, message: .None, models: found.models.clone(), ..base }
+}
+
+priv fn opencode_provider(
+    move base: core.domain.ServerProvider,
+    command: str,
+    cwd: str,
+    give_up: || -> bool,
+) -> core.domain.ServerProvider needs { LocalHttp, std.sys.Env, std.sys.Process } {
+    if (try probe_opencode_models(command, cwd, give_up)) is .Ok(models) && !models.is_empty() {
+        return core.domain.ServerProvider { state: .Ready, message: .None, models, ..base }
+    }
+    match run_cli(command, ["models"], PROBE_NS, give_up) {
+        .Ok(printed) => {
+            let parsed = parse_opencode_models(printed)
+            if parsed.is_empty() {
+                core.domain.ServerProvider {
+                    state: .Error,
+                    message: .Some("OpenCode could not load its model list."),
+                    models: [],
+                    ..base
+                }
+            } else {
+                core.domain.ServerProvider { state: .Ready, message: .None, models: parsed, ..base }
+            }
+        },
+        .Err(why) => core.domain.ServerProvider {
+            state: .Error,
+            message: .Some(clip_provider_str(redact_secrets("opencode doesn't work: $why"))),
+            models: [],
+            ..base
+        },
+    }
 }
 
 /// The models of every provider that is set up in this computer's OpenCode.
@@ -416,20 +510,17 @@ pub fn probe_local_providers(cwd: str, give_up: || -> bool, version_ns: u64 = VE
             out.push(claude_provider(move base, try probe_claude(command, cwd, give_up)))
             continue
         }
+        if id == "codex" {
+            out.push(codex_provider(move base, try probe_codex(command, cwd, give_up)))
+            continue
+        }
+        if id == "opencode" {
+            out.push(opencode_provider(move base, command, cwd, give_up))
+            continue
+        }
         let listed: Result<Vec<core.domain.ServerProviderModel>, HarnessError> = match id {
-            "codex" => .Ok(probe_codex_models(command, cwd, give_up) ?? []),
             "antigravity" => try probe_agy_models(command, give_up),
             "pi" => try probe_pi_models(command, cwd, give_up),
-            "opencode" => {
-                let listed = probe_opencode_models(command, cwd, give_up) ?? []
-                .Ok(if !listed.is_empty() {
-                    listed
-                } else if run_cli(command, ["models"], PROBE_NS, give_up) is .Ok(printed) {
-                    parse_opencode_models(printed)
-                } else {
-                    []
-                })
-            },
             _ => .Ok([]),
         }
         let live = match listed {

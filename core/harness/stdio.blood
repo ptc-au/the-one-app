@@ -192,6 +192,35 @@ priv fn hear_line(
     }
 }
 
+/// Reads one line without waiting, used to notice withdrawn approvals while a person thinks.
+priv fn poll_line_now(
+    mut child: std.sys.IoChild,
+    mut pending: LineBuffer,
+    mut stderr_buf: StderrTail,
+    max_held: u64 = std.u64.MAX,
+) -> Heard fails { HarnessError } {
+    require_held(pending.len() + stderr_buf.seen, max_held)?
+    if pending.pop() is .Some(line) { return .Line { text: line } }
+    pending.require_room()?
+    let _ = stderr_buf.drain(mut child, 8)
+    let n = match try child.read_stdout_within(mut pending.bytes, 0) {
+        .Ok(n) => n,
+        .Err(std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. }) => {
+            if !has_exited(mut child) { return .Quiet }
+            return match pending.take_tail() {
+                .Some(text) => .Line { text },
+                .None => .Gone,
+            }
+        },
+        .Err(e) => fail HarnessError.Process("read stdout: $e"),
+    }
+    let line = if n == 0u64 { pending.take_tail() } else { pending.pop() }
+    match line {
+        .Some(text) => .Line { text },
+        .None => if n == 0u64 { .Gone } else { .Quiet },
+    }
+}
+
 priv fn send_sigterm(child: std.sys.IoChild) needs { std.sys.Process } {
     // One that has already left can't be signalled, which is fine.
     std.sys.Process.kill(child.pid().to_u64(), SIGTERM) catch { std.os.Errno { .. } => return }
