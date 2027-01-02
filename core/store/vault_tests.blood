@@ -162,7 +162,7 @@ test "delete_secret permanently removes secret row, clears masked_tail, and cann
         assert (try delete_secret(core.domain.PersonId.new("nobody"), key())) is .Err(.Domain(.ThingNotFound { .. }))
         assert read_secret(zoe(), key())? == FIRST_VALUE
 
-        // Editor permanently deletes the secret.
+        // Editor permanently deletes the secret: value is gone, masked_tail cleared, used_by/notes preserved.
         let deleted = delete_secret(zoe(), key())?
         assert deleted.events.len() == 1
         assert sql"SELECT COUNT(*) FROM thing_secrets WHERE thing_id = 'vault-key'".scalar<i64>()? == 0i64
@@ -170,15 +170,60 @@ test "delete_secret permanently removes secret row, clears masked_tail, and cann
         let snap = load_snapshot()?
         let .Some(thing) = snap.things.get_cloned(key()) else { assert false }
         assert core.domain.parse_secret_meta(thing).is_none()
-        assert thing.payload_json == "{}"
+        assert !thing.payload_json.contains("masked_tail") && !thing.payload_json.contains("rotated_at_ms")
+        assert thing.payload_json.contains("deploy") && thing.payload_json.contains("Ask Zoe")
         assert snap == replayed()?
 
-        // Archiving and unarchiving cannot resurrect the deleted secret.
-        let _ = apply_at(.ArchiveThing { id: key() }, 20)?
+        // Archive -> delete -> unarchive also deletes the secret permanently and preserves used_by/notes.
+        let _ = set_secret_at(zoe(), key(), NEXT_VALUE, .Some(["ci"]), .Some("Rotate monthly"), 20)?
+        let _ = apply_at(.ArchiveThing { id: key() }, 25)?
+        let _ = delete_secret(zoe(), key())?
+        assert sql"SELECT COUNT(*) FROM thing_secrets WHERE thing_id = 'vault-key'".scalar<i64>()? == 0i64
         let _ = apply_at(.UnarchiveThing { id: key() }, 30)?
         assert sql"SELECT COUNT(*) FROM thing_secrets WHERE thing_id = 'vault-key'".scalar<i64>()? == 0i64
         assert (try read_secret(zoe(), key())) is .Err(.Domain(.SecretNotSet { .. }))
-        assert !public_text()?.contains(FIRST_VALUE)
+        let after = load_snapshot()?
+        let .Some(unarchived) = after.things.get_cloned(key()) else { assert false }
+        assert core.domain.parse_secret_meta(unarchived).is_none()
+        assert unarchived.payload_json.contains("ci") && unarchived.payload_json.contains("Rotate monthly")
+        assert !public_text()?.contains(FIRST_VALUE) && !public_text()?.contains("sk-next")
+        assert after == replayed()?
+    }
+}
+
+test "set secret can be renamed and toggled with unchanged metadata, while blanking or forging metadata is refused" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate()?
+        furnish_vault()?
+        let _ = set_secret_at(zoe(), key(), FIRST_VALUE, .Some(["deploy"]), .Some("Ask Zoe"), 10)?
+        let .Some(set_thing) = load_snapshot()?.things.get_cloned(key()) else { assert false }
+
+        // Renaming and toggling disabled with unchanged payload_json succeeds.
+        let _ = apply_at(.UpdateThing {
+            id: key(),
+            name: "Vault Prod Key",
+            payload_json: set_thing.payload_json.clone(),
+            disabled: .Some(true),
+        }, 20)?
+        let .Some(renamed) = load_snapshot()?.things.get_cloned(key()) else { assert false }
+        assert renamed.name == "Vault Prod Key" && renamed.disabled
+        assert core.domain.parse_secret_meta(renamed) == core.domain.parse_secret_meta(set_thing)
+
+        // Blanking (`{}`), forging masked_tail/rotated_at_ms, or duplicate keys are all refused.
+        for bad in [
+            "{}",
+            "{\"used_by\":[\"deploy\"]}",
+            "{\"masked_tail\":\"••••••••0000\",\"rotated_at_ms\":10}",
+            "{\"masked_tail\":\"••••••••6789\",\"rotated_at_ms\":99}",
+            "{\"masked_tail\":\"••••••••6789\",\"masked_tail\":\"••••••••6789\",\"rotated_at_ms\":10}",
+        ] {
+            assert (try apply_at(.UpdateThing {
+                id: key(),
+                name: "Vault Prod Key",
+                payload_json: bad.clone(),
+                disabled: .None,
+            }, 25)) is .Err(.Domain(.InvalidPayload { .. }))
+        }
     }
 }
 

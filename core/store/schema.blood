@@ -408,7 +408,7 @@ priv fn is_recorded(tx: sql.Tx, version: i64) -> bool needs { sql.Db } fails { s
 
 priv fn has_migrations_table_in(tx: sql.Tx) -> bool needs { sql.Db } fails { sql.Error } {
     let count = if sql.Db.dialect() == sql.Dialect.Postgres {
-        tx.scalar<i64>(sql"SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public' AND tablename = 'schema_migrations'")?
+        tx.scalar<i64>(sql"SELECT CASE WHEN to_regclass('schema_migrations') IS NOT NULL THEN 1 ELSE 0 END")?
     } else {
         tx.scalar<i64>(sql"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'")?
     }

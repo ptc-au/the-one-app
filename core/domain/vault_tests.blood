@@ -104,12 +104,15 @@ test "a secret's value or server-managed metadata can't be set via CreateThing o
             id: ThingId.new("other"), workspace_id: WorkspaceId.global(), kind: SECRET_KIND, name: "Key", payload_json: bad.clone(), override_of: .None, disabled: false,
         }) is .Err(.InvalidPayload { .. })
     }
-    // Even properly-formatted masked_tail / rotated_at_ms are rejected for user CreateThing/UpdateThing.
+    // Even properly-formatted masked_tail / rotated_at_ms and duplicate keys are rejected for user CreateThing/UpdateThing.
     let key_thing = snap.things.get_cloned(ThingId.new("key"))
     for forged in [
         "{\"masked_tail\":\"••••••••1234\"}",
         "{\"rotated_at_ms\":12345}",
         "{\"masked_tail\":\"••••••••1234\",\"rotated_at_ms\":12345}",
+        "{\"masked_tail\":\"••••••••1234\",\"masked_tail\":\"••••••••5678\",\"rotated_at_ms\":1}",
+        "{\"masked_tail\":\"••••••••1234\",\"rotated_at_ms\":1,\"rotated_at_ms\":2}",
+        "{\"notes\":\"a\",\"notes\":\"b\"}",
     ] {
         assert require_user_secret_payload(SECRET_KIND, forged, .None) is .Err(.InvalidPayload { .. })
         assert require_user_secret_payload(SECRET_KIND, forged, key_thing) is .Err(.InvalidPayload { .. })
@@ -117,4 +120,23 @@ test "a secret's value or server-managed metadata can't be set via CreateThing o
     assert !std.json.encode(snap).contains(marker)
     assert decide(snap, .UpdateThing { id: ThingId.new("key"), name: "New name", payload_json: "{}", disabled: .None }) is .Ok(_)
     assert require_user_secret_payload(SECRET_KIND, "{\"used_by\":[\"ci\"],\"notes\":\"ok\"}", key_thing) is .Ok(_)
+
+    // Once a secret is set, carrying over unchanged masked_tail + rotated_at_ms succeeds,
+    // while blanking (`{}`), omitting either field, changing them, or duplicate keys are all refused.
+    let .Some(unset_key) = key_thing else { assert false }
+    let rot = rotate_secret(unset_key, "sk-live-0123456789", .Some(["deploy"]), .Some("Ask Ed"), 55)?
+    for ev in rot.events { apply_event(mut snap, ev) }
+    let .Some(set_key) = snap.things.get_cloned(ThingId.new("key")) else { assert false }
+    assert require_user_secret_payload(SECRET_KIND, set_key.payload_json, .Some(set_key.clone())) is .Ok(_)
+    for bad_update in [
+        "{}",
+        "{\"used_by\":[\"deploy\"],\"notes\":\"Ask Ed\"}",
+        "{\"masked_tail\":\"••••••••6789\"}",
+        "{\"rotated_at_ms\":55}",
+        "{\"masked_tail\":\"••••••••9999\",\"rotated_at_ms\":55}",
+        "{\"masked_tail\":\"••••••••6789\",\"rotated_at_ms\":56}",
+        "{\"masked_tail\":\"••••••••6789\",\"masked_tail\":\"••••••••6789\",\"rotated_at_ms\":55}",
+    ] {
+        assert require_user_secret_payload(SECRET_KIND, bad_update, .Some(set_key.clone())) is .Err(.InvalidPayload { .. })
+    }
 }

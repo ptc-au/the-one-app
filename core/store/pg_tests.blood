@@ -637,3 +637,39 @@ test "all 50 event types match pure replay step-by-step on Postgres 17 and outbo
         }
     }
 }
+
+@tag("pg")
+test "Postgres refuses newer schema version 999 in a non-public search_path schema" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, crypto.Unaudited, tls.Disabled } {
+        let .Some(url) = std.sys.Env.var("ONE_PG_URL") else {
+            std.test.fail_msg("ONE_PG_URL must be set to run @tag(\"pg\") tests")
+            return
+        }
+        let admin_pool = sql.pg.Pool.open_url(url)?
+        defer sql.pg.Pool.close(move admin_pool)
+        provide { sql.pg.Pooled(admin_pool) } {
+            let _ = sql"DROP DATABASE IF EXISTS one_pg_custom_schema WITH (FORCE)".exec()?
+            let _ = sql"CREATE DATABASE one_pg_custom_schema".exec()?
+        }
+        {
+            let setup_pool = sql.pg.Pool.open_url(replace_pg_db_name(url, "one_pg_custom_schema"))?
+            defer sql.pg.Pool.close(move setup_pool)
+            provide { sql.pg.Pooled(setup_pool) } {
+                let _ = sql"CREATE SCHEMA custom_app".exec()?
+                let _ = sql"ALTER DATABASE one_pg_custom_schema SET search_path TO custom_app".exec()?
+            }
+        }
+        {
+            let pool = sql.pg.Pool.open_url(replace_pg_db_name(url, "one_pg_custom_schema"))?
+            defer sql.pg.Pool.close(move pool)
+            provide { sql.pg.Pooled(pool) } {
+                migrate()?
+                let _ = sql"INSERT INTO custom_app.schema_migrations (version, name, checksum) VALUES (999, 'future_custom_v999', 'deadbeef')".exec()?
+                assert (try migrate()) == .Err(sql.Error.MigrationMismatch { version: 999i64 })
+            }
+        }
+        provide { sql.pg.Pooled(admin_pool) } {
+            let _ = sql"DROP DATABASE IF EXISTS one_pg_custom_schema WITH (FORCE)".exec()?
+        }
+    }
+}

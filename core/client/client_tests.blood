@@ -850,7 +850,7 @@ test "client cache SQLite DB files and WAL/SHM sidecars are created and tightene
         assert (std.sys.Fs.stat(fresh_db)?.mode & 511u16) == 384u16
         provide { sql.sqlite.Open(fresh_db, .{}) } {
             migrate_cache()?
-            tighten_cache_db_permissions(fresh_db)
+            tighten_cache_db_permissions(fresh_db)?
             assert (std.sys.Fs.stat(fresh_db)?.mode & 511u16) == 384u16
             if (try std.sys.Fs.stat("$fresh_db-wal")) is .Ok(st) { assert (st.mode & 511u16) == 384u16 }
             if (try std.sys.Fs.stat("$fresh_db-shm")) is .Ok(st) { assert (st.mode & 511u16) == 384u16 }
@@ -862,6 +862,7 @@ test "client cache SQLite DB files and WAL/SHM sidecars are created and tightene
             std.sys.Fs.close(move fd)?
             let ch = std.sys.command("chmod")
             std.sys.arg(mut ch, "0644")
+            std.sys.arg(mut ch, "--")
             std.sys.arg(mut ch, p)
             let _ = std.sys.Process.run(ch)?
             assert (std.sys.Fs.stat(p)?.mode & 511u16) == 420u16
@@ -870,5 +871,23 @@ test "client cache SQLite DB files and WAL/SHM sidecars are created and tightene
         for p in [loose_db.clone(), "$loose_db-wal", "$loose_db-shm"] {
             assert (std.sys.Fs.stat(p)?.mode & 511u16) == 384u16
         }
+
+        // 3. Symlink cache DB is refused without touching target permissions.
+        let target = "/tmp/one-cache-target-$pid-$seed.db"
+        let link_db = "/tmp/one-cache-link-$pid-$seed.db"
+        defer {
+            let _ = try std.sys.Fs.remove(target)
+            let _ = try std.sys.Fs.remove(link_db)
+        }
+        let tfd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(target), std.sys.OpenHow.CreateNew, 420u32)?
+        std.sys.Fs.close(move tfd)?
+        let tch = std.sys.command("chmod")
+        std.sys.arg(mut tch, "0644")
+        std.sys.arg(mut tch, "--")
+        std.sys.arg(mut tch, target)
+        let _ = std.sys.Process.run(tch)?
+        std.sys.Fs.symlink(target, link_db)?
+        assert (try prepare_private_cache_db(link_db)) is .Err(std.sys.IoError { kind: .Denied, .. })
+        assert (std.sys.Fs.stat_os(std.path.OsPath.from_str(target))?.mode & 511u16) == 420u16
     }
 }

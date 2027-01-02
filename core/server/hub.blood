@@ -161,24 +161,18 @@ pub fn Hub.receive(mut hub: Hub, client_id: u64, data: [u8], now_ns: u64) needs 
     }
 }
 
-/// Sends subscribers every event committed since the last call and settles the outbox.
-/// If a corrupt/unreadable event row is encountered, logs it, falls back to a fresh snapshot
-/// at current head for connected subscribers, and advances `hub.seq` so live sync never stalls.
+/// Sends subscribers every event committed since the last call and settles/prunes the outbox.
+/// If a corrupt/unreadable event row (bad JSON or invalid UTF-8) is encountered, logs it, falls back
+/// to a fresh snapshot at current head for connected subscribers, and advances `hub.seq` so live sync never stalls.
 pub fn Hub.publish(mut hub: Hub) needs { sql.Db, std.Log } fails { core.store.StoreError } {
     let events = match try core.store.events_since(hub.seq) {
         .Ok(ev) => ev,
         .Err(core.store.StoreError.Codec(msg)) => {
-            std.Log.error("core.server.publish.corrupt_event", [.Uint("after_seq", hub.seq), .Str("error", msg)])
-            let (seq, snapshot) = core.store.load_snapshot_at_head()?
-            let snap_text = std.json.encode(core.wire.ServerMsg.Snapshot { seq, snapshot, epoch: hub.epoch.clone() })
-            for p in mut hub.peers {
-                if !p.subscribed || p.sent_seq >= seq { continue }
-                p.ws.send_catch_up([snap_text.clone()])
-                p.sent_seq = seq
-            }
-            hub.seq = seq
-            let _ = core.store.mark_outbox_published(seq)?
-            show_all_updates(mut hub, .None)?
+            recover_corrupt_publish(mut hub, msg)?
+            return
+        },
+        .Err(core.store.StoreError.Sql(sql.Error.Decode)) => {
+            recover_corrupt_publish(mut hub, "row decode / invalid UTF-8")?
             return
         },
         .Err(e) => fail e,
@@ -200,12 +194,28 @@ pub fn Hub.publish(mut hub: Hub) needs { sql.Db, std.Log } fails { core.store.St
     }
     hub.seq = last
     let _ = core.store.mark_outbox_published(last)?
+    let _ = core.store.prune_done_outbox(.Some(last))?
     for event in events {
         if changes_access(event.event) {
             show_all_updates(mut hub, .None)?
             break
         }
     }
+}
+
+priv fn recover_corrupt_publish(mut hub: Hub, reason: str) needs { sql.Db, std.Log } fails { core.store.StoreError } {
+    std.Log.error("core.server.publish.corrupt_event", [.Uint("after_seq", hub.seq), .Str("error", reason)])
+    let (seq, snapshot) = core.store.load_snapshot_at_head()?
+    let snap_text = std.json.encode(core.wire.ServerMsg.Snapshot { seq, snapshot, epoch: hub.epoch.clone() })
+    for p in mut hub.peers {
+        if !p.subscribed || p.sent_seq >= seq { continue }
+        p.ws.send_catch_up([snap_text.clone()])
+        p.sent_seq = seq
+    }
+    hub.seq = seq
+    let _ = core.store.mark_outbox_published(seq)?
+    let _ = core.store.prune_done_outbox(.Some(seq))?
+    show_all_updates(mut hub, .None)?
 }
 
 /// Pings quiet clients and drops ones that stopped answering, never subscribed, or lingered while closing.
@@ -380,6 +390,11 @@ priv fn catch_up(mut hub: Hub, after_seq: u64, limit: u64) -> (u64, Vec<str>) ne
         .Ok(ev) => ev,
         .Err(core.store.StoreError.Codec(msg)) => {
             std.Log.error("core.server.catch_up.corrupt_event", [.Uint("after_seq", after_seq), .Str("error", msg)])
+            let (seq, snapshot) = core.store.load_snapshot_at_head()?
+            return (seq, [std.json.encode(core.wire.ServerMsg.Snapshot { seq, snapshot, epoch: hub.epoch.clone() })])
+        },
+        .Err(core.store.StoreError.Sql(sql.Error.Decode)) => {
+            std.Log.error("core.server.catch_up.corrupt_event", [.Uint("after_seq", after_seq), .Str("error", "row decode / invalid UTF-8")])
             let (seq, snapshot) = core.store.load_snapshot_at_head()?
             return (seq, [std.json.encode(core.wire.ServerMsg.Snapshot { seq, snapshot, epoch: hub.epoch.clone() })])
         },

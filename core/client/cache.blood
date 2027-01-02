@@ -156,28 +156,48 @@ priv struct PrefRow { value: Vec<u8> }
 
 priv const CACHE_MODE_OWNER_RW: u32 = 384u32
 
-priv fn tighten_cache_file_0600(path: str) needs { std.sys.Fs, std.sys.Process } {
-    let .Ok(st) = try std.sys.Fs.stat(path) else { return }
+priv fn tighten_cache_file_0600(path: str, required: bool) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let os_path = std.path.OsPath.from_str(path)
+    let st = match try std.sys.Fs.stat_os(os_path) {
+        .Ok(s) => s,
+        .Err(e) => if required || e.kind != .NotFound { fail e } else { return },
+    }
+    if st.kind == .Symlink {
+        fail std.sys.IoError { path: path.clone(), kind: .Denied }
+    }
     if (st.mode & 511u16) == 384u16 { return }
     let cmd = std.sys.command("chmod")
     std.sys.arg(mut cmd, "0600")
+    std.sys.arg(mut cmd, "--")
     std.sys.arg(mut cmd, path)
-    let _ = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return }
+    let out = std.sys.Process.run_status(cmd)?
+    if out.status != (.Code { code: 0u8 }) {
+        fail std.sys.IoError { path: path.clone(), kind: .Denied }
+    }
+    let after = std.sys.Fs.stat_os(os_path)?
+    if after.kind == .Symlink || (after.mode & 511u16) != 384u16 {
+        fail std.sys.IoError { path: path.clone(), kind: .Denied }
+    }
 }
 
 /// Ensures a client cache SQLite DB file is created with owner-only `0600` permissions before opening,
-/// and tightens any pre-existing DB file plus `-wal` and `-shm` sidecar files to `0600`.
+/// refuses symlinks, and tightens any pre-existing DB file plus `-wal` and `-shm` sidecar files to `0600`.
 pub fn prepare_private_cache_db(path: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.ReadWriteCreate, CACHE_MODE_OWNER_RW)?
+    let os_path = std.path.OsPath.from_str(path)
+    if (try std.sys.Fs.stat_os(os_path)) is .Ok(st) && st.kind == .Symlink {
+        fail std.sys.IoError { path: path.clone(), kind: .Denied }
+    }
+    let fd = std.sys.Fs.open_mode_os(os_path, std.sys.OpenHow.ReadWriteCreateNoFollow, CACHE_MODE_OWNER_RW)?
     std.sys.Fs.close(move fd)?
-    tighten_cache_db_permissions(path)
+    tighten_cache_db_permissions(path)?
 }
 
-/// Tightens an existing client cache SQLite DB file and its `-wal` / `-shm` sidecars (when present) to `0600`.
-pub fn tighten_cache_db_permissions(path: str) needs { std.sys.Fs, std.sys.Process } {
-    tighten_cache_file_0600(path)
-    tighten_cache_file_0600("$path-wal")
-    tighten_cache_file_0600("$path-shm")
+/// Tightens an existing client cache SQLite DB file and its `-wal` / `-shm` sidecars (when present) to `0600`,
+/// refusing symlinks and verifying the resulting mode.
+pub fn tighten_cache_db_permissions(path: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    tighten_cache_file_0600(path, true)?
+    tighten_cache_file_0600("$path-wal", false)?
+    tighten_cache_file_0600("$path-shm", false)?
 }
 
 pub fn migrate_cache() needs { sql.Db } fails { CacheError } {

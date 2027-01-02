@@ -547,6 +547,25 @@ test "unreadable event row falls back to snapshot and never stalls subsequent li
         assert sync.last_seq == r2.seq
         assert sync.snapshot.people.contains(core.domain.PersonId.new("ada"))
         assert sync.snapshot.people.contains(core.domain.PersonId.new("ben"))
+
+        // Invalid UTF-8 bytes in an event row also recover via snapshot and never stall live sync.
+        let bad_utf8_seq = r2.seq + 1
+        let _ = sql"INSERT INTO events (seq, payload_json) VALUES (${bad_utf8_seq.to_i64()}, X'FFFE')".exec()?
+        let _ = sql"UPDATE store_meta SET next_event_seq = ${(bad_utf8_seq + 1).to_i64()} WHERE id = 1".exec()?
+        hub.publish()?
+        let utf8_recovery = told(mut hub, client)?
+        assert utf8_recovery.len() >= 1 && utf8_recovery[0] is core.wire.ServerMsg.Snapshot { seq, .. } && seq == bad_utf8_seq
+        for m in utf8_recovery { let _ = sync.receive(m) }
+        assert sync.last_seq == bad_utf8_seq
+
+        let r3 = core.store.apply(add_person("cy"))?
+        hub.publish()?
+        let after_utf8 = told(mut hub, client)?
+        assert after_utf8.len() == 1 && after_utf8[0] is core.wire.ServerMsg.EventBatch { .. }
+        for m in after_utf8 { let _ = sync.receive(m) }
+        assert sync.last_seq == r3.seq && sync.snapshot.people.contains(core.domain.PersonId.new("cy"))
+        // Published outbox rows are pruned cleanly while keeping the event log intact.
+        assert sql"SELECT COUNT(*) FROM outbox_effects".scalar<i64>()? == 0i64
     }
 }
 

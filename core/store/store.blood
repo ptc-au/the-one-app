@@ -989,12 +989,15 @@ pub fn events_page(after_seq: u64, limit: u64, max_bytes: u64) -> EventPage need
             LIMIT ${EVENT_PAGE_CHUNK}
         """.query_as<EventRow>() catch { e => fail StoreError.Sql(e) }
         for r in rows {
+            if out.len() >= limit {
+                return EventPage { events: out, has_more: true }
+            }
             let ev = std.json.decode<core.domain.Event>(r.payload_json) catch {
                 _ => fail StoreError.Codec("failed to decode event seq ${r.seq}"),
             }
             let item = core.domain.SequencedEvent { seq: r.seq.to_u64(), event: move ev }
             bytes += std.json.encode(item).len() + 1
-            if out.len() > 0 && (out.len() >= limit || bytes > max_bytes) {
+            if out.len() > 0 && bytes > max_bytes {
                 return EventPage { events: out, has_more: true }
             }
             after = r.seq

@@ -1116,3 +1116,25 @@ test "on-disk SQLite persists across reopen, supports concurrent two-handle read
         assert opened is .Err(_)
     }
 }
+
+test "events_page stops at limit before decoding a later corrupt event row" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        migrate()?
+        let _ = apply_at(.CreateWorkspace {
+            id: core.domain.WorkspaceId.new("ws-e1"),
+            parent_id: core.domain.WorkspaceId.global(),
+            name: "E1",
+            private: false,
+        }, 10)?
+        let _ = apply_at(.CreateWorkspace {
+            id: core.domain.WorkspaceId.new("ws-e2"),
+            parent_id: core.domain.WorkspaceId.global(),
+            name: "E2",
+            private: false,
+        }, 20)?
+        let _ = sql"INSERT INTO events (seq, payload_json) VALUES (3, '{corrupt-after-page')".exec()?
+        let page = events_page(0, 2, 1_000_000)?
+        assert page.events.len() == 2 && page.has_more
+        assert page.events[0].seq == 1 && page.events[1].seq == 2
+    }
+}

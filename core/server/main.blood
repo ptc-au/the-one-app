@@ -330,28 +330,54 @@ pub fn main() -> u8 {
 
 priv const MODE_OWNER_RW: u32 = 384u32
 
-priv fn tighten_file_0600(path: str) needs { std.sys.Fs, std.sys.Process } {
-    let .Ok(st) = try std.sys.Fs.stat(path) else { return }
+priv fn tighten_file_0600(path: str, required: bool) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let os_path = std.path.OsPath.from_str(path)
+    let st = match try std.sys.Fs.stat_os(os_path) {
+        .Ok(s) => s,
+        .Err(e) => if required || e.kind != .NotFound { fail e } else { return },
+    }
+    if st.kind == .Symlink {
+        fail std.sys.IoError { path: path.clone(), kind: .Denied }
+    }
     if (st.mode & 511u16) == 384u16 { return }
     let cmd = std.sys.command("chmod")
     std.sys.arg(mut cmd, "0600")
+    std.sys.arg(mut cmd, "--")
     std.sys.arg(mut cmd, path)
-    let _ = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return }
+    let out = std.sys.Process.run_status(cmd)?
+    if out.status != (.Code { code: 0u8 }) {
+        fail std.sys.IoError { path: path.clone(), kind: .Denied }
+    }
+    let after = std.sys.Fs.stat_os(os_path)?
+    if after.kind == .Symlink || (after.mode & 511u16) != 384u16 {
+        fail std.sys.IoError { path: path.clone(), kind: .Denied }
+    }
 }
 
 /// Ensures a SQLite database file exists with owner-only `0600` permissions before opening,
-/// and tightens any pre-existing database file and `-wal`/`-shm` sidecars to `0600`.
+/// refuses symlinks, and tightens any pre-existing database file and `-wal`/`-shm` sidecars to `0600`.
 pub fn prepare_private_db_file(path: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.ReadWriteCreate, MODE_OWNER_RW)?
+    let os_path = std.path.OsPath.from_str(path)
+    if (try std.sys.Fs.stat_os(os_path)) is .Ok(st) && st.kind == .Symlink {
+        fail std.sys.IoError { path: path.clone(), kind: .Denied }
+    }
+    let fd = std.sys.Fs.open_mode_os(os_path, std.sys.OpenHow.ReadWriteCreateNoFollow, MODE_OWNER_RW)?
     std.sys.Fs.close(move fd)?
-    tighten_db_sidecars(path)
+    tighten_db_sidecars(path)?
 }
 
-/// Tightens an existing SQLite database file and its `-wal` / `-shm` sidecar files (when present) to `0600`.
-pub fn tighten_db_sidecars(path: str) needs { std.sys.Fs, std.sys.Process } {
-    tighten_file_0600(path)
-    tighten_file_0600("$path-wal")
-    tighten_file_0600("$path-shm")
+/// Tightens an existing SQLite database file and its `-wal` / `-shm` sidecar files (when present) to `0600`,
+/// refusing symlinks and verifying the resulting mode.
+pub fn tighten_db_sidecars(path: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    tighten_file_0600(path, true)?
+    tighten_file_0600("$path-wal", false)?
+    tighten_file_0600("$path-shm", false)?
+}
+
+/// Returns true when `--db` names an in-memory SQLite database (`memory` or `:memory:`).
+pub fn is_memory_db(db: str) -> bool {
+    let norm = core.store.normalize_email(db)
+    norm == "memory" || norm == ":memory:"
 }
 
 /// Extracts the target host from a `postgres://` or `postgresql://` connection URL.
@@ -424,8 +450,7 @@ priv fn run_init(args: InitArgs)
     fails { BadInit, core.store.StoreError, sql.Error, std.sys.IoError }
 {
     let db = args.db.trim().clone()
-    let db_norm = core.store.normalize_email(db)
-    if db.is_empty() || db_norm == "memory" || db_norm == ":memory:" {
+    if db.is_empty() || is_memory_db(db) {
         fail BadInit { why: "--db must be a SQLite file path or postgres:// URL (not memory)" }
     }
     let _ = validate_init_args(args)?
@@ -440,7 +465,7 @@ priv fn run_init(args: InitArgs)
     } else {
         prepare_private_db_file(db)?
         let out = provide { sql.sqlite.Open(db, .{}) } { run_init_in_db(args)? }
-        tighten_db_sidecars(db)
+        tighten_db_sidecars(db)?
         out
     }
     let output = format_init_output(result, as_json)
@@ -452,7 +477,7 @@ priv fn run_serve(args: ServeArgs)
     fails { BadListen, BadInit, core.store.StoreError, sql.Error, std.sys.IoError, http.RouteConflict }
 {
     let (addr, port) = parse_listen(args.listen)?
-    if args.db == "memory" {
+    if is_memory_db(args.db) {
         provide { sql.sqlite.Memory } { listen(addr, port, .None)? }
     } else if args.db.starts_with("postgres://") || args.db.starts_with("postgresql://") {
         check_pg_tls_guard(args.db, args.allow_insecure_pg || allow_insecure_pg_env())?
@@ -472,7 +497,7 @@ priv fn listen(addr: u32, port: u16, sqlite_path: Option<str>)
     fails { core.store.StoreError, sql.Error, std.sys.IoError, http.RouteConflict }
 {
     core.store.migrate()?
-    if sqlite_path is .Some(path) { tighten_db_sidecars(path) }
+    if sqlite_path is .Some(path) { tighten_db_sidecars(path)? }
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer { let _ = try signals.close() }
     let (server, handle) = http.BoundServer.bind(.{ addr, port })?
