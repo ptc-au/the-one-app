@@ -767,6 +767,19 @@ test "flushed deferred mentions never answer a later permission or free-text que
     let _ = w.serve(w.hear(turn.thread_id, .Asked { summary: "Which server?", options: [], question_seq: 2, allow_free_text: true }))?
     let back2 = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: true })?
     assert !back2.any({ a => a is .Answer { .. } })
+
+    // Recovery after coming online must also skip already-seen offline plain chat ("Allow once") so it cannot
+    // approve a permission request asked after that message arrived.
+    let _ = w.hear(turn.thread_id, .QuestionWithdrawn { question_seq: 2 })
+    let _ = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: false })?
+    assert w.post("m-6", "m-1", "Allow once")?.is_empty()
+    let _ = w.serve(w.hear(turn.thread_id, .Asked { summary: "Delete the database?", options: choices(), question_seq: 3 }))?
+    let _ = w.run(.SetDeviceOnline { id: core.domain.DeviceId.new(LAPTOP), online: true })?
+    let rec = w.c.recover_mentions(w.snapshot, general(), [core.domain.ChannelMessage {
+        id: said_id("m-6"), channel_id: general(), parent_id: .Some(said_id("m-1")),
+        author_id: .Some(ada()), agent_thing_id: .None, content: "Allow once", parts: [], reactions: [], seq: 99, created_at_ms: 9_999,
+    }], 0i64)
+    assert !rec.any({ a => a is .Answer { .. } })
 }
 
 test "pending_replies only records while mentions are pending, stays bounded, and clears on online" {

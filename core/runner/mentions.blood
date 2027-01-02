@@ -108,7 +108,10 @@ priv fn defer_in_channel(
         return
     }
     let mentioned = core.domain.find_mentioned_agents(snapshot, channel.workspace_id, said.text)
-    if !mentioned.any({ pair => pair.1.mention_trigger }) { return }
+    if !mentioned.any({ pair => pair.1.mention_trigger }) {
+        c.heard_in_channels.insert(said.id.clone())
+        return
+    }
     if c.pending_mentions.len() < MAX_PENDING_MENTIONS && !c.pending_mentions.any({ p => p.id == said.id }) {
         c.pending_mentions.push(move said)
     }
