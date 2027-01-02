@@ -217,3 +217,22 @@ test "--from-app-data rejects conflicting server, server-file, device, or data f
     }
     assert (try check_from_app_data_conflicts(with_file)) is .Err(BadArgs { why }) && why.contains("--from-app-data")
 }
+
+test "finish_networks bounds shutdown wait and cancels a stuck task after grace deadline" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let gate = std.sync.Channel.unbounded<()>()
+        defer std.sync.Channel.release(move gate)
+        let began = std.sys.Clock.now()
+        scope {
+            let stuck = fork {
+                match try gate.recv() {
+                    .Ok(_) | .Err(_) => {},
+                }
+            }
+            finish_networks(move stuck, 100_000_000u64)
+            gate.close()
+        }
+        let elapsed_ns = std.sys.Clock.now() - began
+        assert elapsed_ns < 2_000_000_000u64
+    }
+}

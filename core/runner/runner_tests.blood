@@ -1465,3 +1465,182 @@ for line in sys.stdin:
         }
     }
 }
+
+priv layer MonoClock(now_ns: u64): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { now_ns }
+    fn wall() -> std.time.Timestamp { std.sys.Clock.wall() }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { std.sys.Clock.zone_offset(t)? }
+    fn sleep(d: std.time.Duration) { std.sys.Clock.sleep(d) }
+}
+
+test "Desk.is_done finishes within stop_turns_grace_ns when a worker never emits Report.Ended" {
+    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, std.Log.Sim } {
+        let chores = std.sync.Channel.unbounded<Chore>()
+        defer std.sync.Channel.release(move chores)
+        let signals = Signals.new()
+        defer signals.release()
+        let reports = std.sync.Channel.unbounded<(core.domain.ThreadId, Report)>()
+        defer std.sync.Channel.release(move reports)
+        let machine = MachineUpdates.new()
+        defer machine.release()
+        let stopping = std.sync.Atomic.new<bool>(false)
+
+        let w = World.new()?
+        let before = w.snapshot.clone()
+        let before_seq = w.seq
+        let said: core.domain.Event = .MessageAppended {
+            id: core.domain.MessageId.new("m-stuck"),
+            thread_id: chat(),
+            author_id: .Some(ada()),
+            role: "user",
+            content: "Hang forever",
+            parts: [],
+            seq: 1,
+        }
+        let grace_ns: u64 = 150_000_000u64
+        let desk = Desk.new(core.domain.DeviceId.new(LAPTOP), "r-stuck", true, grace_ns)
+        let config = RunnerConfig {
+            base_url: "http://127.0.0.1:1",
+            token: "",
+            device_id: core.domain.DeviceId.new(LAPTOP),
+            workdir: "/tmp",
+            stop_turns_grace_ns: grace_ns,
+        }
+        let _ = desk.hear(.Snapshot { seq: before_seq, snapshot: before }, chores, signals, machine)
+        let _ = desk.hear(.EventBatch { events: [core.domain.SequencedEvent { seq: before_seq + 1, event: said }] }, chores, signals, machine)
+        desk.catch_up(config, chores, signals, machine)
+        // A turn is now active in the coordinator, and no worker will ever send Report.Ended.
+        assert !desk.coordinator.is_idle()
+        provide { MonoClock(1_000u64) } {
+            assert !desk.is_done()
+            stopping.store(true, .Release)
+            desk.catch_up_with_workers(chores, signals, machine, reports, stopping)
+            assert !desk.coordinator.is_idle()
+            assert !desk.is_done()
+        }
+        // Just before grace deadline: still waiting for active turn.
+        provide { MonoClock(1_000u64 + grace_ns - 1u64) } {
+            desk.catch_up_with_workers(chores, signals, machine, reports, stopping)
+            assert !desk.coordinator.is_idle()
+            assert !desk.is_done()
+        }
+        // At grace deadline: Desk.is_done() returns true even though the worker never emitted Report.Ended.
+        provide { MonoClock(1_000u64 + grace_ns) } {
+            assert !desk.coordinator.is_idle()
+            assert desk.is_done()
+        }
+    }
+}
+
+test "Outbox bounds streaming deltas while preserving terminal commands and paces reconnect bursts" {
+    let outbox = Outbox.new("boot-1")
+    let thread_a = core.domain.ThreadId.new("thread-a")
+    let thread_b = core.domain.ThreadId.new("thread-b")
+
+    // Thread A completes while offline: its final assistant message and terminal status must never be dropped.
+    outbox.push(.AppendMessage {
+        id: core.domain.MessageId.new("a-final"),
+        thread_id: thread_a.clone(),
+        author_id: .None,
+        role: "assistant",
+        content: "Final answer for A",
+        parts: [.Text { text: "Final answer for A" }],
+    })
+    outbox.push(.SetThreadStatus { thread_id: thread_a.clone(), status: .Idle })
+    outbox.push(.SetThreadDriverSession {
+        thread_id: thread_a.clone(),
+        session: .Some(core.domain.DriverSession { device_id: laptop(), harness: "claude-code", id: "ses-a" }),
+    })
+    outbox.push(.FireSchedule {
+        target: .Thread { thread_id: thread_a.clone() },
+        window_minute: 42i64,
+        device_id: laptop(),
+    })
+    outbox.push(.AppendMessage {
+        id: core.domain.MessageId.new("wakeup-child-1"),
+        thread_id: thread_a.clone(),
+        author_id: .None,
+        role: "user",
+        content: "Child finished",
+        parts: [.Text { text: "Child finished" }],
+    })
+    outbox.push(.PostChannelMessage {
+        id: core.domain.ChannelMessageId.new("ch-1"),
+        channel_id: core.domain.ChannelId.new("general"),
+        parent_id: .None,
+        author_id: .None,
+        agent_thing_id: .None,
+        content: "Done in channel",
+        parts: [.Text { text: "Done in channel" }],
+    })
+
+    // Flood 2,000 streaming deltas on Thread B, followed by Thread B's final message and terminal status.
+    for i in 0u64..2_000 {
+        outbox.push(.AppendMessage {
+            id: core.domain.MessageId.new("b-delta-$i"),
+            thread_id: thread_b.clone(),
+            author_id: .None,
+            role: "assistant",
+            content: "chunk $i",
+            parts: [.Text { text: "chunk $i" }],
+        })
+    }
+    outbox.push(.AppendMessage {
+        id: core.domain.MessageId.new("b-final"),
+        thread_id: thread_b.clone(),
+        author_id: .None,
+        role: "assistant",
+        content: "Final answer for B",
+        parts: [.Text { text: "Final answer for B" }],
+    })
+    outbox.push(.SetThreadStatus { thread_id: thread_b.clone(), status: .Idle })
+
+    // Outbox length stayed bounded to MAX_OUTBOX_LETTERS.
+    assert outbox.len() <= MAX_OUTBOX_LETTERS
+
+    // Drain in paced batches of MAX_OUTBOX_INFLIGHT, checking that reconnect pacing caps in-flight commands.
+    let first_batch: Vec<str> = []
+    while outbox.next_paced(MAX_OUTBOX_INFLIGHT) is .Some(.Command { req_id, .. }) {
+        first_batch.push(req_id)
+    }
+    assert first_batch.len() == MAX_OUTBOX_INFLIGHT
+    assert outbox.in_flight() == MAX_OUTBOX_INFLIGHT
+    // Further next_paced returns None until at least one command is acked.
+    assert outbox.next_paced(MAX_OUTBOX_INFLIGHT).is_none()
+
+    // Simulate reconnect (send_again resets sent flags) and drain all commands in paced batches.
+    outbox.send_again()
+    assert outbox.in_flight() == 0
+
+    let saw_a_final = false
+    let saw_a_status = false
+    let saw_a_session = false
+    let saw_fire = false
+    let saw_wakeup = false
+    let saw_channel = false
+    let saw_b_final = false
+    let saw_b_status = false
+    let batches: u64 = 0
+    while !outbox.is_empty() {
+        let batch_ids: Vec<str> = []
+        while outbox.next_paced(MAX_OUTBOX_INFLIGHT) is .Some(.Command { req_id, cmd }) {
+            batch_ids.push(req_id)
+            match cmd {
+                .AppendMessage { id, .. } if id == core.domain.MessageId.new("a-final") => saw_a_final = true,
+                .AppendMessage { id, .. } if id == core.domain.MessageId.new("b-final") => saw_b_final = true,
+                .AppendMessage { id, .. } if id == core.domain.MessageId.new("wakeup-child-1") => saw_wakeup = true,
+                .SetThreadStatus { thread_id, status: .Idle } if thread_id == thread_a => saw_a_status = true,
+                .SetThreadStatus { thread_id, status: .Idle } if thread_id == thread_b => saw_b_status = true,
+                .SetThreadDriverSession { thread_id, .. } if thread_id == thread_a => saw_a_session = true,
+                .FireSchedule { window_minute: 42i64, .. } => saw_fire = true,
+                .PostChannelMessage { id, .. } if id == core.domain.ChannelMessageId.new("ch-1") => saw_channel = true,
+                _ => {},
+            }
+        }
+        assert batch_ids.len() > 0 && batch_ids.len() <= MAX_OUTBOX_INFLIGHT
+        batches += 1
+        for req_id in batch_ids { outbox.answered(req_id) }
+    }
+    assert batches > 1
+    assert saw_a_final && saw_a_status && saw_a_session && saw_fire && saw_wakeup && saw_channel && saw_b_final && saw_b_status
+}

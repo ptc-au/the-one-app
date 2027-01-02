@@ -12,6 +12,8 @@ priv const PING_NS: u64 = 20_000_000_000
 priv const SILENT_NS: u64 = 50_000_000_000
 /// How long a stopping runner tries to deliver its last messages.
 priv const GOODBYE_NS: u64 = 5_000_000_000
+/// Upper bound on how long a stopping runner waits for active turns to report ended before forcing teardown.
+priv const STOP_TURNS_GRACE_NS: u64 = 15_000_000_000
 
 priv const MINUTE_NS: i64 = 60_000_000_000
 /// A run that was due while the connection was lost still happens this much later.
@@ -34,6 +36,8 @@ pub struct RunnerConfig {
     pub standby_ns: u64 = 0,
     /// Whether it runs inside the One App, and not as a program of its own.
     pub in_app: bool = true,
+    /// Upper bound on waiting for active turns to end during shutdown.
+    pub stop_turns_grace_ns: u64 = STOP_TURNS_GRACE_NS,
 }
 
 /// Everything a network's thread keeps between connections.
@@ -52,13 +56,14 @@ priv struct Desk {
     coordinator: Coordinator,
     outbox: Outbox,
     stopping_since: Option<u64>,
+    stop_turns_grace_ns: u64,
     // Latest locally probed provider catalog and whether it has been sent on the current connection.
     latest_providers: Option<Vec<core.domain.ServerProvider>>,
     providers_sent: bool,
     updates: Updates,
 }
 
-fn Desk.new(device_id: core.domain.DeviceId, runner_id: str, in_app: bool = true) -> Desk {
+fn Desk.new(device_id: core.domain.DeviceId, runner_id: str, in_app: bool = true, stop_turns_grace_ns: u64 = STOP_TURNS_GRACE_NS) -> Desk {
     Desk {
         runner_id: runner_id.clone(),
         sync: core.wire.ClientSync.new(),
@@ -70,6 +75,7 @@ fn Desk.new(device_id: core.domain.DeviceId, runner_id: str, in_app: bool = true
         coordinator: Coordinator.new(device_id),
         outbox: Outbox.new(runner_id),
         stopping_since: .None,
+        stop_turns_grace_ns,
         latest_providers: .None,
         providers_sent: false,
         updates: Updates.new(device_id, in_app),
@@ -156,9 +162,10 @@ priv fn serve_network(machine: MachineUpdates, config: RunnerConfig, stopping: s
         updater.leave(machine, runner_id)
         updater.release()
     }
+    let allow_loopback = update_allows_loopback()
     scope {
         let update_task = fork {
-            provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), UpdateDriver.Live } { updater.run(machine) }
+            provide { http.ClientFetch(.{ allow_http: allow_loopback, allow_private_ips: allow_loopback }), UpdateDriver.Live } { updater.run(machine) }
         }
         // Everything else in this scope has ended by then, so this only cuts off a download that nobody waits for.
         defer std.tasks.Task.cancel(move update_task)
@@ -204,7 +211,7 @@ priv fn keep_connected(
         std.sys.Random, std.sys.TlsRoots,
     }
 {
-    let desk = Desk.new(config.device_id, runner_id, config.in_app)
+    let desk = Desk.new(config.device_id, runner_id, config.in_app, config.stop_turns_grace_ns)
     let backoff = match try {
         schedule.exponential(schedule.ms(FIRST_RETRY_MS))
             .capped(schedule.ms(LAST_RETRY_MS))?
@@ -314,7 +321,12 @@ priv fn talk(
             desk.look_after_updates(mut link, updater, machine)?
         }
         // A thread may have gone to another device in the meantime, so nothing is said before that is known.
-        while desk.caught_up && desk.outbox.next() is .Some(msg) { link.send(msg)? }
+        // Pace outbound delivery so reconnect bursts don't overwhelm the WebSocket buffer.
+        let sent_this_tick: u64 = 0
+        while desk.caught_up && sent_this_tick < MAX_OUTBOX_INFLIGHT && desk.outbox.next_paced(MAX_OUTBOX_INFLIGHT) is .Some(msg) {
+            link.send(msg)?
+            sent_this_tick += 1
+        }
         if desk.is_done() { return }
         let heard = link.poll(LISTEN_MS)?
         let now = std.sys.Clock.now()
@@ -332,10 +344,13 @@ priv fn talk(
     }
 }
 
-/// A stopping runner is done once its agents have stopped and the server knows, or can't be told.
-priv fn Desk.is_done(d: Desk) -> bool needs { std.sys.Clock } {
+/// A stopping runner is done once its agents have stopped and the server knows (or can't be told),
+/// or once `stop_turns_grace_ns` elapses so a stuck worker cannot hang shutdown indefinitely.
+fn Desk.is_done(d: Desk) -> bool needs { std.sys.Clock } {
     let .Some(since) = d.stopping_since else { return false }
-    d.coordinator.is_idle() && (d.outbox.is_empty() || std.sys.Clock.now() >= since + GOODBYE_NS)
+    let now = std.sys.Clock.now()
+    if now >= since + d.stop_turns_grace_ns { return true }
+    d.coordinator.is_idle() && (d.outbox.is_empty() || now >= since + GOODBYE_NS)
 }
 
 fn Desk.handle_server_msg(
@@ -461,8 +476,9 @@ fn Desk.check_schedules(mut d: Desk, chores: std.sync.Channel<Chore>, signals: S
     let online = d.sync.snapshot.devices.get_view(d.coordinator.device_id) is .Some(device) && device.online
     if !online { return }
     if d.checked_minute is .Some(last) {
-        // Reset after a large backward clock jump (> 60 min, e.g. NTP correction) so schedules don't stall permanently.
-        if minute < last - 60 {
+        // Reset on any backward clock jump (> 1 min, e.g. NTP step) so schedules don't stall;
+        // the server deduplicates already-fired slots via ScheduleAlreadyFired.
+        if minute < last - 1 {
             d.checked_minute = .None
         } else if minute <= last {
             return
@@ -495,7 +511,7 @@ fn Desk.check_schedules(mut d: Desk, chores: std.sync.Channel<Chore>, signals: S
 }
 
 /// Takes in what the workers report, and stops them when the runner has to stop.
-priv fn Desk.catch_up_with_workers(
+fn Desk.catch_up_with_workers(
     mut d: Desk,
     chores: std.sync.Channel<Chore>,
     signals: Signals,

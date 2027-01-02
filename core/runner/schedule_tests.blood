@@ -205,12 +205,17 @@ test "the runner looks at its schedules once a minute in local time, and catches
         provide { WallClock((start + 35) * MINUTE_NS) } {
             assert asked_for(mut restarted, chores, signals) == [start + 30]
         }
-        // Monotonic checked_minute: small backward jitter does not regress checked_minute or re-fire.
-        provide { WallClock((start + 30) * MINUTE_NS) } {
+        // Monotonic checked_minute: 1-minute backward jitter does not regress checked_minute or re-fire.
+        provide { WallClock((start + 34) * MINUTE_NS) } {
             assert asked_for(mut restarted, chores, signals).is_empty()
             assert restarted.checked_minute == .Some(start + 35)
         }
-        // Large backward clock jump (> 60 min, e.g. NTP correction) resets checked_minute so schedules don't stall.
+        // Backward NTP jump (e.g. 15 min) resets checked_minute so schedules don't stall waiting for the clock to catch up.
+        provide { WallClock((start + 20) * MINUTE_NS) } {
+            let _ = asked_for(mut restarted, chores, signals)
+            assert restarted.checked_minute == .Some(start + 20)
+        }
+        // Large backward clock jump (> 60 min) also resets checked_minute.
         provide { WallClock((start - 30) * MINUTE_NS) } {
             let _ = asked_for(mut restarted, chores, signals)
             assert restarted.checked_minute == .Some(start - 30)
@@ -285,5 +290,36 @@ test "a prompt that came while a runner was away still starts a turn when a snap
         let started: u64 = 0
         while chores.try_recv() is .Ok(chore) { if chore is .Run(turn) && turn.text.ends_with("Go") { started += 1 } }
         assert started == 1
+    }
+}
+
+test "a 15-minute backward NTP clock jump resets checked_minute and fires due schedules on the next minute" {
+    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, std.Log.Sim } {
+        let chores = std.sync.Channel.unbounded<Chore>()
+        defer std.sync.Channel.release(move chores)
+        let signals = Signals.new()
+        defer signals.release()
+        let w = World.new()?
+        let _ = w.say("m-1", "user", "Tick")?
+        let _ = w.run(.SetThreadSchedule { thread_id: chat(), cron: .Some("* * * * *") })?
+        let desk = Desk.new(core.domain.DeviceId.new(LAPTOP), "r-ntp")
+        desk.sync.snapshot = w.snapshot.clone()
+        let start = START_NS / MINUTE_NS
+
+        // Fire at start + 40.
+        provide { WallClock((start + 40) * MINUTE_NS) } {
+            assert asked_for(mut desk, chores, signals) == [start + 40]
+            assert desk.checked_minute == .Some(start + 40)
+        }
+        // Step clock backward by 15 minutes to start + 25: checked_minute resets instead of stalling.
+        provide { WallClock((start + 25) * MINUTE_NS) } {
+            let _ = asked_for(mut desk, chores, signals)
+            assert desk.checked_minute == .Some(start + 25)
+        }
+        // On the very next minute (start + 26), the due schedule fires immediately!
+        provide { WallClock((start + 26) * MINUTE_NS) } {
+            assert asked_for(mut desk, chores, signals) == [start + 26]
+            assert desk.checked_minute == .Some(start + 26)
+        }
     }
 }

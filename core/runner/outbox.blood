@@ -1,5 +1,11 @@
 namespace core.runner
 
+/// Soft cap on buffered commands while disconnected. When reached, intermediate streaming deltas are evicted
+/// while terminal/critical commands and final assistant messages are preserved.
+pub const MAX_OUTBOX_LETTERS: u64 = 512
+/// Maximum unacked commands allowed in flight (and sent per tick) to pace reconnect bursts.
+pub const MAX_OUTBOX_INFLIGHT: u64 = 32
+
 priv struct Letter { req_id: str, cmd: core.domain.Command, sent: bool }
 
 /// Commands for one server, in order, each kept until the server answers it. Sending one again is harmless, because the
@@ -15,7 +21,60 @@ pub fn Outbox.new(boot_nonce: str) -> Outbox { Outbox { boot_nonce: boot_nonce.c
 
 pub fn Outbox.is_empty(o: Outbox) -> bool { o.letters.len() == 0 }
 
+pub fn Outbox.len(o: Outbox) -> u64 { o.letters.len() }
+
+pub fn Outbox.in_flight(o: Outbox) -> u64 {
+    let n: u64 = 0
+    for one in o.letters { if one.sent { n += 1 } }
+    n
+}
+
+priv fn is_streaming_delta(cmd: core.domain.Command) -> Option<core.domain.ThreadId> {
+    let .AppendMessage { id, thread_id, role: "assistant", parts, .. } = cmd else { return .None }
+    if is_wakeup(id) { return .None }
+    for part in parts {
+        match part {
+            .Text { .. } | .ToolCall { .. } => {},
+            _ => return .None,
+        }
+    }
+    .Some(thread_id.clone())
+}
+
+priv fn has_later_assistant_msg(letters: [Letter], after: u64, thread_id: core.domain.ThreadId, incoming: Option<core.domain.ThreadId>) -> bool {
+    if incoming is .Some(inc) && inc == thread_id { return true }
+    for j in (after + 1)..letters.len() {
+        if letters[j].cmd is .AppendMessage { thread_id: t, role: "assistant", .. } && t == thread_id {
+            return true
+        }
+    }
+    false
+}
+
 pub fn Outbox.push(mut o: Outbox, move cmd: core.domain.Command) {
+    if o.letters.len() >= MAX_OUTBOX_LETTERS {
+        let incoming_thread: Option<core.domain.ThreadId> = match cmd {
+            .AppendMessage { thread_id, role: "assistant", .. } => .Some(thread_id.clone()),
+            _ => .None,
+        }
+        let drop_id: Option<str> = .None
+        // Prefer evicting an unsent intermediate streaming delta; fall back to any droppable delta.
+        for pass in 0u64..2 {
+            for i in 0..o.letters.len() {
+                if pass == 0 && o.letters[i].sent { continue }
+                if is_streaming_delta(o.letters[i].cmd) is .Some(tid)
+                    && has_later_assistant_msg(o.letters.view_of(), i, tid, incoming_thread)
+                {
+                    drop_id = .Some(o.letters[i].req_id.clone())
+                    break
+                }
+            }
+            if drop_id.is_some() { break }
+        }
+        if drop_id is .Some(req_id) {
+            o.letters.retain { one => one.req_id != req_id }
+        }
+    }
     o.count += 1
     o.letters.push(Letter { req_id: "r-${o.boot_nonce}-${o.count}", cmd, sent: false })
 }
@@ -25,6 +84,12 @@ pub fn Outbox.next(mut o: Outbox) -> Option<core.wire.ClientMsg> {
     let .Some(i) = o.letters.find_index { one => !one.sent } else { return .None }
     o.letters[i].sent = true
     .Some(.Command { req_id: o.letters[i].req_id.clone(), cmd: o.letters[i].cmd.clone() })
+}
+
+/// The next command to send if fewer than `max_in_flight` commands are currently unacked.
+pub fn Outbox.next_paced(mut o: Outbox, max_in_flight: u64 = MAX_OUTBOX_INFLIGHT) -> Option<core.wire.ClientMsg> {
+    if o.in_flight() >= max_in_flight { return .None }
+    o.next()
 }
 
 pub fn Outbox.answered(mut o: Outbox, req_id: str) {

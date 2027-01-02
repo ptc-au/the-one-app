@@ -29,6 +29,7 @@ priv fn serve_app(base: core.runner.RunnerConfig, signals: std.sys.SignalWatcher
                     runners = core.runner.keep_runners(move runners, [c.base_url.clone() for c in configs], CLOSE_MS)
                     for config in configs {
                         if core.runner.has_runner(runners.view_linear(), config) { continue }
+                        runners = core.runner.reap_runners(move runners, CLOSE_MS)
                         let job = core.runner.post_job(jobs, config)
                         let task = fork { core.runner.run_job_on(machine, jobs) }
                         runners.push_linear(core.runner.LocalRunner.new(move job, move task))

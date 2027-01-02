@@ -17,6 +17,9 @@ pub struct RunnerArgs {
 
 /// How often the process looks whether its networks are done.
 priv const QUIT_CHECK_NS: u64 = 250_000_000
+/// Upper bound on waiting for network tasks after SIGINT/SIGTERM before cancelling them.
+priv const STOP_GRACE_NS: u64 = 20_000_000_000
+priv const STOP_POLL_MS: i64 = 20
 priv const SERVER_ENV: str = "ONE_RUNNER_SERVER"
 priv const GROUP_OTHER_MASK: u16 = 63u16
 priv const MAX_SERVER_FILE_BYTES: u64 = 65_536
@@ -81,9 +84,22 @@ priv fn start(args: RunnerArgs)
             // Once newer runners took every device over, nothing is left to run.
             let quit = try { while !networks.is_finished() && std.sys.Signals.wait(signals, .Some(QUIT_CHECK_NS))?.is_none() {} }
             stopping.store(true, .Release)
-            networks.join_ok()
+            finish_networks(move networks, STOP_GRACE_NS)
             quit?
         }
+    }
+}
+
+/// Waits up to `grace_ns` for `networks` to finish cleanly after shutdown is requested, then cancels it.
+priv fn finish_networks(move networks: std.tasks.Task<(), std.tasks.NoError>, grace_ns: u64) needs { std.tasks.Tasks, std.sys.Clock } {
+    let until = std.sys.Clock.now() + grace_ns
+    while !networks.is_finished() && std.sys.Clock.now() < until {
+        std.tasks.sleep(std.time.millis(STOP_POLL_MS)) catch { std.tasks.Cancelled { .. } => break }
+    }
+    if networks.is_finished() {
+        networks.join_ok()
+    } else {
+        std.tasks.Task.cancel(move networks)
     }
 }
 

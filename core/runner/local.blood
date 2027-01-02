@@ -32,10 +32,11 @@ pub fn post_job(jobs: std.sync.Channel<std.sync.Shared<Job>>, config: RunnerConf
 }
 
 /// Whether one of these already runs the network's threads. A runner with the device or token that the network was
-/// joined with before is told to stop.
+/// joined with before is told to stop. Finished runners (e.g. replaced by a newer runner) are ignored.
 pub fn has_runner(runners: [LocalRunner], config: RunnerConfig) -> bool {
     let found = false
     for i in 0..runners.len() {
+        if runners[i].task.is_finished() { continue }
         let current = runners[i].job.with { job =>
             if job.config.base_url != config.base_url || job.stopping.load(.Acquire) { return false }
             let same = job.config.device_id == config.device_id && job.config.token == config.token
@@ -71,14 +72,17 @@ pub fn run_job_on(machine: MachineUpdates, jobs: std.sync.Channel<std.sync.Share
     std.sync.Shared.release(move job)
 }
 
-/// Stops and removes the runners of networks that aren't in `urls`, so that one that is joined again gets a fresh one.
+/// Stops and removes the runners of networks that aren't in `urls`, as well as any finished or stopping runners,
+/// so that one that is joined again or rotated gets a fresh one without leaking old tasks.
 pub fn keep_runners(move runners: Vec<LocalRunner>, urls: Vec<str>, wait_ms: i64) -> Vec<LocalRunner>
     needs { std.tasks.Tasks, std.sys.Clock }
 {
     let kept = Vec.new_linear<LocalRunner>()
     let to_stop = Vec.new_linear<LocalRunner>()
     for runner in move runners {
-        let wanted = runner.job.with { job => urls.contains(job.config.base_url) }
+        let wanted = !runner.task.is_finished() && runner.job.with { job =>
+            !job.stopping.load(.Acquire) && urls.contains(job.config.base_url)
+        }
         if wanted {
             kept.push_linear(move runner)
         } else {
@@ -86,6 +90,25 @@ pub fn keep_runners(move runners: Vec<LocalRunner>, urls: Vec<str>, wait_ms: i64
         }
     }
     stop_runners(move to_stop, wait_ms)
+    kept
+}
+
+/// Joins and removes runners whose tasks have already finished or have been marked `stopping`, waiting up to `wait_ms`
+/// for stopping ones without touching healthy runners.
+pub fn reap_runners(move runners: Vec<LocalRunner>, wait_ms: i64) -> Vec<LocalRunner>
+    needs { std.tasks.Tasks, std.sys.Clock }
+{
+    let kept = Vec.new_linear<LocalRunner>()
+    let to_reap = Vec.new_linear<LocalRunner>()
+    for runner in move runners {
+        let dead_or_stopping = runner.task.is_finished() || runner.job.with { job => job.stopping.load(.Acquire) }
+        if dead_or_stopping {
+            to_reap.push_linear(move runner)
+        } else {
+            kept.push_linear(move runner)
+        }
+    }
+    stop_runners(move to_reap, wait_ms)
     kept
 }
 

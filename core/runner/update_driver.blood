@@ -169,6 +169,18 @@ priv fn read_releases() -> Releases needs { http.Client, std.sys.Env } fails { U
     Releases.from_manifest(found)?
 }
 
+/// Whether `url` explicitly targets this computer's loopback address.
+priv fn is_loopback_url(url: str) -> bool {
+    let .Ok(at) = try http.parse_url(url) else { return false }
+    LOOPBACK_HOSTS.any({ host => at.host == host })
+}
+
+/// Whether `ONE_RELEASES_URL` is explicitly a loopback URL. Only then may `UpdateDriver.Live` use HTTP / private IPs;
+/// all non-loopback update fetches must enforce HTTPS-only and public-IP-only (blocking downgrade & private-IP redirects).
+priv fn update_allows_loopback() -> bool needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty(RELEASES_URL) is .Some(url) { is_loopback_url(url) } else { false }
+}
+
 /// Whether nobody on the way can change what comes from `url`.
 priv fn is_safe_releases_url(url: str) -> bool {
     let .Ok(at) = try http.parse_url(url) else { return false }

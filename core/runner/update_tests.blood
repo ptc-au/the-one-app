@@ -703,3 +703,61 @@ test "installed_version accepts matching lines and rejects conflicting ONE_UPDAT
     assert (try installed_version("ONE_UPDATE_INSTALLED_VERSION=0.2.4\nONE_UPDATE_INSTALLED_VERSION=0.2.4\n")) == .Ok(.Some("0.2.4"))
     assert (try installed_version("ONE_UPDATE_INSTALLED_VERSION=0.2.4\nONE_UPDATE_INSTALLED_VERSION=0.2.3\n")) is .Err(UpdateFailed { .. })
 }
+
+test "UpdateDriver.Live enforces strict HTTPS/public-IP ClientFetch unless ONE_RELEASES_URL is loopback" {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Disabled, http.LiteralLookup } {
+        // Default / non-loopback HTTPS URLs must NOT enable allow_http / allow_private_ips.
+        let env_none = std.sys.Env.snapshot().unset(RELEASES_URL)
+        provide { std.sys.Env.Fixed(env_none) } { assert !update_allows_loopback() }
+
+        let env_https = std.sys.Env.snapshot().set(RELEASES_URL, "https://releases.example/latest.json")?
+        provide { std.sys.Env.Fixed(env_https.clone()) } { assert !update_allows_loopback() }
+
+        // Explicit loopback URLs allow loopback fetches for local testing.
+        for loopback in ["http://127.0.0.1:8080/latest.json", "http://localhost/latest.json", "http://[::1]:8080/latest.json"] {
+            let env_lb = std.sys.Env.snapshot().set(RELEASES_URL, loopback)?
+            provide { std.sys.Env.Fixed(env_lb) } { assert update_allows_loopback() }
+        }
+
+        // Start a local HTTP server serving a JSON manifest on 127.0.0.1.
+        let srv = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move srv)
+        let port = std.sys.Net.local_port(srv)?
+        let loopback_url = "http://127.0.0.1:$port/latest.json"
+
+        // Strict ClientFetch (non-loopback ONE_RELEASES_URL) rejects HTTP and private-IP fetches.
+        provide { std.sys.Env.Fixed(env_https) } {
+            let allow_lb = update_allows_loopback()
+            assert !allow_lb
+            provide { http.ClientFetch(.{ allow_http: allow_lb, allow_private_ips: allow_lb }) } {
+                assert fetch_json<Map<str, str>>(loopback_url).is_none()
+                assert fetch_json<Map<str, str>>("https://127.0.0.1:$port/latest.json").is_none()
+                assert fetch_json<Map<str, str>>("http://169.254.169.254/latest.json").is_none()
+            }
+        }
+
+        // Loopback ONE_RELEASES_URL enables loopback ClientFetch and succeeds against the local server.
+        let env_loopback = std.sys.Env.snapshot().set(RELEASES_URL, loopback_url)?
+        provide { std.sys.Env.Fixed(env_loopback) } {
+            let allow_lb = update_allows_loopback()
+            assert allow_lb
+            scope {
+                let accept_task = fork {
+                    if (try std.sys.Net.accept(srv)) is .Ok(conn) {
+                        let buf = std.bytes.Bytes.from_vec([0u8 for _ in 0..4096u64])
+                        let _ = try std.sys.Net.recv(conn, mut buf)
+                        let body = "{\"one-app\":\"9.2.0\"}"
+                        let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"
+                        let _ = try std.sys.Net.send(conn, std.bytes.of_str(resp).view_of())
+                        std.sys.Net.close_quiet(move conn)
+                    }
+                }
+                provide { http.ClientFetch(.{ allow_http: allow_lb, allow_private_ips: allow_lb }) } {
+                    let fetched = fetch_json<Map<str, str>>(loopback_url)
+                    assert fetched is .Some(m) && m.get_cloned("one-app") == .Some("9.2.0")
+                }
+                accept_task.join_ok()
+            }
+        }
+    }
+}
