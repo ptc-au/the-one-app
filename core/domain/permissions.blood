@@ -121,6 +121,13 @@ pub fn has_global_admin(snap: Snapshot) -> bool {
     false
 }
 
+/// The role someone was given in the workspace or above it, up to the nearest private one. Without an Admin's reach into
+/// private workspaces from above.
+pub fn local_workspace_role(snap: Snapshot, person_id: PersonId, ws_id: WorkspaceId) -> Role {
+    let (local_role, _) = resolve_workspace_role(snap, person_id, ws_id)
+    local_role
+}
+
 /// True when `person_id` only has `Role.Admin` on `ws_id` via an ancestor above a `Private`
 /// boundary, with no direct or non-crossing grant on `ws_id` itself.
 pub fn is_inherited_admin_only(snap: Snapshot, person_id: PersonId, ws_id: WorkspaceId) -> bool {

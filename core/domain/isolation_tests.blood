@@ -66,12 +66,23 @@ test "an Admin from above can't open someone's private workspace to get onto the
     act(mut snap, "eve", send_laptop("eve", shed))?
     for cmd in [
         share(home, "ann", .Admin), share(shed, "ann", .Participant), Command.SetWorkspacePrivate { id: home.clone(), private: false },
-        .MoveWorkspace { id: shed, new_parent_id: root.clone() }, send_laptop("eve", root), send_laptop("eve", home_of("ann")),
+        .MoveWorkspace { id: shed.clone(), new_parent_id: root.clone() }, send_laptop("eve", root), send_laptop("eve", home_of("ann")),
     ] { assert refused(snap, "ann", cmd) is .Some(.Forbidden { .. }) }
-    // Taking a role away gets nobody in, and a private workspace without someone's device is Ann's to open.
+    // Taking a role away gets nobody in.
     assert refused(snap, "ann", share(home, "ed", .None)).is_none()
+
+    // With nothing in it, it still waits for Eve's next device. Another private workspace without a device is Ann's to open.
     act(mut snap, "eve", send_laptop("eve", root))?
-    assert refused(snap, "ann", share(home, "ann", .Editor)).is_none()
+    act(mut snap, "eve", .CreateWorkspace { id: WorkspaceId.new("plans"), parent_id: root.clone(), name: "Plans", private: true })?
+    for cmd in [
+        share(home, "ann", .Editor), share(home, "ed", .Viewer), share(shed, "ann", .Participant), Command.SetWorkspacePrivate { id: home.clone(), private: false },
+        .MoveWorkspace { id: shed, new_parent_id: root.clone() },
+    ] { assert refused(snap, "ann", cmd) is .Some(.Forbidden { .. }) && refused(snap, "eve", cmd).is_none() }
+    assert refused(snap, "ann", share(WorkspaceId.new("plans"), "ann", .Editor)).is_none()
+    act(mut snap, "eve", join_of("eve", "eve-desk"))?
+    decide_and_apply(mut snap, .SetDeviceOnline { id: DeviceId.new("eve-desk"), online: true })?
+    assert snap.devices.get(DeviceId.new("eve-desk"))?.workspace_id == home
+    for name in ["ann", "ed"] { assert refused(snap, name, run_on("x", name, DeviceId.new("eve-desk"), root)) is .Some(.DeviceNotAccessible { .. }) }
 }
 
 test "a device is shared once its owner says so" {
@@ -286,12 +297,35 @@ test "an AI Agent outside a private workspace isn't scheduled onto someone's dev
     }
 }
 
-test "an Editor can't get to what is private in a workspace by moving all of it into their own" {
+test "an Editor can't take over a shared workspace by moving it into their own" {
     let snap = neighbours()?
-    let (team, den) = (in_team(), WorkspaceId.new("den"))
-    act(mut snap, "ed", .CreateWorkspace { id: den.clone(), parent_id: WorkspaceId.global(), name: "Den", private: true })?
+    let (root, team, den, open) = (WorkspaceId.global(), in_team(), WorkspaceId.new("den"), WorkspaceId.new("open"))
+    act(mut snap, "ann", make_thing("doc", "team", .None))?
+    act(mut snap, "ed", .CreateWorkspace { id: den.clone(), parent_id: root.clone(), name: "Den", private: true })?
+    act(mut snap, "ann", make_ws("open", "global"))?
+    act(mut snap, "ann", share(open, "ed", .Admin))?
+    // Ed would run it in both, whether or not anyone else gets to read it.
+    for to in [den.clone(), open] {
+        let take: Command = .MoveWorkspace { id: team.clone(), new_parent_id: to.clone() }
+        assert refused(snap, "ed", take) == .Some(.AdminRequired { workspace_id: team.clone() })
+        let shared = snap.clone()
+        act(mut shared, "ed", share(to, "mal", .Viewer))?
+        assert refused(shared, "ed", take) == .Some(.AdminRequired { workspace_id: team.clone() }) && refused(shared, "ann", take).is_none()
+    }
+    // One that Ed is the Admin of goes there, and a shared one goes where everyone keeps the role that they have.
+    act(mut snap, "ed", .CreateWorkspace { id: WorkspaceId.new("cart"), parent_id: team.clone(), name: "Cart", private: true })?
+    decide_and_apply(mut snap, make_ws("annex", "global"))?
+    for cmd in [Command.MoveWorkspace { id: WorkspaceId.new("cart"), new_parent_id: den }, .MoveWorkspace { id: team, new_parent_id: WorkspaceId.new("annex") }] {
+        assert refused(snap, "ed", cmd).is_none()
+    }
+}
+
+test "an Editor can't move a workspace that holds what only its Admins get to" {
+    let snap = neighbours()?
+    let team = in_team()
     act(mut snap, "ed", make_ws("room", "team"))?
-    let take: Command = .MoveWorkspace { id: team.clone(), new_parent_id: den }
+    decide_and_apply(mut snap, make_ws("annex", "global"))?
+    let take: Command = .MoveWorkspace { id: team.clone(), new_parent_id: WorkspaceId.new("annex") }
     assert refused(snap, "ed", take).is_none()
     for cmd in [
         send_laptop("eve", WorkspaceId.new("room")), Command.CreateWorkspace { id: WorkspaceId.new("safe"), parent_id: team.clone(), name: "Safe", private: true },
@@ -302,4 +336,89 @@ test "an Editor can't get to what is private in a workspace by moving all of it 
         assert refused(used, "ed", take) == .Some(.AdminRequired { workspace_id: team.clone() })
         assert refused(used, "ann", .MoveWorkspace { id: team.clone(), new_parent_id: home_of("ann") }).is_none()
     }
+}
+
+test "only a runner that hears a private channel takes a scheduled run in it" {
+    let snap = neighbours()?
+    let team = in_team()
+    for cmd in [box_in("team-box", .None, team), box_in("ed-box", .Some("ed"), team), box_in("ann-box", .Some("ann"), team)] { decide_and_apply(mut snap, cmd)? }
+    decide_and_apply(mut snap, .CreateThing {
+        id: ThingId.new("helper"), workspace_id: team.clone(), kind: AGENT_KIND, name: "Helper", override_of: .None, disabled: false,
+        payload_json: std.json.encode(AgentConfig {
+            handle: "helper", instructions: "", harness: "codex",
+            schedules: [AgentSchedule { id: "on", cron_label: "Every hour", prompt: "Sum up", channel_id: .Some(hush()), enabled: true }],
+        }),
+    })?
+    for private in [true, false] {
+        let used = snap.clone()
+        decide_and_apply(mut used, .CreateChannel { id: hush(), workspace_id: team.clone(), name: "hush", topic: "", private })?
+        for (id, hears) in [("team-box", !private), ("ed-box", !private), ("ann-box", true)] {
+            let device = DeviceId.new(id)
+            let fired = run_as(used, .Runner(device.clone()), .FireSchedule { target: .Agent { thing_id: ThingId.new("helper"), schedule_id: "on" }, window_minute: 0, device_id: device })
+            assert if hears { fired.is_ok() } else { refusal(fired) == .Some(.ChannelNotFound { id: hush() }) }
+        }
+    }
+}
+
+test "a person whose ID leaves no room for a private workspace's joins only into a shared one" {
+    let snap = neighbours()?
+    let longest = MAX_ID_BYTES - PERSONAL_PREFIX.len()
+    for (length, fits) in [(longest, true), (longest + 1, false), (MAX_ID_BYTES, false)] {
+        let name = "p".repeat(length)
+        let alone = run_as(snap, .Person(who(name)), join_of(name, "mac"))
+        assert if fits { alone.is_ok() } else { refusal(alone) is .Some(.InvalidPayload { .. }) }
+        assert run_as(snap, .Person(who(name)), join_of(name, "mac", .Some(in_team()))).is_ok()
+    }
+}
+
+test "an Admin of the network who is given a lower role in a private workspace gets that role on the devices in it" {
+    let snap = neighbours()?
+    let (root, home) = (WorkspaceId.global(), home_of("eve"))
+    decide_and_apply(mut snap, .CreateGroup { id: GroupId.new("crew"), name: "Crew" })?
+    decide_and_apply(mut snap, .AddGroupMember { group_id: GroupId.new("crew"), person_id: who("ann") })?
+    for role in [Role.Viewer, .Participant, .Editor, .Admin] {
+        for subject in [GrantSubject.Person(who("ann")), .Group(GroupId.new("crew"))] {
+            let shared = snap.clone()
+            act(mut shared, "eve", .SetRoleGrant { target: .Workspace(home.clone()), subject: subject.clone(), role })?
+            assert refused(shared, "ann", run_on("x", "ann", laptop_of("eve"), root)).is_none() == can_participate(role)
+            for cmd in [
+                share(home, "ann", .Admin), share(home, "ed", .Participant), Command.SetWorkspacePrivate { id: home.clone(), private: false },
+                send_laptop("eve", root), send_laptop("eve", home_of("ann")),
+            ] { assert if role == .Admin { refused(shared, "ann", cmd).is_none() } else { refused(shared, "ann", cmd) is .Some(.Forbidden { .. }) } }
+        }
+    }
+}
+
+priv fn take(id: ThingId, to: WorkspaceId) -> Command { .MoveThing { id: id.clone(), workspace_id: to.clone() } }
+
+test "an Editor can't take a shared Thing or thread into their own workspace, and people take their own device back" {
+    let snap = neighbours()?
+    let (root, team, den, open) = (WorkspaceId.global(), in_team(), WorkspaceId.new("den"), WorkspaceId.new("open"))
+    for cmd in [
+        make_thing("doc", "team", .None), run_on("talk", "ann", laptop_of("ann"), team), make_ws("open", "global"), make_ws("annex", "global"),
+        .CreateThing { id: ThingId.new("key"), workspace_id: team.clone(), kind: SECRET_KIND, name: "Key", payload_json: "{}", override_of: .None, disabled: false },
+    ] { act(mut snap, "ann", cmd)? }
+    decide_and_apply(mut snap, box_in("box", .None, team))?
+    act(mut snap, "ann", share(open, "ed", .Admin))?
+    act(mut snap, "ed", .CreateWorkspace { id: den.clone(), parent_id: root.clone(), name: "Den", private: true })?
+    for to in [den.clone(), open] {
+        let shared = snap.clone()
+        act(mut shared, "ed", share(to, "mal", .Viewer))?
+        for cmd in [
+            take(ThingId.new("doc"), to), take(ThingId.new("key"), to), take(ThingId.for_device(DeviceId.new("box")), to),
+            Command.MoveThread { id: ThreadId.new("talk"), workspace_id: to.clone() },
+        ] {
+            for at in [snap.clone(), shared.clone()] {
+                assert refused(at, "ed", cmd) == .Some(.AdminRequired { workspace_id: team.clone() }) && refused(at, "ann", cmd).is_none()
+            }
+        }
+    }
+    // Where everyone keeps the role that they have, an Editor moves them as before.
+    for cmd in [take(ThingId.new("doc"), WorkspaceId.new("annex")), .MoveThread { id: ThreadId.new("talk"), workspace_id: WorkspaceId.new("annex") }] {
+        assert refused(snap, "ed", cmd).is_none()
+    }
+    act(mut snap, "eve", send_laptop("eve", team))?
+    assert refused(snap, "ed", send_laptop("eve", den)) == .Some(.AdminRequired { workspace_id: team })
+    act(mut snap, "eve", send_laptop("eve", home_of("eve")))?
+    assert snap.devices.get(laptop_of("eve"))?.workspace_id == home_of("eve")
 }

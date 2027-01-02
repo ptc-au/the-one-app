@@ -259,7 +259,7 @@ pub fn builtin_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
         ),
         mcp.Tool.new(
             "thing_move",
-            "Move a Thing to another workspace. Moving the Thing of a device moves the device. Needs the role Editor or Admin in both workspaces, and Admin to move someone else's device or to take something out of a private workspace.",
+            "Move a Thing to another workspace. Moving the Thing of a device moves the device. Needs the role Editor or Admin in both workspaces, and Admin where it is to move someone else's device, or to take anything but your own device out of or into a private workspace, or to where someone has a higher role.",
             schema<ThingMoveArgs>()?,
         ),
         mcp.Tool.new(
@@ -289,7 +289,7 @@ pub fn builtin_tools() -> Vec<mcp.Tool> fails { mcp.Error } {
         ),
         mcp.Tool.new(
             "thread_move",
-            "Move a thread to another workspace, with the threads it delegated. Needs the role Participant or higher in both workspaces, and Admin to take it out of a private one.",
+            "Move a thread to another workspace, with the threads it delegated. Needs the role Participant or higher in both workspaces, and Admin where it is to take it out of or into a private one, or to where someone has a higher role.",
             schema<ThreadMoveArgs>()?,
         ),
         mcp.Tool.new(

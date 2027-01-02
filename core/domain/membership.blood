@@ -67,6 +67,7 @@ priv const PERSONAL_PREFIX: str = "personal-"
 priv fn personal_workspace(snap: Snapshot, person: PersonId) -> Result<(WorkspaceId, Vec<Event>), DomainError> {
     let id = WorkspaceId.new("$PERSONAL_PREFIX${person.as_str()}")
     if snap.workspaces.contains(id) { return .Ok((id, [])) }
+    require_id(id.as_str(), "workspace_id")?
     let root = WorkspaceId.global()
     require_participant(snap, person, root, .WorkspaceNotFound { id: root.clone() })?
     .Ok((id.clone(), [

@@ -26,8 +26,9 @@ pub fn is_device_usable(
     require_device_access(snap, device_id, actor, thread_ws)
 }
 
-/// Whether `actor` may use the device: it is theirs, or they take part in the workspace that it is in. An Admin who only
-/// reaches that workspace from above a private one may manage the device, but runs nothing on it. What nobody asked for, such
+/// Whether `actor` may use the device: it is theirs, or they take part in the workspace that it is in. An Admin who
+/// reaches into a private workspace from above may manage the device, but runs nothing on it unless they were given a role
+/// there that does. What nobody asked for, such
 /// as a schedule of an AI Agent, runs on the devices of its own workspace and the ones above it. The device may be offline.
 pub fn require_device_access(
     snap: Snapshot,
@@ -40,7 +41,7 @@ pub fn require_device_access(
     }
     let has_access = match actor {
         .Some(person) => (dev.owner_id == .Some(person.clone()) && is_active(snap, person))
-            || (can_participate(effective_workspace_role(snap, person, dev.workspace_id)) && !is_inherited_admin_only(snap, person, dev.workspace_id)),
+            || can_participate(local_workspace_role(snap, person, dev.workspace_id)),
         .None => workspace_ancestors(snap, thread_ws).contains(dev.workspace_id),
     }
     if has_access && !is_effectively_archived(snap, dev.workspace_id) { return .Ok(()) }

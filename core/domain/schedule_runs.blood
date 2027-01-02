@@ -117,6 +117,10 @@ priv fn fire_agent(
         && !workspace_ancestors(snap, agent.workspace_id).contains(device.workspace_id) {
         return .Err(.DeviceNotAccessible { id: device_id.clone(), workspace_id })
     }
+    // A runner that can't post the run in its channel doesn't use up the window for one that can.
+    if schedule.channel_id is .Some(channel) && !sight_of_runner(snap, device_id).has_channel(snap, channel) {
+        return .Err(.ChannelNotFound { id: channel.clone() })
+    }
     let prompt = schedule.prompt.trim().clone()
     require_non_empty(prompt, "prompt")?
     let target = ScheduleTarget.Agent { thing_id: id.clone(), schedule_id: schedule_id.clone() }
