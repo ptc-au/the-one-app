@@ -54,13 +54,14 @@ priv fn start(args: Args)
     }
     let dir = data_dir(args)?
     std.sys.Fs.make_dir_all(dir)?
-    ensure_healthy_cache_db("$dir/networks.db")
+    let db_path = "$dir/networks.db"
+    ready_cache_db(db_path)?
     let started_in = std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => "/" }
     let workdir = resolve_workdir(args.workdir, started_in, dir)?
     std.sys.Process.ignore_sigpipe()
     provide {
         log.File(.{ path: "$dir/desktop.log", max_bytes: MAX_LOG_BYTES, keep: 1 }), std.sys.Env.Fixed(agent_env()?),
-        sql.sqlite.Open("$dir/networks.db", .{}), http.DnsLookup, tls.Unaudited,
+        sql.sqlite.Open(db_path, .{}), http.DnsLookup, tls.Unaudited,
     } {
         // A server on this computer or at home is often plain http.
         provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } { run(args, dir, workdir)? }
@@ -158,6 +159,14 @@ pub fn classify_sql_error_as_corrupt(err: sql.Error, db_path: str) -> Option<str
         return .Some(msg)
     }
     .None
+}
+
+/// Has a healthy cache at `db_path` that only its owner can read, whether it is there already, new, or made again after damage.
+priv fn ready_cache_db(db_path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError } {
+    // First, so that a damaged cache is private before it is set aside under another name.
+    core.client.prepare_private_cache_db(db_path)?
+    ensure_healthy_cache_db(db_path)
+    core.client.prepare_private_cache_db(db_path)?
 }
 
 /// Checks if `db_path` opens and migrates cleanly; ONLY on genuine SQLite corruption renames it

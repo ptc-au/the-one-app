@@ -204,11 +204,11 @@ priv fn coalesce_coding_events(move cevs: Vec<CodingEvent>) -> Vec<CodingEvent> 
     let out: Vec<CodingEvent> = []
     Vec.drain_with(move cevs) { move ev =>
         match ev {
-            .TermSnap { network, workspace, term_id, .. } => {
+            .TermSnap { key, term_id, .. } => {
                 let found: Option<u64> = .None
                 for i in 0..out.len() {
-                    if out[i] is .TermSnap { network: n, workspace: ws, term_id: tid, .. }
-                        && n == network && ws == workspace && tid == term_id
+                    if out[i] is .TermSnap { key: k, term_id: tid, .. }
+                        && k == key && tid == term_id
                     {
                         found = .Some(i)
                         break
@@ -312,7 +312,7 @@ priv fn stop_worker_for_network(move workers: Vec<Worker>, network: core.client.
     kept
 }
 
-/// The folder whose changes are meant. A thread's worktree is looked for where the runner keeps it, and never where the
+/// The folder that Changes or a terminal works in. A thread's worktree is looked for where the runner keeps it, and never where the
 /// network says that it is.
 priv fn changes_dir(model: app.ui.App, key: app.ui.WorkspaceKey, dir: str, workdir: str) -> str {
     let .Some(thread) = key.worktree else { return workdir.clone() }
@@ -457,15 +457,8 @@ priv fn carry_out(
             .RunGit { key, step } => {
                 let _ = git_asks.send(GitAsk { key: key.clone(), step: step.clone(), workdir: changes_dir(model, key, dir, workdir) })
             },
-            .TerminalOpen { network, workspace, term_id, rows, cols } => {
-                let _ = term_asks.send(.Open {
-                    network: network.clone(),
-                    workspace: workspace.clone(),
-                    term_id,
-                    workdir: workdir.clone(),
-                    rows,
-                    cols,
-                })
+            .TerminalOpen { key, term_id, rows, cols } => {
+                let _ = term_asks.send(.Open { key: key.clone(), term_id, workdir: changes_dir(model, key, dir, workdir), rows, cols })
             },
             .TerminalInput { term_id, data, .. } => {
                 let _ = term_asks.send(.Input { term_id, data: data.clone() })

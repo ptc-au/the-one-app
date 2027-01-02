@@ -1337,7 +1337,7 @@ test "Wave 3: split Terminal right-pane typing routes to right PTY, composer cle
     let right_tid = 0u64
     let left_resized_narrow = false
     for e in split_eff {
-        if e is .TerminalOpen { workspace, term_id, .. } && workspace == ws("mobile") { right_tid = term_id }
+        if e is .TerminalOpen { key, term_id, .. } && key.workspace == ws("mobile") { right_tid = term_id }
         if e is .TerminalResize { term_id, cols, .. } && term_id == left_tid && cols < left_cols_full { left_resized_narrow = true }
     }
     assert right_tid > 0u64 && right_tid != left_tid && left_resized_narrow
@@ -4848,4 +4848,216 @@ test "desktop sidebar rows preserve keyboard focus, screen-reader activation, an
     assert s.scene.focused() == pinned_s3_id
     s.point(.Activate { id: pinned_s3_id }, .Left)
     assert s.app.state.view == .Thread { network: acme_id(), id: chat("s3") }
+}
+
+/// Gives a thread of Acme a worktree on this computer.
+priv fn with_worktree(mut s: Screen, id: str) {
+    let .Some(t) = s.app.state.networks[0].snapshot().threads.get_cloned(chat(id)) else { assert false; return }
+    let device = s.app.state.networks[0].device_id.clone()
+    s.app.state.networks[0].sync.snapshot.threads.insert(chat(id), core.domain.Thread {
+        workspace_id: ws("mobile"), branch: .Some("b-$id"), worktree_path: .Some("/data/one-worktrees/0/$id"), device_id: .Some(device), ..t
+    })
+}
+
+priv fn terminal_page(thread: Option<str>) -> core.client.ActiveView {
+    let id: Option<core.domain.ThreadId> = match thread { .Some(t) => .Some(chat(t)), .None => .None }
+    .Tool { network: acme_id(), workspace: ws("mobile"), thread: id, tool: .Terminal }
+}
+
+priv fn terminal_key(thread: Option<str>) -> WorkspaceKey {
+    let id: Option<core.domain.ThreadId> = match thread { .Some(t) => .Some(chat(t)), .None => .None }
+    WorkspaceKey { network: acme_id(), workspace: ws("mobile"), worktree: id }
+}
+
+/// The terminals that the app opened and closed since it was last asked.
+priv fn terminal_steps(mut s: Screen) -> (Vec<(WorkspaceKey, u64)>, Vec<u64>) {
+    let opened: Vec<(WorkspaceKey, u64)> = []
+    let closed: Vec<u64> = []
+    for e in s.app.take_effects() {
+        if e is .TerminalOpen { key, term_id, .. } { opened.push((key.clone(), term_id)) }
+        if e is .TerminalClose { term_id, .. } { closed.push(term_id) }
+    }
+    (opened, closed)
+}
+
+priv fn happened(mut s: Screen, move event: core.domain.Event) {
+    let seq = s.app.state.networks[0].sync.last_seq
+    let _ = s.app.receive(acme_id(), .EventBatch { events: [core.domain.SequencedEvent { seq: seq + 1, event }] })
+}
+
+test "threads with worktrees have a terminal each, and closing a tab ends only its own" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.local_coding = true
+    for id in ["s3", "s1"] { with_worktree(mut s, id) }
+    let _ = terminal_steps(mut s)
+    let ids: Vec<u64> = []
+    for thread in [Option<str>.None, .Some("s3"), .Some("s1")] {
+        s.app.update(.Open(terminal_page(thread)))
+        let (opened, closed) = terminal_steps(mut s)
+        assert opened.len() == 1 && opened[0].0 == terminal_key(thread) && closed.len() == 0
+        assert s.app.focused_term == .Some(terminal_key(thread))
+        ids.push(opened[0].1)
+    }
+    let snap = TermSnapshot { rows: 24, cols: 80, lines: [], cursor_row: 0, cursor_col: 0, cursor_visible: true, cwd: "/data/one-worktrees/0/s3" }
+    s.app.terminal_snapshot(acme_id(), ws("mobile"), ids[1], snap, .Some(chat("s3")))
+    for (thread, cwd) in [(Option<str>.Some("s3"), "/data/one-worktrees/0/s3"), (.Some("s1"), ""), (.None, "")] {
+        assert s.app.coding.terms.get_cloned(terminal_key(thread)) is .Some(st) && st.cwd == cwd
+    }
+    // Coming back to one opens nothing, and what is typed goes to it.
+    s.app.update(.Show(terminal_page(.Some("s3"))))
+    s.app.update(.TermInput { key: terminal_key(.Some("s3")), data: "ls" })
+    let typed = [term_id for e in s.app.take_effects() if e is .TerminalInput { term_id, .. }]
+    assert typed.len() == 1 && typed[0] == ids[1]
+    s.redraw()
+    assert s.says("wt: b-s3") && s.says("/data/one-worktrees/0/s3")
+
+    // Closed while another is in front, and while it is in front itself.
+    let .Some(behind) = s.app.nav.tabs.find_index({ one => one == terminal_page(.Some("s1")) }) else { assert false; return }
+    s.app.update(.CloseTab(behind))
+    assert terminal_steps(mut s) == ([], [ids[2]])
+    let .Some(front) = s.app.nav.tabs.find_index({ one => one == terminal_page(.Some("s3")) }) else { assert false; return }
+    s.app.update(.CloseTab(front))
+    assert terminal_steps(mut s).1 == [ids[1]]
+    assert s.app.coding.terms.contains(terminal_key(.None))
+}
+
+test "two worktree terminals side by side take the keys of their own pane" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.local_coding = true
+    for id in ["s3", "s1"] { with_worktree(mut s, id) }
+    s.app.update(.Open(terminal_page(.Some("s3"))))
+    s.app.update(.OpenSplit(terminal_page(.Some("s1"))))
+    assert s.app.split_focused && s.app.focused_term == .Some(terminal_key(.Some("s1")))
+    s.app.update(.TermFocus(terminal_key(.Some("s3"))))
+    assert !s.app.split_focused
+    s.app.update(.TermFocus(terminal_key(.Some("s1"))))
+    assert s.app.split_focused
+    s.app.update(.FocusSplit(false))
+    assert s.app.focused_term == .Some(terminal_key(.Some("s3")))
+    let (opened, _) = terminal_steps(mut s)
+    s.app.update(.CloseSplit)
+    assert terminal_steps(mut s).1 == [opened[opened.len() - 1].1]
+    assert s.app.terminal_focused && s.app.focused_term == .Some(terminal_key(.Some("s3")))
+}
+
+test "a worktree's terminal ends when its thread is archived or its network is left" {
+    for leaves in [false, true] {
+        let s = screen(.Dark, .Desktop)?
+        defer s.scene.close()
+        s.app.local_coding = true
+        for id in ["s3", "s1"] { with_worktree(mut s, id) }
+        let _ = terminal_steps(mut s)
+        for id in ["s1", "s3"] { s.app.update(.Open(terminal_page(.Some(id.clone())))) }
+        let (opened, _) = terminal_steps(mut s)
+        assert opened.len() == 2
+        if leaves {
+            s.app.update(.SettingsLeaveConfirm(acme_id()))
+            let (_, closed) = terminal_steps(mut s)
+            assert closed.len() == 2 && closed.contains(opened[0].1) && closed.contains(opened[1].1)
+        } else {
+            happened(mut s, .ThreadArchived { id: chat("s3") })
+            assert terminal_steps(mut s) == ([], [opened[1].1])
+            assert s.app.focused_term.is_none() && s.app.coding.terms.contains(terminal_key(.Some("s1")))
+            // Nothing opens in the folder of a thread that is gone, and it gets a new terminal once it is back.
+            s.app.update(.Show(terminal_page(.Some("s3"))))
+            assert terminal_steps(mut s).0.len() == 0
+            happened(mut s, .ThreadUnarchived { id: chat("s3") })
+            assert terminal_steps(mut s).0.len() == 1
+        }
+    }
+}
+
+test "a thread that gets its worktree while its terminal is open moves there, and what ran before goes on" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.local_coding = true
+    s.app.update(.Open(terminal_page(.Some("s3"))))
+    let (before, _) = terminal_steps(mut s)
+    assert before.len() == 1 && before[0].0 == terminal_key(.None)
+    let moved = core.domain.Event.ThreadConfigured {
+        thread_id: chat("s3"), device_id: .Some(s.app.state.networks[0].device_id.clone()), harness: .None, model: .None,
+        branch: .Some("fix"), worktree_path: .Some("/data/one-worktrees/0/s3"), at_ms: 9_000_000,
+    }
+    happened(mut s, moved)
+    let (opened, closed) = terminal_steps(mut s)
+    assert opened.len() == 1 && opened[0].0 == terminal_key(.Some("s3")) && closed.len() == 0
+    assert s.app.focused_term == .Some(terminal_key(.Some("s3")))
+    // The shared one ends with the last Terminal tab of the workspace.
+    s.app.update(.Show(page(acme_id(), "mobile")))
+    let (_, ended) = terminal_steps(mut s)
+    assert ended.len() == 2 && ended.contains(before[0].1) && ended.contains(opened[0].1)
+}
+
+test "the Update modal keeps its buttons in reach on short windows and phones, however long the list" {
+    let cases: Vec<(core.client.Viewport, f32, f32)> = [
+        (.Desktop, 1280.0, 800.0), (.Desktop, 840.0, 400.0), (.Desktop, 840.0, 480.0), (.Desktop, 840.0, 320.0),
+        (.Phone, 390.0, 844.0), (.Phone, 320.0, 568.0), (.Phone, 390.0, 420.0), (.Phone, 320.0, 300.0),
+    ]
+    for (viewport, w, h) in cases {
+        for running in [0u64, 3] {
+            let s = screen(.Dark, viewport)?
+            defer s.scene.close()
+            seed_update_devices_and_reports(mut s, .Idle, .Idle, running)
+            s.app.update(.Resized { w, h })
+            s.scene.close()
+            s.scene = ui.Scene.open<Msg>(1024, w, h)
+            s.app.update(.OpenUpdateModal { scope: .Network(acme_id()) })
+            s.redraw()
+            let popover = s.scene.rect_of(ui.Id.root().child("root").child("float").child("popover")) ?? { assert false; return }
+            assert popover.y >= 0.0 && popover.y + popover.h <= h + 0.5
+            for label in ["Cancel", "Update"] {
+                let .Some(at) = s.find(label) else { assert false; return }
+                assert at.y + 16.0 <= popover.y + popover.h && at.y - 16.0 >= popover.y
+            }
+            let foot = s.scene.rect_of(ui.Id.root().child("root").child("float").child("popover").child("foot")) ?? { assert false; return }
+            assert foot.y + foot.h <= popover.y + popover.h + 0.5
+            assert s.click("Update")
+            assert [e.clone() for e in s.app.take_effects() if e is .SendClientMsg { msg: .RequestDeviceUpdate { .. }, .. }].len() == 1
+        }
+    }
+}
+
+/// Every line that is drawn, which is what icons are made of.
+priv fn strokes(s: Screen) -> Vec<[f32; 4]> { [one.ctrl.to_array() for one in s.scene.slab.shown.live] }
+
+test "a device's icon in a message changes as soon as the device says that it has the app" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let id = core.domain.DeviceId.new("atlas")
+    let thing = core.domain.ThingId.new("device-atlas")
+    happened(mut s, .DeviceEnrolled {
+        id: id.clone(), owner_id: .Some(core.domain.PersonId.new("ada")), workspace_id: ws("mobile"), thing_id: thing.clone(), name: "Atlas",
+        platform: .Linux, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "iroh-atlas",
+    })
+    for (role, seq) in [("user", 101u64), ("assistant", 102)] {
+        happened(mut s, .MessageAppended {
+            id: core.domain.MessageId.new("atlas-$role"), thread_id: chat("s1"), author_id: .None, role: role.clone(), content: "",
+            parts: [.ThingRef { thing_id: thing.clone(), kind: "device", name: "Atlas" }], seq, created_at_ms: 8_200_000,
+        })
+    }
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s1") }))
+    for _ in 0..3 { s.redraw() }
+    let items = [
+        StreamItem.ThingRef { thing_id: thing.clone(), kind: "device", name: "Atlas" },
+        StreamItem.User { text: "", things: [Ref { thing_id: thing, kind: "device", name: "Atlas" }], at_ms: 0 },
+    ]
+    for item in items { assert ref_icons(s.app.state.networks[0], item) == [Icon.Server] }
+    let before = strokes(s)
+    let revs = [item_rev(s.app, s.app.state.networks[0], one, false, 600.0, 0, false) for one in items]
+
+    let _ = s.app.receive(acme_id(), .PresenceUpdate { entries: [], updates: [.DeviceUpdateStatus { report: core.domain.DeviceUpdateReport {
+        device_id: id, app_version: "0.1.0", components: [], state: .UpToDate, running_threads: 0, checked_at_ms: 8_200_000, has_app: true,
+    } }] })
+    for i in 0..items.len() {
+        assert ref_icons(s.app.state.networks[0], items[i]) == [Icon.Monitor]
+        assert item_rev(s.app, s.app.state.networks[0], items[i], false, 600.0, 0, false) != revs[i]
+    }
+    for _ in 0..2 { s.redraw() }
+    let fresh = showing(s.app.clone())
+    defer fresh.scene.close()
+    for _ in 0..2 { fresh.redraw() }
+    let after = strokes(s)
+    assert after != before && after == strokes(fresh)
 }

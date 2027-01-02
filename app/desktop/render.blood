@@ -274,6 +274,28 @@ priv fn shots() -> Vec<Shot> {
             msgs: [.Show(.Settings), .SettingsSection(.Updates), .OpenUpdateModal { scope: .AllNetworks }],
         },
         Shot {
+            name: "desktop-840-short-update-modal",
+            theme: .Dark,
+            phone: false,
+            msgs: [.OpenUpdateModal { scope: .AllNetworks }],
+            w: 840.0,
+            h: 400.0,
+        },
+        Shot {
+            name: "iphone-dark-update-modal",
+            theme: .Dark,
+            phone: true,
+            msgs: [.OpenUpdateModal { scope: .AllNetworks }],
+        },
+        Shot {
+            name: "iphone-320-short-update-modal",
+            theme: .Dark,
+            phone: true,
+            msgs: [.OpenUpdateModal { scope: .AllNetworks }],
+            w: 320.0,
+            h: 300.0,
+        },
+        Shot {
             name: "desktop-dark-sidebar-device-icons",
             theme: .Dark,
             phone: false,

@@ -8,7 +8,7 @@ namespace app.ui
 pub struct WorkspaceKey {
     pub network: core.client.NetworkId,
     pub workspace: core.domain.WorkspaceId,
-    /// The thread whose own worktree is meant, and not the folder that all threads share. Only Changes looks at those.
+    /// The thread whose own worktree is meant, and not the folder that all threads share. Files never looks at those.
     pub worktree: Option<core.domain.ThreadId> = .None,
 }
 
@@ -295,8 +295,9 @@ pub fn App.terminal_snapshot(
     workspace: core.domain.WorkspaceId,
     term_id: u64,
     move snap: TermSnapshot,
+    worktree: Option<core.domain.ThreadId> = .None,
 ) {
-    let key = WorkspaceKey { network: network.clone(), workspace: workspace.clone() }
+    let key = WorkspaceKey { network: network.clone(), workspace: workspace.clone(), worktree: worktree.clone() }
     let .Some(st) = app.coding.terms.get_cloned(key) else { return }
     // Drop late snapshots from closed or superseded terminal instances.
     if !st.open || st.term_id != term_id { return }
@@ -319,8 +320,9 @@ pub fn App.terminal_exited(
     workspace: core.domain.WorkspaceId,
     term_id: u64,
     code: Option<u32>,
+    worktree: Option<core.domain.ThreadId> = .None,
 ) {
-    let key = WorkspaceKey { network: network.clone(), workspace: workspace.clone() }
+    let key = WorkspaceKey { network: network.clone(), workspace: workspace.clone(), worktree: worktree.clone() }
     let .Some(st) = app.coding.terms.get_cloned(key) else { return }
     if !st.open || st.term_id != term_id { return }
     st.running = false
@@ -336,8 +338,9 @@ pub fn App.terminal_error(
     workspace: core.domain.WorkspaceId,
     term_id: u64,
     why: str,
+    worktree: Option<core.domain.ThreadId> = .None,
 ) {
-    let key = WorkspaceKey { network: network.clone(), workspace: workspace.clone() }
+    let key = WorkspaceKey { network: network.clone(), workspace: workspace.clone(), worktree: worktree.clone() }
     let .Some(st) = app.coding.terms.get_cloned(key) else { return }
     if !st.open || st.term_id != term_id { return }
     st.running = false
@@ -431,6 +434,67 @@ fn App.ensure_open_changes_loaded(mut app: App, network: core.client.NetworkId) 
     }
 }
 
+/// The terminal on a page, when there is one to have: a thread that was archived has none.
+priv fn terminal_on(app: App, page: core.client.ActiveView) -> Option<WorkspaceKey> {
+    let .Tool { network, workspace, thread, tool: .Terminal } = page else { return .None }
+    if !app.exists(page) { return .None }
+    .Some(changes_key(app, network, workspace, thread))
+}
+
+/// Opens the terminal at `key` unless it is open already.
+priv fn App.open_terminal(mut app: App, key: WorkspaceKey) {
+    if app.coding.terms.get_view(key) is .Some(st) && st.open { return }
+    let (rows, cols) = app.terminal_grid_size()
+    let term_id = app.coding.alloc_term_id()
+    let st = TermState.new(term_id)
+    st.open = true
+    st.running = true
+    st.rows = rows.to_u64()
+    st.cols = cols.to_u64()
+    app.coding.terms.insert(key.clone(), st)
+    app.effects.push(.TerminalOpen { key: key.clone(), term_id, rows, cols })
+}
+
+/// Closes the terminals that no page shows any more.
+fn App.close_unused_terminals(mut app: App) {
+    let pages = app.nav.tabs.clone()
+    pages.push(app.state.view.clone())
+    if app.split is .Some(side) { pages.push(side.clone()) }
+    let shown: Vec<WorkspaceKey> = []
+    for page in pages { if terminal_on(app, page) is .Some(key) { shown.push(key) } }
+    let unused: Vec<WorkspaceKey> = []
+    for key in app.coding.terms.keys() {
+        // A thread can get its worktree while its terminal is open in the shared folder. What runs there goes on, and the
+        // workspace's own Terminal tab still shows it.
+        let used = shown.find_index({ one =>
+            one == key || key.worktree.is_none() && one.network == key.network && one.workspace == key.workspace
+        }).is_some()
+        if !used { unused.push(key.clone()) }
+    }
+    for key in unused {
+        if app.coding.terms.remove(key) is .Some(st) && st.open && app.local_coding {
+            app.effects.push(.TerminalClose { network: key.network.clone(), workspace: key.workspace.clone(), term_id: st.term_id })
+        }
+    }
+}
+
+/// Follows what a network says about its threads: one that has a worktree from now on gets a terminal there, and the
+/// terminals of one that is gone close. Takes no focus from what the person is doing.
+fn App.sync_open_terminals(mut app: App, network: core.client.NetworkId) {
+    if !app.local_coding { return }
+    app.close_unused_terminals()
+    let pages: Vec<core.client.ActiveView> = [app.state.view.clone()]
+    if app.split is .Some(side) { pages.push(side.clone()) }
+    for page in pages {
+        if terminal_on(app, page) is .Some(key) && key.network == network { app.open_terminal(key) }
+    }
+    if app.terminal_focused {
+        let page = if app.split_focused { app.split.clone() ?? app.state.view.clone() } else { app.state.view.clone() }
+        app.focused_term = terminal_on(app, page)
+        app.terminal_focused = app.focused_term.is_some()
+    }
+}
+
 /// Invalidates sibling cached `Changes` keys that share the same folder as `key` (all non-worktree keys
 /// share the local workspace directory) and reloads any open `.Changes` view for those siblings.
 fn App.refresh_sibling_changes(mut app: App, key: WorkspaceKey) {
@@ -460,7 +524,7 @@ fn App.refresh_sibling_changes(mut app: App, key: WorkspaceKey) {
     }
 }
 
-/// Where the changes of a thread are: in its own worktree when this computer runs it in one.
+/// Where the changes and the terminal of a thread are: in its own worktree when this computer runs it in one.
 priv fn changes_key(app: App, network: core.client.NetworkId, workspace: core.domain.WorkspaceId, thread: Option<core.domain.ThreadId>) -> WorkspaceKey {
     let shared = WorkspaceKey { network: network.clone(), workspace: workspace.clone() }
     let .Some(id) = thread else { return shared }
@@ -497,20 +561,11 @@ fn App.ensure_tool_loaded(
             }
         },
         .Terminal => {
-            let st = app.coding.terms.get_cloned(key) ?? TermState.new()
-            if !st.open {
-                let (rows, cols) = app.terminal_grid_size()
-                let term_id = app.coding.alloc_term_id()
-                st.term_id = term_id
-                st.open = true
-                st.running = true
-                st.rows = rows.to_u64()
-                st.cols = cols.to_u64()
-                app.coding.terms.insert(key.clone(), st)
-                app.effects.push(.TerminalOpen { network: network.clone(), workspace: workspace.clone(), term_id, rows, cols })
-            }
+            let page = core.client.ActiveView.Tool { network: network.clone(), workspace: workspace.clone(), thread: thread.clone(), tool }
+            let .Some(at) = terminal_on(app, page) else { return }
+            app.open_terminal(at)
             app.terminal_focused = true
-            app.focused_term = .Some(key.clone())
+            app.focused_term = .Some(at)
             app.focus = .Some(.Terminal)
         },
     }
@@ -519,10 +574,10 @@ fn App.ensure_tool_loaded(
 priv fn tool_pane_matches(app: App, view: core.client.ActiveView, key: WorkspaceKey, tool: core.client.Tool) -> bool {
     let .Tool { network, workspace, thread, tool: t } = view else { return false }
     if t != tool { return false }
-    if tool == .Changes {
-        changes_key(app, network, workspace, thread) == key
-    } else {
+    if tool == .Files {
         network == key.network && workspace == key.workspace
+    } else {
+        changes_key(app, network, workspace, thread) == key
     }
 }
 
@@ -603,10 +658,8 @@ fn App.select_changed_file(mut app: App, key: WorkspaceKey, path: str) {
 fn App.focus_terminal(mut app: App, key: WorkspaceKey) {
     app.terminal_focused = true
     app.focused_term = .Some(key.clone())
-    let in_main = app.state.view is .Tool { network, workspace, tool: .Terminal, .. }
-        && network == key.network && workspace == key.workspace
-    let in_side = app.split is .Some(.Tool { network, workspace, tool: .Terminal, .. })
-        && network == key.network && workspace == key.workspace
+    let in_main = tool_pane_matches(app, app.state.view, key, .Terminal)
+    let in_side = app.split is .Some(side) && tool_pane_matches(app, side, key, .Terminal)
     if in_side && !in_main {
         app.split_focused = true
     } else if in_main && !in_side {
@@ -624,15 +677,8 @@ fn App.restart_terminal(mut app: App, key: WorkspaceKey) {
             term_id: prev.term_id,
         })
     }
-    let (rows, cols) = app.terminal_grid_size()
-    let term_id = app.coding.alloc_term_id()
-    let st = TermState.new(term_id)
-    st.open = true
-    st.running = true
-    st.rows = rows.to_u64()
-    st.cols = cols.to_u64()
-    app.coding.terms.insert(key.clone(), st)
-    app.effects.push(.TerminalOpen { network: key.network.clone(), workspace: key.workspace.clone(), term_id, rows, cols })
+    let _ = app.coding.terms.remove(key)
+    app.open_terminal(key)
     app.focus_terminal(key)
 }
 
@@ -795,14 +841,14 @@ priv fn draw_tool(
     }
     let key = WorkspaceKey { network: network.clone(), workspace: workspace.clone() }
     let wt_label = tool_worktree_label(app, network, thread)
+    let at = changes_key(app, network, workspace, thread)
     match tool {
         .Files => draw_files_tab(mut v, app, p, key, wt_label),
         .Changes => {
             // Commit acts on what the chip names, so that is the worktree only when the changes are from there.
-            let at = changes_key(app, network, workspace, thread)
             draw_changes_tab(mut v, app, p, at, if at.worktree.is_some() { wt_label } else { .None })
         },
-        .Terminal => draw_terminal_tab(mut v, app, p, key, wt_label),
+        .Terminal => draw_terminal_tab(mut v, app, p, at, if at.worktree.is_some() { wt_label } else { .None }),
     }
 }
 

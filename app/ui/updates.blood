@@ -380,112 +380,137 @@ priv fn draw_update_modal(mut v: ui.View<Msg>, app: App, p: Palette) {
         "the One App & coding agent CLIs"
     }
     let phone = app.state.viewport == .Phone
-    if phone {
-        sheet(mut v, app, p, title) { mut v =>
-            draw_update_modal_body(mut v, app, p, modal, targets.view_of(), active_count, total_running, multi_net_targets, show_net_labels, true)
-        }
+    let visible_h = app.visible_h(v.vp().h)
+    let room = if phone { std.num.max(180.0, v.vp().w - 72.0) } else { std.num.min(520.0, v.vp().w - 104.0) }
+    let can_submit = active_count > 0
+    let none_selected = !targets.is_empty() && !can_submit
+    let noun = if total_running == 1 { "AI Thread" } else { "AI Threads" }
+    let warning: Option<str> = if total_running > 0 {
+        .Some("$total_running running $noun will be waited on for up to 10m, then interrupted to restart.")
     } else {
-        let visible_h = app.visible_h(v.vp().h)
-        let max_modal_h = std.num.max(240.0, visible_h - 64.0 - app.bars.bottom - 24.0)
-        layer(mut v, true, ui.Box { align: .Center, pad: ui.Insets { left: 12.0, top: 64.0, right: 12.0 } }) { mut v =>
-            v.col("popover", ui.Box {
-                w: .Fixed(std.num.min(600.0, v.vp().w - 24.0)),
-                max_h: max_modal_h,
-                style: popover_style(mut v, p),
-                pad: ui.Insets.all(20.0),
-            }) { mut v =>
-                v.on_click(.Ignore)
-                v.row("head", ui.Box { align: .Center, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
-                    v.col("titles", ui.Box { gap: 2.0 }) { mut v =>
-                        say(mut v, "title", title, TEXT_XL, SEMIBOLD, p.popover_foreground)
-                        v.describe_heading()
-                        say(mut v, "sub", subtitle, TEXT_SM, REGULAR, p.muted_foreground)
+        .None
+    }
+    let warning_h: f32 = match warning {
+        .Some(text) => {
+            let lines = std.f32.ceil(v.measure_text(text, font_for(TEXT_XS, MEDIUM)) / std.num.max(80.0, room - 64.0))
+            20.0 + std.num.max(16.0, lines * line_height_for(TEXT_XS))
+        },
+        .None => 0.0,
+    }
+    let empty = if targets.is_empty() { empty_modal_reason(app, modal.scope) } else { "" }
+    if phone {
+        let roomy = visible_h >= 420.0
+        let foot_h: f32 = if roomy { 133.0 + (if warning.is_some() { warning_h + 12.0 } else { 0.0 }) } else { 71.0 }
+        sheet_with_foot(mut v, app, p, title, false, foot_h, { mut v =>
+            v.col("body", ui.Box { gap: 12.0 }) { mut v =>
+                if !roomy { draw_update_warning(mut v, p, warning) }
+                draw_update_targets_list(mut v, p, modal.include_clis, targets.view_of(), empty, multi_net_targets, show_net_labels, room)
+                draw_update_options(mut v, p, modal.include_clis, none_selected)
+            }
+        }, { mut v =>
+            v.col("foot", ui.Box { h: .Fixed(foot_h), gap: if roomy { 12.0 } else { 8.0 }, pad: ui.Insets { top: if roomy { 12.0 } else { 8.0 } } }) { mut v =>
+                if roomy { draw_update_warning(mut v, p, warning) }
+                rule(mut v, "foot-rule", p.border)
+                if roomy {
+                    v.col("actions", ui.Box { gap: 8.0 }) { mut v =>
+                        draw_modal_action_button(mut v, p, "confirm-update", "Update", true, can_submit, true, .ConfirmDeviceUpdate)
+                        draw_modal_action_button(mut v, p, "cancel-update", "Cancel", false, true, true, .CloseFloating)
                     }
-                    v.space()
-                    icon_button(mut v, p, "close", .X, "Close", p.muted_foreground, false, .CloseFloating)
+                } else {
+                    v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+                        draw_modal_action_button(mut v, p, "cancel-update", "Cancel", false, true, true, .CloseFloating)
+                        draw_modal_action_button(mut v, p, "confirm-update", "Update", true, can_submit, true, .ConfirmDeviceUpdate)
+                    }
                 }
-                draw_update_modal_body(mut v, app, p, modal, targets.view_of(), active_count, total_running, multi_net_targets, show_net_labels, false)
+            }
+        })
+        return
+    }
+    let max_modal_h = std.num.max(200.0, visible_h - 64.0 - app.bars.bottom - 24.0)
+    let head_h: f32 = line_height_for(TEXT_XL) + 2.0 + line_height_for(TEXT_SM) + 12.0
+    // The padding, the head, and the buttons with the line over them.
+    let body_h = max_modal_h - 40.0 - head_h - 57.0
+    let list_h = body_h - 44.0
+        - (if warning.is_some() { warning_h + 12.0 } else { 0.0 })
+        - (if none_selected { line_height_for(TEXT_XS) + 12.0 } else { 0.0 })
+    layer(mut v, true, ui.Box { align: .Center, pad: ui.Insets { left: 12.0, top: 64.0, right: 12.0 } }) { mut v =>
+        v.col("popover", ui.Box {
+            w: .Fixed(std.num.min(600.0, v.vp().w - 24.0)),
+            max_h: max_modal_h,
+            style: popover_style(mut v, p),
+            pad: ui.Insets.all(20.0),
+        }) { mut v =>
+            v.on_click(.Ignore)
+            v.row("head", ui.Box { h: .Fixed(head_h), align: .Center, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
+                v.col("titles", ui.Box { gap: 2.0 }) { mut v =>
+                    say(mut v, "title", title, TEXT_XL, SEMIBOLD, p.popover_foreground)
+                    v.describe_heading()
+                    say(mut v, "sub", subtitle, TEXT_SM, REGULAR, p.muted_foreground)
+                }
+                v.space()
+                icon_button(mut v, p, "close", .X, "Close", p.muted_foreground, false, .CloseFloating)
+            }
+            // With too little room under the list, everything scrolls with it, the warning first. The buttons always stay put.
+            if list_h >= 56.0 {
+                v.col("body", ui.Box { gap: 12.0 }) { mut v =>
+                    v.scroll("targets-scroll", ui.Box { max_h: list_h }) { mut v =>
+                        draw_update_targets_list(mut v, p, modal.include_clis, targets.view_of(), empty, multi_net_targets, show_net_labels, room)
+                    }
+                    draw_update_options(mut v, p, modal.include_clis, none_selected)
+                    draw_update_warning(mut v, p, warning)
+                }
+            } else {
+                v.scroll("body-scroll", ui.Box { max_h: std.num.max(32.0, body_h) }) { mut v =>
+                    v.col("body", ui.Box { gap: 12.0 }) { mut v =>
+                        draw_update_warning(mut v, p, warning)
+                        draw_update_targets_list(mut v, p, modal.include_clis, targets.view_of(), empty, multi_net_targets, show_net_labels, room)
+                        draw_update_options(mut v, p, modal.include_clis, none_selected)
+                    }
+                }
+            }
+            v.col("foot", ui.Box { gap: 12.0, pad: ui.Insets { top: 12.0 } }) { mut v =>
+                rule(mut v, "foot-rule", p.border)
+                v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.space()
+                    draw_modal_action_button(mut v, p, "cancel-update", "Cancel", false, true, false, .CloseFloating)
+                    draw_modal_action_button(mut v, p, "confirm-update", "Update", true, can_submit, false, .ConfirmDeviceUpdate)
+                }
             }
         }
     }
 }
 
-priv fn draw_update_modal_body(
-    mut v: ui.View<Msg>,
-    app: App,
-    p: Palette,
-    modal: UpdateModal,
-    targets: [UpdateTarget],
-    active_count: u64,
-    total_running: u64,
-    multi_net_targets: bool,
-    show_net_labels: bool,
-    phone: bool,
-) {
-    let room = if phone { std.num.max(180.0, v.vp().w - 72.0) } else { 520.0 }
-    let footer_reserve: f32 = if total_running > 0 { 220.0 } else { 150.0 }
-    let list_max_h = std.num.max(120.0, app.visible_h(v.vp().h) - 64.0 - app.bars.bottom - 140.0 - footer_reserve)
-
-    v.col("body", ui.Box { gap: 12.0 }) { mut v =>
-        if targets.is_empty() {
-            say(mut v, "empty", empty_modal_reason(app, modal.scope), TEXT_SM, REGULAR, p.muted_foreground)
-        } else if phone {
-            draw_update_targets_list(mut v, p, modal.include_clis, targets, multi_net_targets, show_net_labels, room)
-        } else {
-            v.scroll("targets-scroll", ui.Box { max_h: list_max_h }) { mut v =>
-                draw_update_targets_list(mut v, p, modal.include_clis, targets, multi_net_targets, show_net_labels, room)
-            }
+priv fn draw_update_options(mut v: ui.View<Msg>, p: Palette, include_clis: bool, none_selected: bool) {
+    let check_style = v.style(ui.Style {
+        bg: .Some(if include_clis { p.primary } else { p.background }),
+        border: .Some(if include_clis { p.primary } else { p.input }),
+        border_w: 1.0,
+        radius: 4.0,
+    })
+    v.row("include-clis", ui.Box { h: .Fixed(32.0), gap: 10.0, align: .Center, style: row_style(mut v, p, false), pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+        v.on_click(.ToggleUpdateIncludeClis)
+        v.describe_label("Include coding agent CLIs")
+        v.row("box", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center, style: check_style }) { mut v =>
+            if include_clis { draw_icon(mut v, "chk", .Check, 12.0, p.primary_foreground) }
         }
+        say(mut v, "lbl", "Include coding agent CLIs", TEXT_SM, REGULAR, p.foreground)
+    }
+    if none_selected {
+        say(mut v, "none-selected", "Nothing to update without coding agent CLIs.", TEXT_XS, REGULAR, p.muted_foreground)
+    }
+}
 
-        // Pinned footer: CLI toggle, amber running-threads warning, and monochrome Cancel / Update actions.
-        let check_style = v.style(ui.Style {
-            bg: .Some(if modal.include_clis { p.primary } else { p.background }),
-            border: .Some(if modal.include_clis { p.primary } else { p.input }),
-            border_w: 1.0,
-            radius: 4.0,
-        })
-        v.row("include-clis", ui.Box { h: .Fixed(32.0), gap: 10.0, align: .Center, style: row_style(mut v, p, false), pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
-            v.on_click(.ToggleUpdateIncludeClis)
-            v.describe_label("Include coding agent CLIs")
-            v.row("box", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center, style: check_style }) { mut v =>
-                if modal.include_clis { draw_icon(mut v, "chk", .Check, 12.0, p.primary_foreground) }
-            }
-            say(mut v, "lbl", "Include coding agent CLIs", TEXT_SM, REGULAR, p.foreground)
-        }
-
-        if total_running > 0 {
-            let banner_style = v.style(ui.Style {
-                bg: .Some(p.warning.with_alpha(0.10)),
-                border: .Some(p.warning.with_alpha(0.45)),
-                border_w: 1.0,
-                radius: RADIUS_MD,
-            })
-            let noun = if total_running == 1 { "AI Thread" } else { "AI Threads" }
-            let warn_text = "$total_running running $noun will be waited on for up to 10m, then interrupted to restart."
-            v.row("running-warn", ui.Box { gap: 10.0, align: .Center, style: banner_style, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
-                draw_icon(mut v, "ic", .CircleAlert, 16.0, p.warning)
-                v.text_box("msg", warn_text, .Fill, .Hug, ink(mut v, TEXT_XS, MEDIUM, p.warning))
-            }
-        }
-
-        if !targets.is_empty() && active_count == 0 {
-            say(mut v, "none-selected", "Nothing to update without coding agent CLIs.", TEXT_XS, REGULAR, p.muted_foreground)
-        }
-
-        rule(mut v, "foot-rule", p.border)
-        let can_submit = active_count > 0
-        if phone {
-            v.col("actions", ui.Box { gap: 8.0 }) { mut v =>
-                draw_modal_action_button(mut v, p, "confirm-update", "Update", true, can_submit, true, .ConfirmDeviceUpdate)
-                draw_modal_action_button(mut v, p, "cancel-update", "Cancel", false, true, true, .CloseFloating)
-            }
-        } else {
-            v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                v.space()
-                draw_modal_action_button(mut v, p, "cancel-update", "Cancel", false, true, false, .CloseFloating)
-                draw_modal_action_button(mut v, p, "confirm-update", "Update", true, can_submit, false, .ConfirmDeviceUpdate)
-            }
-        }
+priv fn draw_update_warning(mut v: ui.View<Msg>, p: Palette, warning: Option<str>) {
+    let .Some(text) = warning else { return }
+    let style = v.style(ui.Style {
+        bg: .Some(p.warning.with_alpha(0.10)),
+        border: .Some(p.warning.with_alpha(0.45)),
+        border_w: 1.0,
+        radius: RADIUS_MD,
+    })
+    v.row("running-warn", ui.Box { gap: 10.0, align: .Center, style, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+        draw_icon(mut v, "ic", .CircleAlert, 16.0, p.warning)
+        v.text_box("msg", text, .Fill, .Hug, ink(mut v, TEXT_XS, MEDIUM, p.warning))
     }
 }
 
@@ -494,10 +519,15 @@ priv fn draw_update_targets_list(
     p: Palette,
     include_clis: bool,
     targets: [UpdateTarget],
+    empty: str,
     multi_net_targets: bool,
     show_net_labels: bool,
     room: f32,
 ) {
+    if targets.is_empty() {
+        say(mut v, "empty", empty, TEXT_SM, REGULAR, p.muted_foreground)
+        return
+    }
     let card_style = v.style(ui.Style { bg: .Some(p.card), border: .Some(p.border), border_w: 1.0, radius: RADIUS_MD })
     let tag_style = v.style(ui.Style { bg: .Some(p.accent), border: .Some(p.border), border_w: 1.0, radius: 4.0 })
     v.col("targets", ui.Box { gap: 10.0 }) { mut v =>

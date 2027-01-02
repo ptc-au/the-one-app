@@ -175,7 +175,30 @@ priv enum StreamItem {
 
 /// Everything that the look of an item depends on.
 @derive(Copy, Hash)
-priv struct ItemRev { item: u64, open: bool, dark: bool, size: f32, room: f32, tz: i64, copied: u64, sel_active: bool }
+priv struct ItemRev { item: u64, open: bool, dark: bool, size: f32, room: f32, tz: i64, copied: u64, sel_active: bool, icons: u64 }
+
+priv fn ref_icon(net: core.client.JoinedNetwork, thing_id: core.domain.ThingId, kind: str) -> Icon {
+    match net.snapshot().things.get_cloned(thing_id) {
+        .Some(t) => thing_icon_in(net, t),
+        .None => thing_icon(kind),
+    }
+}
+
+/// The icons of the Things in an item. They come from the network, and a device's can change when it reports in.
+priv fn ref_icons(net: core.client.JoinedNetwork, item: StreamItem) -> Vec<Icon> {
+    match item {
+        .User { things, .. } => [ref_icon(net, one.thing_id, one.kind) for one in things],
+        .ThingRef { thing_id, kind, .. } => [ref_icon(net, thing_id, kind)],
+        _ => [],
+    }
+}
+
+priv fn item_rev(app: App, net: core.client.JoinedNetwork, item: StreamItem, open: bool, room: f32, copied: u64, sel_active: bool) -> u64 {
+    ItemRev {
+        item: item.hash(), open, dark: app.state.theme == .Dark, size: TEXT_BASE, room, tz: app.tz_offset_min, copied, sel_active,
+        icons: ref_icons(net, item).hash(),
+    }.hash()
+}
 
 /// Updates an existing `StepEntry` with `call_id` inside any already-flushed `Steps` item of the current turn.
 priv fn update_flushed_step(mut out: Vec<StreamItem>, turn_start_idx: u64, call_id: str, entry: StepEntry) -> bool {
@@ -740,7 +763,7 @@ priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
                         let open = !step_toggle_key.is_empty() && app.steps_expanded(step_toggle_key)
                         let item_scope = "$scope:$i"
                         let sel_active = app.has_active_select_in(item_scope)
-                        let rev = ItemRev { item: stream[i].hash(), open, dark: app.state.theme == .Dark, size: TEXT_BASE, room, tz: app.tz_offset_min, copied: copied_hash, sel_active }.hash()
+                        let rev = item_rev(app, net, stream[i], open, room, copied_hash, sel_active)
                         v.col_rev("item$i", rev, ui.Box {}) { mut v => draw_stream_item(mut v, app, p, net, TEXT_BASE, room, open, app.tz_offset_min, item_scope, stream[i]) }
                     }
                     if children.len() > 0 {
@@ -911,11 +934,7 @@ priv fn draw_bubble(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
             v.row_ix(i, ui.Box { w: .Hug, h: .Fixed(28.0), gap: 6.0, align: .Center, style, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
                 v.on_click(.OpenThing(one.thing_id.clone()))
                 v.describe_label("Open ${one.name}")
-                let ic = match net.snapshot().things.get_cloned(one.thing_id) {
-                    .Some(t) => thing_icon_in(net, t),
-                    .None => thing_icon(one.kind),
-                }
-                draw_icon(mut v, "icon", ic, 14.0, p.muted_foreground)
+                draw_icon(mut v, "icon", ref_icon(net, one.thing_id, one.kind), 14.0, p.muted_foreground)
                 say_within(mut v, "name", one.name, std.num.max(60.0, room * 0.85 - 48.0), TEXT_SM, REGULAR, p.foreground)
             }
         }
@@ -947,13 +966,9 @@ priv fn step_lines(mut v: ui.View<Msg>, app: App, p: Palette, step_scope: str, s
 
 priv fn draw_thing_card(mut v: ui.View<Msg>, p: Palette, net: core.client.JoinedNetwork, size: f32, room: f32, thing_id: core.domain.ThingId, kind: str, name: str) {
     let style = v.style(ui.Style { border: .Some(p.border), border_w: 1.0, radius: RADIUS_LG })
-    let ic = match net.snapshot().things.get_cloned(thing_id) {
-        .Some(t) => thing_icon_in(net, t),
-        .None => thing_icon(kind),
-    }
     v.row("item", ui.Box { h: .Fixed(68.0), gap: 12.0, align: .Center, style, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
         v.row("tile", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(p.accent), radius: 6.0 }) }) { mut v =>
-            draw_icon(mut v, "icon", ic, 16.0, p.foreground)
+            draw_icon(mut v, "icon", ref_icon(net, thing_id, kind), 16.0, p.foreground)
         }
         v.col("about", ui.Box { w: .Hug }) { mut v =>
             say_within(mut v, "name", name, std.num.max(60.0, room - 180.0), size, MEDIUM, p.foreground)

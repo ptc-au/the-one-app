@@ -248,7 +248,7 @@ test "terminal worker restart and close+reopen route input only to active term_i
         let evs = std.sync.Channel.unbounded<CodingEvent>()
         defer std.sync.Channel.release(move evs)
         let net = core.client.NetworkId.new("https://acme.example")
-        let ws = core.domain.WorkspaceId.new("mobile")
+        let key = app.ui.WorkspaceKey { network: net, workspace: core.domain.WorkspaceId.new("mobile") }
 
         provide { std.sys.Env.Fixed(env), app.links.BellWake(rope) } {
             scope {
@@ -258,17 +258,17 @@ test "terminal worker restart and close+reopen route input only to active term_i
                     std.tasks.Task.cancel(move worker)
                 }
                 // 1. Open term 1, wait for its first snapshot, then Restart (Close 1 + Open 2)
-                let _ = asks.send(.Open { network: net.clone(), workspace: ws.clone(), term_id: 1u64, workdir: "/tmp", rows: 24u16, cols: 80u16 })
+                let _ = asks.send(.Open { key: key.clone(), term_id: 1u64, workdir: "/tmp", rows: 24u16, cols: 80u16 })
                 assert wait_for_term_text(evs, 1u64, "")
                 let _ = asks.send(.Close { term_id: 1u64 })
-                let _ = asks.send(.Open { network: net.clone(), workspace: ws.clone(), term_id: 2u64, workdir: "/tmp", rows: 24u16, cols: 80u16 })
+                let _ = asks.send(.Open { key: key.clone(), term_id: 2u64, workdir: "/tmp", rows: 24u16, cols: 80u16 })
                 assert wait_for_term_text(evs, 2u64, "")
                 let _ = asks.send(.Input { term_id: 2u64, data: "echo RESTART_OK_2\r" })
                 assert wait_for_term_text(evs, 2u64, "RESTART_OK_2")
 
                 // 2. Close 2 -> Reopen as 3 -> send input to 3
                 let _ = asks.send(.Close { term_id: 2u64 })
-                let _ = asks.send(.Open { network: net.clone(), workspace: ws.clone(), term_id: 3u64, workdir: "/tmp", rows: 24u16, cols: 80u16 })
+                let _ = asks.send(.Open { key: key.clone(), term_id: 3u64, workdir: "/tmp", rows: 24u16, cols: 80u16 })
                 assert wait_for_term_text(evs, 3u64, "")
                 let _ = asks.send(.Input { term_id: 3u64, data: "echo REOPEN_OK_3\r" })
                 assert wait_for_term_text(evs, 3u64, "REOPEN_OK_3")
@@ -443,7 +443,7 @@ priv fn use_shell(dir: str, script: str) -> std.sys.EnvMap needs { std.sys.Fs, s
 }
 
 priv fn open_term(term_id: u64, workdir: str) -> TermAsk {
-    .Open { network: core.client.NetworkId.new("n"), workspace: core.domain.WorkspaceId.global(), term_id, workdir: workdir.clone(), rows: 24u16, cols: 80u16 }
+    .Open { key: app.ui.WorkspaceKey { network: core.client.NetworkId.new("n"), workspace: core.domain.WorkspaceId.global() }, term_id, workdir: workdir.clone(), rows: 24u16, cols: 80u16 }
 }
 
 /// The processes that still run a second after they should have ended, which it ends.
@@ -603,8 +603,7 @@ test "a file preview finds a zero byte anywhere, and never ends in half a charac
 
 priv fn mk_term_snap(net: core.client.NetworkId, ws: core.domain.WorkspaceId, title: str) -> CodingEvent {
     CodingEvent.TermSnap {
-        network: net.clone(),
-        workspace: ws.clone(),
+        key: app.ui.WorkspaceKey { network: net.clone(), workspace: ws.clone() },
         term_id: 1u64,
         snap: app.ui.TermSnapshot { rows: 24, cols: 80, lines: [], cursor_row: 0, cursor_col: 0, cursor_visible: true, title: title.clone(), cwd: "" },
     }
@@ -996,6 +995,109 @@ test "desktop real-font first drag preserves trailing multi-part emoji clusters"
             let first = desktop_drag_and_copy(mut scene, mut model, mut window, r.x + 1.0, r.y + 6.0, r.x + r.w - 4.0, r.y + 6.0)
             let second = desktop_drag_and_copy(mut scene, mut model, mut window, r.x + 1.0, r.y + 6.0, r.x + r.w - 4.0, r.y + 6.0)
             assert first == expected && first == second
+        }
+    }
+}
+
+priv fn mode_of(path: str) -> u16 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.lstat(path)?.mode & 511u16 }
+
+priv fn loosen(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_os(std.path.OsPath.from_str(path), .ReadWriteCreate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, 420u32)?
+}
+
+test "starting up keeps the cache private: new, left readable by an older version, or made again after damage" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("one-private-cache")?
+        defer temp.close_quiet()
+        let dir = temp.path()
+        let db = "$dir/networks.db"
+        ready_cache_db(db)?
+        assert mode_of(db)? == 384u16
+        provide { sql.sqlite.Open(db, .{}) } {
+            let _ = sql"PRAGMA journal_mode=WAL".exec()?
+            core.client.save_theme(.Light)?
+            for beside in ["$db-wal", "$db-shm"] { if std.sys.Fs.exists(beside)? { assert mode_of(beside)? == 384u16 } }
+        }
+
+        // An empty -wal is one that SQLite has nothing to read from.
+        for path in [db.clone(), "$db-wal", "$db-shm"] { loosen(path)? }
+        assert mode_of(db)? == 420u16
+        ready_cache_db(db)?
+        for path in [db.clone(), "$db-wal", "$db-shm"] { if std.sys.Fs.exists(path)? { assert mode_of(path)? == 384u16 } }
+        provide { sql.sqlite.Open(db, .{}) } { assert core.client.load_theme()? == .Some(.Light) }
+
+        // A damaged one holds invites too, so what is set aside is as private as the new one.
+        std.sys.Fs.write(db, std.bytes.of_str("not a database, but long enough to look at"))?
+        loosen(db)?
+        ready_cache_db(db)?
+        let aside: u64 = 0
+        for e in std.sys.Fs.list(dir)? { if e.name.starts_with("networks.db.corrupt.") { aside += 1; assert mode_of("$dir/${e.name}")? == 384u16 } }
+        assert aside >= 1 && mode_of(db)? == 384u16 && std.sys.Fs.read(db)?.len() == 0
+
+        // A link is turned down before anything is read, moved or written through it.
+        std.sys.Fs.write("$dir/theirs", std.bytes.of_str("theirs"))?
+        loosen("$dir/theirs")?
+        std.sys.Fs.symlink("$dir/theirs", "$dir/linked.db")?
+        assert (try ready_cache_db("$dir/linked.db")) is .Err(std.sys.IoError { kind: .Denied, .. })
+        assert std.sys.Fs.read_text("$dir/theirs")? == "theirs" && mode_of("$dir/theirs")? == 420u16
+        assert std.sys.Fs.lstat("$dir/linked.db")?.kind == .Symlink
+    }
+}
+
+test "two threads with worktrees keep a terminal each, inside their own folder" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, pty.PtySys, NoWake } {
+        let temp = std.test.TempDir.with_prefix("one-term-trees")?
+        defer temp.close_quiet()
+        let dir = temp.path()
+        let model = app.ui.sample_app(.Dark, .Desktop)?
+        let shared = app.ui.WorkspaceKey { network: on(app.ui.ACME_URL), workspace: core.domain.WorkspaceId.new("mobile") }
+        let keys = [
+            shared.clone(),
+            app.ui.WorkspaceKey { worktree: .Some(core.domain.ThreadId.new("s3")), ..shared.clone() },
+            app.ui.WorkspaceKey { worktree: .Some(core.domain.ThreadId.new("s1")), ..shared.clone() },
+        ]
+        let folders = [changes_dir(model, key, dir, "$dir/repo") for key in keys]
+        assert folders[0] == "$dir/repo" && folders[1].ends_with("/s3") && folders[2].ends_with("/s1")
+        for i in 0..keys.len() {
+            std.sys.Fs.make_dir_all(folders[i])?
+            std.sys.Fs.write("${folders[i]}/mark", std.bytes.of_str("here-$i"))?
+        }
+        let env = use_shell(dir, "exec /bin/sh")?
+        let asks = std.sync.Channel.unbounded<TermAsk>()
+        defer std.sync.Channel.release(move asks)
+        let evs = std.sync.Channel.unbounded<CodingEvent>()
+        defer std.sync.Channel.release(move evs)
+        provide { std.sys.Env.Fixed(env) } {
+            scope {
+                let worker = fork { term_loop(asks, evs) }
+                defer {
+                    asks.close()
+                    std.tasks.Task.cancel(move worker)
+                }
+                for i in 0..keys.len() {
+                    let id = i + 1
+                    let _ = asks.send(.Open { key: keys[i].clone(), term_id: id, workdir: folders[i].clone(), rows: 24u16, cols: 80u16 })
+                    let _ = asks.send(.Input { term_id: id, data: "mine=$i; cat mark\r" })
+                    assert wait_for_term_text(evs, id, "here-$i")
+                }
+                // All of them are still there, with what they had.
+                for i in 0..keys.len() {
+                    let id = i + 1
+                    let _ = asks.send(.Input { term_id: id, data: "echo still=[$$mine]\r" })
+                    assert wait_for_term_text(evs, id, "still=[$i]")
+                }
+                // Opening one again, or closing it, leaves the others alone.
+                let _ = asks.send(.Open { key: keys[1].clone(), term_id: 9, workdir: folders[1].clone(), rows: 24u16, cols: 80u16 })
+                let _ = asks.send(.Input { term_id: 9, data: "echo again=[$$mine]\r" })
+                assert wait_for_term_text(evs, 9, "again=[]")
+                let _ = asks.send(.Close { term_id: 9 })
+                for i in [0u64, 2] {
+                    let _ = asks.send(.Input { term_id: i + 1, data: "echo kept=[$$mine]\r" })
+                    assert wait_for_term_text(evs, i + 1, "kept=[$i]")
+                }
+            }
         }
     }
 }

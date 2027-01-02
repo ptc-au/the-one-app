@@ -71,7 +71,7 @@ pub fn rotate_secret(
     require_short_text(value, "value", MAX_SECRET_BYTES)?
     for name in used_by ?? [] { require_name(name, "used_by")? }
     if notes is .Some(text) { require_text_if_any(text, "notes")? }
-    let old = parse_secret_meta(thing) ?? SecretMeta { masked_tail: "", rotated_at_ms: 0 }
+    let old = kept_secret_meta(thing)
     let meta = SecretMeta {
         masked_tail: mask_secret(value),
         rotated_at_ms: now_ms,
@@ -95,14 +95,16 @@ priv struct ClearedSecretMeta {
     notes: str = "",
 }
 
+/// What stays of a secret when its value goes, also when it has no value now.
+priv fn kept_secret_meta(thing: Thing) -> ClearedSecretMeta {
+    if parse_secret_meta(thing) is .Some(meta) { return ClearedSecretMeta { used_by: meta.used_by, notes: meta.notes } }
+    std.json.decode<ClearedSecretMeta>(thing.payload_json) catch { std.json.Bad { .. } => ClearedSecretMeta {} }
+}
+
 /// Clears `masked_tail` and `rotated_at_ms` when a secret is permanently deleted, preserving `used_by` and `notes`.
 pub fn clear_secret(thing: Thing) -> Decision {
-    let payload_json = match parse_secret_meta(thing) {
-        .Some(old) if !old.used_by.is_empty() || !old.notes.is_empty() => {
-            std.json.encode(ClearedSecretMeta { used_by: old.used_by, notes: old.notes })
-        },
-        _ => "{}",
-    }
+    let kept = kept_secret_meta(thing)
+    let payload_json = if kept.used_by.is_empty() && kept.notes.is_empty() { "{}" } else { std.json.encode(kept) }
     decision_new(
         [Event.ThingUpdated {
             id: thing.id.clone(),

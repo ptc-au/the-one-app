@@ -384,8 +384,8 @@ pub enum Effect {
     /// Desktop-only: run git status and diff in the workspace checkout.
     LoadChanges(WorkspaceKey),
     RunGit { key: WorkspaceKey, step: GitStep },
-    /// Desktop-only: start a PTY shell in the workspace checkout.
-    TerminalOpen { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, term_id: u64, rows: u16, cols: u16 },
+    /// Desktop-only: start a PTY shell in the workspace checkout, or in a thread's own worktree.
+    TerminalOpen { key: WorkspaceKey, term_id: u64, rows: u16, cols: u16 },
     /// Desktop-only: send input bytes to the workspace's PTY.
     TerminalInput { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, term_id: u64, data: str },
     /// Desktop-only: resize the workspace's PTY.
@@ -1467,6 +1467,7 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
     app.reconcile_sidebar_drag()
     if msg is .Snapshot { .. } | .EventBatch { .. } | .CommandOk { .. } {
         app.ensure_open_changes_loaded(network)
+        app.sync_open_terminals(network)
     }
     action
 }
@@ -1493,7 +1494,10 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .Show(page) => app.go(page),
         .Open(page) => app.go(page, true),
         .OpenTool(tool) => app.open_tool(tool),
-        .CloseTab(i) => app.close_tab(i),
+        .CloseTab(i) => {
+            app.close_tab(i)
+            app.close_unused_terminals()
+        },
         .GoBack => app.revisit(false),
         .GoForward => app.revisit(true),
         .Drawer => {
@@ -1539,9 +1543,9 @@ pub fn App.update(mut app: App, move msg: Msg) {
             app.split_focused = on
             let active_page: Option<core.client.ActiveView> = if on { app.split.clone() } else { .Some(app.state.view.clone()) }
             match active_page {
-                .Some(.Tool { network, workspace, tool: .Terminal, .. }) => {
+                .Some(.Tool { network, workspace, thread, tool: .Terminal }) => {
                     app.terminal_focused = true
-                    app.focused_term = .Some(WorkspaceKey { network, workspace })
+                    app.focused_term = .Some(changes_key(app, network, workspace, thread))
                 },
                 _ => app.clear_terminal_focus(),
             }
@@ -2231,8 +2235,8 @@ priv fn App.resize(mut app: App, w: f32, h: f32) {
     if !app.has_active_split() {
         app.split_focused = false
         if app.terminal_focused {
-            let main_is_focused = app.state.view is .Tool { network, workspace, tool: .Terminal, .. }
-                && app.focused_term == .Some(WorkspaceKey { network: network.clone(), workspace: workspace.clone() })
+            let main_is_focused = app.state.view is .Tool { network, workspace, thread, tool: .Terminal }
+                && app.focused_term == .Some(changes_key(app, network, workspace, thread))
             if !main_is_focused {
                 app.clear_terminal_focus()
             }
@@ -2310,16 +2314,14 @@ fn App.arrived(mut app: App, beside: bool = false) {
     app.special_page = .None
     app.split_focused = false
     match app.state.view {
-        .Tool { network, workspace, tool: .Terminal, .. } => {
+        .Tool { network, workspace, thread, tool: .Terminal } => {
             app.terminal_focused = true
-            app.focused_term = .Some(WorkspaceKey { network: network.clone(), workspace: workspace.clone() })
+            app.focused_term = .Some(changes_key(app, network, workspace, thread))
         },
         _ => app.clear_terminal_focus(),
     }
-    let replaced = app.nav.arrive(app.state.view, beside)
-    if replaced is .Some(.Tool { network, workspace, tool: .Terminal, .. }) {
-        app.close_terminal_if_unused(network, workspace)
-    }
+    let _ = app.nav.arrive(app.state.view, beside)
+    app.close_unused_terminals()
     app.close_floating()
     app.copied_key = .None
     app.copied_at_ms = 0i64
@@ -2360,7 +2362,6 @@ fn App.open_split(mut app: App, page: core.client.ActiveView) {
         app.go(page, true)
         return
     }
-    let prev = app.split.clone()
     app.split = .Some(page.clone())
     app.split_focused = true
     if app.revealed_secret is .Some((rn, rt, _)) {
@@ -2370,15 +2371,13 @@ fn App.open_split(mut app: App, page: core.client.ActiveView) {
         }
     }
     match page {
-        .Tool { network, workspace, tool: .Terminal, .. } => {
+        .Tool { network, workspace, thread, tool: .Terminal } => {
             app.terminal_focused = true
-            app.focused_term = .Some(WorkspaceKey { network: network.clone(), workspace: workspace.clone() })
+            app.focused_term = .Some(changes_key(app, network, workspace, thread))
         },
         _ => app.clear_terminal_focus(),
     }
-    if prev is .Some(.Tool { network, workspace, tool: .Terminal, .. }) {
-        app.close_terminal_if_unused(network, workspace)
-    }
+    app.close_unused_terminals()
     if page is .Tool { network, workspace, thread, tool } {
         app.ensure_tool_loaded(network, workspace, thread, tool)
     }
@@ -2421,20 +2420,18 @@ fn App.open_split(mut app: App, page: core.client.ActiveView) {
 }
 
 fn App.close_split(mut app: App) {
-    let prev = std.mem.replace(mut app.split, .None)
+    app.split = .None
     app.split_focused = false
     app.clear_revealed_secret()
     app.clear_active_select()
     match app.state.view {
-        .Tool { network, workspace, tool: .Terminal, .. } => {
+        .Tool { network, workspace, thread, tool: .Terminal } => {
             app.terminal_focused = true
-            app.focused_term = .Some(WorkspaceKey { network: network.clone(), workspace: workspace.clone() })
+            app.focused_term = .Some(changes_key(app, network, workspace, thread))
         },
         _ => app.clear_terminal_focus(),
     }
-    if prev is .Some(.Tool { network, workspace, tool: .Terminal, .. }) {
-        app.close_terminal_if_unused(network, workspace)
-    }
+    app.close_unused_terminals()
     app.sync_thing_editor()
     app.resize_open_terminals()
 }

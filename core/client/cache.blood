@@ -156,48 +156,34 @@ priv struct PrefRow { value: Vec<u8> }
 
 priv const CACHE_MODE_OWNER_RW: u32 = 384u32
 
-priv fn tighten_cache_file_0600(path: str, required: bool) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    let os_path = std.path.OsPath.from_str(path)
-    let st = match try std.sys.Fs.stat_os(os_path) {
-        .Ok(s) => s,
-        .Err(e) => if required || e.kind != .NotFound { fail e } else { return },
-    }
-    if st.kind == .Symlink {
-        fail std.sys.IoError { path: path.clone(), kind: .Denied }
-    }
-    if (st.mode & 511u16) == 384u16 { return }
-    let cmd = std.sys.command("chmod")
-    std.sys.arg(mut cmd, "0600")
-    std.sys.arg(mut cmd, "--")
-    std.sys.arg(mut cmd, path)
-    let out = std.sys.Process.run_status(cmd)?
-    if out.status != (.Code { code: 0u8 }) {
-        fail std.sys.IoError { path: path.clone(), kind: .Denied }
-    }
-    let after = std.sys.Fs.stat_os(os_path)?
-    if after.kind == .Symlink || (after.mode & 511u16) != 384u16 {
-        fail std.sys.IoError { path: path.clone(), kind: .Denied }
-    }
+priv fn tighten_cache_file(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.lstat(path)?
+    if st.kind != .File { fail std.sys.IoError { path: path.clone(), kind: .Denied } }
+    // Windows has no permission bits to set, and its app data folders belong to one person already.
+    if std.os.target() is .Windows || (st.mode & 511u16) == 384u16 { return }
+    // A file that was swapped for a link since is refused here too.
+    let fd = std.sys.Fs.open_os(std.path.OsPath.from_str(path), .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, CACHE_MODE_OWNER_RW)?
+    if (std.sys.Fs.stat_fd(fd)?.mode & 511u16) != 384u16 { fail std.sys.IoError { path: path.clone(), kind: .Denied } }
 }
 
-/// Ensures a client cache SQLite DB file is created with owner-only `0600` permissions before opening,
-/// refuses symlinks, and tightens any pre-existing DB file plus `-wal` and `-shm` sidecar files to `0600`.
-pub fn prepare_private_cache_db(path: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    let os_path = std.path.OsPath.from_str(path)
-    if (try std.sys.Fs.stat_os(os_path)) is .Ok(st) && st.kind == .Symlink {
-        fail std.sys.IoError { path: path.clone(), kind: .Denied }
-    }
-    let fd = std.sys.Fs.open_mode_os(os_path, std.sys.OpenHow.ReadWriteCreateNoFollow, CACHE_MODE_OWNER_RW)?
+/// Makes the cache's database file when there is none yet, and keeps it from everyone but its owner. Call it before the
+/// database is opened, as closing a file drops the locks that this process has on it.
+pub fn prepare_private_cache_db(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Opening a pipe or a link that took the file's place could wait forever or make a file elsewhere.
+    if (try std.sys.Fs.lstat(path)) is .Ok(st) && st.kind != .File { fail std.sys.IoError { path: path.clone(), kind: .Denied } }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNoFollow, CACHE_MODE_OWNER_RW)?
     std.sys.Fs.close(move fd)?
     tighten_cache_db_permissions(path)?
 }
 
-/// Tightens an existing client cache SQLite DB file and its `-wal` / `-shm` sidecars (when present) to `0600`,
-/// refusing symlinks and verifying the resulting mode.
-pub fn tighten_cache_db_permissions(path: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    tighten_cache_file_0600(path, true)?
-    tighten_cache_file_0600("$path-wal", false)?
-    tighten_cache_file_0600("$path-shm", false)?
+/// Sets the database file, and those that SQLite keeps beside it, to `0600`. Refuses links.
+priv fn tighten_cache_db_permissions(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    tighten_cache_file(path)?
+    for beside in ["$path-wal", "$path-shm", "$path-journal"] {
+        tighten_cache_file(beside) catch { e => if e.kind != .NotFound { fail e } }
+    }
 }
 
 pub fn migrate_cache() needs { sql.Db } fails { CacheError } {

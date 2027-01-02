@@ -23,8 +23,7 @@ priv enum FilesGitAsk {
 /// Commands from the desktop window loop to the dedicated interactive terminal worker.
 priv enum TermAsk {
     Open {
-        network: core.client.NetworkId,
-        workspace: core.domain.WorkspaceId,
+        key: app.ui.WorkspaceKey,
         term_id: u64,
         workdir: str,
         rows: u16,
@@ -57,20 +56,17 @@ priv enum CodingEvent {
         result: Result<Vec<app.ui.ChangedFile>, str>,
     },
     TermSnap {
-        network: core.client.NetworkId,
-        workspace: core.domain.WorkspaceId,
+        key: app.ui.WorkspaceKey,
         term_id: u64,
         snap: app.ui.TermSnapshot,
     },
     TermExited {
-        network: core.client.NetworkId,
-        workspace: core.domain.WorkspaceId,
+        key: app.ui.WorkspaceKey,
         term_id: u64,
         code: Option<u32>,
     },
     TermError {
-        network: core.client.NetworkId,
-        workspace: core.domain.WorkspaceId,
+        key: app.ui.WorkspaceKey,
         term_id: u64,
         why: str,
     },
@@ -84,8 +80,7 @@ priv enum TermCmd {
 
 priv linear struct TermWorker {
     term_id: u64,
-    network: core.client.NetworkId,
-    workspace: core.domain.WorkspaceId,
+    key: app.ui.WorkspaceKey,
     cmds: std.sync.Sink<TermCmd>,
     task: std.tasks.Task<(), std.tasks.NoError>,
 }
@@ -96,9 +91,9 @@ priv fn apply_coding_event(mut model: app.ui.App, move ev: CodingEvent) {
         .FileRead { network, workspace, content } => model.file_read(network, workspace, move content),
         .Changes { key, branch, not_git, result } => model.changes_loaded(key.network, key.workspace, branch, not_git, move result, key.worktree),
         .GitEnded { key, result } => model.git_step_ended(key, move result),
-        .TermSnap { network, workspace, term_id, snap } => model.terminal_snapshot(network, workspace, term_id, move snap),
-        .TermExited { network, workspace, term_id, code } => model.terminal_exited(network, workspace, term_id, code),
-        .TermError { network, workspace, term_id, why } => model.terminal_error(network, workspace, term_id, why),
+        .TermSnap { key, term_id, snap } => model.terminal_snapshot(key.network, key.workspace, term_id, move snap, key.worktree),
+        .TermExited { key, term_id, code } => model.terminal_exited(key.network, key.workspace, term_id, code, key.worktree),
+        .TermError { key, term_id, why } => model.terminal_error(key.network, key.workspace, term_id, why, key.worktree),
     }
 }
 
@@ -137,14 +132,10 @@ priv fn reap_finished_terms(move terms: Vec<TermWorker>) -> Vec<TermWorker> need
     kept
 }
 
-priv fn remove_terms_for_workspace(
-    move terms: Vec<TermWorker>,
-    network: core.client.NetworkId,
-    workspace: core.domain.WorkspaceId,
-) -> Vec<TermWorker> needs { std.tasks.Tasks, std.sys.Clock } {
+priv fn remove_terms_at(move terms: Vec<TermWorker>, key: app.ui.WorkspaceKey) -> Vec<TermWorker> needs { std.tasks.Tasks, std.sys.Clock } {
     let kept = Vec.new_linear<TermWorker>()
     for term in move terms {
-        if term.network == network && term.workspace == workspace {
+        if term.key == key {
             stop_term_worker(move term)
         } else {
             kept.push_linear(move term)
@@ -175,8 +166,7 @@ priv fn send_term_cmd_by_id(terms: [TermWorker], term_id: u64, move cmd: TermCmd
 }
 
 priv linear struct TermStart {
-    network: core.client.NetworkId,
-    workspace: core.domain.WorkspaceId,
+    key: app.ui.WorkspaceKey,
     term_id: u64,
     workdir: str,
     rows: u16,
@@ -242,13 +232,12 @@ priv fn term_loop(asks: std.sync.Channel<TermAsk>, out: std.sync.Channel<CodingE
         while (try asks.recv()) is .Ok(ask) {
             terms = reap_finished_terms(move terms)
             match ask {
-                .Open { network, workspace, term_id, workdir, rows, cols } => {
-                    terms = remove_terms_for_workspace(move terms, network, workspace)
+                .Open { key, term_id, workdir, rows, cols } => {
+                    terms = remove_terms_at(move terms, key)
                     let cmd_ch = std.sync.Channel.unbounded<TermCmd>()
                     let cmd_sink = cmd_ch.sink()
                     let start = TermStart {
-                        network: network.clone(),
-                        workspace: workspace.clone(),
+                        key: key.clone(),
                         term_id,
                         workdir: workdir.clone(),
                         rows,
@@ -262,8 +251,7 @@ priv fn term_loop(asks: std.sync.Channel<TermAsk>, out: std.sync.Channel<CodingE
                     let task = fork { run_terminal_worker(term_starts, out) }
                     terms.push_linear(TermWorker {
                         term_id,
-                        network: network.clone(),
-                        workspace: workspace.clone(),
+                        key: key.clone(),
                         cmds: move cmd_sink,
                         task,
                     })
@@ -870,15 +858,15 @@ priv fn flush_pty_writes(mut p: pty.Pty, mut q: Vec<u8>, mut off: u64) -> Result
 }
 
 /// Which terminal an event is about.
-priv struct TermAt { network: core.client.NetworkId, workspace: core.domain.WorkspaceId, term_id: u64, workdir: str }
+priv struct TermAt { key: app.ui.WorkspaceKey, term_id: u64, workdir: str }
 
 priv fn TermAt.show(at: TermAt, term: vt.Terminal, out: std.sync.Channel<CodingEvent>) needs { app.links.Wake } {
-    let _ = out.send(.TermSnap { network: at.network.clone(), workspace: at.workspace.clone(), term_id: at.term_id, snap: snapshot_vt(term, at.workdir) })
+    let _ = out.send(.TermSnap { key: at.key.clone(), term_id: at.term_id, snap: snapshot_vt(term, at.workdir) })
     app.links.Wake.wake()
 }
 
 priv fn TermAt.complain(at: TermAt, why: str, out: std.sync.Channel<CodingEvent>) needs { app.links.Wake } {
-    let _ = out.send(.TermError { network: at.network.clone(), workspace: at.workspace.clone(), term_id: at.term_id, why: why.clone() })
+    let _ = out.send(.TermError { key: at.key.clone(), term_id: at.term_id, why: why.clone() })
     app.links.Wake.wake()
 }
 
@@ -925,9 +913,9 @@ priv fn run_terminal_worker(starts: std.sync.Channel<TermStart>, out: std.sync.C
     needs { std.tasks.Tasks, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, app.links.Wake }
 {
     let .Ok(start) = try starts.recv() else { return }
-    let TermStart { network, workspace, term_id, workdir, rows, cols, cmds } = move start
+    let TermStart { key, term_id, workdir, rows, cols, cmds } = move start
     defer std.sync.Channel.release(move cmds)
-    let at = TermAt { network, workspace, term_id, workdir }
+    let at = TermAt { key, term_id, workdir }
     let p = match spawn_shell(at.workdir, rows, cols) {
         .Ok(p) => p,
         .Err(why) => {
@@ -998,7 +986,7 @@ priv fn run_terminal_worker(starts: std.sync.Channel<TermStart>, out: std.sync.C
         }
         if p.try_wait() is .Some(status) {
             if dirty { at.show(term, out) }
-            let _ = out.send(.TermExited { network: at.network.clone(), workspace: at.workspace.clone(), term_id: at.term_id, code: status.code() })
+            let _ = out.send(.TermExited { key: at.key.clone(), term_id: at.term_id, code: status.code() })
             app.links.Wake.wake()
             return
         }

@@ -840,7 +840,7 @@ test "client cache SQLite DB files and WAL/SHM sidecars are created and tightene
         let fresh_db = "/tmp/one-cache-fresh-$pid-$seed.db"
         let loose_db = "/tmp/one-cache-loose-$pid-$seed.db"
         defer {
-            for p in [fresh_db, "$fresh_db-wal", "$fresh_db-shm", loose_db, "$loose_db-wal", "$loose_db-shm"] {
+            for p in [fresh_db, "$fresh_db-wal", "$fresh_db-shm", loose_db, "$loose_db-wal", "$loose_db-shm", "$loose_db-journal"] {
                 let _ = try std.sys.Fs.remove(p)
             }
         }
@@ -850,25 +850,21 @@ test "client cache SQLite DB files and WAL/SHM sidecars are created and tightene
         assert (std.sys.Fs.stat(fresh_db)?.mode & 511u16) == 384u16
         provide { sql.sqlite.Open(fresh_db, .{}) } {
             migrate_cache()?
-            tighten_cache_db_permissions(fresh_db)?
             assert (std.sys.Fs.stat(fresh_db)?.mode & 511u16) == 384u16
             if (try std.sys.Fs.stat("$fresh_db-wal")) is .Ok(st) { assert (st.mode & 511u16) == 384u16 }
             if (try std.sys.Fs.stat("$fresh_db-shm")) is .Ok(st) { assert (st.mode & 511u16) == 384u16 }
         }
 
         // 2. Pre-existing 0644 client cache DB and 0644 sidecars are tightened to 0600.
-        for p in [loose_db.clone(), "$loose_db-wal", "$loose_db-shm"] {
+        for p in [loose_db.clone(), "$loose_db-wal", "$loose_db-shm", "$loose_db-journal"] {
             let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(p), std.sys.OpenHow.CreateNew, 420u32)?
-            std.sys.Fs.close(move fd)?
-            let ch = std.sys.command("chmod")
-            std.sys.arg(mut ch, "0644")
-            std.sys.arg(mut ch, "--")
-            std.sys.arg(mut ch, p)
-            let _ = std.sys.Process.run(ch)?
+            defer std.sys.Fs.close_quiet(move fd)
+            // Whatever the umask of whoever runs this.
+            std.sys.set_file_mode(fd, 420u32)?
             assert (std.sys.Fs.stat(p)?.mode & 511u16) == 420u16
         }
         prepare_private_cache_db(loose_db)?
-        for p in [loose_db.clone(), "$loose_db-wal", "$loose_db-shm"] {
+        for p in [loose_db.clone(), "$loose_db-wal", "$loose_db-shm", "$loose_db-journal"] {
             assert (std.sys.Fs.stat(p)?.mode & 511u16) == 384u16
         }
 
@@ -880,14 +876,18 @@ test "client cache SQLite DB files and WAL/SHM sidecars are created and tightene
             let _ = try std.sys.Fs.remove(link_db)
         }
         let tfd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(target), std.sys.OpenHow.CreateNew, 420u32)?
-        std.sys.Fs.close(move tfd)?
-        let tch = std.sys.command("chmod")
-        std.sys.arg(mut tch, "0644")
-        std.sys.arg(mut tch, "--")
-        std.sys.arg(mut tch, target)
-        let _ = std.sys.Process.run(tch)?
+        defer std.sys.Fs.close_quiet(move tfd)
+        std.sys.set_file_mode(tfd, 420u32)?
         std.sys.Fs.symlink(target, link_db)?
         assert (try prepare_private_cache_db(link_db)) is .Err(std.sys.IoError { kind: .Denied, .. })
         assert (std.sys.Fs.stat_os(std.path.OsPath.from_str(target))?.mode & 511u16) == 420u16
+
+        // 4. So is a link beside it, and one that leads nowhere makes no file there.
+        std.sys.Fs.symlink(target, "$fresh_db-journal")?
+        defer { let _ = try std.sys.Fs.remove("$fresh_db-journal") }
+        assert (try prepare_private_cache_db(fresh_db)) is .Err(std.sys.IoError { kind: .Denied, .. })
+        assert (std.sys.Fs.stat(target)?.mode & 511u16) == 420u16
+        std.sys.Fs.remove(target)?
+        assert (try prepare_private_cache_db(link_db)) is .Err(_) && !std.sys.Fs.exists(target)?
     }
 }

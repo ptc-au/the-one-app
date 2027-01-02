@@ -451,3 +451,53 @@ test "Slice 13B iOS: pinned thread persistence job and Vault/Comment IME routing
     assert model.back()
     assert model.secret_rotate_form.is_none()
 }
+
+priv layer NoWake(): app.links.Wake { fn wake() {} }
+
+/// What the worker says of the cache in `data`, when its window closes right away.
+priv fn cache_opened(data: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, std.tasks.Tasks, std.os.Libc } fails { std.os.Errno } {
+    let (phone, desk) = open_phone(Start { fonts: "", person: "person-1", person_explicit: false, device: "ios-1", invite: "", id_seed: "t" }, data)?
+    desk.jobs.close()
+    provide { NoWake } { run_desk(move desk) }
+    let heard: Vec<Cached> = []
+    let _ = phone.cached.drain(mut heard)
+    phone.close()
+    if heard.get_view(0) is .Some(first) && first.networks is .Err(why) { .Err(why.clone()) } else { .Ok(()) }
+}
+
+priv fn loosen(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_os(std.path.OsPath.from_str(path), .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, 420u32)?
+}
+
+test "the iPhone's cache is private without starting a program, one left readable still opens, and a link is refused" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let temp = std.test.TempDir.with_prefix("one-ios-cache")?
+        defer temp.close_quiet()
+        let dir = temp.path()
+        let db = "$dir/networks.db"
+        assert cache_opened(dir)? == .Ok(())
+        assert (std.sys.Fs.lstat(db)?.mode & 511u16) == 384u16
+        provide { sql.sqlite.Open(db, .{}) } { core.client.save_theme(.Light)? }
+
+        loosen(db)?
+        assert (std.sys.Fs.lstat(db)?.mode & 511u16) == 420u16
+        assert cache_opened(dir)? == .Ok(())
+        assert (std.sys.Fs.lstat(db)?.mode & 511u16) == 384u16
+        provide { sql.sqlite.Open(db, .{}) } { assert core.client.load_theme()? == .Some(.Light) }
+
+        // A damaged one is set aside, and the new one is private too.
+        std.sys.Fs.write(db, std.bytes.of_str("not a database, but long enough to look at"))?
+        loosen(db)?
+        assert cache_opened(dir)? == .Ok(())
+        assert (std.sys.Fs.lstat(db)?.mode & 511u16) == 384u16
+
+        std.sys.Fs.make_dir_all("$dir/other")?
+        std.sys.Fs.rename(db, "$dir/theirs")?
+        loosen("$dir/theirs")?
+        std.sys.Fs.symlink("$dir/theirs", "$dir/other/networks.db")?
+        assert cache_opened("$dir/other")? is .Err(_)
+        assert (std.sys.Fs.lstat("$dir/theirs")?.mode & 511u16) == 420u16
+    }
+}
