@@ -32,6 +32,8 @@ pub struct RunnerConfig {
     pub data_dir: str = "",
     /// When another runner on this computer serves the network, how long it has to be gone before this one takes over.
     pub standby_ns: u64 = 0,
+    /// Whether it runs inside the One App, and not as a program of its own.
+    pub in_app: bool = true,
 }
 
 /// Everything a network's thread keeps between connections.
@@ -51,9 +53,10 @@ priv struct Desk {
     // Latest locally probed provider catalog and whether it has been sent on the current connection.
     latest_providers: Option<Vec<core.domain.ServerProvider>>,
     providers_sent: bool,
+    updates: Updates,
 }
 
-fn Desk.new(device_id: core.domain.DeviceId, runner_id: str) -> Desk {
+fn Desk.new(device_id: core.domain.DeviceId, runner_id: str, in_app: bool = true) -> Desk {
     Desk {
         runner_id: runner_id.clone(),
         sync: core.wire.ClientSync.new(),
@@ -66,6 +69,7 @@ fn Desk.new(device_id: core.domain.DeviceId, runner_id: str) -> Desk {
         stopping_since: .None,
         latest_providers: .None,
         providers_sent: false,
+        updates: Updates.new(device_id, in_app),
     }
 }
 
@@ -126,7 +130,16 @@ priv fn serve_network(config: RunnerConfig, stopping: std.sync.Atomic<bool>)
     defer std.sync.Channel.release(move probed)
     let signals = Signals.new()
     defer signals.release()
+    let updater = Updater.new()
+    defer updater.release()
     scope {
+        let update_task = fork {
+            provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }), UpdateDriver.Live } { updater.run() }
+        }
+        defer {
+            updater.close()
+            update_task.join_ok()
+        }
         let probe_task = fork {
             let providers = provide { LocalHttp.Live, http.LiteralLookup, http.TlsNone } {
                 core.harness.probe_local_providers(config.workdir, { => stopping.load(.Acquire) })
@@ -141,8 +154,8 @@ priv fn serve_network(config: RunnerConfig, stopping: std.sync.Atomic<bool>)
             signals.cancel_all()
             Vec.drain_with(move workers) { move worker => worker.join_ok() }
         }
-        for _ in 0..MAX_TURNS { workers.push_linear(fork { work(config, chores, signals, reports, stopping) }) }
-        keep_connected(config, chores, signals, reports, probed, stopping)
+        for _ in 0..MAX_TURNS { workers.push_linear(fork { work(config, chores, signals, reports, updater.updating, stopping) }) }
+        keep_connected(config, chores, signals, reports, probed, updater, stopping)
     }
 }
 
@@ -158,6 +171,7 @@ priv fn keep_connected(
     signals: Signals,
     reports: std.sync.Channel<(core.domain.ThreadId, Report)>,
     probed: std.sync.Channel<Vec<core.domain.ServerProvider>>,
+    updater: Updater,
     stopping: std.sync.Atomic<bool>,
 )
     needs {
@@ -165,7 +179,7 @@ priv fn keep_connected(
         std.sys.Random, std.sys.TlsRoots,
     }
 {
-    let desk = Desk.new(config.device_id, "${random_u64()}")
+    let desk = Desk.new(config.device_id, "${random_u64()}", config.in_app)
     let backoff = match try {
         schedule.exponential(schedule.ms(FIRST_RETRY_MS))
             .capped(schedule.ms(LAST_RETRY_MS))?
@@ -179,7 +193,7 @@ priv fn keep_connected(
         match try connect(config, mut desk) {
             .Ok(link) => {
                 retry.reset()
-                let ended = try talk(config, mut desk, mut link, chores, signals, reports, probed, stopping)
+                let ended = try talk(config, mut desk, mut link, chores, signals, reports, probed, updater, stopping)
                 link.close()
                 if ended is .Err(e) {
                     log_link(config, "connection", e)
@@ -218,6 +232,7 @@ priv fn connect(config: RunnerConfig, mut desk: Desk) -> core.client.Link
 {
     desk.caught_up = false
     desk.providers_sent = false
+    desk.updates.send_again()
     let link = core.client.connect_ws(config.base_url, config.token)?
     link.send(desk.subscribe(desk.sync.last_seq)) catch {
         e => {
@@ -247,6 +262,7 @@ priv fn talk(
     signals: Signals,
     reports: std.sync.Channel<(core.domain.ThreadId, Report)>,
     probed: std.sync.Channel<Vec<core.domain.ServerProvider>>,
+    updater: Updater,
     stopping: std.sync.Atomic<bool>,
 )
     needs { tls.Tls, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
@@ -267,6 +283,7 @@ priv fn talk(
                 desk.providers_sent = true
             }
         }
+        if desk.caught_up { desk.look_after_updates(mut link, updater)? }
         // A thread may have gone to another device in the meantime, so nothing is said before that is known.
         while desk.caught_up && desk.outbox.next() is .Some(msg) { link.send(msg)? }
         if desk.is_done() { return }
@@ -314,10 +331,26 @@ priv fn Desk.hear(mut d: Desk, msg: core.wire.ServerMsg, chores: std.sync.Channe
         },
         .CommandErr { error: .ScheduleAlreadyFired { .. }, .. } => {},
         .CommandErr { message, .. } | .ProtocolError { message } => std.Log.warn("core.runner.refused", [.Str("why", message)]),
-        .PresenceUpdate { .. } | .DeviceProvidersUpdated { .. } | .Pong { .. } => {},
+        .PresenceUpdate { updates, .. } => for update in updates { d.updates.told(update) },
+        .DeviceProvidersUpdated { .. } | .Pong { .. } => {},
     }
     if msg is .CommandOk { req_id, .. } | .CommandErr { req_id, .. } { d.outbox.answered(req_id) }
     action
+}
+
+/// Tells the server each step of an update, and starts one when it is due.
+priv fn Desk.look_after_updates(mut d: Desk, mut link: core.client.Link, updater: Updater)
+    needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { core.client.LinkError }
+{
+    while updater.news.try_recv() is .Ok(news) {
+        d.updates.heard(news, std.time.wall_ns() / 1_000_000)
+        if d.updates.unsent() is .Some(report) { link.send(.ReportDeviceUpdate { report })? }
+    }
+    if d.stopping_since.is_some() { return }
+    // Whoever starts a turn is this thread, so none can begin between the count and the start of an update.
+    if d.updates.step(d.coordinator.running(), std.sys.Clock.now()) is .Some(task) { updater.start(task) }
+    if d.updates.unsent() is .Some(report) { link.send(.ReportDeviceUpdate { report })? }
 }
 
 priv fn Desk.observe_missed(mut d: Desk, chores: std.sync.Channel<Chore>, signals: Signals) {

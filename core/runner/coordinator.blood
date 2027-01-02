@@ -127,6 +127,9 @@ pub fn Coordinator.new(device_id: core.domain.DeviceId) -> Coordinator {
 
 pub fn Coordinator.is_idle(c: Coordinator) -> bool { c.work.len() == 0 && c.mentions.len() == 0 }
 
+/// How many turns are going on, in threads and in channels.
+pub fn Coordinator.running(c: Coordinator) -> u64 { c.work.len() + c.mentions.len() }
+
 /// Starts over from a whole snapshot. In the first one, a thread that looks busy was cut off when an earlier runner
 /// died. Later on, its end may still be on the way to the server.
 pub fn Coordinator.synced(mut c: Coordinator, snapshot: core.domain.Snapshot, seq: u64) -> Vec<Action> {

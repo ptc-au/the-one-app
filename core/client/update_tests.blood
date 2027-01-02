@@ -1,0 +1,41 @@
+namespace core.client
+
+priv fn component(id: str, updates: bool) -> core.domain.ComponentVersion {
+    core.domain.ComponentVersion { id: id.clone(), name: id.clone(), current: "1.0", latest: if updates { .Some("1.1") } else { .None }, update_available: updates }
+}
+
+test "a person sees what there is to update on the devices that they may use" {
+    let (root, ada, den) = (core.domain.WorkspaceId.global(), core.domain.PersonId.new("ada"), core.domain.WorkspaceId.new("den"))
+    let snap = core.domain.Snapshot.empty()
+    for event in [
+        core.domain.Event.PersonCreated { id: ada.clone(), name: "Ada", email: "ada@example.com" },
+        .RoleGrantSet { target: .Workspace(root.clone()), subject: .Person(ada.clone()), role: .Participant },
+        .WorkspaceCreated { id: den.clone(), parent_id: root.clone(), name: "Den", private: true },
+    ] { core.domain.apply_event(mut snap, event) }
+    for (id, name, workspace) in [("d1", "Studio", root.clone()), ("d2", "Box", root.clone()), ("d3", "Hidden", den.clone()), ("d4", "Calm", root.clone())] {
+        core.domain.apply_event(mut snap, .DeviceEnrolled {
+            id: core.domain.DeviceId.new(id), owner_id: .None, workspace_id: workspace.clone(), thing_id: core.domain.ThingId.new("t-$id"), name: name.clone(),
+            platform: .Linux, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: id.clone(),
+        })
+    }
+    let info = core.store.NetworkInfo { name: "Acme", icon: "", iroh_relay_url: "" }
+    let net = JoinedNetwork.new("https://a.example", "", info, ada, core.domain.DeviceId.new("phone"))
+    let _ = net.receive(.Snapshot { seq: 1, snapshot: snap })
+    let updates: Vec<core.wire.UpdateMsg> = []
+    for (id, outdated) in [("d1", true), ("d2", true), ("d3", true), ("d4", false)] {
+        updates.push(.DeviceUpdateStatus { report: core.domain.DeviceUpdateReport {
+            device_id: core.domain.DeviceId.new(id), app_version: "1.0", running_threads: 3,
+            components: [component("one-app", outdated), component("codex", outdated), component("pi", false)],
+        } })
+    }
+    let _ = net.receive(.PresenceUpdate { entries: [], updates })
+    let found = net.devices_with_updates()
+    assert [pair.0.name.clone() for pair in found] == ["Box", "Studio"] && net.total_updates_available() == 4
+    let box = core.domain.DeviceId.new("d2")
+    assert net.device_update(box) is .Some(report) && report.updates_available() == 2 && net.running_threads_on_device(box) == 3
+    let _ = net.receive(.PresenceUpdate { entries: [], updates: [.DeviceUpdateCleared { device_id: box.clone() }] })
+    assert net.device_update(box).is_none() && net.running_threads_on_device(box) == 0
+    assert net.request_device_update([box], true) is .RequestDeviceUpdate { include_clis: true, .. } && net.request_update_check([]) is .RequestUpdateCheck { .. }
+    net.closed(.None)
+    assert net.sync.device_updates.is_empty()
+}

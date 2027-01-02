@@ -98,7 +98,7 @@ priv struct LiveFailed { why: str }
 priv struct Started { port: u16, handle: http.ServerHandle }
 
 @derive(Copy, Eq)
-priv enum Scene { FullTurn, Stop, Trouble, Apart, Shared, CutOff, Twice, Unshared, Mention, Scheduled, Delegate, Doomed }
+priv enum Scene { FullTurn, Stop, Trouble, Apart, Shared, CutOff, Twice, Unshared, Mention, Scheduled, Delegate, Doomed, Updated }
 
 priv fn release(move late: Started) {
     let Started { handle, .. } = move late
@@ -482,6 +482,7 @@ priv fn one_network(scene: Scene, url: str, dir: str)
                 .Mention => mention_agent(mut net, mut link, dir)?,
                 .Delegate => delegate_work(mut net, mut link, dir)?,
                 .Doomed => fail_in_worktrees(mut net, mut link)?,
+                .Updated => update_from_phone(mut net, mut link, dir)?,
                 .Trouble | .Apart | .Shared | .CutOff | .Twice | .Scheduled => trouble(mut net, mut link)?,
             }
         }
@@ -822,6 +823,11 @@ priv fn with_servers(scene: Scene, started: std.sync.Channel<Started>, dir: str)
         .CutOff => cut_off(url, dir)?,
         .Twice => run_twice(url, dir)?,
         .Scheduled => run_on_schedule(url, dir)?,
+        .Updated => {
+            install(dir)?
+            let env = std.sys.Env.snapshot().set("HOME", dir) catch { _ => fail LiveFailed { why: "HOME can't be set" } }
+            provide { std.sys.Env.Fixed(env) } { one_network(scene, url, dir)? }
+        },
         .FullTurn | .Stop | .Trouble | .Unshared | .Mention | .Delegate | .Doomed => one_network(scene, url, dir)?,
     }
 }

@@ -22,6 +22,8 @@ priv struct Peer {
     priv sent_seq: u64,
     priv heard_ns: u64,
     priv pinged: bool,
+    // The devices whose versions this client knows.
+    priv updates_shown: Set<core.domain.DeviceId>,
 }
 
 /// Every live WebSocket client and the position in the event log they have all been sent.
@@ -38,6 +40,10 @@ pub struct Hub {
     priv runners: Map<core.domain.DeviceId, str>,
     // What each connected runner said that its device can use, as the message that clients get.
     priv device_providers: Map<core.domain.DeviceId, str>,
+    // What each connected runner said about the versions on its device.
+    priv device_updates: Map<core.domain.DeviceId, core.domain.DeviceUpdateReport>,
+    priv held_updates: Vec<HeldUpdate>,
+    priv next_update_id: u64,
     // How long a lost runner may take to come back before its turns count as over.
     priv offline_grace_ns: u64,
     // When the turns of each device that lost its runner are over.
@@ -56,6 +62,9 @@ pub fn Hub.open(offline_grace_ns: u64 = 0) -> Hub needs { sql.Db, std.sys.Clock 
         epoch: core.store.db_epoch()?,
         runners: Map.new(),
         device_providers: Map.new(),
+        device_updates: Map.new(),
+        held_updates: [],
+        next_update_id: 0,
         offline_grace_ns,
         lost_at: if offline_grace_ns > 0 { busy_devices(std.sys.Clock.now() + offline_grace_ns)? } else { Map.new() },
         next_client_id: 1,
@@ -84,6 +93,7 @@ pub fn Hub.attach(mut hub: Hub, now_ns: u64) -> u64 {
         sent_seq: 0,
         heard_ns: now_ns,
         pinged: false,
+        updates_shown: Set.new(),
     })
     client_id
 }
@@ -99,6 +109,7 @@ pub fn Hub.detach(mut hub: Hub, client_id: u64) needs { sql.Db, std.Log, std.sys
 /// The device's runner is gone, and may come back. Its device is offline until then.
 priv fn runner_left(mut hub: Hub, device: core.domain.DeviceId) needs { sql.Db, std.Log, std.sys.Clock } {
     if hub.device_providers.remove(device).is_some() { broadcast(mut hub, providers_text(device, [])) }
+    forget_update(mut hub, device)
     let may_return = hub.offline_grace_ns > 0
     if may_return { hub.lost_at.insert(device.clone(), std.sys.Clock.now() + hub.offline_grace_ns) }
     set_offline(device, may_return)
@@ -157,6 +168,12 @@ pub fn Hub.publish(mut hub: Hub) needs { sql.Db } fails { core.store.StoreError 
     }
     hub.seq = last
     let _ = core.store.mark_outbox_published(last)?
+    for event in events {
+        if changes_access(event.event) {
+            show_all_updates(mut hub, .None)?
+            break
+        }
+    }
 }
 
 /// Pings quiet clients and drops ones that stopped answering.
@@ -203,12 +220,12 @@ priv fn peer_index(hub: Hub, client_id: u64) -> Option<u64> {
     hub.peers.find_index { p => p.client_id == client_id }
 }
 
-priv fn Peer.send(mut p: Peer, msg: core.wire.ServerMsg) {
+fn Peer.send(mut p: Peer, msg: core.wire.ServerMsg) {
     p.ws.send_text(std.json.encode(msg))
 }
 
 // The client can't tell whether its request took effect, so it has to reconnect and catch up.
-priv fn Peer.fail_store(mut p: Peer, what: str, e: core.store.StoreError) needs { std.Log } {
+fn Peer.fail_store(mut p: Peer, what: str, e: core.store.StoreError) needs { std.Log } {
     log_store_error(what, e)
     p.send(core.wire.ServerMsg.ProtocolError { message: "The server couldn't use its database" })
     p.ws.close(http.WS_CLOSE_INTERNAL_ERROR)
@@ -244,6 +261,9 @@ priv fn handle(mut hub: Hub, i: u64, msg: core.wire.ClientMsg) needs { sql.Db, s
         core.wire.ClientMsg.ReportProviders { device_id, providers } => {
             report_providers(mut hub, i, device_id, providers)
         },
+        core.wire.ClientMsg.ReportDeviceUpdate { report } => report_device_update(mut hub, i, report),
+        core.wire.ClientMsg.RequestDeviceUpdate { device_ids, include_clis } => request_device_update(mut hub, i, device_ids, include_clis),
+        core.wire.ClientMsg.RequestUpdateCheck { device_ids } => request_update_check(mut hub, i, device_ids),
         core.wire.ClientMsg.Ping { ts } => hub.peers[i].send(core.wire.ServerMsg.Pong { ts }),
     }
 }
@@ -267,6 +287,7 @@ priv fn take_over(mut hub: Hub, i: u64, device: core.domain.DeviceId, runner: st
     hub.peers[i].runs = .Some(device.clone())
     hub.runners.insert(device.clone(), runner.clone())
     let _ = hub.lost_at.remove(device)
+    if replaced { forget_update(mut hub, device) }
     if evicted { set_offline(device, false) }
     replaced
 }
@@ -294,6 +315,7 @@ priv fn subscribe(mut hub: Hub, i: u64, after_seq: u64, limit: u64) needs { sql.
     let dev_ids = hub.device_providers.keys_view().to_vec()
     dev_ids.sort()
     for text in [hub.device_providers.get_cloned(dev_id) ?? "" for dev_id in dev_ids] { hub.peers[i].ws.send_text(text) }
+    show_all_updates(mut hub, .Some(i)) catch { e => hub.peers[i].fail_store("subscribe", e) }
 }
 
 /// Returns what brings a client from `after_seq` up to date, and the sequence it ends at.

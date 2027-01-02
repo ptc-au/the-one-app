@@ -1,0 +1,131 @@
+namespace core.runner
+
+/// Names a JSON file with the latest versions by component ID, such as `{"one-app": "0.2.4"}`. It comes before the places
+/// below, and it is the only one that knows the One App's own releases.
+priv const RELEASES_URL: str = "ONE_RELEASES_URL"
+/// The full path of a program on this computer that installs the newest One App and restarts it. It gets no arguments.
+/// It has to leave the restart itself to a process of its own, because it is stopped when this one ends.
+priv const UPDATE_HOOK: str = "ONE_UPDATE_HOOK"
+
+priv const VERSION_NS: u64 = 5_000_000_000
+priv const UPDATE_NS: u64 = 600_000_000_000
+/// How long the One App may take to go away after its updater is done.
+priv const RESTART_MS: i64 = 30_000
+priv const FETCH_MS: u64 = 5_000
+/// The most that a version check takes in from a program or a server.
+priv const MAX_CHECK_BYTES: u64 = 65_536
+
+/// A coding agent that the runner can update. Every command is fixed here, and nothing in it comes from a server.
+priv struct Cli {
+    id: str,
+    name: str,
+    binary: str,
+    /// Each agent's own updater knows how it was installed. Another one could put a second copy beside it.
+    update: [str; 2],
+    /// JSON whose `version` is the latest release.
+    latest_url: str,
+}
+
+priv fn known_clis() -> Vec<Cli> {
+    let npm = "https://registry.npmjs.org"
+    [
+        Cli { id: "claude", name: "Claude Code", binary: "claude", update: ["update", ""], latest_url: "$npm/@anthropic-ai/claude-code/latest" },
+        Cli { id: "codex", name: "Codex", binary: "codex", update: ["update", ""], latest_url: "$npm/@openai/codex/latest" },
+        Cli { id: "opencode", name: "OpenCode", binary: "opencode", update: ["upgrade", ""], latest_url: "$npm/@opencode/cli/latest" },
+        Cli { id: "pi", name: "Pi", binary: "pi", update: ["update", "--self"], latest_url: "$npm/@earendil-works/pi-coding-agent/latest" },
+        Cli {
+            id: "agy", name: "Antigravity", binary: "agy", update: ["update", ""],
+            // What its installer reads. All platforms are released together.
+            latest_url: "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json",
+        },
+    ]
+}
+
+@derive(Eq, Show)
+pub struct UpdateFailed { pub why: str }
+
+/// How the runner looks up and updates what is installed on its computer. Each of these ends early once `give_up` says so.
+pub service UpdateDriver {
+    /// The One App, always first, and each installed agent. One whose latest version can't be found out has no update.
+    fn check(give_up: || -> bool) -> Vec<core.domain.ComponentVersion>
+
+    /// Updates one of the agents that `check` returned.
+    fn update_cli(id: str, give_up: || -> bool) fails { UpdateFailed }
+
+    fn can_update_app() -> bool
+
+    /// Updates and restarts the One App, which normally ends this process.
+    fn update_app(give_up: || -> bool) fails { UpdateFailed }
+}
+
+@derive(std.Json)
+priv struct LatestVersion { version: str }
+
+pub layer UpdateDriver.Live: UpdateDriver
+    needs { http.Client, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Process }
+{
+    fn check(give_up: || -> bool) -> Vec<core.domain.ComponentVersion> {
+        let released = released_versions()
+        let out = [component(core.domain.APP_COMPONENT_ID, "the One App", core.domain.APP_VERSION, released.get_cloned(core.domain.APP_COMPONENT_ID))]
+        for cli in known_clis() {
+            if give_up() { break }
+            let .Some(command) = core.harness.find_cli_binary(cli.binary) else { continue }
+            let printed = core.harness.run_cli(command, ["--version"], VERSION_NS, give_up, MAX_CHECK_BYTES)
+            // One that doesn't work shows up among the device's providers, with the reason.
+            let .Ok(text) = printed else { continue }
+            let .Some(current) = find_version(text) else { continue }
+            let latest = released.get_cloned(cli.id)
+            if latest.is_none() && fetch_json<LatestVersion>(cli.latest_url) is .Some(found) { latest = .Some(found.version.clone()) }
+            out.push(component(cli.id, cli.name, current, latest))
+        }
+        out
+    }
+
+    fn update_cli(id: str, give_up: || -> bool) fails { UpdateFailed } {
+        let .Some(at) = known_clis().find_index { c => c.id == id } else { fail UpdateFailed { why: "This computer can't update $id" } }
+        let cli = known_clis()[at].clone()
+        let .Some(command) = core.harness.find_cli_binary(cli.binary) else { fail UpdateFailed { why: "${cli.binary} isn't installed any more" } }
+        let args = [a.clone() for a in cli.update if !a.is_empty()]
+        if core.harness.run_cli(command, args, UPDATE_NS, give_up) is .Err(why) { fail UpdateFailed { why } }
+    }
+
+    fn can_update_app() -> bool { update_hook().is_some() }
+
+    fn update_app(give_up: || -> bool) fails { UpdateFailed } {
+        let .Some(hook) = update_hook() else { fail UpdateFailed { why: "no updater is set up on this device" } }
+        if core.harness.run_cli(hook, [], UPDATE_NS, give_up) is .Err(why) { fail UpdateFailed { why } }
+        let waited: i64 = 0
+        while waited < RESTART_MS && !give_up() {
+            std.tasks.sleep(std.time.millis(100i64)) catch { std.tasks.Cancelled { .. } => break }
+            waited += 100
+        }
+        fail UpdateFailed { why: "restart it to finish the update" }
+    }
+}
+
+priv fn update_hook() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(path) = std.sys.Env.var_non_empty(UPDATE_HOOK) else { return .None }
+    if std.path.is_abs(path) { core.harness.find_cli_binary(path) } else { .None }
+}
+
+priv fn released_versions() -> Map<str, str> needs { http.Client, std.sys.Env } {
+    let .Some(url) = std.sys.Env.var_non_empty(RELEASES_URL) else { return Map.new() }
+    fetch_json<Map<str, str>>(url) ?? Map.new()
+}
+
+/// A JSON file from the web, or nothing when it can't be read for any reason, such as being offline.
+priv fn fetch_json<T: std.Json>(url: str) -> Option<T> needs { http.Client } {
+    let timeout = http.ClientTimeout { total_ms: FETCH_MS, ..http.ClientTimeout.default() }
+    let request = http.ClientRequest.get(url).with_timeout(timeout).with_max_response_bytes(MAX_CHECK_BYTES)
+    match try http.Client.execute(request) {
+        .Ok(reply) if reply.is_ok() => try reply.json<T>(),
+        _ => .None,
+    }
+}
+
+priv fn component(id: str, name: str, current: str, latest: Option<str>) -> core.domain.ComponentVersion {
+    let newer: Option<str> = match latest { .Some(version) if is_newer(version, current) => .Some(core.domain.clip_update_str(version)), _ => .None }
+    core.domain.ComponentVersion {
+        id: id.clone(), name: name.clone(), current: core.domain.clip_update_str(current), update_available: newer.is_some(), latest: newer,
+    }
+}

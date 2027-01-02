@@ -78,10 +78,14 @@ test "client resumes after a disconnect with an empty catch-up or an older autho
 test "every message shape survives JSON" {
     let person = core.domain.PersonId.new("p-1")
     let ws = core.domain.WorkspaceId.new("ws-1")
+    let report = core.domain.DeviceUpdateReport { device_id: core.domain.DeviceId.new("d"), app_version: "1.0", state: .WaitingForTurns { count: 2 } }
     let client_msgs: Vec<ClientMsg> = [
         ClientMsg.Subscribe { after_seq: 7, person_id: .Some(person.clone()), device_id: .None },
         ClientMsg.Command { req_id: "r", cmd: core.domain.Command.ArchiveWorkspace { id: ws.clone() } },
         ClientMsg.Presence { workspace_id: .Some(ws.clone()), thread_id: .None },
+        ClientMsg.ReportDeviceUpdate { report: report.clone() },
+        ClientMsg.RequestDeviceUpdate { device_ids: [report.device_id.clone()], include_clis: true },
+        ClientMsg.RequestUpdateCheck { device_ids: [] },
         ClientMsg.Ping { ts: std.u64.MAX },
     ]
     for m in client_msgs { assert over_the_wire(m)? == m }
@@ -99,10 +103,26 @@ test "every message shape survives JSON" {
         ServerMsg.PresenceUpdate { entries: [
             PresenceEntry { client_id: 1, person_id: .Some(person.clone()), device_id: .None, workspace_id: .Some(ws.clone()), thread_id: .None },
         ] },
+        ServerMsg.PresenceUpdate { entries: [], updates: [
+            .DeviceUpdateStatus { report: report.clone() },
+            .DeviceUpdateCleared { device_id: report.device_id.clone() },
+            .PerformUpdate { request_id: "r", include_clis: true, restart_last: true },
+            .PerformUpdateCheck { request_id: "r" },
+        ] },
         ServerMsg.Pong { ts: 1 },
         ServerMsg.ProtocolError { message: "bad" },
     ]
     for m in server_msgs { assert over_the_wire(m)? == m }
+}
+
+// How an app that was built before updates reads the same message.
+@derive(std.Json)
+priv enum OldServerMsg { PresenceUpdate { entries: Vec<PresenceEntry> } }
+
+test "apps and servers from before updates can still be talked to" {
+    let now = ServerMsg.PresenceUpdate { entries: [], updates: [.PerformUpdateCheck { request_id: "r" }] }
+    assert std.json.decode<OldServerMsg>(std.json.encode(now))? is .PresenceUpdate { entries } && entries.is_empty()
+    assert std.json.decode<ServerMsg>(std.json.encode(OldServerMsg.PresenceUpdate { entries: [] }))? == ServerMsg.PresenceUpdate { entries: [] }
 }
 
 priv fn random_event(mut t: std.Tape, seq: u64) -> core.domain.Event {

@@ -1,0 +1,257 @@
+namespace core.runner
+
+priv const CODEX_OLD: str = "0.179.0"
+
+priv fn versions(codex: str, app_latest: Option<str>) -> Vec<core.domain.ComponentVersion> {
+    [
+        component(core.domain.APP_COMPONENT_ID, "the One App", core.domain.APP_VERSION, app_latest),
+        component("claude", "Claude Code", "2.2.0", .Some("2.2.0")),
+        component("codex", "Codex", codex, .Some("0.180.0")),
+    ]
+}
+
+/// Takes the place of the programs on this computer. `broken` is why an update fails, and `stuck` leaves the old version.
+priv struct FakePrograms { codex: str, app_latest: Option<str>, broken: Option<str>, stuck: bool, updated: Vec<str> }
+
+/// What a test sees and sets of them.
+priv service Programs {
+    fn updated() -> Vec<str>
+    fn set_broken(why: Option<str>)
+}
+
+priv layer UpdateDriver.Fake(move start: FakePrograms): UpdateDriver, Programs {
+    let now: std.sync.Mutex<FakePrograms> = hold(move start)
+    defer forget(move now)
+
+    fn check(_give_up: || -> bool) -> Vec<core.domain.ComponentVersion> { now.with { mut p => versions(p.codex, p.app_latest) } }
+    fn update_cli(id: str, _give_up: || -> bool) fails { UpdateFailed } {
+        let broken = now.with { mut p =>
+            p.updated.push(id.clone())
+            if p.broken.is_none() && !p.stuck { p.codex = "0.180.0" }
+            p.broken.clone()
+        }
+        if broken is .Some(why) { fail UpdateFailed { why } }
+    }
+    fn can_update_app() -> bool { true }
+    fn update_app(_give_up: || -> bool) fails { UpdateFailed } {
+        now.with { mut p =>
+            p.updated.push("one-app")
+            p.app_latest = .None
+        }
+    }
+    fn updated() -> Vec<str> { now.with { mut p => p.updated.clone() } }
+    fn set_broken(why: Option<str>) { now.with { mut p => p.broken = why.clone() } }
+}
+
+priv fn hold(move start: FakePrograms) -> std.sync.Mutex<FakePrograms> { std.sync.Mutex.new(move start) }
+
+priv fn forget(move now: std.sync.Mutex<FakePrograms>) { let _ = std.sync.Mutex.into_inner(move now) }
+
+priv fn programs() -> FakePrograms { FakePrograms { codex: CODEX_OLD, app_latest: .None, broken: .None, stuck: false, updated: [] } }
+
+priv fn order(include_clis: bool) -> core.wire.UpdateMsg { .PerformUpdate { request_id: "r", include_clis, restart_last: false } }
+
+/// Does what is due until nothing is, and returns every state that the server is told.
+priv fn play_out(mut u: Updates, updater: Updater, running: u64, now_ns: u64) -> Vec<core.domain.DeviceUpdateState> needs { UpdateDriver } {
+    let out: Vec<core.domain.DeviceUpdateState> = []
+    loop {
+        let task = u.step(running, now_ns)
+        if u.unsent() is .Some(report) { out.push(report.state.clone()) }
+        let .Some(next) = task else { return out }
+        updater.do_one(next)
+        while updater.news.try_recv() is .Ok(news) {
+            u.heard(news, 5i64)
+            if u.unsent() is .Some(report) {
+                assert core.domain.validate_device_update(report) is .Ok(_)
+                out.push(report.state.clone())
+            }
+        }
+    }
+}
+
+test "a runner checks at the start, updates when it is asked to, and is up to date after" {
+    provide { UpdateDriver.Fake(programs()) } {
+        let (u, updater) = (Updates.new(laptop(), true), Updater.new())
+        defer updater.release()
+        assert play_out(mut u, updater, 0, 1) == [.Checking, .Idle]
+        assert u.report.updates_available() == 1 && u.report.checked_at_ms > 0
+        assert Programs.updated().is_empty() && play_out(mut u, updater, 0, CHECK_EVERY_NS).is_empty()
+        assert play_out(mut u, updater, 0, CHECK_EVERY_NS + 1) == [.Checking, .Idle]
+
+        // The agents are left alone unless the person wants them too.
+        u.told(order(false))
+        assert play_out(mut u, updater, 0, 2) == [.Checking, .Idle] && Programs.updated().is_empty()
+        u.told(order(true))
+        assert play_out(mut u, updater, 0, 2) == [.Checking, .Downloading, .Applying, .UpToDate]
+        assert Programs.updated() == ["codex"] && u.report.updates_available() == 0
+        u.told(.PerformUpdateCheck { request_id: "r" })
+        assert play_out(mut u, updater, 0, 3) == [.Checking, .UpToDate]
+    }
+}
+
+test "an update waits for the turns that are going on, but not forever" {
+    provide { UpdateDriver.Fake(programs()) } {
+        let (u, updater) = (Updates.new(laptop(), true), Updater.new())
+        defer updater.release()
+        let _ = play_out(mut u, updater, 2, 0)
+        u.told(order(true))
+        assert play_out(mut u, updater, 2, 1) == [.WaitingForTurns { count: 2 }]
+        assert play_out(mut u, updater, 1, 2) == [.WaitingForTurns { count: 1 }] && u.report.running_threads == 1
+        // Asking again doesn't start the wait over.
+        u.told(order(true))
+        assert play_out(mut u, updater, 1, TURN_GRACE_NS).is_empty() && Programs.updated().is_empty()
+        assert play_out(mut u, updater, 0, TURN_GRACE_NS) == [.Checking, .Downloading, .Applying, .UpToDate]
+        assert Programs.updated() == ["codex"]
+    }
+    provide { UpdateDriver.Fake(programs()) } {
+        let (u, updater) = (Updates.new(laptop(), true), Updater.new())
+        defer updater.release()
+        let _ = play_out(mut u, updater, 1, 0)
+        u.told(order(true))
+        assert play_out(mut u, updater, 1, 1) == [.WaitingForTurns { count: 1 }]
+        assert play_out(mut u, updater, 1, TURN_GRACE_NS + 1) == [.Checking, .Downloading, .Applying, .UpToDate]
+    }
+}
+
+test "a failed update says why, and the next check or update starts afresh" {
+    provide { UpdateDriver.Fake(FakePrograms { broken: .Some("npm error\nEACCES"), ..programs() }) } {
+        let (u, updater) = (Updates.new(laptop(), true), Updater.new())
+        defer updater.release()
+        let _ = play_out(mut u, updater, 0, 0)
+        u.told(order(true))
+        assert play_out(mut u, updater, 0, 1) == [.Checking, .Downloading, .Applying, .Failed { reason: "Codex: npm error EACCES" }]
+        u.told(.PerformUpdateCheck { request_id: "r" })
+        assert play_out(mut u, updater, 0, 2) == [.Checking, .Idle]
+        Programs.set_broken(.None)
+        u.told(order(true))
+        assert play_out(mut u, updater, 0, 3) == [.Checking, .Downloading, .Applying, .UpToDate]
+    }
+    // An updater that says it worked, and didn't.
+    provide { UpdateDriver.Fake(FakePrograms { stuck: true, ..programs() }) } {
+        assert apply_updates(true, { => false }, { _ => {} }) is .Applied { failure: .Some("Codex is still 0.179.0"), .. }
+    }
+}
+
+test "the One App updates after the agents, because it restarts" {
+    provide { UpdateDriver.Fake(FakePrograms { app_latest: .Some("9.0.0"), ..programs() }) } {
+        let (u, updater) = (Updates.new(laptop(), true), Updater.new())
+        defer updater.release()
+        u.told(order(true))
+        assert play_out(mut u, updater, 0, 0) == [.Checking, .Downloading, .Applying, .Restarting, .UpToDate]
+        assert Programs.updated() == ["codex", "one-app"]
+    }
+}
+
+test "a new connection hears the report again, and turns wait while an update runs" {
+    let u = Updates.new(laptop(), false)
+    assert u.unsent() is .Some(report) && !report.has_app && report.app_version == core.domain.APP_VERSION
+    assert u.unsent().is_none()
+    u.send_again()
+    assert u.unsent().is_some()
+
+    let updater = Updater.new()
+    defer updater.release()
+    updater.start(.Check)
+    assert !updater.updating.load(.Acquire)
+    updater.start(.Apply { include_clis: true })
+    assert updater.updating.load(.Acquire)
+    updater.close()
+    provide { UpdateDriver.Fake(programs()) } { updater.run() }
+    assert !updater.updating.load(.Acquire)
+}
+
+test "versions are found in what programs print, and compared by number" {
+    for (printed, found) in [
+        ("2.1.9 (Claude Code)\n", "2.1.9"), ("codex-cli 0.180.0", "0.180.0"), ("opencode v2.7.0\n", "2.7.0"), ("Updating...\n1.6.7\n", "1.6.7"), ("no idea", ""),
+    ] { assert (find_version(printed) ?? "") == found }
+    for (latest, current, newer) in [
+        ("0.180", "0.179", true), ("0.180.0", "0.180", false), ("2.10.0", "2.9.9", true), ("1.19.6", "2.7.0", false), ("1.2.0", "1.2.0-beta.1", true),
+        ("1.2.0-beta.2", "1.1.0", false), ("1.2.0+5", "1.2.0", false), ("latest", "1.0", false), ("2.0", "main", false),
+    ] { assert is_newer(latest, current) == newer }
+}
+
+// Codex keeps its version in a file, so that its updater can change it. Claude hangs, and Pi prints without end.
+priv const CODEX: str = r#"#!/bin/sh
+cd "$(dirname "$0")"
+echo "$*" >> codex-calls
+case "$1" in
+    --version) echo "codex-cli $(cat codex-version)" ;;
+    update) echo 0.180.0 > codex-version ;;
+esac
+"#
+
+priv fn install(dir: str) needs { std.sys.Process, std.sys.Fs } fails { LiveFailed } {
+    let _ = shell(r"mkdir -p $1/.local/bin", dir, "")?
+    for (name, script) in [
+        ("codex", CODEX), ("claude", "#!/bin/sh\nexec sleep 60\n"), ("pi", "#!/bin/sh\nexec yes 1.0.0\n"), ("opencode", "#!/bin/sh\nexit 1\n"),
+        ("agy", "#!/bin/sh\nexit 1\n"), ("codex-version", "0.179.0\n"), ("hook", "#!/bin/sh\necho full >&2\nexit 1\n"),
+    ] {
+        std.sys.Fs.write_atomic("$dir/.local/bin/$name", std.bytes.of_str(script).view_of()) catch { _ => fail LiveFailed { why: "couldn't write $name" } }
+    }
+    let _ = shell(r"chmod +x $1/.local/bin/*", dir, "")?
+}
+
+test "the live driver reads and updates the programs on this computer, with or without the internet" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let temp = std.test.TempDir.with_prefix("one-updates")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        install(dir)?
+        let env = std.sys.Env.snapshot().set("HOME", dir)?.set(UPDATE_HOOK, "$dir/.local/bin/hook")?.set(RELEASES_URL, "https://releases.example/latest.json")?
+        provide { std.sys.Env.Fixed(env), UpdateDriver.Live } {
+            // Nothing answers, and one program hangs and another one floods.
+            let began = std.perf.now_ns()
+            let offline = UpdateDriver.check({ => false })
+            assert std.perf.now_ns() - began < 9_000_000_000
+            assert [(c.id.clone(), c.current.clone(), c.update_available) for c in offline] == [("one-app", core.domain.APP_VERSION, false), ("codex", "0.179.0", false)]
+
+            http.ClientStubCtrl.on_get("/latest.json", 200, "{\"one-app\":\"9.1.0\"}")
+            http.ClientStubCtrl.on_get("/@openai/codex/latest", 200, "{\"name\":\"codex\",\"version\":\"0.180.0\"}")
+            // Without its file, the one of whoever runs this test would be next.
+            let _ = shell(r"cp $1/.local/bin/agy $1/.local/bin/claude", dir, "")?
+            let done = apply_updates(true, { => false }, { _ => {} })
+            assert done is .Applied { components, failure: .Some("the One App: full") }
+                && [(c.current.clone(), c.latest.clone()) for c in components] == [(core.domain.APP_VERSION, .Some("9.1.0")), ("0.180.0", .None)]
+            assert shell(r"grep -v version $1/.local/bin/codex-calls", dir, "")? == "update"
+            for id in ["one-app", "rm", "codex; rm"] { assert (try UpdateDriver.update_cli(id, { => false })) is .Err(_) }
+        }
+    }
+}
+
+/// Updates the laptop from the phone while it works, and lets its turn end first.
+priv fn update_from_phone(mut net: core.client.JoinedNetwork, mut link: core.client.Link, dir: str)
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, tls.Tls }
+    fails { LiveFailed }
+{
+    let checked = wait_state(mut net, mut link, .UpToDate)?
+    assert checked.has_app && [c.id.clone() for c in checked.components] == ["one-app", "codex"]
+    say(mut net, "listen", "listen please")?
+    let _ = shell(BEGAN, dir, "listen")?
+    link.send(net.request_device_update([laptop()], true)) catch { e => fail broken(e) }
+    let _ = wait_state(mut net, mut link, .WaitingForTurns { count: 1 })?
+    assert net.running_threads_on_device(laptop()) == 1 && net.devices_with_updates().is_empty()
+    send(mut net, .CancelThread { thread_id: plan() })?
+    let updated = wait_state(mut net, mut link, .UpToDate)?
+    assert updated.checked_at_ms > checked.checked_at_ms && net.running_threads_on_device(laptop()) == 0
+    say(mut net, "after", "hello")?
+    assert settle(mut net, mut link, "after")? == .Idle
+}
+
+priv fn wait_state(mut net: core.client.JoinedNetwork, mut link: core.client.Link, state: core.domain.DeviceUpdateState) -> core.domain.DeviceUpdateReport
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { LiveFailed }
+{
+    loop {
+        if net.device_update(laptop()) is .Some(report) && report.state == state { return report }
+        hear(mut net, mut link, "$state")?
+    }
+}
+
+test "a live runner reports its versions, and updates from another device once its turn is over" {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, tls.Disabled, http.LiteralLookup,
+        http.ClientFetch(.{ allow_http: true, allow_private_ips: true }),
+    } {
+        play(.Updated)?
+    }
+}

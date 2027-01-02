@@ -120,8 +120,9 @@ pub fn parse_opencode_models(output: str) -> Vec<core.domain.ServerProviderModel
     out
 }
 
-/// Runs a command that should end by itself soon, and returns what it printed, or why it didn't work.
-priv fn run_probe_cmd(command: str, args: [str], timeout_ns: u64, give_up: || -> bool) -> Result<str, str>
+/// Runs a command that should end by itself soon, without a shell, and returns what it printed, or why it didn't work.
+/// One that prints more than `max_bytes` is stopped.
+pub fn run_cli(command: str, args: [str], timeout_ns: u64, give_up: || -> bool, max_bytes: u64 = MAX_PRINTED_BYTES) -> Result<str, str>
     needs { std.sys.Env, std.sys.Process }
 {
     let cmd = std.sys.command(command)
@@ -134,7 +135,7 @@ priv fn run_probe_cmd(command: str, args: [str], timeout_ns: u64, give_up: || ->
     child.close_stdin()
     let until = std.perf.now_ns() + timeout_ns
     let stderr_buf = std.bytes.Bytes.new()
-    let printed = try read_until_exit(mut child, mut stderr_buf, { => give_up() || std.perf.now_ns() >= until })
+    let printed = try read_until_exit(mut child, mut stderr_buf, max_bytes, { => give_up() || std.perf.now_ns() >= until })
     let in_time = printed is .Ok(.Some(_))
     let code = wait_cli_exit(move child, mut stderr_buf, !in_time, 0)
     match printed {
@@ -148,7 +149,7 @@ priv fn run_probe_cmd(command: str, args: [str], timeout_ns: u64, give_up: || ->
 }
 
 /// Everything that a program prints until it ends, or nothing when it is given up on before that.
-priv fn read_until_exit(mut child: std.sys.IoChild, mut stderr_buf: std.bytes.Bytes, give_up: || -> bool) -> Option<str>
+priv fn read_until_exit(mut child: std.sys.IoChild, mut stderr_buf: std.bytes.Bytes, max_bytes: u64, give_up: || -> bool) -> Option<str>
     fails { HarnessError }
 {
     let pending = std.bytes.Bytes.new()
@@ -160,15 +161,15 @@ priv fn read_until_exit(mut child: std.sys.IoChild, mut stderr_buf: std.bytes.By
             // Waiting for the exit would take in all of the error output, however much there is.
             match try child.read_stderr_within(mut stderr_buf, READ_POLL_NS) {
                 .Ok(0) => { let _ = child.wait_within(READ_POLL_NS) catch { e => fail HarnessError.Process("wait: $e") } },
-                .Ok(_) => require_held(printed.len() + stderr_buf.len(), MAX_PRINTED_BYTES)?,
+                .Ok(_) => require_held(printed.len() + stderr_buf.len(), max_bytes)?,
                 .Err(std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. }) => {},
                 .Err(e) => fail HarnessError.Process("read stderr: $e"),
             }
             continue
         }
-        match hear_line(mut child, mut pending, mut stderr_buf, MAX_PRINTED_BYTES - printed.len())? {
+        match hear_line(mut child, mut pending, mut stderr_buf, max_bytes - printed.len())? {
             .Line { text } => {
-                require_held(printed.len() + text.len() + 1, MAX_PRINTED_BYTES)?
+                require_held(printed.len() + text.len() + 1, max_bytes)?
                 printed.push(text)
                 printed.push("\n")
             },
@@ -369,7 +370,7 @@ priv fn probe_agy_models(command: str, give_up: || -> bool) -> Vec<core.domain.S
     needs { std.sys.Env, std.sys.Process }
     fails { HarnessError }
 {
-    let models = match run_probe_cmd(command, ["models"], PROBE_NS, give_up) {
+    let models = match run_cli(command, ["models"], PROBE_NS, give_up) {
         .Ok(printed) => agy_models(printed),
         .Err(why) => fail HarnessError.Process(why),
     }
@@ -404,7 +405,7 @@ pub fn probe_local_providers(cwd: str, give_up: || -> bool, version_ns: u64 = VE
             continue
         }
         // A program can be there and not work, such as a Node.js one whose files are gone.
-        if run_probe_cmd(command, ["--version"], version_ns, give_up) is .Err(why) {
+        if run_cli(command, ["--version"], version_ns, give_up) is .Err(why) {
             out.push(core.domain.ServerProvider { state: .Error, message: .Some(clip_provider_str("$bin doesn't work: $why")), ..base })
             continue
         }
@@ -420,7 +421,7 @@ pub fn probe_local_providers(cwd: str, give_up: || -> bool, version_ns: u64 = VE
                 let listed = probe_opencode_models(command, cwd, give_up) ?? []
                 .Ok(if !listed.is_empty() {
                     listed
-                } else if run_probe_cmd(command, ["models"], PROBE_NS, give_up) is .Ok(printed) {
+                } else if run_cli(command, ["models"], PROBE_NS, give_up) is .Ok(printed) {
                     parse_opencode_models(printed)
                 } else {
                     []

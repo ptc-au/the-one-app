@@ -1,0 +1,40 @@
+namespace core.client
+
+/// The versions on a device, while its runner is connected.
+pub fn JoinedNetwork.device_update(net: JoinedNetwork, device: core.domain.DeviceId) -> Option<core.domain.DeviceUpdateReport> {
+    net.sync.device_updates.get_cloned(device)
+}
+
+/// The online devices with something to update that the person may update, by name.
+pub fn JoinedNetwork.devices_with_updates(net: JoinedNetwork) -> Vec<(core.domain.Device, core.domain.DeviceUpdateReport)> {
+    let out: Vec<(core.domain.Device, core.domain.DeviceUpdateReport)> = []
+    for report in net.sync.device_updates.values_view() {
+        if report.updates_available() == 0 || !core.domain.can_update_device(net.snapshot(), report.device_id, net.person_id) { continue }
+        if net.snapshot().devices.get_cloned(report.device_id) is .Some(device) { out.push((device, report.clone())) }
+    }
+    out.sort_by { a, b => a.0.name.cmp(b.0.name).then(a.0.id.cmp(b.0.id)) }
+    out
+}
+
+/// How many programs have an update, on all of those devices together.
+pub fn JoinedNetwork.total_updates_available(net: JoinedNetwork) -> u64 {
+    let total: u64 = 0
+    for (_, report) in net.devices_with_updates() { total += report.updates_available() }
+    total
+}
+
+/// The turns that an update of the device would interrupt. A device that says nothing about itself counts by its threads.
+pub fn JoinedNetwork.running_threads_on_device(net: JoinedNetwork, device: core.domain.DeviceId) -> u64 {
+    if net.sync.device_updates.get_view(device) is .Some(report) { return report.running_threads }
+    net.snapshot().threads.values_view().count { t => t.device_id == .Some(device.clone()) && t.status is .Working | .NeedsYou { .. } }
+}
+
+/// What to send to look for updates on these devices, or on every online one that the person may use when there are none.
+pub fn JoinedNetwork.request_update_check(_net: JoinedNetwork, device_ids: [core.domain.DeviceId]) -> core.wire.ClientMsg {
+    .RequestUpdateCheck { device_ids: device_ids.to_vec() }
+}
+
+/// What to send to update these devices. A refusal comes back as the network's `last_error`.
+pub fn JoinedNetwork.request_device_update(_net: JoinedNetwork, device_ids: [core.domain.DeviceId], include_clis: bool) -> core.wire.ClientMsg {
+    .RequestDeviceUpdate { device_ids: device_ids.to_vec(), include_clis }
+}

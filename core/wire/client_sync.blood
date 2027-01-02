@@ -17,6 +17,8 @@ pub struct ClientSync {
     pub presence: Vec<PresenceEntry>,
     /// Live provider catalogs reported by online runner devices.
     pub device_providers: Map<core.domain.DeviceId, Vec<core.domain.ServerProvider>>,
+    /// The versions on each online device that the person may see.
+    pub device_updates: Map<core.domain.DeviceId, core.domain.DeviceUpdateReport>,
     /// The database that `last_seq` counts in. Empty until the first snapshot.
     pub epoch: str,
     // Highest sequence the server has mentioned. Ahead of last_seq while events are missing.
@@ -35,6 +37,7 @@ pub fn ClientSync.restore(last_seq: u64, move snapshot: core.domain.Snapshot, ep
         snapshot,
         presence: [],
         device_providers: Map.new(),
+        device_updates: Map.new(),
         epoch: epoch.clone(),
         head_seq: last_seq,
         subscribed: false,
@@ -69,7 +72,10 @@ pub fn ClientSync.receive(mut s: ClientSync, msg: ServerMsg) -> SyncAction {
             apply_sequenced(mut s, events.view_of())
             s.head_seq = std.num.max(s.head_seq, seq)
         },
-        ServerMsg.PresenceUpdate { entries } => { s.presence = entries.clone() },
+        ServerMsg.PresenceUpdate { entries, updates } => {
+            s.presence = entries.clone()
+            for update in updates { take_update(mut s, update) }
+        },
         ServerMsg.DeviceProvidersUpdated { device_id, providers } => {
             if providers.is_empty() {
                 let _ = s.device_providers.remove(device_id)
@@ -88,6 +94,16 @@ pub fn ClientSync.disconnected(mut s: ClientSync) {
     s.head_seq = s.last_seq
     s.presence = []
     s.device_providers = Map.new()
+    s.device_updates = Map.new()
+}
+
+priv fn take_update(mut s: ClientSync, update: UpdateMsg) {
+    match update {
+        .DeviceUpdateStatus { report } => { s.device_updates.insert(report.device_id.clone(), report.clone()) },
+        .DeviceUpdateCleared { device_id } => { let _ = s.device_updates.remove(device_id) },
+        // These are for runners.
+        .PerformUpdate { .. } | .PerformUpdateCheck { .. } => {},
+    }
 }
 
 priv fn apply_sequenced(mut s: ClientSync, events: [core.domain.SequencedEvent]) {

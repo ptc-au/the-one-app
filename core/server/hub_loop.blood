@@ -29,6 +29,7 @@ pub fn run_hub(move hub: Hub, move poller: std.sys.Poller, inbox: HubInbox) need
         hub.publish() catch { e => log_store_error("publish", e) }
         hub.check_idle(now)
         hub.check_lost(now)
+        hub.send_held(now)
         flush_sockets(mut hub, mut poller, mut sockets)
     }
     hub.close_all(http.WS_CLOSE_GOING_AWAY)

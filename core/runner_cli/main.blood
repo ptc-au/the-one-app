@@ -21,7 +21,7 @@ pub struct BadArgs { pub why: str }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, log.Stderr(.{}) } {
-        let args = cli.parse_versioned<RunnerArgs>("one-runner", "0.1.0", std.os.args()) catch { usage => return cli.report(move usage) }
+        let args = cli.parse_versioned<RunnerArgs>("one-runner", core.domain.APP_VERSION, std.os.args()) catch { usage => return cli.report(move usage) }
         start(args) catch {
             BadArgs { why } => return complain(why),
             std.sys.IoError { path, kind } => return complain("$path: ${kind.message()}"),
@@ -57,7 +57,7 @@ priv fn start(args: RunnerArgs)
     // Workers on other threads can't read the live environment.
     provide { http.DnsLookup, tls.Unaudited, std.sys.Env.Fixed(std.sys.Env.snapshot()) } {
         if args.from_app_data is .Some(_) {
-            serve_app(core.runner.RunnerConfig { base_url: "", token: "", device_id: core.domain.DeviceId.new(""), workdir, drivers, data_dir: data_dir.clone() }, signals)?
+            serve_app(core.runner.RunnerConfig { base_url: "", token: "", device_id: core.domain.DeviceId.new(""), workdir, drivers, data_dir: data_dir.clone(), in_app: false }, signals)?
             return
         }
         scope {
@@ -92,6 +92,7 @@ pub fn configs_from(args: RunnerArgs, workdir: str, data_dir: str) -> Vec<core.r
             workdir: workdir.clone(),
             drivers: drivers.clone(),
             data_dir: data_dir.clone(),
+            in_app: false,
         })
     }
     out

@@ -1,0 +1,54 @@
+namespace core.domain
+
+priv fn component(id: str) -> ComponentVersion {
+    ComponentVersion { id: id.clone(), name: "Codex", current: "0.179.0", latest: .Some("0.180.0"), update_available: true }
+}
+
+priv fn report_of(components: Vec<ComponentVersion>) -> DeviceUpdateReport {
+    DeviceUpdateReport { device_id: DeviceId.new("mac"), app_version: "0.2.3", components: components.clone() }
+}
+
+priv fn with_state(state: DeviceUpdateState) -> DeviceUpdateReport { DeviceUpdateReport { state: state.clone(), ..report_of([]) } }
+
+test "an update report is refused when a field is empty, too long, or has control characters" {
+    let good = report_of([component("codex"), ComponentVersion { id: "pi", name: "Pi", current: "0.9.4" }])
+    assert validate_device_update(good) is .Ok(_) && good.updates_available() == 1
+    assert std.json.decode<DeviceUpdateReport>(std.json.encode(good))? == good
+
+    let long = "x".repeat(MAX_UPDATE_STR_BYTES + 1)
+    for bad in ["", "  ", "a\0b", "a\nb", "a\u{7f}", "a\u{9b}31m", long] {
+        for c in [
+            ComponentVersion { id: bad.clone(), ..component("codex") },
+            ComponentVersion { name: bad.clone(), ..component("codex") },
+            ComponentVersion { current: bad.clone(), ..component("codex") },
+            ComponentVersion { latest: .Some(bad.clone()), ..component("codex") },
+        ] { assert validate_device_update(report_of([c.clone()])) is .Err(_) }
+        assert validate_device_update(DeviceUpdateReport { device_id: DeviceId.new(bad), ..good.clone() }) is .Err(_)
+        assert validate_device_update(DeviceUpdateReport { app_version: bad.clone(), ..good.clone() }) is .Err(_)
+        assert validate_device_update(with_state(.Failed { reason: bad.clone() })) is .Err(_)
+    }
+    assert validate_device_update(report_of([component("é".repeat(MAX_UPDATE_STR_BYTES / 2))])) is .Ok(_)
+}
+
+test "an update report is refused when it is too big or contradicts itself" {
+    let full = [component("c-$i") for i in 0u64..MAX_COMPONENTS_PER_DEVICE]
+    assert validate_device_update(report_of(full)) is .Ok(_)
+    assert validate_device_update(report_of([component("c-$i") for i in 0u64..MAX_COMPONENTS_PER_DEVICE + 1])) is .Err(_)
+    assert validate_device_update(report_of([component("codex"), component("codex")])) is .Err(_)
+    assert validate_device_update(report_of([ComponentVersion { latest: .None, ..component("codex") }])) is .Err(_)
+    assert validate_device_update(report_of([ComponentVersion { update_available: false, ..component("codex") }])) is .Err(_)
+    assert validate_device_update(with_state(.WaitingForTurns { count: 0 })) is .Err(_)
+    assert validate_device_update(DeviceUpdateReport { checked_at_ms: -1i64, ..report_of([]) }) is .Err(_)
+    // Every quote takes two bytes in JSON, so texts of an allowed length can still add up to too much.
+    let quotes = "\"".repeat(MAX_UPDATE_STR_BYTES - 2)
+    let heavy = [ComponentVersion { id: "$quotes$i", name: quotes.clone(), current: quotes.clone(), latest: .Some(quotes.clone()), update_available: true } for i in 0u64..MAX_COMPONENTS_PER_DEVICE]
+    assert validate_device_update(report_of(heavy)) is .Err("report exceeds 16384 bytes")
+}
+
+test "clipped text always fits in a report" {
+    assert clip_update_str(" npm error:\n\tno\0 access\u{9b} ") == "npm error:  no  access"
+    for text in ["é".repeat(200), "x${"é".repeat(200)}", "x".repeat(500)] {
+        let clipped = clip_update_str(text)
+        assert clipped.len() <= MAX_UPDATE_STR_BYTES && validate_device_update(with_state(.Failed { reason: clipped })) is .Ok(_)
+    }
+}

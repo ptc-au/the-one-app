@@ -1,0 +1,131 @@
+namespace core.domain
+
+/// The version of this build of the One App and its runner.
+pub const APP_VERSION: str = "0.1.0"
+/// The component of a device that is the One App itself. The others are its coding agents.
+pub const APP_COMPONENT_ID: str = "one-app"
+
+pub const MAX_COMPONENTS_PER_DEVICE: u64 = 16
+/// Maximum UTF-8 byte length of any text in a device's update report.
+pub const MAX_UPDATE_STR_BYTES: u64 = 128
+/// Maximum size of one device's whole report as JSON.
+pub const MAX_UPDATE_REPORT_BYTES: u64 = 16_384
+
+/// One program on a device that can be updated.
+@derive(Eq, Show, std.Json)
+pub struct ComponentVersion {
+    pub id: str,
+    pub name: str,
+    pub current: str,
+    /// Set only when an update is available.
+    pub latest: Option<str> = .None,
+    pub update_available: bool = false,
+}
+
+@derive(Eq, Show, std.Json)
+pub enum DeviceUpdateState {
+    /// Nothing is going on, and an update is available or nothing was checked yet.
+    Idle,
+    Checking,
+    /// The updaters of the coding agents are running. They download and install in one go.
+    Downloading,
+    Applying,
+    /// An update was asked for and starts once these turns are over.
+    WaitingForTurns { count: u64 },
+    Restarting,
+    UpToDate,
+    Failed { reason: str },
+}
+
+/// Whether the device is doing something about its versions right now.
+pub fn DeviceUpdateState.is_busy(s: DeviceUpdateState) -> bool {
+    match s {
+        .Checking | .Downloading | .Applying | .WaitingForTurns { .. } | .Restarting => true,
+        .Idle | .UpToDate | .Failed { .. } => false,
+    }
+}
+
+/// What a connected device's runner says about its versions. It is live state, so the server never stores it.
+@derive(Eq, Show, std.Json)
+pub struct DeviceUpdateReport {
+    pub device_id: DeviceId,
+    pub app_version: str,
+    pub components: Vec<ComponentVersion> = [],
+    pub state: DeviceUpdateState = .Idle,
+    pub running_threads: u64 = 0,
+    /// When its versions were last looked up. 0 before the first time.
+    pub checked_at_ms: i64 = 0i64,
+    /// Whether the One App's window runs there too, or only its runner.
+    pub has_app: bool = false,
+}
+
+pub fn DeviceUpdateReport.updates_available(r: DeviceUpdateReport) -> u64 {
+    r.components.count { c => c.update_available }
+}
+
+/// Whether `person` may check for updates on the device and start them: they take part in the workspace that it is in.
+pub fn can_update_device(snap: Snapshot, device_id: DeviceId, person: PersonId) -> bool {
+    snap.devices.get_view(device_id) is .Some(device)
+        && require_device_access(snap, device_id, .Some(person.clone()), device.workspace_id) is .Ok(_)
+}
+
+priv fn has_control_char(s: str) -> bool {
+    let bytes = std.bytes.of_str(s)
+    for i in 0..bytes.len() {
+        if bytes[i] < 32 || bytes[i] == 127 { return true }
+        // U+0080 to U+009F.
+        if bytes[i] == 0xC2 && i + 1 < bytes.len() && bytes[i + 1] < 0xA0 { return true }
+    }
+    false
+}
+
+priv fn check_update_str(s: str, field: str) -> Result<(), str> {
+    if s.trim().is_empty() { return .Err("$field must not be empty") }
+    if s.len() > MAX_UPDATE_STR_BYTES { return .Err("$field exceeds $MAX_UPDATE_STR_BYTES bytes") }
+    if has_control_char(s) { return .Err("$field contains a control character") }
+    .Ok(())
+}
+
+/// `text` without control characters, and short enough for a report.
+pub fn clip_update_str(text: str) -> str {
+    let clean = std.bytes.Bytes.new()
+    let bytes = std.bytes.of_str(text)
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] == 0xC2 && i + 1 < bytes.len() && bytes[i + 1] < 0xA0 {
+            clean.push_byte(32u8)
+            i += 2
+            continue
+        }
+        clean.push_byte(if bytes[i] < 32 || bytes[i] == 127 { 32u8 } else { bytes[i] })
+        i += 1
+    }
+    let out = clean.into_str_lossy().trim().clone()
+    if out.len() <= MAX_UPDATE_STR_BYTES { out } else { out[0..out.floor_char_boundary(MAX_UPDATE_STR_BYTES)].trim().clone() }
+}
+
+/// Strictly validates what a runner reports before anyone else gets to see it.
+pub fn validate_device_update(report: DeviceUpdateReport) -> Result<(), str> {
+    check_update_str(report.device_id.as_str(), "device_id")?
+    check_update_str(report.app_version, "app_version")?
+    if report.checked_at_ms < 0 { return .Err("checked_at_ms must not be negative") }
+    if report.components.len() > MAX_COMPONENTS_PER_DEVICE { return .Err("too many components (max $MAX_COMPONENTS_PER_DEVICE)") }
+    for i in 0..report.components.len() {
+        let c = report.components[i]
+        check_update_str(c.id, "component.id")?
+        check_update_str(c.name, "component.name")?
+        check_update_str(c.current, "component.current")?
+        if c.latest is .Some(latest) { check_update_str(latest, "component.latest")? }
+        if c.update_available != c.latest.is_some() { return .Err("component.latest must be set exactly when an update is available") }
+        for j in 0..i {
+            if report.components[j].id == c.id { return .Err("component ${c.id} is there twice") }
+        }
+    }
+    match report.state {
+        .Failed { reason } => check_update_str(reason, "state.reason")?,
+        .WaitingForTurns { count: 0 } => return .Err("state.count must not be 0"),
+        .WaitingForTurns { .. } | .Idle | .Checking | .Downloading | .Applying | .Restarting | .UpToDate => {},
+    }
+    if std.json.encode(report).len() > MAX_UPDATE_REPORT_BYTES { return .Err("report exceeds $MAX_UPDATE_REPORT_BYTES bytes") }
+    .Ok(())
+}

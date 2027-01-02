@@ -1,0 +1,186 @@
+namespace core.runner
+
+/// How often the runner looks for updates by itself.
+priv const CHECK_EVERY_NS: u64 = 21_600_000_000_000
+/// How long an update waits for turns to end. People are told that it interrupts the ones that take longer.
+priv const TURN_GRACE_NS: u64 = 600_000_000_000
+
+@derive(Copy, Eq, Show)
+pub enum UpdateTask { Check, Apply { include_clis: bool } }
+
+@derive(Eq, Show)
+pub enum UpdateNews {
+    Checked { components: Vec<core.domain.ComponentVersion> },
+    Step(core.domain.DeviceUpdateState),
+    /// An update is over, for better or worse.
+    Applied { components: Vec<core.domain.ComponentVersion>, failure: Option<str> },
+}
+
+/// An update that someone asked for, and when it stops waiting for turns to end.
+@derive(Copy)
+priv struct AskedUpdate { include_clis: bool, until_ns: Option<u64> }
+
+/// Decides when one network's runner checks and updates its device, and what it tells the server. Performs no I/O.
+pub struct Updates {
+    priv report: core.domain.DeviceUpdateReport,
+    // What the server was told last on this connection.
+    priv sent: Option<core.domain.DeviceUpdateReport>,
+    // What the updater is at.
+    priv doing: Option<UpdateTask>,
+    priv asked: Option<AskedUpdate>,
+    priv next_check_ns: u64,
+}
+
+pub fn Updates.new(device_id: core.domain.DeviceId, in_app: bool) -> Updates {
+    Updates {
+        report: core.domain.DeviceUpdateReport { device_id: device_id.clone(), app_version: core.domain.APP_VERSION, has_app: in_app },
+        sent: .None, doing: .None, asked: .None, next_check_ns: 0,
+    }
+}
+
+/// Takes in what the server wants from this runner.
+pub fn Updates.told(mut u: Updates, msg: core.wire.UpdateMsg) {
+    match msg {
+        .PerformUpdate { include_clis, .. } => {
+            // Asking twice doesn't update twice.
+            if u.doing is .Some(.Apply { .. }) { return }
+            let known = if u.asked is .Some(before) { before } else { AskedUpdate { include_clis: false, until_ns: .None } }
+            u.asked = .Some(AskedUpdate { include_clis: include_clis || known.include_clis, ..known })
+        },
+        .PerformUpdateCheck { .. } => if u.doing.is_none() { u.next_check_ns = 0 },
+        .DeviceUpdateStatus { .. } | .DeviceUpdateCleared { .. } => {},
+    }
+}
+
+/// What to do next, when `running` turns are going on.
+pub fn Updates.step(mut u: Updates, running: u64, now_ns: u64) -> Option<UpdateTask> {
+    u.report.running_threads = running
+    if u.doing.is_some() { return .None }
+    if u.asked is .Some(asked) {
+        let until_ns = asked.until_ns ?? now_ns + TURN_GRACE_NS
+        if running > 0 && now_ns < until_ns {
+            u.asked = .Some(AskedUpdate { until_ns: .Some(until_ns), ..asked })
+            u.report.state = .WaitingForTurns { count: running }
+            return .None
+        }
+        u.asked = .None
+        return .Some(u.begin(.Apply { include_clis: asked.include_clis }, now_ns))
+    }
+    if now_ns < u.next_check_ns { return .None }
+    .Some(u.begin(.Check, now_ns))
+}
+
+priv fn Updates.begin(mut u: Updates, task: UpdateTask, now_ns: u64) -> UpdateTask {
+    u.doing = .Some(task)
+    u.next_check_ns = now_ns + CHECK_EVERY_NS
+    u.report.state = .Checking
+    task
+}
+
+pub fn Updates.heard(mut u: Updates, news: UpdateNews, now_ms: i64) {
+    match news {
+        .Step(state) => u.report.state = state.clone(),
+        .Checked { components } => u.settle(components, .None, now_ms),
+        .Applied { components, failure } => u.settle(components, failure, now_ms),
+    }
+}
+
+priv fn Updates.settle(mut u: Updates, components: Vec<core.domain.ComponentVersion>, failure: Option<str>, now_ms: i64) {
+    u.doing = .None
+    u.report.components = components.clone()
+    // The server tells by this that an update is over, so it has to change also when the clock went back.
+    u.report.checked_at_ms = std.num.max(now_ms, u.report.checked_at_ms + 1)
+    u.report.state = match failure {
+        .Some(why) => .Failed { reason: core.domain.clip_update_str(why) },
+        .None => if u.report.updates_available() > 0 { .Idle } else { .UpToDate },
+    }
+}
+
+/// What the server doesn't know yet. It counts as sent from now on.
+pub fn Updates.unsent(mut u: Updates) -> Option<core.domain.DeviceUpdateReport> {
+    if u.sent == .Some(u.report.clone()) { return .None }
+    u.sent = .Some(u.report.clone())
+    u.sent.clone()
+}
+
+/// Call for each new connection, because the server forgets a device when its runner is gone.
+pub fn Updates.send_again(mut u: Updates) { u.sent = .None }
+
+/// How the network's thread reaches the one that runs its update tasks.
+pub struct Updater {
+    priv tasks: std.sync.Channel<UpdateTask>,
+    pub news: std.sync.Channel<UpdateNews>,
+    /// Set from the moment an update starts until it is over.
+    pub updating: std.sync.Atomic<bool>,
+    priv quit: std.sync.Atomic<bool>,
+}
+
+pub fn Updater.new() -> Updater {
+    Updater {
+        tasks: std.sync.Channel.unbounded<UpdateTask>(), news: std.sync.Channel.unbounded<UpdateNews>(),
+        updating: std.sync.Atomic.new<bool>(false), quit: std.sync.Atomic.new<bool>(false),
+    }
+}
+
+pub fn Updater.release(move u: Updater) {
+    let Updater { tasks, news, .. } = move u
+    std.sync.Channel.release(move tasks)
+    std.sync.Channel.release(move news)
+}
+
+/// Turns that are asked for after this wait until an update is over.
+pub fn Updater.start(u: Updater, task: UpdateTask) {
+    if task is .Apply { .. } { u.updating.store(true, .Release) }
+    let _ = u.tasks.send(task)
+}
+
+pub fn Updater.close(u: Updater) {
+    u.quit.store(true, .Release)
+    u.tasks.close()
+}
+
+/// Whether the runner quits, which stops the task that is going on.
+pub fn Updater.has_quit(u: Updater) -> bool { u.quit.load(.Acquire) }
+
+/// Does one task after the other until `close`.
+pub fn Updater.run(u: Updater) needs { UpdateDriver } {
+    loop {
+        let task = u.tasks.recv() catch { std.sync.ChannelClosed {} => return }
+        u.do_one(task)
+    }
+}
+
+fn Updater.do_one(u: Updater, task: UpdateTask) needs { UpdateDriver } {
+    match task {
+        .Check => { let _ = u.news.send(.Checked { components: UpdateDriver.check({ => u.has_quit() }) }) },
+        .Apply { include_clis } => {
+            let done = apply_updates(include_clis, { => u.has_quit() }, { state => let _ = u.news.send(.Step(state.clone())) })
+            u.updating.store(false, .Release)
+            let _ = u.news.send(done)
+        },
+    }
+}
+
+/// Updates everything that has an update, the One App last because it restarts. One failure doesn't stop the others.
+priv fn apply_updates(include_clis: bool, give_up: || -> bool, tell: core.domain.DeviceUpdateState -> ()) -> UpdateNews needs { UpdateDriver } {
+    let before = UpdateDriver.check(give_up)
+    let outdated = [c.clone() for c in before if c.update_available && (include_clis || c.id == core.domain.APP_COMPONENT_ID)]
+    if outdated.is_empty() { return .Applied { components: before, failure: .None } }
+    let failures: Vec<str> = []
+    tell(.Downloading)
+    for c in outdated {
+        if c.id == core.domain.APP_COMPONENT_ID { continue }
+        if (try UpdateDriver.update_cli(c.id, give_up)) is .Err(UpdateFailed { why }) { failures.push("${c.name}: $why") }
+    }
+    tell(.Applying)
+    if outdated[0].id == core.domain.APP_COMPONENT_ID {
+        if UpdateDriver.can_update_app() { tell(.Restarting) }
+        if (try UpdateDriver.update_app(give_up)) is .Err(UpdateFailed { why }) { failures.push("the One App: $why") }
+    }
+    let after = UpdateDriver.check(give_up)
+    if failures.is_empty() {
+        // An updater can say that it is done and still leave the old version in place.
+        for c in after { if outdated.contains(c) { failures.push("${c.name} is still ${c.current}") } }
+    }
+    .Applied { components: after, failure: if failures.is_empty() { .None } else { .Some(std.text.join(failures, ". ")) } }
+}

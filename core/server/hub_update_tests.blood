@@ -1,0 +1,189 @@
+namespace core.server
+
+priv fn device(id: str) -> core.domain.DeviceId { core.domain.DeviceId.new(id) }
+
+priv fn enroll(id: str, owner: str, workspace: core.domain.WorkspaceId) -> core.domain.Command {
+    .EnrollDevice {
+        id: device(id), owner_id: .Some(core.domain.PersonId.new(owner)), workspace_id: .Some(workspace.clone()), thing_id: .None, name: id.clone(),
+        platform: .Linux, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: id.clone(),
+    }
+}
+
+priv fn grant(person: str, workspace: core.domain.WorkspaceId, role: core.domain.Role) -> core.domain.Command {
+    .SetRoleGrant { target: .Workspace(workspace.clone()), subject: .Person(core.domain.PersonId.new(person)), role }
+}
+
+/// Ada may use everything, Ben only what isn't in Ada's private workspace, and Vic may only look.
+priv fn move_in() needs { sql.Db, std.Log, std.sys.Clock } fails { sql.Error, core.store.StoreError } {
+    core.store.migrate()?
+    let (root, private) = (core.domain.WorkspaceId.global(), core.domain.WorkspaceId.new("ada-home"))
+    for cmd in [
+        add_person("ada"), add_person("ben"), add_person("vic"), add_person("out"),
+        grant("ada", root, .Editor), grant("ben", root, .Participant), grant("vic", root, .Viewer),
+        .CreateWorkspace { id: private.clone(), parent_id: root.clone(), name: "Private", private: true },
+        grant("ada", private, .Editor),
+        enroll("mac", "ada", root), enroll("box", "ada", root), enroll("den", "ada", private),
+    ] { let _ = core.store.apply(cmd)? }
+}
+
+priv fn join_runner(mut hub: Hub, id: str, run: str) -> u64 needs { sql.Db, std.Log, std.sys.Clock } {
+    let runner = hub.attach(0)
+    tell(mut hub, runner, .Subscribe { after_seq: 0, person_id: .None, device_id: .Some(device(id)), runner_id: .Some(run.clone()) })
+    runner
+}
+
+priv fn join_app(mut hub: Hub, person: str, on: str) -> u64 needs { sql.Db, std.Log, std.sys.Clock } {
+    let app = hub.attach(0)
+    tell(mut hub, app, .Subscribe { after_seq: 0, person_id: .Some(core.domain.PersonId.new(person)), device_id: .Some(device(on)) })
+    app
+}
+
+priv fn report(id: str, state: core.domain.DeviceUpdateState, checked_at_ms: i64) -> core.domain.DeviceUpdateReport {
+    core.domain.DeviceUpdateReport {
+        device_id: device(id), app_version: "0.2.3", state: state.clone(), checked_at_ms,
+        components: [core.domain.ComponentVersion { id: "codex", name: "Codex", current: "0.179.0", latest: .Some("0.180.0"), update_available: true }],
+    }
+}
+
+priv fn updates_in(msgs: [core.wire.ServerMsg]) -> Vec<core.wire.UpdateMsg> {
+    let out: Vec<core.wire.UpdateMsg> = []
+    for msg in msgs { if msg is .PresenceUpdate { updates, .. } { for update in updates { out.push(update.clone()) } } }
+    out
+}
+
+priv fn refusals(msgs: [core.wire.ServerMsg]) -> Vec<str> {
+    let out: Vec<str> = []
+    for msg in msgs { if msg is .ProtocolError { message } { out.push(message.clone()) } }
+    out
+}
+
+/// What the runner was told to do.
+priv fn orders(mut hub: Hub, runner: u64) -> Vec<core.wire.UpdateMsg> fails { std.Malformed, std.json.Bad } {
+    [u.clone() for u in updates_in(told(mut hub, runner)?) if u is .PerformUpdate { .. } | .PerformUpdateCheck { .. }]
+}
+
+test "only a device's own runner reports its versions, and only valid ones" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        move_in()?
+        let hub = Hub.open()?
+        let early = hub.attach(0)
+        tell(mut hub, early, .ReportDeviceUpdate { report: report("box", .Idle, 1i64) })
+        assert refusals(told(mut hub, early)?).len() == 1
+
+        let runner = join_runner(mut hub, "box", "one")
+        let app = join_app(mut hub, "ada", "box")
+        let _ = (told(mut hub, runner)?, told(mut hub, app)?)
+        // Another device's versions, the right device's but from its app, and a report that makes no sense.
+        tell(mut hub, runner, .ReportDeviceUpdate { report: report("mac", .Idle, 1i64) })
+        tell(mut hub, app, .ReportDeviceUpdate { report: report("box", .Idle, 1i64) })
+        tell(mut hub, runner, .ReportDeviceUpdate { report: report("box", .Failed { reason: "a\0b" }, 1i64) })
+        assert refusals(told(mut hub, runner)?).len() == 2
+        let heard = told(mut hub, app)?
+        assert refusals(heard).len() == 1 && updates_in(heard).is_empty() && hub.device_updates.is_empty()
+    }
+}
+
+test "versions reach those who may see the device, also late, and go when its runner does" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        move_in()?
+        let hub = Hub.open()?
+        let (ada, ben, vic) = (join_app(mut hub, "ada", "mac"), join_app(mut hub, "ben", "ben-phone"), join_app(mut hub, "vic", "vic-phone"))
+        let (box, den) = (join_runner(mut hub, "box", "one"), join_runner(mut hub, "den", "one"))
+        tell(mut hub, box, .ReportDeviceUpdate { report: report("box", .Idle, 1i64) })
+        tell(mut hub, den, .ReportDeviceUpdate { report: report("den", .UpToDate, 1i64) })
+        let late = join_app(mut hub, "ada", "ada-phone")
+        for (app, seen) in [(ada, "box den"), (ben, "box"), (vic, "box"), (late, "box den")] {
+            let sync = core.wire.ClientSync.new()
+            for m in told(mut hub, app)? { let _ = sync.receive(m) }
+            let known = sync.device_updates.keys_view().to_vec()
+            known.sort()
+            assert known == [device(id) for id in seen.split(" ")]
+        }
+
+        // Ben is let in to the private workspace, and out again.
+        let private = core.domain.WorkspaceId.new("ada-home")
+        let _ = core.store.apply(grant("ben", private, .Viewer))?
+        hub.publish()?
+        assert updates_in(told(mut hub, ben)?) == [.DeviceUpdateStatus { report: report("den", .UpToDate, 1i64) }]
+        assert updates_in(told(mut hub, ada)?).is_empty()
+        let _ = core.store.apply(grant("ben", private, .None))?
+        hub.publish()?
+        assert updates_in(told(mut hub, ben)?) == [.DeviceUpdateCleared { device_id: device("den") }]
+
+        hub.detach(den)
+        assert updates_in(told(mut hub, ada)?) == [.DeviceUpdateCleared { device_id: device("den") }]
+        assert updates_in(told(mut hub, ben)?).is_empty()
+        // A newer runner of the device starts without a report, and so does one that now runs another device.
+        let newer = join_runner(mut hub, "box", "two")
+        assert updates_in(told(mut hub, vic)?) == [.DeviceUpdateCleared { device_id: device("box") }]
+        tell(mut hub, newer, .ReportDeviceUpdate { report: report("box", .Idle, 2i64) })
+        tell(mut hub, newer, .Subscribe { after_seq: 0, person_id: .None, device_id: .Some(device("mac")), runner_id: .Some("two") })
+        assert updates_in(told(mut hub, vic)?).len() == 2 && hub.device_updates.is_empty()
+    }
+}
+
+test "only someone who takes part in a device's workspace can update it or check it" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        move_in()?
+        let hub = Hub.open()?
+        let (box, den) = (join_runner(mut hub, "box", "one"), join_runner(mut hub, "den", "one"))
+        tell(mut hub, box, .ReportDeviceUpdate { report: report("box", .Idle, 1i64) })
+        tell(mut hub, den, .ReportDeviceUpdate { report: report("den", .Idle, 1i64) })
+        let _ = (told(mut hub, box)?, told(mut hub, den)?)
+        for (person, may_box, may_den) in [("ada", true, true), ("ben", true, false), ("vic", false, false), ("out", false, false), ("nobody", false, false)] {
+            let app = join_app(mut hub, person, "a-phone")
+            let _ = told(mut hub, app)?
+            for (ids, allowed) in [("box", may_box), ("den", may_den), ("box den", may_box && may_den)] {
+                let device_ids = [device(id) for id in ids.split(" ")]
+                tell(mut hub, app, .RequestDeviceUpdate { device_ids: device_ids.clone(), include_clis: true })
+                tell(mut hub, app, .RequestUpdateCheck { device_ids })
+                // One device too many stops the whole request.
+                assert refusals(told(mut hub, app)?).len() == if allowed { 0 } else { 2 }
+                assert orders(mut hub, box)?.len() == if allowed && ids.contains("box") { 2 } else { 0 }
+                assert orders(mut hub, den)?.len() == if allowed && ids.contains("den") { 2 } else { 0 }
+            }
+            tell(mut hub, app, .RequestUpdateCheck { device_ids: [] })
+            assert refusals(told(mut hub, app)?).is_empty()
+            assert orders(mut hub, box)?.len() == if may_box { 1 } else { 0 }
+            assert orders(mut hub, den)?.len() == if may_den { 1 } else { 0 }
+            hub.detach(app)
+        }
+        // Someone who doesn't say who they are, such as a runner, is nobody.
+        tell(mut hub, box, .RequestDeviceUpdate { device_ids: [device("den")], include_clis: true })
+        assert refusals(told(mut hub, box)?).len() == 1 && orders(mut hub, den)?.is_empty()
+    }
+}
+
+test "the device someone asks from updates last, once the others are done or gone" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        move_in()?
+        let hub = Hub.open()?
+        let (mac, box, den) = (join_runner(mut hub, "mac", "one"), join_runner(mut hub, "box", "one"), join_runner(mut hub, "den", "one"))
+        for (runner, id) in [(mac, "mac"), (box, "box"), (den, "den")] { tell(mut hub, runner, .ReportDeviceUpdate { report: report(id, .Idle, 1i64) }) }
+        let app = join_app(mut hub, "ada", "mac")
+        let all: Vec<core.domain.DeviceId> = [device("mac"), device("box"), device("den"), device("box")]
+        for runner in [mac, box, den] { let _ = told(mut hub, runner)? }
+
+        tell(mut hub, app, .RequestDeviceUpdate { device_ids: all.clone(), include_clis: true })
+        for runner in [box, den] { assert orders(mut hub, runner)? == [.PerformUpdate { request_id: "update-1", include_clis: true, restart_last: false }] }
+        assert orders(mut hub, mac)?.is_empty()
+        // A turn that starts there now isn't the end of the update.
+        tell(mut hub, box, .ReportDeviceUpdate { report: core.domain.DeviceUpdateReport { running_threads: 1, ..report("box", .Idle, 1i64) } })
+        tell(mut hub, box, .ReportDeviceUpdate { report: report("box", .Downloading, 1i64) })
+        hub.detach(den)
+        assert orders(mut hub, mac)?.is_empty()
+        tell(mut hub, box, .ReportDeviceUpdate { report: report("box", .Failed { reason: "No space left" }, 2i64) })
+        assert orders(mut hub, mac)? == [.PerformUpdate { request_id: "update-1", include_clis: true, restart_last: true }]
+
+        // The others can't hold it up forever, and alone it doesn't wait. Devices that are away are named.
+        let _ = told(mut hub, app)?
+        tell(mut hub, app, .RequestDeviceUpdate { device_ids: all, include_clis: false })
+        assert refusals(told(mut hub, app)?) == ["Not online, or too old to update from here: den"]
+        hub.send_held(HOLD_NS - 1)
+        assert orders(mut hub, mac)?.is_empty()
+        hub.send_held(HOLD_NS)
+        assert orders(mut hub, mac)? == [.PerformUpdate { request_id: "update-2", include_clis: false, restart_last: true }]
+        tell(mut hub, app, .RequestDeviceUpdate { device_ids: [device("mac")], include_clis: false })
+        assert orders(mut hub, mac)? == [.PerformUpdate { request_id: "update-3", include_clis: false, restart_last: false }]
+    }
+}

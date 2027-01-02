@@ -1,0 +1,201 @@
+namespace core.server
+
+// A subscriber may get all of them at once, so together they stay well below what a client may fall behind.
+priv const MAX_UPDATE_REPORTS: u64 = 512
+// The longest that the device someone asks from waits for the others. A device that is done or gone ends the wait sooner.
+priv const HOLD_NS: u64 = 1_800_000_000_000
+
+/// The update of the device that someone asked from, until the other devices of that request are done.
+priv struct HeldUpdate {
+    priv device: core.domain.DeviceId,
+    priv order: core.wire.UpdateMsg,
+    // When each of the others had last looked up its versions as it was told to update.
+    priv waits_for: Map<core.domain.DeviceId, i64>,
+    priv until_ns: u64,
+}
+
+priv fn Peer.refuse(mut p: Peer, why: str) { p.send(core.wire.ServerMsg.ProtocolError { message: why.clone() }) }
+
+priv fn report_device_update(mut hub: Hub, i: u64, report: core.domain.DeviceUpdateReport) needs { sql.Db, std.Log, std.sys.Clock } {
+    if !hub.peers[i].subscribed {
+        hub.peers[i].refuse("Subscribe before reporting updates")
+        return
+    }
+    if hub.peers[i].runs != .Some(report.device_id.clone()) {
+        hub.peers[i].refuse("Only the device's runner can report its updates")
+        return
+    }
+    if core.domain.validate_device_update(report) is .Err(why) {
+        hub.peers[i].refuse("Invalid update report: $why")
+        return
+    }
+    if hub.device_updates.len() >= MAX_UPDATE_REPORTS && !hub.device_updates.contains(report.device_id) {
+        hub.peers[i].refuse("Too many devices report their updates")
+        return
+    }
+    let snap = core.store.load_snapshot() catch {
+        e => {
+            hub.peers[i].fail_store("report_update", e)
+            return
+        },
+    }
+    hub.device_updates.insert(report.device_id.clone(), report.clone())
+    for at in 0..hub.peers.len() { show_updates(mut hub, at, snap, [report.device_id.clone()], true) }
+    hub.send_held(std.sys.Clock.now())
+}
+
+/// The device's runner is gone, so nobody knows its versions any more.
+priv fn forget_update(mut hub: Hub, device: core.domain.DeviceId) needs { std.sys.Clock } {
+    if hub.device_updates.remove(device).is_none() { return }
+    let nobody = core.domain.Snapshot.empty()
+    for at in 0..hub.peers.len() { show_updates(mut hub, at, nobody, [device.clone()], true) }
+    hub.send_held(std.sys.Clock.now())
+}
+
+/// Tells client `i` the versions on those of `devices` that its person may see, and takes back what they may not see any
+/// more. Without `news`, it leaves out what the client was shown before.
+priv fn show_updates(mut hub: Hub, i: u64, snap: core.domain.Snapshot, devices: [core.domain.DeviceId], news: bool) {
+    if !hub.peers[i].subscribed { return }
+    let updates: Vec<core.wire.UpdateMsg> = []
+    for device in devices {
+        match hub.device_updates.get_cloned(device) {
+            .Some(report) if may_see_device(hub.peers[i], snap, device) => {
+                if hub.peers[i].updates_shown.insert(device.clone()) || news { updates.push(.DeviceUpdateStatus { report }) }
+            },
+            _ => if hub.peers[i].updates_shown.remove(device) { updates.push(.DeviceUpdateCleared { device_id: device.clone() }) },
+        }
+    }
+    if !updates.is_empty() { send_updates(mut hub, i, updates) }
+}
+
+/// Shows client `i` every device that it may see, or everyone what they didn't see before.
+priv fn show_all_updates(mut hub: Hub, only: Option<u64>) needs { sql.Db } fails { core.store.StoreError } {
+    if hub.device_updates.is_empty() { return }
+    let snap = core.store.load_snapshot()?
+    let devices = hub.device_updates.keys_view().to_vec()
+    devices.sort()
+    match only {
+        .Some(i) => show_updates(mut hub, i, snap, devices, true),
+        .None => for i in 0..hub.peers.len() { show_updates(mut hub, i, snap, devices, false) },
+    }
+}
+
+priv fn may_see_device(p: Peer, snap: core.domain.Snapshot, id: core.domain.DeviceId) -> bool {
+    if p.device_id == .Some(id.clone()) { return true }
+    p.person_id is .Some(person) && snap.devices.get_view(id) is .Some(device)
+        && core.domain.can_read(core.domain.effective_workspace_role(snap, person, device.workspace_id))
+}
+
+/// Whether someone may see or lose sight of a device because of this event.
+priv fn changes_access(event: core.domain.Event) -> bool {
+    event is .RoleGrantSet { .. } | .GroupMemberAdded { .. } | .GroupMemberRemoved { .. } | .WorkspaceMoved { .. }
+        | .WorkspacePrivacyChanged { .. } | .ThingMoved { .. } | .DeviceEnrolled { .. }
+}
+
+priv fn send_updates(mut hub: Hub, i: u64, move updates: Vec<core.wire.UpdateMsg>) {
+    let entries = hub.presence.entries().to_vec()
+    hub.peers[i].send(core.wire.ServerMsg.PresenceUpdate { entries, updates })
+}
+
+priv fn send_to_runner(mut hub: Hub, device: core.domain.DeviceId, order: core.wire.UpdateMsg) {
+    let .Some(at) = hub.peers.find_index { p => p.runs == .Some(device.clone()) } else { return }
+    send_updates(mut hub, at, [order.clone()])
+}
+
+/// Those of `device_ids` whose runner can be told something, and the names of the others. Fails with what to tell the
+/// person when there is even one that they may not use.
+priv fn update_targets(hub: Hub, i: u64, snap: core.domain.Snapshot, device_ids: [core.domain.DeviceId]) -> Result<(Vec<core.domain.DeviceId>, Vec<str>), str> {
+    if !hub.peers[i].subscribed { return .Err("Subscribe before asking for updates") }
+    if device_ids.len() > MAX_UPDATE_REPORTS { return .Err("That is too many devices at once") }
+    let ready: Vec<core.domain.DeviceId> = []
+    let away: Vec<str> = []
+    for id in device_ids {
+        let allowed = hub.peers[i].person_id is .Some(person) && core.domain.can_update_device(snap, id, person)
+        let (true, .Some(device)) = (allowed, snap.devices.get_view(id)) else { return .Err("You can't update a device that you may not use") }
+        // A runner that is too old to report its versions doesn't know how to update either.
+        if !hub.device_updates.contains(id) {
+            away.push(device.name.clone())
+        } else if !ready.contains(id) {
+            ready.push(id.clone())
+        }
+    }
+    .Ok((ready, away))
+}
+
+priv fn request_update_check(mut hub: Hub, i: u64, device_ids: [core.domain.DeviceId]) needs { sql.Db, std.Log } {
+    let snap = core.store.load_snapshot() catch {
+        e => {
+            hub.peers[i].fail_store("request_update_check", e)
+            return
+        },
+    }
+    let asked = device_ids.to_vec()
+    if asked.is_empty() && hub.peers[i].person_id is .Some(person) {
+        asked = [d.clone() for d in hub.device_updates.keys_view() if core.domain.can_update_device(snap, d, person)]
+    }
+    match update_targets(hub, i, snap, asked) {
+        .Ok((ready, away)) => {
+            let request_id = hub.new_request_id()
+            for device in ready { send_to_runner(mut hub, device, .PerformUpdateCheck { request_id: request_id.clone() }) }
+            hub.peers[i].tell_away(away)
+        },
+        .Err(why) => hub.peers[i].refuse(why),
+    }
+}
+
+priv fn request_device_update(mut hub: Hub, i: u64, device_ids: [core.domain.DeviceId], include_clis: bool) needs { sql.Db, std.Log, std.sys.Clock } {
+    let snap = core.store.load_snapshot() catch {
+        e => {
+            hub.peers[i].fail_store("request_device_update", e)
+            return
+        },
+    }
+    let (ready, away) = match update_targets(hub, i, snap, device_ids) {
+        .Ok(found) => found,
+        .Err(why) => {
+            hub.peers[i].refuse(why)
+            return
+        },
+    }
+    let request_id = hub.new_request_id()
+    let waits_for: Map<core.domain.DeviceId, i64> = Map.new()
+    for device in ready {
+        if hub.peers[i].device_id == .Some(device.clone()) { continue }
+        if hub.device_updates.get_view(device) is .Some(report) { waits_for.insert(device.clone(), report.checked_at_ms) }
+        send_to_runner(mut hub, device, .PerformUpdate { request_id: request_id.clone(), include_clis, restart_last: false })
+    }
+    if hub.peers[i].device_id is .Some(own) && ready.contains(own) {
+        let order: core.wire.UpdateMsg = .PerformUpdate { request_id, include_clis, restart_last: !waits_for.is_empty() }
+        hub.held_updates.retain { h => h.device != own }
+        hub.held_updates.push(HeldUpdate { device: own.clone(), order, waits_for, until_ns: std.sys.Clock.now() + HOLD_NS })
+        hub.send_held(std.sys.Clock.now())
+    }
+    hub.peers[i].tell_away(away)
+}
+
+/// Sends the updates whose other devices are done, gone, or took too long.
+pub fn Hub.send_held(mut hub: Hub, now_ns: u64) {
+    if hub.held_updates.is_empty() { return }
+    let waiting: Vec<HeldUpdate> = []
+    for held in move std.mem.replace(mut hub.held_updates, []) {
+        let busy = false
+        for (other, since_ms) in held.waits_for.entries() { busy = busy || is_updating(hub, other, since_ms) }
+        if !busy || now_ns >= held.until_ns { send_to_runner(mut hub, held.device, held.order) } else { waiting.push(held) }
+    }
+    hub.held_updates = waiting
+}
+
+/// Whether a device that last looked up its versions at `since_ms` when it was told to update isn't done with that. A
+/// runner looks them up again at the end, also when the update failed.
+priv fn is_updating(hub: Hub, device: core.domain.DeviceId, since_ms: i64) -> bool {
+    hub.device_updates.get_view(device) is .Some(report) && (report.state.is_busy() || report.checked_at_ms == since_ms)
+}
+
+priv fn Hub.new_request_id(mut hub: Hub) -> str {
+    hub.next_update_id += 1
+    "update-${hub.next_update_id}"
+}
+
+priv fn Peer.tell_away(mut p: Peer, away: Vec<str>) {
+    if !away.is_empty() { p.refuse("Not online, or too old to update from here: ${std.text.join(away, ", ")}") }
+}
