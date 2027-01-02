@@ -1,0 +1,510 @@
+namespace app.ui
+
+/// Deterministic xorshift64 PRNG for TigerBeetle-style seeded UI chaos fuzzing.
+@derive(Copy)
+priv struct UiFuzzRng { state: u64 }
+
+priv fn UiFuzzRng.new(seed: u64) -> UiFuzzRng {
+    UiFuzzRng { state: if seed == 0u64 { 0xd1b54a32d192ed03u64 } else { seed } }
+}
+
+priv fn UiFuzzRng.next_u64(mut rng: UiFuzzRng) -> u64 {
+    let x = rng.state
+    x = x ^ (x << 13u64)
+    x = x ^ (x >> 7u64)
+    x = x ^ (x << 17u64)
+    rng.state = x
+    x
+}
+
+priv fn UiFuzzRng.pick(mut rng: UiFuzzRng, bound: u64) -> u64 {
+    if bound == 0u64 { return 0u64 }
+    rng.next_u64() % bound
+}
+
+priv fn UiFuzzRng.bool(mut rng: UiFuzzRng) -> bool { (rng.next_u64() & 1u64) == 1u64 }
+
+priv const FUZZ_HOST_A: str = "https://acme.example"
+priv const FUZZ_HOST_B: str = "https://acme.example:8443"
+
+priv fn fuzz_host(at: u64) -> str { if at == 0u64 { FUZZ_HOST_A } else { FUZZ_HOST_B } }
+priv fn fuzz_nid(at: u64) -> core.client.NetworkId { core.client.NetworkId.new(fuzz_host(at)) }
+
+priv fn make_lookalike_net(url: str, name: str) -> core.client.JoinedNetwork fails { core.domain.DomainError } {
+    let base = acme()?
+    let net = network(url, name)
+    let _ = net.receive(.Snapshot { seq: base.sync.last_seq, snapshot: base.snapshot().to_owned(), epoch: "ep-$name" })
+    net.messages = base.messages.clone()
+    net.channel_messages = base.channel_messages.clone()
+    net.channel_reads = base.channel_reads.clone()
+    net.connected = true
+    net
+}
+
+priv fn make_fuzz_screen(viewport: core.client.Viewport, seed: u64) -> Screen fails { core.domain.DomainError } {
+    let app = App.new(.Dark, viewport, "fuzz-$seed")
+    app.local_coding = true
+    app.set_clock(10_000_000i64, 0i64)
+    app.state.join(make_lookalike_net(FUZZ_HOST_A, "Acme")?)
+    app.state.join(make_lookalike_net(FUZZ_HOST_B, "Acme Port")?)
+    app.go(.Workspace { network: fuzz_nid(0u64), id: ws("product") })
+    let _ = app.take_effects()
+    showing(move app)
+}
+
+priv fn fuzz_text(mut rng: UiFuzzRng, step: u64) -> str {
+    match rng.pick(9u64) {
+        0 => "hello step $step",
+        1 => "UTF-8 🚀 漢字 café naïve 👩‍👩‍👧 $step",
+        2 => "See [link](https://acme.example:8443/p/$step) and `code` **bold**",
+        3 => "line1\nline2\n- item $step",
+        4 => "",
+        5 => "   \t\n  ",
+        6 => "long-".repeat(200u64),
+        7 => "z".repeat(core.client.MAX_DRAFT_BYTES + 16u64),
+        _ => "reply @$step",
+    }
+}
+
+priv fn pick_view(mut rng: UiFuzzRng, nid: core.client.NetworkId) -> core.client.ActiveView {
+    match rng.pick(10u64) {
+        0 => .Workspace { network: nid.clone(), id: ws("product") },
+        1 => .Workspace { network: nid.clone(), id: ws("website") },
+        2 => .Workspace { network: nid.clone(), id: ws("mobile") },
+        3 => .Thread { network: nid.clone(), id: chat("s1") },
+        4 => .Thread { network: nid.clone(), id: chat("s3") },
+        5 => .Channel { network: nid.clone(), id: ch("general") },
+        6 => .ChannelThread { network: nid.clone(), channel_id: ch("general"), root_id: cmsg("cm-1") },
+        7 => .Thing { network: nid.clone(), id: core.domain.ThingId.new("roadmap") },
+        8 => .Settings,
+        _ => .Home,
+    }
+}
+
+priv fn apply_cache_effects(mut app: App) needs { sql.Db } fails { core.client.CacheError } {
+    for eff in app.take_effects() {
+        match eff {
+            .SaveDraft { network, scope_key, body, updated_at_ms } => {
+                let _ = core.client.save_draft(network, scope_key, body, updated_at_ms)?
+            },
+            .DeleteDraft { network, scope_key } => {
+                core.client.delete_draft(network, scope_key)?
+            },
+            .ForgetNetwork { network } => {
+                core.client.forget_network(network)?
+            },
+            .Save { network } => {
+                if app.state.network(network) is .Some(net) {
+                    core.client.save_network(net)?
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+priv fn assert_memory_bounds(app: App) {
+    assert app.nav.visits.len() <= MAX_NAV_HISTORY
+    assert app.draft_docs.len() <= MAX_DRAFT_DOCS
+    assert app.coding.changes.len() <= MAX_CODING_CACHE
+    assert app.coding.files.len() <= MAX_CODING_CACHE
+    assert app.expanded_steps.len() <= MAX_EXPANDED_STEPS
+    assert app.stream_cache.len() <= MAX_STREAM_CACHE
+    assert app.stream_cache_order.len() <= MAX_STREAM_CACHE
+}
+
+priv fn assert_zero_leaks_for_network(app: App, id: core.client.NetworkId) {
+    assert app.state.network(id).is_none()
+    assert app.state.view.network() != .Some(id.clone())
+    if app.split is .Some(side) {
+        assert side.network() != .Some(id.clone())
+    }
+    if app.awaited is .Some(aw) {
+        assert aw.network() != .Some(id.clone())
+    }
+    if app.settings.network is .Some(sn) {
+        assert sn != id
+    }
+    assert !app.active_conn.contains(id)
+    assert !app.pinned_threads.contains(id)
+
+    for k in app.drafts.keys() { assert !draft_key_matches_network(k, id) }
+    for k in app.draft_docs.keys() { assert !draft_key_matches_network(k, id) }
+    for k in app.dirty_drafts.keys() {
+        if app.dirty_drafts.get_view(k) is .Some(pair) { assert pair.0 != id }
+    }
+    for k in app.touched_drafts.items_view() { assert !draft_key_matches_network(k, id) }
+
+    for k in app.coding.changes.keys() { assert k.network != id }
+    for k in app.coding.files.keys() { assert k.network != id }
+
+    let net_prefix = "${id.as_str()}\u{0000}"
+    for k in app.pending_updates.items_view() { assert !k.starts_with(net_prefix) }
+    for k in app.pending_update_at.keys() { assert !k.starts_with(net_prefix) }
+    for k in app.stream_cache.keys() { assert !k.starts_with(net_prefix) }
+    for k in app.stream_cache_order { assert !k.starts_with(net_prefix) }
+
+    let live_prefix = "live:${id.as_str()}\u{0000}"
+    let done_prefix = "done:${id.as_str()}\u{0000}"
+    let ch_prefix = "ch:${id.as_str()}\u{0000}"
+    for k in app.expanded_steps {
+        assert !k.starts_with(live_prefix) && !k.starts_with(done_prefix) && !k.starts_with(ch_prefix)
+    }
+
+    for k in app.workspace_order.keys() { assert !k.starts_with(net_prefix) }
+    for k in app.folded_threads.items_view() { assert !k.starts_with(net_prefix) }
+    for k in app.collapsed_subagent_cards.items_view() { assert !k.starts_with(net_prefix) }
+
+    for tab in app.nav.tabs { assert tab.network() != .Some(id.clone()) }
+    for visit in app.nav.visits { assert visit.network() != .Some(id.clone()) }
+    assert app.nav.visits.len() > 0 && app.nav.at < app.nav.visits.len()
+    assert app.nav.visits[app.nav.at] == app.state.view
+    if !(app.state.view is .Home | .JoinNetwork) {
+        assert app.nav.tabs.contains(app.state.view)
+    }
+    if app.nav.tabs.len() > 0 { assert app.nav.front < app.nav.tabs.len() }
+
+    for k in app.thing_drafts.keys() { assert !k.starts_with(net_prefix) }
+    for k in app.thing_docs.keys() { assert !k.starts_with(net_prefix) }
+    for k in app.comment_drafts.keys() { assert !k.starts_with(net_prefix) }
+    for k in app.open_comments.items_view() { assert !k.starts_with(net_prefix) }
+
+    for one in app.sent { assert one.network != id }
+    for one in app.sent_channel { assert one.network != id }
+    for one in app.retrying { assert one.network != id }
+    for one in app.answering { assert one.network != id }
+    for one in app.answering_channel { assert one.network != id }
+    for one in app.cancelling { assert one.network != id }
+    for one in app.configuring { assert one.network != id }
+}
+
+priv fn assert_drafts_match_sqlite(app: App, nid: core.client.NetworkId) needs { sql.Db } fails { core.client.CacheError } {
+    let expected: Map<str, str> = Map.new()
+    for (k, v) in app.drafts.entries() {
+        if !draft_key_matches_network(k, nid) { continue }
+        if v.trim().is_empty() || v.len() > core.client.MAX_DRAFT_BYTES { continue }
+        expected.insert(k.clone(), v.clone())
+    }
+    let stored = core.client.load_drafts(nid)?
+    assert stored.len() == expected.len()
+    for (k, v) in expected.entries() {
+        assert stored.get_cloned(k) == .Some(v.clone())
+    }
+}
+
+priv fn run_ui_fuzz_seed(seed: u64, steps: u64, initial_vp: core.client.Viewport)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random }
+    fails { core.domain.DomainError, core.client.CacheError, sql.Error }
+{
+    let rng = UiFuzzRng.new(seed)
+    let (pid, tseed) = std.sys.Fs.temp_seed("one-ui-fuzz-$seed")
+    let db_path = "/tmp/one-ui-fuzz-$seed-$pid-$tseed.db"
+    defer {
+        for p in [db_path.clone(), "$db_path-wal", "$db_path-shm", "$db_path-journal"] {
+            let _ = try std.sys.Fs.remove(p)
+        }
+    }
+
+    let s = make_fuzz_screen(initial_vp, seed)?
+    defer s.scene.close()
+
+    provide { sql.sqlite.Open(db_path, .{}) } {
+        core.client.migrate_cache()?
+        for i in 0u64..s.app.state.networks.len() {
+            core.client.save_network(s.app.state.networks[i])?
+        }
+
+        let now_ms = 10_000_000i64
+        let next_dyn = 1u64
+        let cached_snap_a: Map<str, str> = Map.new()
+        let cached_snap_b: Map<str, str> = Map.new()
+
+        for step in 0u64..steps {
+            let at = rng.pick(2u64)
+            let nid = fuzz_nid(at)
+
+            match rng.pick(22u64) {
+                // 0..2: Navigation across views, networks, tabs
+                0 | 1 | 2 => {
+                    let v = pick_view(mut rng, nid)
+                    if rng.bool() { s.app.update(.Show(v)) } else { s.app.update(.Open(v)) }
+                },
+                // 3: Inbox / Archive / Back / Forward / CloseTab / Drawer / ToggleRail
+                3 => {
+                    match rng.pick(7u64) {
+                        0 => s.app.update(.ShowInbox),
+                        1 => s.app.update(.ShowArchive),
+                        2 => s.app.update(.GoBack),
+                        3 => s.app.update(.GoForward),
+                        4 => s.app.update(.CloseTab(rng.pick(4u64))),
+                        5 => s.app.update(.Drawer),
+                        _ => s.app.update(.ToggleRail),
+                    }
+                },
+                // 4: Split pane open / close / focus
+                4 => {
+                    match rng.pick(3u64) {
+                        0 => s.app.update(.OpenSplit(pick_view(mut rng, nid))),
+                        1 => s.app.update(.CloseSplit),
+                        _ => s.app.update(.FocusSplit(rng.bool())),
+                    }
+                },
+                // 5: Settings sections
+                5 => {
+                    s.app.update(.Show(.Settings))
+                    let sec: SettingsSection = match rng.pick(6u64) {
+                        0 => .General,
+                        1 => .Preferences,
+                        2 => .People,
+                        3 => .Devices,
+                        4 => .Things,
+                        _ => .Shortcuts,
+                    }
+                    s.app.update(.SettingsSection(sec))
+                },
+                // 6..8: Composer typing across Start Screen, AI Thread, Channel, Channel Reply
+                6 | 7 | 8 => {
+                    let txt = fuzz_text(mut rng, step)
+                    match rng.pick(4u64) {
+                        0 => {
+                            s.app.update(.Show(.Workspace { network: nid, id: ws("product") }))
+                            s.app.update(.Draft(txt))
+                        },
+                        1 => {
+                            let p = core.client.ActiveView.Thread { network: nid, id: chat("s1") }
+                            s.app.update(.Show(p.clone()))
+                            s.app.update(.ThreadDraft { page: p, text: txt })
+                        },
+                        2 => {
+                            let p = core.client.ActiveView.Channel { network: nid, id: ch("general") }
+                            s.app.update(.Show(p.clone()))
+                            s.app.update(.ChannelDraft { page: p, text: txt })
+                        },
+                        _ => {
+                            let p = core.client.ActiveView.ChannelThread { network: nid, channel_id: ch("general"), root_id: cmsg("cm-1") }
+                            s.app.update(.Show(p.clone()))
+                            s.app.update(.ChannelDraft { page: p, text: txt })
+                        },
+                    }
+                },
+                // 9: Send message in current composer
+                9 => {
+                    match s.app.state.view {
+                        .Channel { .. } | .ChannelThread { .. } => s.app.update(.ChannelSend(s.app.state.view.clone())),
+                        .Thread { .. } => s.app.update(.ThreadSend(s.app.state.view.clone())),
+                        _ => s.app.update(.Send),
+                    }
+                },
+                // 10: Resized (including narrow/short 320x300, phone, desktop) + blur/focus
+                10 => {
+                    let (w, h): (f32, f32) = match rng.pick(4u64) {
+                        0 => (320.0, 300.0),
+                        1 => (390.0, 844.0),
+                        2 => (900.0, 650.0),
+                        _ => (1280.0, 800.0),
+                    }
+                    let focused = rng.bool()
+                    s.scene.close()
+                    s.scene = ui.Scene.open<Msg>(1024, w, h)
+                    s.app.update(.Resized { w, h, focused })
+                },
+                // 11: Advance clock (+100ms, +700ms, +35s timeout) OR jump clock backward
+                11 => {
+                    match rng.pick(4u64) {
+                        0 => now_ms += 100i64,
+                        1 => now_ms += 700i64,
+                        2 => now_ms += 35_000i64,
+                        _ => if now_ms > 5_000i64 { now_ms -= 5_000i64 },
+                    }
+                    s.app.set_clock(now_ms, 0i64)
+                },
+                // 12: Explicit FlushDrafts + verify SQLite matches app.drafts
+                12 => {
+                    s.app.update(.FlushDrafts)
+                    apply_cache_effects(mut s.app)?
+                    for i in 0u64..2u64 {
+                        let check_id = fuzz_nid(i)
+                        if s.app.state.network(check_id).is_some() {
+                            assert_drafts_match_sqlite(s.app, check_id)?
+                            let snap = core.client.load_drafts(check_id)?
+                            if i == 0u64 { cached_snap_a = snap } else { cached_snap_b = snap }
+                        }
+                    }
+                },
+                // 13: Out-of-order async restore_drafts (real prior SQLite snapshot + cross-network key that must be ignored)
+                13 => {
+                    let stale: Map<str, str> = if at == 0u64 { cached_snap_a.clone() } else { cached_snap_b.clone() }
+                    let p_other = core.client.ActiveView.Thread { network: fuzz_nid(1u64 - at), id: chat("s3") }
+                    stale.insert("$p_other", "wrong-network-$step")
+                    s.app.restore_drafts(nid, stale)
+                },
+                // 14: Live EventBatch (Hidden, WorkspaceCreated, WorkspaceArchived, ThreadArchived, DeviceRemoved, DeviceOnlineChanged, ChannelUpdated, RoleGrantSet, MessageAppended, ChannelMessagePosted)
+                14 | 15 => {
+                    if s.app.state.index_of(nid) is .Some(ni) {
+                        let seq = s.app.state.networks[ni].sync.last_seq + 1u64
+                        let d = next_dyn
+                        next_dyn += 1u64
+                        let ev: core.domain.Event = match rng.pick(10u64) {
+                            0 => .Hidden,
+                            1 => .WorkspaceCreated { id: ws("dyn-w-$d"), parent_id: ws("product"), name: "Dyn $d", private: rng.bool() },
+                            2 => .WorkspaceArchived { id: ws("dyn-w-${if d > 1u64 { d - 1u64 } else { 1u64 }}") },
+                            3 => .ThreadArchived { id: chat("s6") },
+                            4 => .DeviceRemoved { id: core.domain.DeviceId.new("ada-iphone") },
+                            5 => .DeviceOnlineChanged { id: core.domain.DeviceId.new("ada-laptop"), online: rng.bool() },
+                            6 => .ChannelUpdated { id: ch("general"), name: "general", topic: "Topic $d", private: false },
+                            7 => .RoleGrantSet { target: .Workspace(ws("product")), subject: .Person(who("ben")), role: if rng.bool() { .Editor } else { .Viewer } },
+                            8 => {
+                                let mseq = s.app.state.networks[ni].messages_of(chat("s1")).len() + 1u64
+                                .MessageAppended {
+                                    id: core.domain.MessageId.new("fm-$d"),
+                                    thread_id: chat("s1"),
+                                    author_id: .Some(who("ada")),
+                                    role: "assistant",
+                                    content: "Live msg $d",
+                                    parts: [.Text { text: "Live msg $d" }],
+                                    seq: mseq,
+                                    created_at_ms: now_ms,
+                                }
+                            },
+                            _ => {
+                                let cseq = (s.app.state.networks[ni].channel_messages.get_cloned(ch("general")) ?? []).len() + 1u64
+                                .ChannelMessagePosted {
+                                    id: cmsg("fcm-$d"),
+                                    channel_id: ch("general"),
+                                    parent_id: .None,
+                                    author_id: .Some(who("ben")),
+                                    agent_thing_id: .None,
+                                    content: "Chan msg $d",
+                                    parts: [.Text { text: "Chan msg $d" }],
+                                    seq: cseq,
+                                    created_at_ms: now_ms,
+                                }
+                            },
+                        }
+                        let _ = s.app.receive(nid, .EventBatch {
+                            events: [
+                                core.domain.SequencedEvent { seq, event: .Hidden },
+                                core.domain.SequencedEvent { seq: seq + 1u64, event: ev },
+                            ],
+                        })
+                    }
+                },
+                // 16: Snapshot / Disconnected / Connected / CommandOk / CommandErr
+                16 => {
+                    if s.app.state.index_of(nid) is .Some(ni) {
+                        match rng.pick(4u64) {
+                            0 => {
+                                let snap = s.app.state.networks[ni].snapshot().to_owned()
+                                let seq = s.app.state.networks[ni].sync.last_seq + 1u64
+                                let _ = s.app.receive(nid, .Snapshot { seq, snapshot: snap, epoch: s.app.state.networks[ni].sync.epoch.clone() })
+                            },
+                            1 => {
+                                s.app.disconnected(nid, .Some("chaos drop"))
+                                let _ = s.app.connected(nid)
+                            },
+                            2 => {
+                                let seq = s.app.state.networks[ni].sync.last_seq + 1u64
+                                let _ = s.app.receive(nid, .CommandOk { req_id: "r-$step", seq, events: [core.domain.SequencedEvent { seq, event: .Hidden }] })
+                            },
+                            _ => {
+                                let _ = s.app.receive(nid, .CommandErr { req_id: "r-$step", error: .WorkspaceNotFound { id: ws("missing") }, message: "Nope" })
+                            },
+                        }
+                    }
+                },
+                // 17: Stress memory bounds (expanded_steps, coding.changes, pending_updates)
+                17 => {
+                    let key = "done:${thread_scope_key(nid, chat("s1"))}:$step"
+                    s.app.update(.ToggleSteps(key))
+                    s.app.changes_loaded(nid, ws("dyn-c-$step"), "main", false, .Ok([]))
+                    let uk = update_pending_key(nid, core.domain.DeviceId.new("ada-laptop"))
+                    let _ = s.app.pending_updates.insert(uk.clone())
+                    s.app.pending_update_at.insert(uk, now_ms)
+                },
+                // 18: Destructive lifecycle: LeaveNetwork -> verify ZERO leaks -> re-join!
+                18 => {
+                    if s.app.state.network(nid).is_some() {
+                        s.app.update(.SettingsLeaveConfirm(nid.clone()))
+                        apply_cache_effects(mut s.app)?
+                        assert_zero_leaks_for_network(s.app, nid)
+                        // Re-redraw immediately while left!
+                        s.redraw()
+                        assert_memory_bounds(s.app)
+
+                        // Re-add network so subsequent steps keep pounding 2 networks.
+                        if at == 0u64 { cached_snap_a = Map.new() } else { cached_snap_b = Map.new() }
+                        let fresh = make_lookalike_net(fuzz_host(at), if at == 0u64 { "Acme" } else { "Acme Port" })?
+                        s.app.state.join(move fresh)
+                        if s.app.state.network(nid) is .Some(n) { core.client.save_network(n)? }
+                    }
+                },
+                // 19..21: Misc theme / anim tick / coding files
+                _ => {
+                    match rng.pick(3u64) {
+                        0 => s.app.update(.SettingsTheme(if rng.bool() { .Dark } else { .Light })),
+                        1 => s.app.update(.AnimTick),
+                        _ => s.app.files_loaded(nid, ws("dyn-f-$step"), "", "repo", .Ok([])),
+                    }
+                },
+            }
+
+            apply_cache_effects(mut s.app)?
+            s.redraw()
+            assert_memory_bounds(s.app)
+        }
+
+        // Flush all pending drafts and verify SQLite matches before close.
+        let _ = s.app.flush_drafts()
+        apply_cache_effects(mut s.app)?
+        for i in 0u64..2u64 {
+            let nid = fuzz_nid(i)
+            if s.app.state.network(nid).is_some() {
+                assert_drafts_match_sqlite(s.app, nid)?
+            }
+        }
+    }
+
+    // Reopen SQLite DB from disk and verify persisted drafts survived close/reopen!
+    provide { sql.sqlite.Open(db_path, .{}) } {
+        core.client.migrate_cache()?
+        for i in 0u64..2u64 {
+            let nid = fuzz_nid(i)
+            if s.app.state.network(nid).is_some() {
+                assert_drafts_match_sqlite(s.app, nid)?
+            }
+        }
+    }
+}
+
+test "seeded chaos fuzzer: multi-network UI state, redraw, memory bounds, leave cleanup, and SQLite draft round-trip" {
+    provide { std.sys.Host, std.Log.Sim } {
+        let seeds: [u64; 8] = [11u64, 22u64, 33u64, 44u64, 55u64, 66u64, 77u64, 88u64]
+        for i in 0u64..8u64 {
+            let vp: core.client.Viewport = if (i & 1u64) == 0u64 { .Desktop } else { .Phone }
+            run_ui_fuzz_seed(seeds[i], 120u64, vp)?
+        }
+    }
+}
+
+test "regression (fuzz seed 11): LeaveNetwork purges nav.visits, keeps nav.tabs synced, and preserves lookalike host" {
+    let s = make_fuzz_screen(.Desktop, 11u64)?
+    defer s.scene.close()
+    let a = fuzz_nid(0u64)
+    let b = fuzz_nid(1u64)
+
+    // Visit pages on both lookalike hosts and keep drafts on B.
+    let b_thread = core.client.ActiveView.Thread { network: b.clone(), id: chat("s1") }
+    s.app.update(.Show(b_thread.clone()))
+    s.app.update(.ThreadDraft { page: b_thread.clone(), text: "keep me on 8443" })
+    s.app.update(.Show(.Workspace { network: a.clone(), id: ws("product") }))
+    s.app.update(.Show(.Thread { network: a.clone(), id: chat("s1") }))
+    s.app.update(.Draft("drop me on acme"))
+    s.redraw()
+
+    // Leave A: zero entries for A in nav.visits / nav.tabs / drafts; B stays 100% intact.
+    s.app.update(.SettingsLeaveConfirm(a.clone()))
+    assert_zero_leaks_for_network(s.app, a)
+    assert s.app.drafts.get_cloned("$b_thread") == .Some("keep me on 8443")
+    assert s.app.nav.visits.any({ v => v.network() == .Some(b.clone()) })
+    s.redraw()
+}

@@ -1,0 +1,583 @@
+namespace core.client
+
+/// Deterministic xorshift64 PRNG for TigerBeetle-style seeded chaos fuzzing.
+@derive(Copy)
+priv struct FuzzRng { state: u64 }
+
+priv fn FuzzRng.new(seed: u64) -> FuzzRng {
+    FuzzRng { state: if seed == 0u64 { 0x9e3779b97f4a7c15u64 } else { seed } }
+}
+
+priv fn FuzzRng.next_u64(mut rng: FuzzRng) -> u64 {
+    let x = rng.state
+    x = x ^ (x << 13u64)
+    x = x ^ (x >> 7u64)
+    x = x ^ (x << 17u64)
+    rng.state = x
+    x
+}
+
+priv fn FuzzRng.pick(mut rng: FuzzRng, bound: u64) -> u64 {
+    if bound == 0u64 { return 0u64 }
+    rng.next_u64() % bound
+}
+
+priv fn FuzzRng.bool(mut rng: FuzzRng) -> bool { (rng.next_u64() & 1u64) == 1u64 }
+
+priv const FUZZ_URLS: [str; 3] = [
+    "https://a.example",
+    "https://a.example:8443",
+    "https://b.example",
+]
+
+priv const FUZZ_NAMES: [str; 3] = ["Alpha", "Alpha Port", "Beta"]
+
+priv fn fuzz_net_id(idx: u64) -> NetworkId { NetworkId.new(FUZZ_URLS[idx]) }
+
+priv fn make_fuzz_net(idx: u64, epoch: str) -> JoinedNetwork fails { core.domain.DomainError } {
+    let net = JoinedNetwork.new(
+        FUZZ_URLS[idx],
+        "tok-$idx",
+        core.store.NetworkInfo { name: FUZZ_NAMES[idx].clone(), icon: "ring", iroh_relay_url: "" },
+        person("ada"),
+        core.domain.DeviceId.new("dev-$idx"),
+    )
+    let snap = core.domain.Snapshot.empty()
+    let cmds: Vec<core.domain.Command> = [
+        .CreatePerson { id: person("ada"), name: "Ada", email: "ada@example.com" },
+        grant("global", "ada", .Admin),
+        new_ws("w-main", "global", "Main", false),
+        .EnrollDevice {
+            id: core.domain.DeviceId.new("dev-$idx"),
+            owner_id: .Some(person("ada")),
+            workspace_id: .Some(ws("w-main")),
+            thing_id: .None,
+            name: "Device $idx",
+            platform: .Linux,
+            capabilities: core.domain.DeviceCapabilities.desktop(),
+            iroh_endpoint_id: "iroh-$idx",
+        },
+        .SetDeviceOnline { id: core.domain.DeviceId.new("dev-$idx"), online: true },
+        .CreateThread {
+            id: core.domain.ThreadId.new("t-0"),
+            workspace_id: ws("w-main"),
+            actor_id: person("ada"),
+            device_id: .None,
+            title: "Initial",
+        },
+        .CreateChannel {
+            id: core.domain.ChannelId.new("c-0"),
+            workspace_id: ws("w-main"),
+            name: "general",
+            topic: "chat",
+            private: false,
+        },
+    ]
+    let seq = 0u64
+    for cmd in cmds {
+        let done = match core.domain.decide(snap, cmd) {
+            .Ok(d) => d,
+            .Err(e) => fail e,
+        }
+        for ev in done.events {
+            seq += 1u64
+            core.domain.apply_event(mut snap, ev)
+        }
+    }
+    let _ = net.receive(.Snapshot { seq, snapshot: snap, epoch: epoch.clone() })
+    net
+}
+
+priv struct FuzzNetTrack {
+    net: JoinedNetwork,
+    persisted: bool,
+    epoch: str,
+    last_seq_in_epoch: u64,
+    saved_seq: u64,
+    saved_epoch: str,
+    saved_snapshot: core.domain.Snapshot,
+    next_ws_num: u64,
+    next_msg_seq: u64,
+    pins: Vec<(i64, str)>,
+    drafts: Map<str, str>,
+}
+
+priv fn FuzzNetTrack.new(idx: u64, epoch: str) -> FuzzNetTrack fails { core.domain.DomainError } {
+    let net = make_fuzz_net(idx, epoch)?
+    let seq = net.sync.last_seq
+    let snap = net.snapshot().to_owned()
+    FuzzNetTrack {
+        net,
+        persisted: false,
+        epoch: epoch.clone(),
+        last_seq_in_epoch: seq,
+        saved_seq: seq,
+        saved_epoch: epoch.clone(),
+        saved_snapshot: snap,
+        next_ws_num: 1u64,
+        next_msg_seq: 1u64,
+        pins: [],
+        drafts: Map.new(),
+    }
+}
+
+priv fn expected_pin_ids(pins: [(i64, str)]) -> Vec<core.domain.ThreadId> {
+    let copy: Vec<(i64, str)> = [p.clone() for p in pins]
+    copy.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    [core.domain.ThreadId.new(p.1) for p in copy]
+}
+
+priv fn assert_draft_invariants(net_id: NetworkId, last_saved: Option<(str, str)>) needs { sql.Db } fails { CacheError } {
+    let raw_id = net_id.as_str().to_owned()
+    let count = sql"SELECT COUNT(*) FROM drafts WHERE network_id = ${raw_id}".scalar<i64>() catch { e => fail CacheError.Sql(e) }
+    assert count >= 0i64 && count.to_u64() <= MAX_DRAFTS_PER_NETWORK
+
+    let loaded = load_drafts(net_id)?
+    assert loaded.len() <= MAX_DRAFTS_PER_NETWORK
+    assert loaded.len() == count.to_u64()
+
+    for (k, body) in loaded.entries() {
+        assert !k.is_empty()
+        assert !body.trim().is_empty()
+        assert body.len() <= MAX_DRAFT_BYTES
+    }
+
+    if last_saved is .Some((scope, expected_body)) {
+        assert loaded.get_cloned(scope) == .Some(expected_body.clone())
+    }
+}
+
+priv fn assert_network_forgotten(net_id: NetworkId) needs { sql.Db } fails { CacheError } {
+    let raw_id = net_id.as_str().to_owned()
+    let n_nets = sql"SELECT COUNT(*) FROM networks WHERE network_id = ${raw_id}".scalar<i64>() catch { e => fail CacheError.Sql(e) }
+    let n_msgs = sql"SELECT COUNT(*) FROM messages WHERE network_id = ${raw_id}".scalar<i64>() catch { e => fail CacheError.Sql(e) }
+    let n_cmsgs = sql"SELECT COUNT(*) FROM channel_messages WHERE network_id = ${raw_id}".scalar<i64>() catch { e => fail CacheError.Sql(e) }
+    let n_reads = sql"SELECT COUNT(*) FROM channel_reads WHERE network_id = ${raw_id}".scalar<i64>() catch { e => fail CacheError.Sql(e) }
+    let n_pins = sql"SELECT COUNT(*) FROM pinned_threads WHERE network_id = ${raw_id}".scalar<i64>() catch { e => fail CacheError.Sql(e) }
+    let n_drafts = sql"SELECT COUNT(*) FROM drafts WHERE network_id = ${raw_id}".scalar<i64>() catch { e => fail CacheError.Sql(e) }
+    assert n_nets == 0i64
+    assert n_msgs == 0i64
+    assert n_cmsgs == 0i64
+    assert n_reads == 0i64
+    assert n_pins == 0i64
+    assert n_drafts == 0i64
+}
+
+priv fn assert_reopen_matches(
+    tracks: [FuzzNetTrack],
+    expected_theme: Option<ThemeMode>,
+) needs { sql.Db } fails { CacheError } {
+    assert load_theme()? == expected_theme
+    let loaded_nets = load_networks()?
+    let expected_persisted = 0u64
+    for tr in tracks {
+        if tr.persisted { expected_persisted += 1u64 }
+    }
+    assert loaded_nets.len() == expected_persisted
+
+    for tr in tracks {
+        let id = tr.net.id.clone()
+        if !tr.persisted {
+            assert_network_forgotten(id)?
+            continue
+        }
+        let found: Option<JoinedNetwork> = .None
+        for ln in loaded_nets {
+            if ln.id == id { found = .Some(ln.clone()) }
+        }
+        let .Some(restored) = found else { assert false }
+        assert restored.sync.last_seq == tr.saved_seq
+        assert restored.sync.epoch == tr.saved_epoch
+        assert restored.snapshot().to_owned() == tr.saved_snapshot
+
+        let pins = load_pinned_threads(id)?
+        assert pins == expected_pin_ids(tr.pins.view_of())
+
+        let drafts = load_drafts(id)?
+        assert drafts.len() == tr.drafts.len()
+        for (k, v) in tr.drafts.entries() {
+            assert drafts.get_cloned(k) == .Some(v.clone())
+        }
+    }
+}
+
+priv fn fuzz_draft_body(mut rng: FuzzRng, step: u64) -> str {
+    match rng.pick(9u64) {
+        0 => "draft-$step hello world",
+        1 => "UTF-8 🚀 漢字 café naïve $step",
+        2 => "has\u{0000}nul-byte-$step",
+        3 => "",
+        4 => "   \n\t  ",
+        5 => "x".repeat(MAX_DRAFT_BYTES + 1u64),
+        6 => "y".repeat(MAX_DRAFT_BYTES),
+        7 => "[link](https://a.example:8443/$step) **bold** `code`",
+        _ => "multiline\nline2\nstep-$step",
+    }
+}
+
+priv fn run_client_fuzz_seed(seed: u64, steps: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { CacheError, core.domain.DomainError, sql.Error } {
+    let rng = FuzzRng.new(seed)
+    let (pid, tseed) = std.sys.Fs.temp_seed("one-client-fuzz-$seed")
+    let db_path = "/tmp/one-client-fuzz-$seed-$pid-$tseed.db"
+    defer {
+        for p in [db_path.clone(), "$db_path-wal", "$db_path-shm", "$db_path-journal"] {
+            let _ = try std.sys.Fs.remove(p)
+        }
+    }
+
+    let tracks: Vec<FuzzNetTrack> = [
+        FuzzNetTrack.new(0u64, "ep-0-a")?,
+        FuzzNetTrack.new(1u64, "ep-1-a")?,
+        FuzzNetTrack.new(2u64, "ep-2-a")?,
+    ]
+    let expected_theme: Option<ThemeMode> = .None
+    let clock_ms = 100_000i64
+    let epoch_gen = 1u64
+
+    // Initial DB creation and network persistence.
+    provide { sql.sqlite.Open(db_path, .{}) } {
+        migrate_cache()?
+        for i in 0u64..3u64 {
+            save_network(tracks[i].net)?
+            tracks[i].persisted = true
+            tracks[i].saved_seq = tracks[i].net.sync.last_seq
+            tracks[i].saved_epoch = tracks[i].net.sync.epoch.clone()
+            tracks[i].saved_snapshot = tracks[i].net.snapshot().to_owned()
+        }
+    }
+
+    // Run in batches separated by full DB close/reopen to verify durability continuously.
+    let batch_size = 20u64
+    let step = 0u64
+    while step < steps {
+        let batch_end = std.num.min(steps, step + batch_size)
+        provide { sql.sqlite.Open(db_path, .{}) } {
+            migrate_cache()?
+            assert_reopen_matches(tracks.view_of(), expected_theme)?
+
+            while step < batch_end {
+                let idx = rng.pick(3u64)
+                let net_id = fuzz_net_id(idx)
+                let action = rng.pick(16u64)
+
+                match action {
+                    // 0..2: Valid EventBatch interleaved with Event.Hidden
+                    0 | 1 | 2 => {
+                        let base_seq = tracks[idx].net.sync.last_seq
+                        let wnum = tracks[idx].next_ws_num
+                        tracks[idx].next_ws_num += 1u64
+                        let events: Vec<core.domain.SequencedEvent> = []
+                        let next_seq = base_seq
+                        if rng.bool() {
+                            next_seq += 1u64
+                            events.push(core.domain.SequencedEvent { seq: next_seq, event: .Hidden })
+                        }
+                        next_seq += 1u64
+                        events.push(core.domain.SequencedEvent {
+                            seq: next_seq,
+                            event: .WorkspaceCreated {
+                                id: ws("w-f-$wnum"),
+                                parent_id: ws("w-main"),
+                                name: "WS $wnum",
+                                private: rng.bool(),
+                            },
+                        })
+                        if rng.bool() {
+                            let mseq = tracks[idx].next_msg_seq
+                            tracks[idx].next_msg_seq += 1u64
+                            next_seq += 1u64
+                            events.push(core.domain.SequencedEvent {
+                                seq: next_seq,
+                                event: .MessageAppended {
+                                    id: core.domain.MessageId.new("m-$mseq"),
+                                    thread_id: core.domain.ThreadId.new("t-0"),
+                                    author_id: .Some(person("ada")),
+                                    role: "user",
+                                    content: "msg-$mseq",
+                                    parts: [],
+                                    seq: mseq,
+                                    created_at_ms: clock_ms,
+                                },
+                            })
+                        }
+                        if rng.bool() {
+                            next_seq += 1u64
+                            events.push(core.domain.SequencedEvent { seq: next_seq, event: .Hidden })
+                        }
+                        let before_seq = tracks[idx].net.sync.last_seq
+                        let res = tracks[idx].net.receive(.EventBatch { events: events.clone() })
+                        assert res == .Ready
+                        assert tracks[idx].net.sync.last_seq == next_seq
+                        assert tracks[idx].net.sync.last_seq >= before_seq
+                        assert tracks[idx].net.sync.last_seq >= tracks[idx].last_seq_in_epoch
+                        tracks[idx].last_seq_in_epoch = tracks[idx].net.sync.last_seq
+
+                        if tracks[idx].persisted {
+                            save_network(tracks[idx].net)?
+                            let msgs = tracks[idx].net.messages_in(events.view_of())
+                            if msgs.len() > 0 { save_messages(net_id, msgs.view_of())? }
+                            tracks[idx].saved_seq = tracks[idx].net.sync.last_seq
+                            tracks[idx].saved_epoch = tracks[idx].net.sync.epoch.clone()
+                            tracks[idx].saved_snapshot = tracks[idx].net.snapshot().to_owned()
+                        }
+                    },
+
+                    // 3: Sequence gap -> must return NeedResync and not corrupt snapshot or advance last_seq
+                    3 => {
+                        let before_seq = tracks[idx].net.sync.last_seq
+                        let before_snap = tracks[idx].net.snapshot().to_owned()
+                        let gap_seq = before_seq + 2u64 + rng.pick(5u64)
+                        let res = tracks[idx].net.receive(.EventBatch {
+                            events: [core.domain.SequencedEvent {
+                                seq: gap_seq,
+                                event: .WorkspaceCreated {
+                                    id: ws("w-gap-$step"),
+                                    parent_id: ws("w-main"),
+                                    name: "Gap",
+                                    private: false,
+                                },
+                            }],
+                        })
+                        assert res == .NeedResync { after_seq: before_seq }
+                        assert tracks[idx].net.sync.last_seq == before_seq
+                        assert tracks[idx].net.snapshot().to_owned() == before_snap
+
+                        // Recover via Snapshot at before_seq so subsequent batches stay Ready
+                        let recover = tracks[idx].net.receive(.Snapshot {
+                            seq: before_seq,
+                            snapshot: before_snap.clone(),
+                            epoch: tracks[idx].epoch.clone(),
+                        })
+                        assert recover == .Ready
+                        assert tracks[idx].net.sync.last_seq == before_seq
+                    },
+
+                    // 4: Duplicate / old events -> must never corrupt snapshot or regress head_seq
+                    4 => {
+                        let before_seq = tracks[idx].net.sync.last_seq
+                        let before_snap = tracks[idx].net.snapshot().to_owned()
+                        let old_seq = if before_seq > 1u64 { rng.pick(before_seq) + 1u64 } else { 1u64 }
+                        let _ = tracks[idx].net.receive(.EventBatch {
+                            events: [
+                                core.domain.SequencedEvent {
+                                    seq: old_seq,
+                                    event: .WorkspaceRenamed { id: ws("w-main"), name: "CORRUPTED-$step" },
+                                },
+                                core.domain.SequencedEvent { seq: old_seq, event: .Hidden },
+                            ],
+                        })
+                        assert tracks[idx].net.sync.last_seq == before_seq
+                        assert tracks[idx].net.snapshot().to_owned() == before_snap
+                    },
+
+                    // 5: Full Snapshot install (same epoch or new epoch swap)
+                    5 => {
+                        let swap_epoch = rng.bool()
+                        let new_epoch = if swap_epoch {
+                            epoch_gen += 1u64
+                            "ep-$idx-$epoch_gen"
+                        } else {
+                            tracks[idx].epoch.clone()
+                        }
+                        let new_seq = if swap_epoch {
+                            rng.pick(4u64) + 1u64
+                        } else {
+                            tracks[idx].net.sync.last_seq + 1u64 + rng.pick(3u64)
+                        }
+                        let snap = tracks[idx].net.snapshot().to_owned()
+                        let res = tracks[idx].net.receive(.Snapshot {
+                            seq: new_seq,
+                            snapshot: snap.clone(),
+                            epoch: new_epoch.clone(),
+                        })
+                        assert res == .Ready
+                        assert tracks[idx].net.sync.last_seq == new_seq
+                        assert tracks[idx].net.sync.epoch == new_epoch
+                        if !swap_epoch {
+                            assert new_seq >= tracks[idx].last_seq_in_epoch
+                        } else {
+                            // Epoch swap drops in-memory messages and resets pins/drafts in DB on save_network
+                            assert tracks[idx].net.messages.is_empty()
+                            tracks[idx].next_msg_seq = 1u64
+                        }
+                        tracks[idx].epoch = new_epoch.clone()
+                        tracks[idx].last_seq_in_epoch = new_seq
+                        if tracks[idx].persisted {
+                            save_network(tracks[idx].net)?
+                            if swap_epoch && !tracks[idx].saved_epoch.is_empty() && tracks[idx].saved_epoch != new_epoch {
+                                tracks[idx].pins = []
+                                tracks[idx].drafts = Map.new()
+                            }
+                            tracks[idx].saved_seq = new_seq
+                            tracks[idx].saved_epoch = new_epoch
+                            tracks[idx].saved_snapshot = snap
+                        }
+                    },
+
+                    // 6..9: save_draft (normal, UTF-8, NUL, empty, oversized, tied/backward timestamps)
+                    6 | 7 | 8 | 9 => {
+                        if !tracks[idx].persisted {
+                            save_network(tracks[idx].net)?
+                            tracks[idx].persisted = true
+                            tracks[idx].saved_seq = tracks[idx].net.sync.last_seq
+                            tracks[idx].saved_epoch = tracks[idx].net.sync.epoch.clone()
+                            tracks[idx].saved_snapshot = tracks[idx].net.snapshot().to_owned()
+                        }
+                        let scope = "scope-${rng.pick(12u64)}"
+                        let body = fuzz_draft_body(mut rng, step)
+                        let ts = match rng.pick(4u64) {
+                            0 => { clock_ms += 100i64; clock_ms },
+                            1 => clock_ms, // tied timestamp
+                            2 => if clock_ms > 5_000i64 { clock_ms - 5_000i64 } else { 1i64 }, // backward timestamp
+                            _ => 0i64,
+                        }
+                        let ok = save_draft(net_id, scope, body, ts)?
+                        let last_valid: Option<(str, str)> = if body.trim().is_empty() {
+                            assert ok
+                            let _ = tracks[idx].drafts.remove(scope)
+                            .None
+                        } else if body.len() > MAX_DRAFT_BYTES {
+                            assert !ok
+                            let _ = tracks[idx].drafts.remove(scope)
+                            .None
+                        } else {
+                            assert ok
+                            tracks[idx].drafts = load_drafts(net_id)?
+                            .Some((scope.clone(), body.clone()))
+                        }
+                        assert_draft_invariants(net_id, last_valid)?
+                    },
+
+                    // 10: Burst >100 drafts on one network to exercise LRU eviction + backward timestamp
+                    10 => {
+                        if !tracks[idx].persisted {
+                            save_network(tracks[idx].net)?
+                            tracks[idx].persisted = true
+                            tracks[idx].saved_seq = tracks[idx].net.sync.last_seq
+                            tracks[idx].saved_epoch = tracks[idx].net.sync.epoch.clone()
+                            tracks[idx].saved_snapshot = tracks[idx].net.snapshot().to_owned()
+                        }
+                        let burst = MAX_DRAFTS_PER_NETWORK + 8u64
+                        for b in 0u64..burst {
+                            let scope = "lru-${step}-$b"
+                            let body = "b-$b"
+                            let ts = if b == burst - 1u64 { 1i64 } else { 50_000i64 + b.to_i64() }
+                            assert save_draft(net_id, scope, body, ts)?
+                        }
+                        let newest_scope = "lru-${step}-${burst - 1u64}"
+                        assert_draft_invariants(net_id, .Some((newest_scope, "b-${burst - 1u64}")))?
+                        tracks[idx].drafts = load_drafts(net_id)?
+                    },
+
+                    // 11: delete_draft
+                    11 => {
+                        let scope = "scope-${rng.pick(12u64)}"
+                        delete_draft(net_id, scope)?
+                        let _ = tracks[idx].drafts.remove(scope)
+                        assert_draft_invariants(net_id, .None)?
+                    },
+
+                    // 12: pin_thread / unpin_thread
+                    12 => {
+                        if !tracks[idx].persisted {
+                            save_network(tracks[idx].net)?
+                            tracks[idx].persisted = true
+                            tracks[idx].saved_seq = tracks[idx].net.sync.last_seq
+                            tracks[idx].saved_epoch = tracks[idx].net.sync.epoch.clone()
+                            tracks[idx].saved_snapshot = tracks[idx].net.snapshot().to_owned()
+                        }
+                        let tid = "t-${rng.pick(5u64)}"
+                        if rng.bool() {
+                            clock_ms += 10i64
+                            pin_thread(net_id, core.domain.ThreadId.new(tid), clock_ms)?
+                            if !tracks[idx].pins.any({ p => p.1 == tid }) {
+                                tracks[idx].pins.push((clock_ms, tid))
+                            }
+                        } else {
+                            unpin_thread(net_id, core.domain.ThreadId.new(tid))?
+                            tracks[idx].pins.retain { p => p.1 != tid }
+                        }
+                        assert load_pinned_threads(net_id)? == expected_pin_ids(tracks[idx].pins.view_of())
+                    },
+
+                    // 13: save_theme
+                    13 => {
+                        let mode: ThemeMode = if rng.bool() { .Dark } else { .Light }
+                        save_theme(mode)?
+                        expected_theme = .Some(mode)
+                        assert load_theme()? == expected_theme
+                    },
+
+                    // 14: forget_network(A) -> verify 0 rows for A and 100% intact for other networks (including lookalike host!)
+                    14 => {
+                        forget_network(net_id)?
+                        tracks[idx].persisted = false
+                        tracks[idx].pins = []
+                        tracks[idx].drafts = Map.new()
+                        assert_network_forgotten(net_id)?
+
+                        // Verify every other persisted network is 100% untouched.
+                        for other in 0u64..3u64 {
+                            if other == idx || !tracks[other].persisted { continue }
+                            let oid = fuzz_net_id(other)
+                            assert load_pinned_threads(oid)? == expected_pin_ids(tracks[other].pins.view_of())
+                            let odrafts = load_drafts(oid)?
+                            assert odrafts.len() == tracks[other].drafts.len()
+                            for (k, v) in tracks[other].drafts.entries() {
+                                assert odrafts.get_cloned(k) == .Some(v.clone())
+                            }
+                        }
+
+                        // Sometimes re-save it right away so subsequent steps keep pounding all 3 networks.
+                        if rng.bool() {
+                            save_network(tracks[idx].net)?
+                            tracks[idx].persisted = true
+                            tracks[idx].saved_seq = tracks[idx].net.sync.last_seq
+                            tracks[idx].saved_epoch = tracks[idx].net.sync.epoch.clone()
+                            tracks[idx].saved_snapshot = tracks[idx].net.snapshot().to_owned()
+                        }
+                    },
+
+                    // 15: set_aside_cache rebuild via migration checksum mismatch
+                    _ => {
+                        let _ = sql"UPDATE schema_migrations SET checksum = ${"mismatch-$step"} WHERE version = 1".exec() catch {
+                            e => fail CacheError.Sql(e)
+                        }
+                        migrate_cache()?
+                        for i in 0u64..3u64 {
+                            if tracks[i].persisted {
+                                tracks[i].saved_seq = 0u64
+                                tracks[i].saved_epoch = ""
+                                tracks[i].saved_snapshot = core.domain.Snapshot.empty()
+                            }
+                        }
+                        assert_reopen_matches(tracks.view_of(), expected_theme)?
+                    },
+                }
+
+                // Per-step invariants across all 3 networks
+                for i in 0u64..3u64 {
+                    assert tracks[i].net.sync.last_seq >= tracks[i].last_seq_in_epoch
+                    assert_draft_invariants(fuzz_net_id(i), .None)?
+                }
+
+                step += 1u64
+            }
+        }
+    }
+
+    // Final reopen verification.
+    provide { sql.sqlite.Open(db_path, .{}) } {
+        migrate_cache()?
+        assert_reopen_matches(tracks.view_of(), expected_theme)?
+    }
+}
+
+test "seeded chaos fuzzer: client sync, SQLite cache, drafts LRU, lookalike hosts, and rebuilds" {
+    provide { std.sys.Host, std.Log.Sim } {
+        let seeds: [u64; 5] = [101u64, 202u64, 303u64, 404u64, 505u64]
+        for seed in seeds {
+            run_client_fuzz_seed(seed, 80u64)?
+        }
+    }
+}
