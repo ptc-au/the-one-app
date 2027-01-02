@@ -18,7 +18,7 @@ pub enum Ask {
     /// Drop the connection, which may have died while the app was asleep, and make a new one at once.
     Reconnect,
     /// The network was joined again, maybe with a new token. Connect again with that one.
-    Rejoined { token: str },
+    Rejoined { token: str, person: core.domain.PersonId },
 }
 
 /// What the workers tell the window. It alone holds and changes the app's state.
@@ -37,13 +37,19 @@ pub enum Said {
 }
 
 /// A network for a worker to keep connected, until `asks` closes.
-pub linear struct Line { priv base_url: str, priv token: str, priv network: core.client.NetworkId, priv asks: std.sync.Channel<Ask> }
+pub linear struct Line {
+    priv base_url: str,
+    priv token: str,
+    priv person: core.domain.PersonId,
+    priv network: core.client.NetworkId,
+    priv asks: std.sync.Channel<Ask>,
+}
 
 /// A line to one network, and the way to ask its worker for something.
-pub fn new_line(base_url: str, token: str, network: core.client.NetworkId) -> (Line, std.sync.Sink<Ask>) {
+pub fn new_line(base_url: str, token: str, person: core.domain.PersonId, network: core.client.NetworkId) -> (Line, std.sync.Sink<Ask>) {
     let asks = std.sync.Channel.unbounded<Ask>()
     let sink = asks.sink()
-    (Line { base_url: base_url.clone(), token: token.clone(), network: network.clone(), asks: move asks }, move sink)
+    (Line { base_url: base_url.clone(), token: token.clone(), person: person.clone(), network: network.clone(), asks: move asks }, move sink)
 }
 
 pub fn drop_line(move line: Line) {
@@ -106,8 +112,8 @@ pub fn work(lines: std.sync.Channel<Line>, said: std.sync.Sink<Said>)
     needs { http.Client, http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, Wake, std.sys.Stdio }
 {
     let line = lines.recv() catch { std.sync.ChannelClosed {} => return }
-    let Line { base_url, token, network, asks } = move line
-    let session = Session { base_url, token, network, conn_id: 0, unsent: [], backoff: Backoff.new() }
+    let Line { base_url, token, person, network, asks } = move line
+    let session = Session { base_url, token, person, network, conn_id: 0, unsent: [], backoff: Backoff.new() }
     session.keep(asks, said)
     std.sync.Channel.release(move asks)
 }
@@ -116,6 +122,7 @@ pub fn work(lines: std.sync.Channel<Line>, said: std.sync.Sink<Said>)
 priv struct Session {
     base_url: str,
     token: str,
+    person: core.domain.PersonId,
     network: core.client.NetworkId,
     /// The latest try to connect, whether or not it worked.
     conn_id: u64,
@@ -224,8 +231,9 @@ priv fn Session.wait_for_token(mut s: Session, asks: std.sync.Channel<Ask>, said
 /// token.
 priv fn Session.take_offline(mut s: Session, ask: Ask, said: std.sync.Sink<Said>) -> bool needs { http.Client, Wake, std.sys.Stdio } {
     match ask {
-        .Rejoined { token } => {
+        .Rejoined { token, person } => {
             s.token = token.clone()
+            s.person = person.clone()
             return true
         },
         .Send(.Command { req_id, .. }) => s.unsent.push(req_id.clone()),
@@ -238,10 +246,10 @@ priv fn Session.take_offline(mut s: Session, ask: Ask, said: std.sync.Sink<Said>
 
 /// Does what goes over plain HTTP, and always tells how it ended.
 priv fn Session.request(s: Session, ask: Ask, said: std.sync.Sink<Said>) needs { http.Client, Wake, std.sys.Stdio } {
-    let Session { base_url, token, network, .. } = s
+    let Session { base_url, token, person, network, .. } = s
     match ask {
         .Fetch(thread) => {
-            let news: Said = match try core.client.fetch_messages(base_url, token, thread) {
+            let news: Said = match try core.client.fetch_messages(base_url, token, .Person(person.clone()), thread) {
                 .Ok(messages) => .Fetched { network: network.clone(), thread: thread.clone(), messages: messages.clone() },
                 .Err(e) => {
                     log_link_error("fetch", base_url, e)
@@ -251,7 +259,7 @@ priv fn Session.request(s: Session, ask: Ask, said: std.sync.Sink<Said>) needs {
             tell(said, news)
         },
         .FetchChannel(channel) => {
-            let news: Said = match try core.client.fetch_channel_messages(base_url, token, channel) {
+            let news: Said = match try core.client.fetch_channel_messages(base_url, token, .Person(person.clone()), channel) {
                 .Ok(messages) => .ChannelMessages { network: network.clone(), channel: channel.clone(), messages: messages.clone() },
                 .Err(e) => {
                     log_link_error("fetch_channel", base_url, e)
@@ -316,8 +324,9 @@ priv fn Session.talk(mut s: Session, mut link: core.client.Link, asks: std.sync.
             match asks.try_recv() {
                 .Ok(.Send(msg)) => link.send(msg)?,
                 .Ok(.Reconnect) => return true,
-                .Ok(.Rejoined { token }) => {
+                .Ok(.Rejoined { token, person }) => {
                     s.token = token.clone()
+                    s.person = person.clone()
                     return true
                 },
                 .Ok(ask) => s.request(ask, said),
@@ -348,7 +357,7 @@ pub fn hear(mut model: app.ui.App, news: Said) -> Option<(core.client.NetworkId,
             // Joining again starts over with what the server sends first, so the connection has to start over too.
             let again = model.state.index_of(net.id).is_some()
             model.joined(.Ok(net.clone()))
-            if again { .Some((net.id.clone(), .Rejoined { token: net.invite_token.clone() })) } else { .None }
+            if again { .Some((net.id.clone(), .Rejoined { token: net.invite_token.clone(), person: net.person_id.clone() })) } else { .None }
         },
         .Joined(.Err(why)) => {
             model.joined(.Err(why.clone()))

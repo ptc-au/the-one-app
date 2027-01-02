@@ -43,7 +43,8 @@ pub fn domain_error_status(e: core.domain.DomainError) -> u16 {
         | .ReplyToReply { .. }
         | .ScheduleAlreadyFired { .. }
         | .ThingCommentAlreadyExists { .. } => 409,
-        .DeviceNotAccessible { .. } | .AgentNotAccessible { .. } | .EditorRequired { .. } | .ParticipantRequired { .. } => 403,
+        .DeviceNotAccessible { .. } | .AgentNotAccessible { .. } | .EditorRequired { .. } | .ParticipantRequired { .. }
+        | .AdminRequired { .. } | .Forbidden { .. } => 403,
         .MissingMessageContext => 500,
     }
 }

@@ -1476,6 +1476,7 @@ test "only a failed thread can be tried again, and only by who may use its devic
         Command.CreatePerson { id: ada.clone(), name: "Ada", email: "ada@example.com" },
         Command.CreateWorkspace { id: home.clone(), parent_id: WorkspaceId.global(), name: "Private", private: true },
         Command.SetRoleGrant { target: .Workspace(home.clone()), subject: .Person(ada.clone()), role: .Admin },
+        Command.SetRoleGrant { target: .Workspace(WorkspaceId.global()), subject: .Person(ada.clone()), role: .Participant },
         Command.EnrollDevice {
             id: mac.clone(), owner_id: .Some(ada.clone()), workspace_id: .Some(home), thing_id: .None,
             name: "Mac", platform: .MacOS, capabilities: DeviceCapabilities.desktop(), iroh_endpoint_id: "ep",
@@ -1488,7 +1489,7 @@ test "only a failed thread can be tried again, and only by who may use its devic
     let retry = Command.RetryThread { thread_id: chat.clone() }
     for status in [ThreadStatus.Idle, ThreadStatus.Working] {
         decide_and_apply(mut snap, .SetThreadStatus { thread_id: chat.clone(), status: status.clone() })?
-        assert decide_with_message_context(snap, retry, .Some(place), 5, .Some(prompt.clone()), .Some(ada.clone())) == .Err(DomainError.ThreadNotFailed { id: chat.clone() })
+        assert decide_with_message_context(snap, retry, .Some(place), 5, .Some(prompt.clone()), .Person(ada.clone())) == .Err(DomainError.ThreadNotFailed { id: chat.clone() })
     }
 
     // A device that may be back soon keeps its turns until it isn't.
@@ -1497,14 +1498,14 @@ test "only a failed thread can be tried again, and only by who may use its devic
     decide_and_apply(mut snap, .SetDeviceOnline { id: mac.clone(), online: false })?
     assert snap.threads.get(chat)?.status == .Failed { reason: "Device went offline" }
 
-    assert decide_with_message_context(snap, retry, .Some(place), 5, .None, .Some(ada.clone())) is .Err(.EmptyField { .. })
+    assert decide_with_message_context(snap, retry, .Some(place), 5, .None, .Person(ada.clone())) is .Err(.EmptyField { .. })
     let stranger = Message { author_id: .None, ..prompt.clone() }
-    assert decide_with_message_context(snap, retry, .Some(place), 5, .Some(stranger), .Some(ada.clone())) is .Err(.DeviceNotAccessible { .. })
+    assert decide_with_message_context(snap, retry, .Some(place), 5, .Some(stranger), .Person(ada.clone())) is .Err(.DeviceNotAccessible { .. })
     // The prompt's author may use the device, and who asks for the retry may not.
     for caller in ["ben", ""] {
-        assert decide_with_message_context(snap, retry, .Some(place), 5, .Some(prompt.clone()), .Some(PersonId.new(caller))) is .Err(.DeviceNotAccessible { .. })
+        assert decide_with_message_context(snap, retry, .Some(place), 5, .Some(prompt.clone()), .Person(PersonId.new(caller))) is .Err(.ThreadNotFound { .. })
     }
-    let .Ok(done) = decide_with_message_context(snap, retry, .Some(place), 5, .Some(prompt.clone()), .Some(ada.clone())) else { assert false }
+    let .Ok(done) = decide_with_message_context(snap, retry, .Some(place), 5, .Some(prompt.clone()), .Person(ada.clone())) else { assert false }
     assert done.events == [Event.ThreadRetried { thread_id: chat.clone(), turn_id: MessageId.new("retry-3-chat"), prompt, at_ms: 5 }]
     for event in done.events { apply_event(mut snap, event) }
     assert snap.threads.get(chat)?.status == .Idle
@@ -1601,7 +1602,7 @@ test "cancel cascades to running descendants, allows repeated cancel on idle par
     // Archiving a parent cancels active running descendants.
     decide_and_apply(mut snap, .SetThreadStatus { thread_id: child.clone(), status: .Failed { reason: "old" } })?
     let retry_msg = Message { id: MessageId.new("m-c"), thread_id: child.clone(), author_id: .Some(ada.clone()), role: "user", content: "Go", parts: [], seq: 1 }
-    let retry_dec = decide_with_message_context(snap, .RetryThread { thread_id: child.clone() }, .Some(ctx), 45, .Some(retry_msg), .Some(ada.clone()))?
+    let retry_dec = decide_with_message_context(snap, .RetryThread { thread_id: child.clone() }, .Some(ctx), 45, .Some(retry_msg), .Person(ada.clone()))?
     apply_events(mut snap, retry_dec.events)
     assert !snap.threads.get(child)?.cancel_requested
     decide_and_apply(mut snap, .SetThreadStatus { thread_id: child.clone(), status: .Working })?

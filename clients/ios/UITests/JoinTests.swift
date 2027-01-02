@@ -94,6 +94,7 @@ final class JoinTests: XCTestCase {
         request.httpMethod = "POST"
         let token = URLComponents(url: invite, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "token" }?.value
         request.setValue("Bearer \(try XCTUnwrap(token))", forHTTPHeaderField: "Authorization")
+        request.setValue("laptop", forHTTPHeaderField: "X-Device-Id")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: ["AppendMessage": [
             "id": ["raw": "m-late"], "thread_id": ["raw": "plan"], "author_id": NSNull(), "role": "assistant", "content": text, "parts": [],

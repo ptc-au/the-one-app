@@ -173,7 +173,7 @@ priv fn run(args: Args, dir: str, workdir: str)
                 for i in 0..model.state.networks.len() {
                     let net = model.state.networks[i]
                     if worker_of(workers.view_linear(), net.id).is_some() { continue }
-                    let (line, asks) = app.links.new_line(net.base_url, net.invite_token, net.id)
+                    let (line, asks) = app.links.new_line(net.base_url, net.invite_token, net.person_id, net.id)
                     match lines.try_send(move line) {
                         .Ok(_) => {},
                         .Err(.Full { item } | .Closed { item }) => app.links.drop_line(move item),

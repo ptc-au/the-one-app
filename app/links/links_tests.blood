@@ -78,7 +78,7 @@ priv fn header_of(head: str, name: str) -> str {
 
 priv fn session(port: u16, token: str) -> Session {
     let network = core.client.NetworkId.new("net")
-    Session { base_url: "http://127.0.0.1:$port", token: token.clone(), network, conn_id: 0, unsent: [], backoff: Backoff.new() }
+    Session { base_url: "http://127.0.0.1:$port", token: token.clone(), person: core.domain.PersonId.new("ada"), network, conn_id: 0, unsent: [], backoff: Backoff.new() }
 }
 
 priv fn keep_session(port: u16, token: str, asks: std.sync.Channel<Ask>, said: std.sync.Sink<Said>)
@@ -167,7 +167,7 @@ test "a refused token stops the tries until the network is joined again, and que
             assert news.recv_timeout(1_300_000_000) is .Err(_)
             assert tries.load(.Acquire) == 1
 
-            let _ = asks.send(.Rejoined { token: "good" })
+            let _ = asks.send(.Rejoined { token: "good", person: core.domain.PersonId.new("ada") })
             assert news.recv()? is .Up { .. }
             assert tries.load(.Acquire) == 2
         }

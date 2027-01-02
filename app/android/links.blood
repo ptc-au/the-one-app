@@ -6,8 +6,8 @@ priv enum NetCmd {
     /// Keeps a network connected from now on, or connects it again with the token it was joined with now.
     Connect { base_url: str, token: str, network: core.client.NetworkId },
     Send { network: core.client.NetworkId, msg: core.wire.ClientMsg },
-    Fetch { network: core.client.NetworkId, base_url: str, token: str, thread: core.domain.ThreadId },
-    FetchChannel { network: core.client.NetworkId, base_url: str, token: str, channel: core.domain.ChannelId },
+    Fetch { network: core.client.NetworkId, base_url: str, token: str, person: core.domain.PersonId, thread: core.domain.ThreadId },
+    FetchChannel { network: core.client.NetworkId, base_url: str, token: str, person: core.domain.PersonId, channel: core.domain.ChannelId },
     SaveNetwork(core.client.JoinedNetwork),
     SaveMessages { network: core.client.NetworkId, messages: Vec<core.domain.Message> },
     SaveLog { network: core.client.JoinedNetwork, thread: core.domain.ThreadId },
@@ -87,6 +87,7 @@ priv linear enum Job {
         ca_path: str,
         base_url: str,
         token: str,
+        person: core.domain.PersonId,
         network: core.client.NetworkId,
         thread: core.domain.ThreadId,
     },
@@ -95,6 +96,7 @@ priv linear enum Job {
         ca_path: str,
         base_url: str,
         token: str,
+        person: core.domain.PersonId,
         network: core.client.NetworkId,
         channel: core.domain.ChannelId,
     },
@@ -220,17 +222,6 @@ priv fn spawn_detached(owner: u64, move job: Job) needs { Bridge } {
     }
 }
 
-priv fn has_global_role(snap: core.domain.Snapshot, person: core.domain.PersonId) -> bool {
-    let global = core.domain.GrantTarget.Workspace(core.domain.WorkspaceId.global())
-    let subject = core.domain.GrantSubject.Person(person.clone())
-    for g in snap.grants {
-        if g.target == global && g.subject == subject && g.role != .None {
-            return true
-        }
-    }
-    false
-}
-
 priv fn android_display_name(raw_id: str) -> str {
     let trimmed = if raw_id.starts_with("person-") {
         raw_id[7u64..raw_id.len()]
@@ -246,71 +237,27 @@ priv fn android_display_name(raw_id: str) -> str {
     if tag.is_empty() { "Android" } else { "Android ($tag)" }
 }
 
-priv fn is_already_exists(err: core.client.LinkError) -> bool {
-    match err {
-        .Refused { why, .. } => why.contains("already exists") || why.contains("AlreadyExists"),
-        _ => false,
+/// How this phone introduces itself to a server that doesn't know it.
+priv fn newcomer(person: core.domain.PersonId, device: core.domain.DeviceId, workspace: Option<core.domain.WorkspaceId>) -> core.client.Newcomer {
+    core.client.Newcomer {
+        name: android_display_name(person.as_str()),
+        email: "${person.as_str()}@android.local",
+        device_name: android_display_name(device.as_str()),
+        platform: .Android,
+        workspace: workspace.clone(),
     }
 }
 
-priv fn bootstrap_commands(net: core.client.JoinedNetwork, workspace: Option<core.domain.WorkspaceId> = .None) -> Vec<core.domain.Command> {
-    let cmds: Vec<core.domain.Command> = []
-    if !net.snapshot().people.contains(net.person_id) {
-        let email = "${net.person_id.as_str()}@android.local"
-        cmds.push(.CreatePerson {
-            id: net.person_id.clone(),
-            name: android_display_name(net.person_id.as_str()),
-            email,
-        })
-    }
-    if !has_global_role(net.snapshot(), net.person_id) {
-        cmds.push(.SetRoleGrant {
-            target: .Workspace(core.domain.WorkspaceId.global()),
-            subject: .Person(net.person_id.clone()),
-            role: .Editor,
-        })
-    }
-    if !net.snapshot().devices.contains(net.device_id) {
-        cmds.push(.EnrollDevice {
-            id: net.device_id.clone(),
-            owner_id: .Some(net.person_id.clone()),
-            workspace_id: workspace.clone(),
-            thing_id: .None,
-            name: android_display_name(net.device_id.as_str()),
-            platform: .Android,
-            capabilities: core.domain.DeviceCapabilities.mobile(),
-            iroh_endpoint_id: "android-${net.device_id.as_str()}",
-        })
-    }
-    cmds
-}
-
-/// Registers any missing person, global workspace role, or mobile device independently.
-/// Tolerates only idempotent "already exists" refusals; fails the join on transport/server errors
-/// so re-joining cleanly repairs any missing step.
-priv fn bootstrap_identity_with(
-    mut net: core.client.JoinedNetwork,
+priv fn join(
+    base_url: str,
+    token: str,
+    person: core.domain.PersonId,
+    device: core.domain.DeviceId,
     workspace: Option<core.domain.WorkspaceId>,
-    run: |mut core.client.JoinedNetwork, core.domain.Command| -> Result<(), core.client.LinkError>,
-) -> Result<(), str> {
-    if net.snapshot().devices.get_view(net.device_id) is .Some(existing) {
-        if existing.owner_id != .Some(net.person_id.clone()) {
-            return .Err("This device is already enrolled under another person on this network")
-        }
-        return .Ok(())
-    }
-    for cmd in bootstrap_commands(net, workspace) {
-        match run(mut net, cmd) {
-            .Ok(_) => {},
-            .Err(e) => {
-                if !is_already_exists(e) { return .Err(e.describe()) }
-            },
-        }
-    }
-    if net.snapshot().devices.get_view(net.device_id) is .Some(enrolled) && enrolled.owner_id != .Some(net.person_id.clone()) {
-        return .Err("This device is already enrolled under another person on this network")
-    }
-    .Ok(())
+) -> core.client.JoinedNetwork needs { http.Client } fails { core.client.LinkError } {
+    let net = core.client.join_network(base_url, token, person, device)?
+    core.client.introduce(mut net, newcomer(person, device, workspace))?
+    net
 }
 
 priv const WS_POLL_MS: u64 = 25
@@ -358,17 +305,8 @@ priv fn execute_job(move job: Job)
         provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
             match move job {
                 .Join { owner, base_url, token, person, device, workspace, .. } => {
-                    let result: Result<core.client.JoinedNetwork, str> = match try core.client.join_network(base_url, token, person, device) {
-                        .Ok(net) => {
-                            let booted = bootstrap_identity_with(mut net, workspace) { mut n, cmd => try core.client.send_command(mut n, cmd) }
-                            match booted {
-                                .Ok(_) => .Ok(net),
-                                .Err(why) => {
-                                    log_warn("join bootstrap $base_url failed: $why")
-                                    .Err(why)
-                                },
-                            }
-                        },
+                    let result: Result<core.client.JoinedNetwork, str> = match try join(base_url, token, person, device, workspace) {
+                        .Ok(net) => .Ok(net),
                         .Err(e) => {
                             log_link_error("join", base_url, e)
                             .Err(e.describe())
@@ -376,8 +314,8 @@ priv fn execute_job(move job: Job)
                     }
                     tell(owner, .Joined(result))
                 },
-                .Fetch { owner, base_url, token, network, thread, .. } => {
-                    let news: Said = match try core.client.fetch_messages(base_url, token, thread) {
+                .Fetch { owner, base_url, token, person, network, thread, .. } => {
+                    let news: Said = match try core.client.fetch_messages(base_url, token, .Person(person), thread) {
                         .Ok(messages) => .Fetched { network: network.clone(), thread: thread.clone(), messages: messages.clone() },
                         .Err(e) => {
                             log_link_error("fetch", base_url, e)
@@ -386,8 +324,8 @@ priv fn execute_job(move job: Job)
                     }
                     tell(owner, news)
                 },
-                .FetchChannel { owner, base_url, token, network, channel, .. } => {
-                    let news: Said = match try core.client.fetch_channel_messages(base_url, token, channel) {
+                .FetchChannel { owner, base_url, token, person, network, channel, .. } => {
+                    let news: Said = match try core.client.fetch_channel_messages(base_url, token, .Person(person), channel) {
                         .Ok(messages) => .ChannelMessages { network: network.clone(), channel: channel.clone(), messages: messages.clone() },
                         .Err(e) => {
                             log_link_error("fetch_channel", base_url, e)
@@ -727,24 +665,26 @@ priv fn run_worker_db(owner: u64, db_path: str, ca_path: str, cmds: std.sync.Cha
                         workspace: workspace.clone(),
                     })
                 },
-                .Ok(.Fetch { network, base_url, token, thread }) => {
+                .Ok(.Fetch { network, base_url, token, person, thread }) => {
                     got_any = true
                     spawn_detached(owner, .Fetch {
                         owner,
                         ca_path: ca_path.clone(),
                         base_url: base_url.clone(),
                         token: token.clone(),
+                        person: person.clone(),
                         network: network.clone(),
                         thread: thread.clone(),
                     })
                 },
-                .Ok(.FetchChannel { network, base_url, token, channel }) => {
+                .Ok(.FetchChannel { network, base_url, token, person, channel }) => {
                     got_any = true
                     spawn_detached(owner, .FetchChannel {
                         owner,
                         ca_path: ca_path.clone(),
                         base_url: base_url.clone(),
                         token: token.clone(),
+                        person: person.clone(),
                         network: network.clone(),
                         channel: channel.clone(),
                     })

@@ -249,12 +249,20 @@ test "live messages extend a log once, and a missed one asks for the server's co
 
     // A snapshot jumps over events, so the log may have a hole.
     let server_log = net.messages_of(thread)
-    let _ = net.receive(.Snapshot { seq: 9, snapshot: core.domain.Snapshot.empty() })
+    let snapshot = core.domain.Snapshot.empty()
+    core.domain.apply_event(mut snapshot, .ThreadCreated {
+        id: thread.clone(), workspace_id: ws("global"), device_id: .None, title: "Plan",
+    })
+    let _ = net.receive(.Snapshot { seq: 9, snapshot })
     assert net.needs_messages(thread)
     let _ = net.receive(.EventBatch { events: [said(10, 5)] })
     assert net.messages_of(thread).len() == 2
     net.set_messages(thread, move server_log)
     assert !net.needs_messages(thread)
+
+    // One without the thread means that this person may not read it any more.
+    let _ = net.receive(.Snapshot { seq: 11, snapshot: core.domain.Snapshot.empty() })
+    assert net.messages_of(thread).is_empty()
 }
 
 test "a live message that was fetched already changes nothing" {

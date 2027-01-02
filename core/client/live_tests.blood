@@ -68,21 +68,22 @@ priv fn create(id: str, name: str) -> core.domain.Command {
     .CreateWorkspace { id: core.domain.WorkspaceId.new(id), parent_id: core.domain.WorkspaceId.global(), name: name.clone(), private: false }
 }
 
-priv fn let_in(who: core.domain.PersonId) -> core.domain.Command {
-    .SetRoleGrant { target: .Workspace(core.domain.WorkspaceId.global()), subject: .Person(who.clone()), role: .Editor }
+/// Joins as a person with a laptop that runs agents. The first one on a server becomes its Admin.
+priv fn move_in(url: str, token: str, who: str, device: core.domain.DeviceId) -> JoinedNetwork needs { http.Client } fails { LinkError } {
+    let net = join_network(url, token, core.domain.PersonId.new(who), device)?
+    introduce(mut net, Newcomer { name: who.clone(), email: "$who@example.com", device_name: "$who laptop", platform: .Linux })?
+    net
 }
 
-priv fn enroll(me: core.domain.PersonId, device: core.domain.DeviceId) -> core.domain.Command {
-    .EnrollDevice {
-        id: device.clone(),
-        owner_id: .Some(me.clone()),
-        workspace_id: .None,
-        thing_id: .None,
-        name: "Ada's laptop",
-        platform: .Linux,
-        capabilities: core.domain.DeviceCapabilities.desktop(),
-        iroh_endpoint_id: "iroh-ada",
-    }
+/// Says something as the runner of a device.
+priv fn as_runner(url: str, token: str, device: core.domain.DeviceId, cmd: core.domain.Command) needs { http.Client } fails { LinkError } {
+    let request = named_by(http.ClientRequest.post("$url/api/commands").with_json(cmd), "X-Device-Id", device.as_str())?
+    let (status, reply) = command_reply(execute(request, token)?)?
+    if reply is .CommandErr { message, .. } { fail LinkError.Refused { status, why: message.clone() } }
+}
+
+priv fn messages_of(net: JoinedNetwork, thread: core.domain.ThreadId) -> Vec<core.domain.Message> needs { http.Client } fails { LinkError } {
+    fetch_messages(net.base_url, net.invite_token, .Person(net.person_id.clone()), thread)?
 }
 
 /// Two joined networks, one state, one cache.
@@ -96,18 +97,15 @@ priv fn use_two_servers(acme_url: str, personal_url: str, cache_path: str)
     let thread = core.domain.ThreadId.new("s-1")
 
     let state = MultiNetworkState.new(.Dark, .Desktop)
-    for (url, token) in [(acme_url.clone(), "token-Acme"), (personal_url.clone(), "token-Personal")] { state.join(join_network(url, token, me, device)?) }
+    for (url, token) in [(acme_url.clone(), "token-Acme"), (personal_url.clone(), "token-Personal")] { state.join(move_in(url, token, "ada", device)?) }
     assert [n.info.name.clone() for n in state.networks] == ["Acme", "Personal"]
     assert state.networks[0].id != state.networks[1].id
 
     // The same workspace ID and name on both servers.
     for i in 0..2 {
         send_command(mut state.networks[i], create("design", "Design"))?
-        send_command(mut state.networks[i], .CreatePerson { id: me.clone(), name: "Ada", email: "ada@example.com" })?
-        send_command(mut state.networks[i], let_in(me))?
-        send_command(mut state.networks[i], enroll(me, device))?
-        send_command(mut state.networks[i], .SetDeviceOnline { id: device.clone(), online: true })?
-        send_command(mut state.networks[i], .CreateThread { id: thread.clone(), workspace_id: same.clone(), actor_id: me.clone(), device_id: .None, title: "Plan" })?
+        as_runner(state.networks[i].base_url, state.networks[i].invite_token, device, .SetDeviceOnline { id: device.clone(), online: true })?
+        send_command(mut state.networks[i], .CreateThread { id: thread.clone(), workspace_id: same.clone(), actor_id: me.clone(), device_id: .Some(device.clone()), title: "Plan" })?
     }
     send_command(mut state.networks[0], .AppendMessage {
         id: core.domain.MessageId.new("m-1"), thread_id: thread.clone(), author_id: .Some(me.clone()), role: "user", content: "Hello Acme", parts: [],
@@ -133,7 +131,7 @@ priv fn use_two_servers(acme_url: str, personal_url: str, cache_path: str)
     assert state.networks[0].presence().len() == 1 && state.networks[1].presence().len() == 1
 
     for i in 0..2 {
-        state.networks[i].set_messages(thread, fetch_messages(state.networks[i].base_url, state.networks[i].invite_token, thread)?)
+        state.networks[i].set_messages(thread, messages_of(state.networks[i], thread)?)
     }
     assert state.networks[0].messages_of(thread).len() == 1 && state.networks[1].messages_of(thread).len() == 0
 
@@ -146,9 +144,9 @@ priv fn use_two_servers(acme_url: str, personal_url: str, cache_path: str)
     }
 
     // Someone else keeps working while this device is off.
-    let other = join_network(acme_url, "token-Acme", core.domain.PersonId.new("ben"), core.domain.DeviceId.new("ben-phone"))?
+    let other = move_in(acme_url, "token-Acme", "ben", core.domain.DeviceId.new("ben-laptop"))?
     send_command(mut other, create("later", "Later"))?
-    send_command(mut other, .AppendMessage {
+    as_runner(acme_url, "token-Acme", device, .AppendMessage {
         id: core.domain.MessageId.new("m-2"), thread_id: thread.clone(), author_id: .None, role: "assistant", content: "Hi", parts: [],
     })?
 
@@ -176,10 +174,15 @@ priv fn meet_a_newcomer(url: str) needs { http.Client } fails { LinkError } {
     assert net.snapshot().devices.get_view(phone) is .Some(device) && device.owner_id == .Some(cy.clone()) && !device.capabilities.run_harness
     send_command(mut net, hello)?
 
-    send_command(mut net, .SetRoleGrant { target: .Workspace(root.clone()), subject: .Person(cy.clone()), role: .None })?
+    // Only an Admin changes roles, and joining again doesn't bring one back.
+    let out: core.domain.Command = .SetRoleGrant { target: .Workspace(root.clone()), subject: .Person(cy.clone()), role: .None }
+    assert (try send_command(mut net, out)) is .Err(.Refused { status: 403, .. })
+    let admin = join_network(url, "token-Personal", core.domain.PersonId.new("ada"), core.domain.DeviceId.new("ada-laptop"))?
+    send_command(mut admin, out)?
     let again = join_network(url, "token-Personal", cy, phone)?
     introduce(mut again, who)?
     assert core.domain.effective_workspace_role(again.snapshot(), cy, root) == .None
+    assert again.snapshot().threads.is_empty() && (try send_command(mut again, hello)) is .Err(.Refused { status: 404, .. })
 }
 
 /// Starts over from the cache: readable offline first, then caught up over a new connection.
@@ -202,7 +205,8 @@ priv fn restart(cache_path: str, personal: core.domain.Snapshot)
     let link = open_link(mut state.networks[0])?
     defer link.close()
     let seen = state.networks[0].sync.last_seq
-    reach(mut state.networks[0], mut link, seen + 2)?
+    // Ben, his role and his laptop, the workspace and the answer.
+    reach(mut state.networks[0], mut link, seen + 5)?
     assert workspace_name(state.networks[0], core.domain.WorkspaceId.new("later")) == "Later"
     assert [m.content.clone() for m in state.networks[0].messages_of(thread)] == ["Hello Acme", "Hi"]
     assert state.networks[1].snapshot() == personal
@@ -233,11 +237,8 @@ priv fn miss_a_lot(url: str)
     }
 
     let thread = core.domain.ThreadId.new("s-1")
-    let busy = join_network(url, "token-Acme", ada, device)?
-    send_command(mut busy, .CreatePerson { id: ada.clone(), name: "Ada", email: "ada@example.com" })?
-    send_command(mut busy, let_in(ada))?
-    send_command(mut busy, enroll(ada, device))?
-    send_command(mut busy, .SetDeviceOnline { id: device.clone(), online: true })?
+    let busy = move_in(url, "token-Acme", "ada", device)?
+    as_runner(url, "token-Acme", device, .SetDeviceOnline { id: device.clone(), online: true })?
     send_command(mut busy, .CreateThread { id: thread.clone(), workspace_id: core.domain.WorkspaceId.global(), actor_id: ada.clone(), device_id: .None, title: "Plan" })?
     let away = join_network(url, "token-Acme", ada, device)?
     let long = "x".repeat(65_000)
@@ -257,19 +258,20 @@ priv fn change_database(old_url: str, new_url: str)
     needs { http.Client, http.HostLookup, tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
     fails { LinkError, LiveFailed }
 {
-    let (ada, device) = (core.domain.PersonId.new("ada"), core.domain.DeviceId.new("ada-laptop"))
-    let net = join_network(old_url, "token-Acme", ada, device)?
+    let device = core.domain.DeviceId.new("ada-laptop")
+    let net = move_in(old_url, "token-Acme", "ada", device)?
     for i in 1..=5u64 { send_command(mut net, create("ghost-$i", "Ghost"))? }
-    let fresh = join_network(new_url, "token-Personal", ada, device)?
+    let fresh = move_in(new_url, "token-Personal", "ada", device)?
     for i in 1..=12u64 { send_command(mut fresh, create("new-$i", "New"))? }
-    assert net.sync.last_seq == 5 && fresh.sync.last_seq == 12
+    let (old_seq, new_seq) = (net.sync.last_seq, fresh.sync.last_seq)
+    assert new_seq == old_seq + 7
 
     net.base_url = new_url.clone()
     net.invite_token = "token-Personal"
     let link = open_link(mut net)?
     defer link.close()
-    reach(mut net, mut link, 12)?
-    assert net.sync.last_seq == 12 && net.sync.epoch == fresh.sync.epoch && net.snapshot() == fresh.snapshot()
+    reach(mut net, mut link, new_seq)?
+    assert net.sync.last_seq == new_seq && net.sync.epoch == fresh.sync.epoch && net.snapshot() == fresh.snapshot()
     // Global and the twelve.
     assert net.snapshot().workspaces.len() == 13
 }
@@ -278,14 +280,11 @@ priv fn change_database(old_url: str, new_url: str)
 priv fn lose_device(url: str) needs { http.Client } fails { LinkError } {
     let (ada, ben, box, root) = (core.domain.PersonId.new("ada"), core.domain.PersonId.new("ben"), core.domain.DeviceId.new("box"), core.domain.WorkspaceId.global())
     let (thread, home) = (core.domain.ThreadId.new("s-1"), core.domain.WorkspaceId.new("ada-home"))
-    let owner = join_network(url, "token-Acme", ada, core.domain.DeviceId.new("ada-phone"))?
-    for (who, role) in [(ada.clone(), core.domain.Role.Editor), (ben.clone(), .Participant)] {
-        send_command(mut owner, .CreatePerson { id: who.clone(), name: who.as_str().to_owned(), email: "${who.as_str()}@example.com" })?
-        send_command(mut owner, .SetRoleGrant { target: .Workspace(root.clone()), subject: .Person(who.clone()), role })?
-    }
+    let owner = move_in(url, "token-Acme", "ada", box)?
+    send_command(mut owner, .CreatePerson { id: ben.clone(), name: "Ben", email: "ben@example.com" })?
+    send_command(mut owner, .SetRoleGrant { target: .Workspace(root.clone()), subject: .Person(ben.clone()), role: .Participant })?
     send_command(mut owner, .CreateWorkspace { id: home.clone(), parent_id: root.clone(), name: "Private", private: true })?
-    send_command(mut owner, enroll(ada, box))?
-    send_command(mut owner, .SetDeviceOnline { id: box.clone(), online: true })?
+    as_runner(url, "token-Acme", box, .SetDeviceOnline { id: box.clone(), online: true })?
 
     let net = join_network(url, "token-Acme", ben, core.domain.DeviceId.new("ben-phone"))?
     send_command(mut net, .CreateThread { id: thread.clone(), workspace_id: root.clone(), actor_id: ben, device_id: .Some(box.clone()), title: "Plan" })?
@@ -294,37 +293,30 @@ priv fn lose_device(url: str) needs { http.Client } fails { LinkError } {
     assert (try send_command(mut net, take_home)) is .Err(.Refused { status: 403, .. })
     send_command(mut owner, take_home)?
     assert (try send_command(mut net, write("m-2", thread, "ben", "Still there?"))) is .Err(.Refused { status: 403, .. })
-    assert fetch_messages(url, "token-Acme", thread)?.len() == 1
+    assert messages_of(net, thread)?.len() == 1
 }
 
 /// A thread with more in it than one answer may hold arrives whole and in order.
 priv fn read_long_thread(url: str) needs { http.Client } fails { LinkError } {
     let (ada, device, thread) = (core.domain.PersonId.new("ada"), core.domain.DeviceId.new("ada-laptop"), core.domain.ThreadId.new("s-1"))
-    let net = join_network(url, "token-Acme", ada, device)?
-    send_command(mut net, .CreatePerson { id: ada.clone(), name: "Ada", email: "ada@example.com" })?
-    send_command(mut net, let_in(ada))?
-    send_command(mut net, enroll(ada, device))?
-    send_command(mut net, .SetDeviceOnline { id: device, online: true })?
+    let net = move_in(url, "token-Acme", "ada", device)?
+    as_runner(url, "token-Acme", device, .SetDeviceOnline { id: device.clone(), online: true })?
     send_command(mut net, .CreateThread { id: thread.clone(), workspace_id: core.domain.WorkspaceId.global(), actor_id: ada, device_id: .None, title: "Plan" })?
-    assert fetch_messages(url, "token-Acme", thread)?.len() == 0
+    assert messages_of(net, thread)?.len() == 0
     let long = "x".repeat(900_000)
     for i in 0..20u64 { send_command(mut net, write("m-$i", thread, "ada", long))? }
-    let all = fetch_messages(url, "token-Acme", thread)?
+    let all = messages_of(net, thread)?
     assert all.len() == 20
     for i in 0..20u64 { assert all[i].id.as_str() == "m-$i" && all[i].content.len() == 900_000 }
 }
 
 /// Ada sets a secret and reads it. Ben, who takes part in the workspace, sees only its masked end.
 priv fn keep_a_secret(url: str) needs { http.Client } fails { LinkError } {
-    let (ada, ben) = (core.domain.PersonId.new("ada"), core.domain.PersonId.new("ben"))
+    let ben = core.domain.PersonId.new("ben")
     let (root, key) = (core.domain.WorkspaceId.global(), core.domain.ThingId.new("deploy key 50%"))
-    let net = join_network(url, "token-Acme", ada, core.domain.DeviceId.new("ada-laptop"))?
-    for who in ["ada", "ben"] {
-        send_command(mut net, .CreatePerson { id: core.domain.PersonId.new(who), name: who.clone(), email: "$who@example.com" })?
-    }
-    for (who, role) in [("ada", core.domain.Role.Editor), ("ben", .Participant)] {
-        send_command(mut net, .SetRoleGrant { target: .Workspace(root.clone()), subject: .Person(core.domain.PersonId.new(who)), role })?
-    }
+    let net = move_in(url, "token-Acme", "ada", core.domain.DeviceId.new("ada-laptop"))?
+    send_command(mut net, .CreatePerson { id: ben.clone(), name: "Ben", email: "ben@example.com" })?
+    send_command(mut net, .SetRoleGrant { target: .Workspace(root.clone()), subject: .Person(ben.clone()), role: .Participant })?
     send_command(mut net, .CreateThing {
         id: key.clone(), workspace_id: root, kind: core.domain.SECRET_KIND, name: "Deploy key", payload_json: "{}", override_of: .None, disabled: false,
     })?
@@ -505,7 +497,10 @@ test "joining with as_person p-admin enrolls the device under p-admin without du
                 }
                 let mismatch = try introduce(mut wrong, Newcomer { name: "Other", email: "other@desktop.invalid", device_name: "Mac", platform: .MacOS })
                 assert mismatch is .Err(.Refused { status: 409, .. })
-                assert wrong.snapshot().people.len() == 1
+                // A join that is refused leaves nobody behind, and shows nothing.
+                assert wrong.snapshot().people.is_empty()
+                send_command(mut net, create("after", "After")) catch { e => fail LiveFailed { why: e.describe() } }
+                assert net.snapshot().people.len() == 1
             }
             let studio_ended = studio.join()
             assert checked == .Ok(())

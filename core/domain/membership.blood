@@ -1,0 +1,117 @@
+namespace core.domain
+
+/// Checks a new device and returns the event that makes it and its Thing.
+priv fn enroll(
+    snap: Snapshot,
+    id: DeviceId,
+    owner_id: Option<PersonId>,
+    workspace_id: Option<WorkspaceId>,
+    thing_id: Option<ThingId>,
+    name: str,
+    platform: DevicePlatform,
+    capabilities: DeviceCapabilities,
+    iroh_endpoint_id: str,
+) -> Result<Decision, DomainError> {
+    require_id(id.as_str(), "id")?
+    require_name(name, "name")?
+    require_id(iroh_endpoint_id, "iroh_endpoint_id")?
+    if (platform == DevicePlatform.IOS || platform == DevicePlatform.Android) && capabilities.run_harness {
+        return .Err(DomainError.InvalidPayload { reason: "mobile devices (ios/android) cannot enable run_harness" })
+    }
+    if snap.devices.contains(id) { return .Err(DomainError.DeviceAlreadyExists { id: id.clone() }) }
+    if owner_id is .Some(pid) && !is_active(snap, pid) { return .Err(DomainError.PersonNotFound { id: pid.clone() }) }
+    for device in snap.devices.values_view() {
+        if device.iroh_endpoint_id == iroh_endpoint_id {
+            return .Err(DomainError.DuplicateIrohEndpoint { endpoint_id: iroh_endpoint_id.clone() })
+        }
+    }
+    let ws_id = workspace_id.clone() ?? WorkspaceId.global()
+    require_active_workspace(snap, ws_id)?
+    if thing_id is .Some(tid) { require_id(tid.as_str(), "thing_id")? }
+    let tid = thing_id.clone() ?? ThingId.for_device(id)
+    if snap.things.contains(tid) { return .Err(DomainError.ThingAlreadyExists { id: tid }) }
+    .Ok(decision_new([
+        Event.DeviceEnrolled {
+            id: id.clone(),
+            owner_id: owner_id.clone(),
+            workspace_id: ws_id.clone(),
+            thing_id: tid,
+            name: name.clone(),
+            platform,
+            capabilities,
+            iroh_endpoint_id: iroh_endpoint_id.clone(),
+        },
+    ], [
+        OutboxEffect.NotifyWorkspaceChanged { workspace_id: ws_id },
+        OutboxEffect.NotifyDeviceEnrolled { device_id: id.clone(), iroh_endpoint_id: iroh_endpoint_id.clone() },
+    ]))
+}
+
+/// What makes a person the network doesn't know yet, with the role everyone starts with. The first one runs the network.
+priv fn admit(snap: Snapshot, id: PersonId, name: str, email: str) -> Result<Vec<Event>, DomainError> {
+    require_id(id.as_str(), "person_id")?
+    require_name(name, "name")?
+    require_name(email, "email")?
+    .Ok([
+        Event.PersonCreated { id: id.clone(), name: name.clone(), email: email.clone() },
+        Event.RoleGrantSet {
+            target: .Workspace(WorkspaceId.global()), subject: .Person(id.clone()), role: if has_global_admin(snap) { .Editor } else { .Admin },
+        },
+    ])
+}
+
+/// A person the network knows keeps the roles they have, so joining again never gives back one that was taken away.
+priv fn join(
+    snap: Snapshot,
+    person_id: PersonId,
+    name: str,
+    email: str,
+    device_id: DeviceId,
+    device_name: str,
+    platform: DevicePlatform,
+    capabilities: DeviceCapabilities,
+    iroh_endpoint_id: str,
+    workspace_id: Option<WorkspaceId>,
+) -> Result<Decision, DomainError> {
+    if snap.people.get_view(person_id) is .Some(person) && !person.active {
+        return .Err(DomainError.Forbidden { reason: "This person was removed from the network" })
+    }
+    if snap.devices.get_view(device_id) is .Some(device) {
+        if device.owner_id == .Some(person_id.clone()) { return .Ok(decision_new([], [])) }
+        return .Err(DomainError.DeviceAlreadyExists { id: device_id.clone() })
+    }
+    let events: Vec<Event> = if snap.people.contains(person_id) { [] } else { admit(snap, person_id, name, email)? }
+    let after = snap.clone()
+    apply_events(mut after, events)
+    let ws_id = workspace_id.clone() ?? WorkspaceId.global()
+    require_participant(after, person_id, ws_id, .WorkspaceNotFound { id: ws_id.clone() })?
+    let Decision { events: enrolled, effects } =
+        enroll(after, device_id, .Some(person_id.clone()), .Some(ws_id), .None, device_name, platform, capabilities, iroh_endpoint_id)?
+    events.append_move(enrolled)
+    .Ok(decision_new(events, effects))
+}
+
+/// Takes a device out, with its Thing. Its threads stay, and can go on once they get another device.
+priv fn removal_of_device(snap: Snapshot, device: Device, now_ms: i64) -> Vec<Event> {
+    let events: Vec<Event> = []
+    fail_busy_threads(mut events, snap, device.id, now_ms)
+    events.push(Event.DeviceRemoved { id: device.id.clone() })
+    events
+}
+
+priv fn remove_device(snap: Snapshot, id: DeviceId, now_ms: i64) -> Result<Decision, DomainError> {
+    let .Some(device) = snap.devices.get_view(id) else { return .Err(DomainError.DeviceNotFound { id: id.clone() }) }
+    .Ok(decision_new(removal_of_device(snap, device, now_ms), [OutboxEffect.NotifyWorkspaceChanged { workspace_id: device.workspace_id.clone() }]))
+}
+
+/// Takes a person out, with their devices, which could otherwise still read for them.
+priv fn remove_person(snap: Snapshot, id: PersonId, now_ms: i64) -> Result<Decision, DomainError> {
+    if !is_active(snap, id) { return .Err(DomainError.PersonNotFound { id: id.clone() }) }
+    let events: Vec<Event> = []
+    let owned = [d.clone() for d in snap.devices.values_view() if d.owner_id == .Some(id.clone())]
+    owned.sort_by { a, b => a.id.cmp(b.id) }
+    for device in owned { events.append_move(removal_of_device(snap, device, now_ms)) }
+    events.push(Event.PersonRemoved { id: id.clone() })
+    require_admin_left(snap, events)?
+    .Ok(decision_new(events, [OutboxEffect.NotifyWorkspaceChanged { workspace_id: WorkspaceId.global() }]))
+}

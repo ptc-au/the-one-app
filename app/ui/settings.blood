@@ -508,7 +508,7 @@ priv fn draw_settings_people(mut v: ui.View<Msg>, app: App, p: Palette, pane_w: 
     }
     let can_edit = core.client.is_network_admin(net)
     let all_people: Vec<core.domain.Person> = []
-    for person in net.snapshot().people.values_view() { all_people.push(person.clone()) }
+    for person in net.snapshot().people.values_view() { if person.active { all_people.push(person.clone()) } }
     all_people.sort_by { a, b => a.name.cmp(b.name) }
     let all_groups: Vec<core.domain.Group> = []
     for g in net.snapshot().groups.values_view() { all_groups.push(g.clone()) }

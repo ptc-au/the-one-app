@@ -325,7 +325,7 @@ priv fn Phone.carry_out(mut phone: Phone, handle: u64) needs { ui.WindowHost } {
     for net in phone.model.state.networks {
         if phone.connected.contains(net.id) { continue }
         phone.connected.push(net.id.clone())
-        phone.ask(.Connect { base_url: net.base_url.clone(), token: net.invite_token.clone(), network: net.id.clone() })
+        phone.ask(.Connect { base_url: net.base_url.clone(), token: net.invite_token.clone(), person: net.person_id.clone(), network: net.id.clone() })
     }
 }
 

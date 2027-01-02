@@ -39,7 +39,7 @@ priv fn World.settle(mut w: World, move actions: Vec<Action>) -> Vec<Turn> fails
         let batch = std.mem.replace(mut todo, [])
         for action in move batch {
             match move action {
-                .Post(cmd) => todo.append_move(w.run(cmd, .None)?),
+                .Post(cmd) => todo.append_move(w.run(cmd, .Runner(w.c.device_id.clone()))?),
                 .Start(turn) => out.push(turn),
                 .Cancel { .. } | .Answer { .. } | .Tidy { .. } => {},
             }

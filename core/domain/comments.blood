@@ -3,12 +3,9 @@ namespace core.domain
 /// The longest comment, and the longest text it quotes, in bytes.
 priv const MAX_COMMENT_BYTES: u64 = 65_536
 
-/// Whoever can't see the workspace gets `missing`, so they don't learn what is in it.
+/// The same as `require_participant`, for what only an Editor may do.
 priv fn require_editor(snap: Snapshot, actor: PersonId, ws_id: WorkspaceId, missing: DomainError) -> Result<(), DomainError> {
-    let role = effective_workspace_role(snap, actor, ws_id)
-    if !can_read(role) { return .Err(missing.clone()) }
-    if !can_write(role) { return .Err(DomainError.EditorRequired { workspace_id: ws_id.clone() }) }
-    .Ok(())
+    require_role(effective_workspace_role(snap, actor, ws_id), .Editor, ws_id, missing)
 }
 
 priv fn require_open_thing(snap: Snapshot, thing: Thing) -> Result<(), DomainError> {

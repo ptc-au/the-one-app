@@ -26,20 +26,23 @@ for _ in $(seq 50); do curl -fs "$url/health" > /dev/null 2>&1 && break; sleep 0
 
 read -r person invite < <(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["admin_person_id"], r["invite_link"])' "$data/init.json")
 auth="Authorization: Bearer ${invite##*token=}"
+actor="X-Actor-Id: $person"
+# What only the laptop's runner may say.
+runner="X-Device-Id: laptop"
 ask() {
     local reply
-    reply="$(curl -s -H "$auth" -H 'Content-Type: application/json' -d "$1" "$url/api/commands")"
+    reply="$(curl -s -H "$auth" -H "${2:-$actor}" -H 'Content-Type: application/json' -d "$1" "$url/api/commands")"
     case "$reply" in *CommandOk*) ;; *) echo "$1 -> $reply" >&2; exit 1 ;; esac
 }
 ask '{"CreateWorkspace":{"id":{"raw":"product"},"parent_id":{"raw":"global"},"name":"Product","private":false}}'
 ask '{"EnrollDevice":{"id":{"raw":"laptop"},"owner_id":{"raw":"'"$person"'"},"workspace_id":null,"thing_id":null,"name":"Ada'"'"'s laptop","platform":"MacOS","capabilities":{"run_harness":true,"terminal":true,"worktrees":true},"iroh_endpoint_id":"laptop"}}'
-ask '{"SetDeviceOnline":{"id":{"raw":"laptop"},"online":true}}'
+ask '{"SetDeviceOnline":{"id":{"raw":"laptop"},"online":true}}' "$runner"
 # A new person has no computer of their own, so Ada lets everyone in the workspace use the laptop.
 ask '{"ShareDevice":{"device_id":{"raw":"laptop"},"workspace_id":{"raw":"product"},"thing_id":{"raw":"laptop-thing"}}}'
 ask '{"CreateThread":{"id":{"raw":"plan"},"workspace_id":{"raw":"product"},"actor_id":{"raw":"'"$person"'"},"device_id":{"raw":"laptop"},"title":"Plan the spring release"}}'
 ask '{"ConfigureThread":{"thread_id":{"raw":"plan"},"actor_id":{"raw":"'"$person"'"},"device_id":null,"harness":"claude-code","model":null}}'
 ask '{"AppendMessage":{"id":{"raw":"m1"},"thread_id":{"raw":"plan"},"author_id":{"raw":"'"$person"'"},"role":"user","content":"What has to be done before we can announce it?","parts":[]}}'
-ask '{"AppendMessage":{"id":{"raw":"m2"},"thread_id":{"raw":"plan"},"author_id":null,"role":"assistant","content":"Two things are open: the pricing page and the login crash.","parts":[]}}'
+ask '{"AppendMessage":{"id":{"raw":"m2"},"thread_id":{"raw":"plan"},"author_id":null,"role":"assistant","content":"Two things are open: the pricing page and the login crash.","parts":[]}}' "$runner"
 
 # The tests ask for a picture with an empty file named like it, and go on once the picture is there.
 mkdir -p "$shots"
@@ -62,8 +65,8 @@ TEST_RUNNER_INVITE="$invite" TEST_RUNNER_SHOTS="$shots" xcodebuild \
     -destination "platform=iOS Simulator,id=$SIM" -parallel-testing-enabled NO -resultBundlePath "$here/build/tests.xcresult" test || status=$?
 
 # The server has what was typed on the phone, from the person the app made up for itself and then registered.
-curl -fs -H "$auth" "$url/api/threads/plan/messages" > "$here/build/messages.json" || status=1
-curl -fs -H "$auth" "$url/api/snapshot" > "$here/build/snapshot.json" || status=1
+curl -fs -H "$auth" -H "$actor" "$url/api/threads/plan/messages" > "$here/build/messages.json" || status=1
+curl -fs -H "$auth" -H "$actor" "$url/api/snapshot" > "$here/build/snapshot.json" || status=1
 python3 - "$here/build/messages.json" "$here/build/snapshot.json" << 'PY' || status=1
 import json, sys
 messages, snapshot = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))["snapshot"]

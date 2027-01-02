@@ -1,0 +1,154 @@
+namespace core.domain
+
+/// What a person, or the runner of a device, may read.
+@derive(Eq, Show)
+pub struct Sight {
+    /// Whether the network knows them. Only then do they see its people and groups.
+    pub is_known: bool,
+    pub workspaces: Set<WorkspaceId>,
+    /// Shared on their own, wherever they are.
+    pub things: Set<ThingId>,
+}
+
+pub fn sight_of_nobody() -> Sight { Sight { is_known: false, workspaces: Set.new(), things: Set.new() } }
+
+pub fn sight_of_person(snap: Snapshot, person: PersonId) -> Sight {
+    if !is_active(snap, person) { return sight_of_nobody() }
+    let out = Sight { is_known: true, ..sight_of_nobody() }
+    for id in snap.workspaces.keys_view() {
+        if can_read(effective_workspace_role(snap, person, id)) { let _ = out.workspaces.insert(id.clone()) }
+    }
+    for grant in snap.grants {
+        if grant.target is .Thing(id) && can_read(effective_thing_role(snap, person, id)) { let _ = out.things.insert(id.clone()) }
+    }
+    out
+}
+
+/// A runner works for everyone who may use its device, and has to choose devices and agents the same way as the other
+/// runners do. So it sees what those people see, what is below its own workspace, and where its threads are.
+pub fn sight_of_runner(snap: Snapshot, id: DeviceId) -> Sight {
+    let .Some(device) = snap.devices.get_view(id) else { return sight_of_nobody() }
+    let out = Sight { is_known: true, ..sight_of_nobody() }
+    for ws in snap.workspaces.keys_view() {
+        if workspace_ancestors(snap, ws).contains(device.workspace_id) { let _ = out.workspaces.insert(ws.clone()) }
+    }
+    for thread in snap.threads.values_view() {
+        if thread.device_id == .Some(id.clone()) { let _ = out.workspaces.insert(thread.workspace_id.clone()) }
+    }
+    for person in snap.people.values_view() {
+        if !is_device_offered(snap, device, .Some(person.id.clone())) { continue }
+        if !can_participate(effective_workspace_role(snap, person.id, device.workspace_id)) { continue }
+        let theirs = sight_of_person(snap, person.id)
+        for ws in theirs.workspaces.items_view() { let _ = out.workspaces.insert(ws.clone()) }
+        for thing in theirs.things.items_view() { let _ = out.things.insert(thing.clone()) }
+    }
+    out
+}
+
+/// The server itself asks for nobody, so it gets nobody's view.
+pub fn sight_of(snap: Snapshot, actor: Actor) -> Sight {
+    match actor {
+        .Server => sight_of_nobody(),
+        .Person(id) | .Agent(id) => sight_of_person(snap, id),
+        .Runner(id) => sight_of_runner(snap, id),
+    }
+}
+
+pub fn Sight.has_thing(s: Sight, snap: Snapshot, id: ThingId) -> bool {
+    snap.things.get_view(id) is .Some(thing) && (s.workspaces.contains(thing.workspace_id) || s.things.contains(id))
+}
+
+pub fn Sight.has_thread(s: Sight, snap: Snapshot, id: ThreadId) -> bool {
+    snap.threads.get_view(id) is .Some(thread) && s.workspaces.contains(thread.workspace_id)
+}
+
+pub fn Sight.has_channel(s: Sight, snap: Snapshot, id: ChannelId) -> bool {
+    snap.channels.get_view(id) is .Some(channel) && s.workspaces.contains(channel.workspace_id)
+}
+
+pub fn Sight.has_device(s: Sight, snap: Snapshot, id: DeviceId) -> bool {
+    snap.devices.get_view(id) is .Some(device) && s.has_thing(snap, device.thing_id)
+}
+
+priv fn Sight.has_schedule(s: Sight, snap: Snapshot, target: ScheduleTarget) -> bool {
+    match target {
+        .Thread { thread_id } => s.has_thread(snap, thread_id),
+        .Agent { thing_id, .. } => s.has_thing(snap, thing_id),
+    }
+}
+
+/// Only what `sight` covers. The network's root workspace stays as an empty place, because every snapshot has it.
+pub fn visible_in(snap: Snapshot, sight: Sight) -> Snapshot {
+    let out = Snapshot.empty()
+    for ws in snap.workspaces.values_view() {
+        if sight.workspaces.contains(ws.id) { out.workspaces.insert(ws.id.clone(), ws.clone()) }
+    }
+    for thing in snap.things.values_view() {
+        if sight.has_thing(snap, thing.id) { out.things.insert(thing.id.clone(), thing.clone()) }
+    }
+    if sight.is_known {
+        out.people = snap.people.clone()
+        out.groups = snap.groups.clone()
+    }
+    for grant in snap.grants { if sight.has_target(snap, grant.target) { out.grants.push(grant.clone()) } }
+    for device in snap.devices.values_view() {
+        if sight.has_device(snap, device.id) { out.devices.insert(device.id.clone(), device.clone()) }
+    }
+    for thread in snap.threads.values_view() {
+        if sight.workspaces.contains(thread.workspace_id) { out.threads.insert(thread.id.clone(), thread.clone()) }
+    }
+    for channel in snap.channels.values_view() {
+        if sight.workspaces.contains(channel.workspace_id) { out.channels.insert(channel.id.clone(), channel.clone()) }
+    }
+    for (target, minute) in snap.schedule_fires.entries() {
+        if sight.has_schedule(snap, target) { out.schedule_fires.insert(target.clone(), minute) }
+    }
+    for comment in snap.thing_comments.values_view() {
+        if sight.has_thing(snap, comment.thing_id) { out.thing_comments.insert(comment.id.clone(), comment.clone()) }
+    }
+    out
+}
+
+/// What `person` may see of the network. Someone it doesn't know sees nothing but its empty root workspace.
+pub fn visible_to(snap: Snapshot, person: PersonId) -> Snapshot { visible_in(snap, sight_of_person(snap, person)) }
+
+priv fn Sight.has_target(s: Sight, snap: Snapshot, target: GrantTarget) -> bool {
+    match target {
+        .Workspace(id) => s.workspaces.contains(id),
+        .Thing(id) => s.has_thing(snap, id),
+    }
+}
+
+/// Whether `sight` covers what the event is about. `snap` is the state after it.
+pub fn Sight.has_event(s: Sight, snap: Snapshot, event: Event) -> bool {
+    match event {
+        .Hidden => true,
+        .WorkspaceCreated { id, .. } | .WorkspaceRenamed { id, .. } | .WorkspaceMoved { id, .. } | .WorkspacePrivacyChanged { id, .. }
+        | .WorkspaceArchived { id } | .WorkspaceUnarchived { id } => s.workspaces.contains(id),
+        .ThingCreated { id, .. } | .ThingUpdated { id, .. } | .ThingMoved { id, .. } | .ThingArchived { id } | .ThingUnarchived { id } => s.has_thing(snap, id),
+        .PersonCreated { .. } | .PersonRemoved { .. } | .GroupCreated { .. } | .GroupMemberAdded { .. } | .GroupMemberRemoved { .. } => s.is_known,
+        .RoleGrantSet { target, .. } => s.has_target(snap, target),
+        .DeviceEnrolled { id, .. } | .DeviceRenamed { id, .. } | .DeviceOnlineChanged { id, .. } | .DeviceRemoved { id } => s.has_device(snap, id),
+        .ThreadCreated { id, .. } | .ThreadMoved { id, .. } | .ThreadArchived { id, .. } | .ThreadUnarchived { id, .. } => s.has_thread(snap, id),
+        .ThreadConfigured { thread_id, .. } | .ThreadScheduleSet { thread_id, .. } | .ThreadStatusChanged { thread_id, .. }
+        | .ThreadCancelRequested { thread_id } | .ThreadRetried { thread_id, .. } | .ThreadDriverSessionSet { thread_id, .. }
+        | .MessageAppended { thread_id, .. } => s.has_thread(snap, thread_id),
+        .ScheduleFired { target, .. } => s.has_schedule(snap, target),
+        .ChannelCreated { id, .. } | .ChannelUpdated { id, .. } | .ChannelArchived { id, .. } | .ChannelUnarchived { id, .. } => s.has_channel(snap, id),
+        .ChannelMessagePosted { channel_id, .. } | .ReactionToggled { channel_id, .. } => s.has_channel(snap, channel_id),
+        .ThingCommentAdded { thing_id, .. } => s.has_thing(snap, thing_id),
+        .ThingCommentResolved { id, .. } => snap.thing_comments.get_view(id) is .Some(comment) && s.has_thing(snap, comment.thing_id),
+    }
+}
+
+/// The same events, with `Hidden` in place of those that `sight` doesn't cover, so the sequence has no gaps.
+pub fn visible_events(snap: Snapshot, sight: Sight, events: [SequencedEvent]) -> Vec<SequencedEvent> {
+    [if sight.has_event(snap, e.event) { e.clone() } else { SequencedEvent { seq: e.seq, event: .Hidden } } for e in events]
+}
+
+/// Whether someone may see more or less because of this event, beyond what the event itself says.
+pub fn changes_sight(event: Event) -> bool {
+    event is .RoleGrantSet { .. } | .GroupMemberAdded { .. } | .GroupMemberRemoved { .. } | .WorkspaceMoved { .. }
+        | .WorkspacePrivacyChanged { .. } | .ThingMoved { .. } | .ThreadMoved { .. } | .DeviceEnrolled { .. } | .DeviceRemoved { .. }
+        | .PersonRemoved { .. }
+}

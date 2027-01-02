@@ -16,6 +16,11 @@ pub fn can_manage(role: Role) -> bool {
     role.rank() >= Role.Admin.rank()
 }
 
+/// Whether the network knows this person and hasn't removed them.
+pub fn is_active(snap: Snapshot, id: PersonId) -> bool {
+    !id.as_str().is_empty() && snap.people.get_view(id) is .Some(person) && person.active
+}
+
 /// Returns the workspace ancestry from `ws_id` up toward `Global`.
 /// Bounded by `snap.workspaces.len()` so malformed snapshots never loop infinitely.
 pub fn workspace_ancestors(snap: Snapshot, ws_id: WorkspaceId) -> Vec<WorkspaceId> {
@@ -81,7 +86,7 @@ priv fn direct_role_on(
 }
 
 priv fn resolve_workspace_role(snap: Snapshot, person_id: PersonId, ws_id: WorkspaceId) -> (Role, bool) {
-    if !snap.workspaces.contains(ws_id) { return (Role.None, false) }
+    if !snap.workspaces.contains(ws_id) || !is_active(snap, person_id) { return (Role.None, false) }
     let groups = person_group_ids(snap, person_id)
     let group_slice = groups.view_of()
     let local_role = Role.None
@@ -108,10 +113,10 @@ pub fn effective_workspace_role(snap: Snapshot, person_id: PersonId, ws_id: Work
     if inherited_admin { Role.Admin } else { local_role }
 }
 
-/// Whether an active person is an Admin of the whole network, directly or through a group.
+/// Whether someone is an Admin of the whole network, directly or through a group.
 pub fn has_global_admin(snap: Snapshot) -> bool {
     for p in snap.people.values_view() {
-        if p.active && effective_workspace_role(snap, p.id, WorkspaceId.global()) == Role.Admin { return true }
+        if effective_workspace_role(snap, p.id, WorkspaceId.global()) == Role.Admin { return true }
     }
     false
 }
@@ -125,6 +130,7 @@ pub fn is_inherited_admin_only(snap: Snapshot, person_id: PersonId, ws_id: Works
 
 pub fn effective_thing_role(snap: Snapshot, person_id: PersonId, thing_id: ThingId) -> Role {
     let .Some(thing) = snap.things.get_view(thing_id) else { return Role.None }
+    if !is_active(snap, person_id) { return Role.None }
     let ws_role = effective_workspace_role(snap, person_id, thing.workspace_id)
     let groups = person_group_ids(snap, person_id)
     let direct = direct_role_on(snap, GrantTarget.Thing(thing_id.clone()), person_id, groups.view_of())

@@ -1,0 +1,242 @@
+namespace core.domain
+
+/// Who a command is from.
+@derive(Eq, Show)
+pub enum Actor {
+    /// The server itself, which may do anything.
+    Server,
+    Person(PersonId),
+    /// An AI agent that works for a person over MCP. It may do what the person may, and also speak as the assistant.
+    Agent(PersonId),
+    /// The runner of a device.
+    Runner(DeviceId),
+}
+
+/// The person whose roles count.
+pub fn Actor.person(a: Actor) -> Option<PersonId> {
+    match a {
+        .Person(id) | .Agent(id) => .Some(id.clone()),
+        .Server | .Runner(_) => .None,
+    }
+}
+
+priv fn forbidden(reason: str) -> Result<(), DomainError> { .Err(DomainError.Forbidden { reason: reason.clone() }) }
+
+/// Whoever can't read the target gets `missing`, so they don't learn that it is there.
+priv fn require_role(role: Role, needed: Role, ws_id: WorkspaceId, missing: DomainError) -> Result<(), DomainError> {
+    if !can_read(role) { return .Err(missing.clone()) }
+    if role.rank() >= needed.rank() { return .Ok(()) }
+    .Err(match needed {
+        .Admin => DomainError.AdminRequired { workspace_id: ws_id.clone() },
+        .Editor => DomainError.EditorRequired { workspace_id: ws_id.clone() },
+        .Participant | .Viewer | .None => DomainError.ParticipantRequired { workspace_id: ws_id.clone() },
+    })
+}
+
+priv fn require_in_workspace(snap: Snapshot, who: PersonId, ws_id: WorkspaceId, needed: Role) -> Result<(), DomainError> {
+    require_role(effective_workspace_role(snap, who, ws_id), needed, ws_id, .WorkspaceNotFound { id: ws_id.clone() })
+}
+
+priv fn require_network_admin(snap: Snapshot, who: PersonId) -> Result<(), DomainError> {
+    let root = WorkspaceId.global()
+    require_role(effective_workspace_role(snap, who, root), .Admin, root, .AdminRequired { workspace_id: root.clone() })
+}
+
+priv fn require_on_thing(snap: Snapshot, who: PersonId, id: ThingId, needed: Role) -> Result<(), DomainError> {
+    let missing = DomainError.ThingNotFound { id: id.clone() }
+    let .Some(thing) = snap.things.get_view(id) else { return .Err(missing) }
+    require_role(effective_thing_role(snap, who, id), needed, thing.workspace_id, missing)
+}
+
+priv fn require_on_thread(snap: Snapshot, who: PersonId, id: ThreadId) -> Result<(), DomainError> {
+    let missing = DomainError.ThreadNotFound { id: id.clone() }
+    let .Some(thread) = snap.threads.get_view(id) else { return .Err(missing) }
+    require_participant(snap, who, thread.workspace_id, missing)
+}
+
+priv fn require_on_channel(snap: Snapshot, who: PersonId, id: ChannelId, needed: Role) -> Result<(), DomainError> {
+    let missing = DomainError.ChannelNotFound { id: id.clone() }
+    let .Some(channel) = snap.channels.get_view(id) else { return .Err(missing) }
+    require_role(effective_workspace_role(snap, who, channel.workspace_id), needed, channel.workspace_id, missing)
+}
+
+/// The device's owner may always, and others with the role `needed` where it is.
+priv fn require_on_device(snap: Snapshot, who: PersonId, id: DeviceId, needed: Role) -> Result<(), DomainError> {
+    let missing = DomainError.DeviceNotFound { id: id.clone() }
+    let .Some(device) = snap.devices.get_view(id) else { return .Err(missing) }
+    if device.owner_id == .Some(who.clone()) && is_active(snap, who) { return .Ok(()) }
+    require_role(effective_workspace_role(snap, who, device.workspace_id), needed, device.workspace_id, missing)
+}
+
+/// Archiving or moving a private workspace takes more than editing it.
+priv fn require_to_rearrange(snap: Snapshot, who: PersonId, id: WorkspaceId) -> Result<(), DomainError> {
+    let is_private = snap.workspaces.get_view(id) is .Some(ws) && ws.private
+    require_in_workspace(snap, who, id, if is_private { .Admin } else { .Editor })
+}
+
+priv fn require_self(who: PersonId, named: PersonId) -> Result<(), DomainError> {
+    if who == named && !who.as_str().is_empty() { .Ok(()) } else { forbidden("You can't act in someone else's name") }
+}
+
+priv fn require_author(who: PersonId, author: Option<PersonId>) -> Result<(), DomainError> {
+    if author is .Some(named) { require_self(who, named) } else { forbidden("A message has to say who wrote it") }
+}
+
+/// Whether `actor` may run `cmd` at all. Every way in (HTTP, WebSocket and MCP) comes through here. There is no `_` arm, so
+/// a new command doesn't compile until it has a rule for people and one for runners.
+priv fn check_command_access(snap: Snapshot, cmd: Command, actor: Actor) -> Result<(), DomainError> {
+    match actor {
+        .Server => .Ok(()),
+        .Person(who) => check_person(snap, cmd, who, false),
+        .Agent(who) => check_person(snap, cmd, who, true),
+        .Runner(device) => check_runner(snap, cmd, device),
+    }
+}
+
+priv fn check_person(snap: Snapshot, cmd: Command, who: PersonId, is_agent: bool) -> Result<(), DomainError> {
+    match cmd {
+        .Join { person_id, .. } => require_self(who, person_id),
+        .CreatePerson { .. } | .RemovePerson { .. } | .CreateGroup { .. } | .AddGroupMember { .. } | .RemoveGroupMember { .. } =>
+            require_network_admin(snap, who),
+        .SetRoleGrant { target, .. } => match target {
+            .Workspace(id) => require_in_workspace(snap, who, id, .Admin),
+            .Thing(id) => require_on_thing(snap, who, id, .Admin),
+        },
+
+        .CreateWorkspace { parent_id, .. } => require_in_workspace(snap, who, parent_id, .Editor),
+        .RenameWorkspace { id, .. } => require_in_workspace(snap, who, id, .Editor),
+        .MoveWorkspace { id, new_parent_id } => {
+            require_to_rearrange(snap, who, id)?
+            require_in_workspace(snap, who, new_parent_id, .Editor)
+        },
+        .SetWorkspacePrivate { id, .. } => require_in_workspace(snap, who, id, .Admin),
+        .ArchiveWorkspace { id } | .UnarchiveWorkspace { id } => require_to_rearrange(snap, who, id),
+
+        .CreateThing { workspace_id, override_of, .. } => {
+            require_in_workspace(snap, who, workspace_id, .Editor)?
+            if override_of is .Some(base) { require_on_thing(snap, who, base, .Viewer) } else { .Ok(()) }
+        },
+        .UpdateThing { id, .. } | .ArchiveThing { id } | .UnarchiveThing { id } => require_on_thing(snap, who, id, .Editor),
+        .MoveThing { id, workspace_id } => {
+            let missing = DomainError.ThingNotFound { id: id.clone() }
+            let .Some(thing) = snap.things.get_view(id) else { return .Err(missing) }
+            require_editor(snap, who, thing.workspace_id, missing)?
+            require_in_workspace(snap, who, workspace_id, .Editor)
+        },
+
+        .EnrollDevice { owner_id, workspace_id, .. } => {
+            let needed: Role = if owner_id == .Some(who.clone()) { .Participant } else { .Admin }
+            require_in_workspace(snap, who, workspace_id ?? WorkspaceId.global(), needed)
+        },
+        .RenameDevice { id, .. } => require_on_device(snap, who, id, .Editor),
+        .RemoveDevice { id } => require_on_device(snap, who, id, .Admin),
+
+        .CreateThread { workspace_id, actor_id, schedule_cron, .. } => {
+            require_self(who, actor_id)?
+            require_in_workspace(snap, who, workspace_id, if schedule_cron.is_some() { .Editor } else { .Participant })
+        },
+        .ConfigureThread { thread_id, actor_id, .. } => {
+            if actor_id is .Some(named) { require_self(who, named)? }
+            require_on_thread(snap, who, thread_id)
+        },
+        .SetThreadSchedule { thread_id, .. } => {
+            let missing = DomainError.ThreadNotFound { id: thread_id.clone() }
+            let .Some(thread) = snap.threads.get_view(thread_id) else { return .Err(missing) }
+            require_editor(snap, who, thread.workspace_id, missing)
+        },
+        .CancelThread { thread_id } | .RetryThread { thread_id } => require_on_thread(snap, who, thread_id),
+        .ArchiveThread { id } | .UnarchiveThread { id } => require_on_thread(snap, who, id),
+        .MoveThread { id, workspace_id } => {
+            require_on_thread(snap, who, id)?
+            require_in_workspace(snap, who, workspace_id, .Participant)
+        },
+        // Delegating marks the new thread busy before its device gets to it.
+        .SetThreadStatus { thread_id, .. } => {
+            if is_agent { require_on_thread(snap, who, thread_id) } else { forbidden("Only the thread's device says how it is going") }
+        },
+        .AppendMessage { thread_id, author_id, role, .. } => {
+            require_author(who, author_id)?
+            if role != "user" && !(is_agent && role == "assistant") { return forbidden("You can only write as yourself") }
+            require_on_thread(snap, who, thread_id)
+        },
+        .SetDeviceOnline { .. } | .FireSchedule { .. } | .SetThreadDriverSession { .. } => forbidden("Only a device's runner can do this"),
+
+        .CreateChannel { workspace_id, .. } => require_in_workspace(snap, who, workspace_id, .Editor),
+        .UpdateChannel { id, .. } | .ArchiveChannel { id } | .UnarchiveChannel { id } => require_on_channel(snap, who, id, .Editor),
+        .PostChannelMessage { channel_id, author_id, agent_thing_id, .. } => {
+            require_author(who, author_id)?
+            require_on_channel(snap, who, channel_id, .Participant)?
+            let .Some(agent) = agent_thing_id else { return .Ok(()) }
+            if is_agent { require_on_thing(snap, who, agent, .Viewer) } else { forbidden("Only an AI Agent can post as one") }
+        },
+        .ToggleReaction { channel_id, person_id, .. } => {
+            require_self(who, person_id)?
+            require_on_channel(snap, who, channel_id, .Participant)
+        },
+
+        .AddThingComment { thing_id, actor_id, .. } => {
+            require_self(who, actor_id)?
+            require_on_thing(snap, who, thing_id, .Viewer)
+        },
+        .ResolveThingComment { comment_id, actor_id, .. } => {
+            require_self(who, actor_id)?
+            let .Some(comment) = snap.thing_comments.get_view(comment_id) else { return .Ok(()) }
+            if can_read(effective_thing_role(snap, who, comment.thing_id)) { .Ok(()) } else { .Err(.ThingCommentNotFound { id: comment_id.clone() }) }
+        },
+    }
+}
+
+priv const NOT_ITS_OWN: str = "A runner can only do this for its own device"
+
+priv fn require_runs(snap: Snapshot, device: DeviceId, id: ThreadId) -> Result<(), DomainError> {
+    let .Some(thread) = snap.threads.get_view(id) else { return .Err(DomainError.ThreadNotFound { id: id.clone() }) }
+    if thread.device_id == .Some(device.clone()) { .Ok(()) } else { forbidden(NOT_ITS_OWN) }
+}
+
+/// A runner speaks for its own device and the threads on it, and for nobody else.
+priv fn check_runner(snap: Snapshot, cmd: Command, device: DeviceId) -> Result<(), DomainError> {
+    if !snap.devices.contains(device) { return .Err(DomainError.DeviceNotFound { id: device.clone() }) }
+    match cmd {
+        .SetDeviceOnline { id, .. } => if id == device { .Ok(()) } else { forbidden(NOT_ITS_OWN) },
+        .FireSchedule { device_id, .. } => if device_id == device { .Ok(()) } else { forbidden(NOT_ITS_OWN) },
+        .SetThreadStatus { thread_id, .. } => require_runs(snap, device, thread_id),
+        .SetThreadDriverSession { thread_id, session } => {
+            if session is .Some(one) && one.device_id != device { return forbidden(NOT_ITS_OWN) }
+            require_runs(snap, device, thread_id)
+        },
+        .ConfigureThread { thread_id, actor_id, device_id, harness, model, effort, model_options, branch, .. } => {
+            let only_places_it = actor_id.is_none() && device_id.is_none() && harness.is_none() && model.is_none() && effort.is_none()
+                && model_options.is_none() && branch.is_none()
+            if !only_places_it { return forbidden("A runner can only say where a thread's worktree is") }
+            require_runs(snap, device, thread_id)
+        },
+        .AppendMessage { id, thread_id, author_id, role, .. } => {
+            if role == "user" { return check_wakeup(snap, device, id, thread_id, author_id) }
+            if author_id.is_some() { return forbidden("A runner can't write in a person's name") }
+            require_runs(snap, device, thread_id)
+        },
+        .PostChannelMessage { channel_id, author_id, agent_thing_id, .. } => {
+            if author_id.is_some() || agent_thing_id.is_none() { return forbidden("A runner can only post as an AI Agent") }
+            let .Some(channel) = snap.channels.get_view(channel_id) else { return .Err(DomainError.ChannelNotFound { id: channel_id.clone() }) }
+            if sight_of_runner(snap, device).workspaces.contains(channel.workspace_id) { .Ok(()) } else { .Err(.ChannelNotFound { id: channel_id.clone() }) }
+        },
+        .Join { .. } | .CreatePerson { .. } | .RemovePerson { .. } | .CreateGroup { .. } | .AddGroupMember { .. } | .RemoveGroupMember { .. }
+        | .SetRoleGrant { .. } | .CreateWorkspace { .. } | .RenameWorkspace { .. } | .MoveWorkspace { .. } | .SetWorkspacePrivate { .. }
+        | .ArchiveWorkspace { .. } | .UnarchiveWorkspace { .. } | .CreateThing { .. } | .UpdateThing { .. } | .MoveThing { .. } | .ArchiveThing { .. }
+        | .UnarchiveThing { .. } | .EnrollDevice { .. } | .RenameDevice { .. } | .RemoveDevice { .. } | .CreateThread { .. }
+        | .SetThreadSchedule { .. } | .CancelThread { .. } | .RetryThread { .. } | .MoveThread { .. } | .ArchiveThread { .. } | .UnarchiveThread { .. }
+        | .CreateChannel { .. } | .UpdateChannel { .. } | .ArchiveChannel { .. } | .UnarchiveChannel { .. } | .ToggleReaction { .. }
+        | .AddThingComment { .. } | .ResolveThingComment { .. } => forbidden("A runner can't do this"),
+    }
+}
+
+/// News about a thread on this device goes to the thread that delegated it, which may run anywhere. It starts a turn there
+/// for whoever asked, so that has to be someone who may use this device.
+priv fn check_wakeup(snap: Snapshot, device: DeviceId, id: MessageId, parent: ThreadId, author: Option<PersonId>) -> Result<(), DomainError> {
+    let .Some(thread) = snap.threads.get_view(parent) else { return .Err(DomainError.ThreadNotFound { id: parent.clone() }) }
+    let has_child_here = snap.threads.values_view().to_vec().find_index { t =>
+        t.parent_thread_id == .Some(parent.clone()) && t.device_id == .Some(device.clone())
+    }.is_some()
+    if !is_wakeup_message(id) || !has_child_here { return forbidden("A runner can't write as a person") }
+    require_device_access(snap, device, author, thread.workspace_id)
+}

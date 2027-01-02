@@ -1,11 +1,8 @@
 namespace core.domain
 
-/// The same as `require_editor`, for what a Participant may do too.
+/// Whoever can't see the workspace gets `missing`, so they don't learn what is in it.
 priv fn require_participant(snap: Snapshot, actor: PersonId, ws_id: WorkspaceId, missing: DomainError) -> Result<(), DomainError> {
-    let role = effective_workspace_role(snap, actor, ws_id)
-    if !can_read(role) { return .Err(missing.clone()) }
-    if !can_participate(role) { return .Err(DomainError.ParticipantRequired { workspace_id: ws_id.clone() }) }
-    .Ok(())
+    require_role(effective_workspace_role(snap, actor, ws_id), .Participant, ws_id, missing)
 }
 
 priv fn moved(move events: Vec<Event>, from: WorkspaceId, to: WorkspaceId) -> Decision {
@@ -19,15 +16,10 @@ priv fn move_thing(
     snap: Snapshot,
     id: ThingId,
     workspace_id: WorkspaceId,
-    actor: Option<PersonId>,
     now_ms: i64,
 ) -> Result<Decision, DomainError> {
     let missing = DomainError.ThingNotFound { id: id.clone() }
     let .Some(thing) = snap.things.get_view(id) else { return .Err(missing) }
-    if actor is .Some(person) {
-        require_editor(snap, person, thing.workspace_id, missing)?
-        require_editor(snap, person, workspace_id, .WorkspaceNotFound { id: workspace_id.clone() })?
-    }
     require_open_thing(snap, thing)?
     require_active_workspace(snap, workspace_id)?
     if thing.workspace_id == workspace_id { return .Ok(decision_new([], [])) }
@@ -44,15 +36,10 @@ priv fn move_thread(
     snap: Snapshot,
     id: ThreadId,
     workspace_id: WorkspaceId,
-    actor: Option<PersonId>,
     now_ms: i64,
 ) -> Result<Decision, DomainError> {
     let missing = DomainError.ThreadNotFound { id: id.clone() }
     let .Some(thread) = snap.threads.get_view(id) else { return .Err(missing) }
-    if actor is .Some(person) {
-        require_participant(snap, person, thread.workspace_id, missing)?
-        require_participant(snap, person, workspace_id, .WorkspaceNotFound { id: workspace_id.clone() })?
-    }
     if thread.archived { return .Err(DomainError.ThreadArchived { id: id.clone() }) }
     require_active_workspace(snap, thread.workspace_id)?
     require_active_workspace(snap, workspace_id)?

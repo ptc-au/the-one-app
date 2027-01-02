@@ -365,8 +365,46 @@ priv fn check_all_event_types_replay_parity() needs { sql.Db, std.Log } fails { 
     assert !back.threads.get(thread)?.cancel_requested
     assert !back.threads.get(thread)?.archived && !back.things.get(t1)?.archived && !back.workspaces.get(ws2)?.archived
 
+    // Bea joins, and takes out a device and a person with all that hangs on them.
+    let (bea, box) = (core.domain.PersonId.new("p-bea"), core.domain.DeviceId.new("bea-box"))
+    let join: core.domain.Command = .Join {
+        person_id: bea.clone(), name: "Bea", email: "bea@example.com", device_id: box.clone(), device_name: "Box", platform: .Linux,
+        capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "iroh-bea",
+    }
+    let last: Vec<(core.domain.Command, core.domain.Actor)> = [
+        (join.clone(), .Person(bea.clone())),
+        (.AddThingComment { id: core.domain.ThingCommentId.new("tc-2"), thing_id: dev_thing.clone(), quote: .None, actor_id: bea.clone(), body: "Old" }, .Person(bea.clone())),
+        (.SetRoleGrant { target: .Thing(dev_thing.clone()), subject: .Person(bea.clone()), role: .Viewer }, .Person(bea.clone())),
+        (.RemoveDevice { id: dev.clone() }, .Person(bea.clone())),
+        (.AddGroupMember { group_id: team.clone(), person_id: alice.clone() }, .Person(bea.clone())),
+        (.RemovePerson { id: alice.clone() }, .Person(bea.clone())),
+    ]
+    for (cmd, actor) in last {
+        now += 1_000i64
+        assert apply_at(cmd, now, actor)?.events.len() > 0
+        let replayed = core.domain.Snapshot.empty()
+        for item in events_since(0)? { core.domain.apply_event(mut replayed, item.event) }
+        assert replayed == load_snapshot()?
+    }
+    let end = load_snapshot()?
+    assert end.devices.keys() == [box] && !end.things.contains(dev_thing) && !end.thing_comments.contains(core.domain.ThingCommentId.new("tc-2"))
+    assert !end.people.get(alice)?.active && end.people.get(bea)?.active && end.threads.contains(thread)
+
+    // A command that is refused leaves nothing behind, and neither does joining twice.
+    let (head, waiting) = (head_seq()?, pending_outbox(500)?.len())
+    let refused: Vec<(core.domain.Command, core.domain.Actor)> = [
+        (.RemovePerson { id: bea.clone() }, .Person(bea.clone())),
+        (.RenameWorkspace { id: ws1.clone(), name: "Mine" }, .Person(alice.clone())),
+        (.RenameWorkspace { id: ws1.clone(), name: "Mine" }, .Person(core.domain.PersonId.new(""))),
+        (.RenameWorkspace { id: ws1, name: "Mine" }, .Runner(core.domain.DeviceId.new("bea-box"))),
+        (join.clone(), .Person(alice)),
+    ]
+    for (cmd, actor) in refused { assert (try apply_at(cmd, now, actor)) is .Err(StoreError.Domain(_)) }
+    assert apply_at(join, now, .Person(bea))?.events.is_empty()
+    assert head_seq()? == head && pending_outbox(500)?.len() == waiting && load_snapshot()? == end
+
     let events_before_prune = events_since(0)?.len()
-    let pending = pending_outbox(100)?
+    let pending = pending_outbox(500)?
     assert pending.len() > 0
     for item in pending {
         assert mark_outbox_done(item.id)?

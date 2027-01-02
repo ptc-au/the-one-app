@@ -366,19 +366,21 @@ fn Desk.handle_server_msg(
     }
 }
 
-priv fn Desk.hear(mut d: Desk, msg: core.wire.ServerMsg, chores: std.sync.Channel<Chore>, signals: Signals, machine: MachineUpdates) -> core.wire.SyncAction
+fn Desk.hear(mut d: Desk, msg: core.wire.ServerMsg, chores: std.sync.Channel<Chore>, signals: Signals, machine: MachineUpdates) -> core.wire.SyncAction
     needs { std.Log }
 {
-    let before = d.sync.last_seq
+    let (before, epoch) = (d.sync.last_seq, d.sync.epoch.clone())
     let action = d.sync.receive(msg)
     match msg {
         .Snapshot { .. } => {
             d.resync_in_flight = false
-            d.missed.clear()
             for t in d.sync.snapshot.threads.values_view() {
                 if t.cancel_requested { d.outbox.drop_thread(t.id) }
             }
-            let actions = d.coordinator.synced(d.sync.snapshot, d.sync.last_seq)
+            // Without news, what came before it still counts, such as prompts that wait for the end of the catch-up.
+            let has_news = before == 0 || d.sync.last_seq != before || d.sync.epoch != epoch
+            if has_news { d.missed.clear() }
+            let actions = if has_news { d.coordinator.synced(d.sync.snapshot, d.sync.last_seq) } else { d.coordinator.sees(d.sync.snapshot) }
             d.carry_out(actions, chores, signals, machine)
         },
         .EventBatch { events } | .CommandOk { events, .. } => {
@@ -417,7 +419,7 @@ priv fn Desk.observe_missed(mut d: Desk, chores: std.sync.Channel<Chore>, signal
 
 /// The answer to `Subscribe` is complete. Looking at all of it at once keeps a prompt from starting a turn in a thread
 /// that was archived right after.
-priv fn Desk.catch_up(mut d: Desk, config: RunnerConfig, chores: std.sync.Channel<Chore>, signals: Signals, machine: MachineUpdates) needs { std.Log } {
+fn Desk.catch_up(mut d: Desk, config: RunnerConfig, chores: std.sync.Channel<Chore>, signals: Signals, machine: MachineUpdates) needs { std.Log } {
     d.caught_up = true
     d.observe_missed(chores, signals, machine)
     // What this device had to say in a thread that went to another one is late.

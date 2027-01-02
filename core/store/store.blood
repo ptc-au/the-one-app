@@ -265,6 +265,8 @@ priv fn touch_thread(tx: sql.Tx, id: core.domain.ThreadId, at_ms: i64) needs { s
 
 priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails { StoreError } {
     match ev {
+        core.domain.Event.Hidden => {},
+
         core.domain.Event.WorkspaceCreated { id, parent_id, name, private } => {
             let n = tx.exec(sql"""
                 INSERT INTO workspaces (id, parent_id, name, private, archived)
@@ -350,6 +352,14 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
                 VALUES (${id.as_str().to_owned()}, ${name}, ${email}, 1)
             """) catch { e => fail StoreError.Sql(e) }
             require_affected(n, 1i64, "insert person")?
+        },
+
+        core.domain.Event.PersonRemoved { id } => {
+            let pid = id.as_str().to_owned()
+            let n = tx.exec(sql"UPDATE people SET active = 0 WHERE id = ${pid}") catch { e => fail StoreError.Sql(e) }
+            require_affected(n, 1i64, "remove person")?
+            let _ = tx.exec(sql"DELETE FROM group_members WHERE person_id = ${pid}") catch { e => fail StoreError.Sql(e) }
+            let _ = tx.exec(sql"DELETE FROM role_grants WHERE subject_kind = 'person' AND subject_id = ${pid}") catch { e => fail StoreError.Sql(e) }
         },
 
         core.domain.Event.GroupCreated { id, name } => {
@@ -448,6 +458,16 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
                 UPDATE things SET name = ${name} WHERE id = (SELECT thing_id FROM devices WHERE id = ${did})
             """) catch { e => fail StoreError.Sql(e) }
             require_affected(tn, 1i64, "rename device thing")?
+        },
+
+        core.domain.Event.DeviceRemoved { id } => {
+            let did = id.as_str().to_owned()
+            let tid = tx.scalar<str>(sql"SELECT thing_id FROM devices WHERE id = ${did}") catch { e => fail StoreError.Sql(e) }
+            let _ = tx.exec(sql"DELETE FROM devices WHERE id = ${did}") catch { e => fail StoreError.Sql(e) }
+            let _ = tx.exec(sql"DELETE FROM thing_comments WHERE thing_id = ${tid}") catch { e => fail StoreError.Sql(e) }
+            let _ = tx.exec(sql"DELETE FROM role_grants WHERE target_kind = 'thing' AND target_id = ${tid}") catch { e => fail StoreError.Sql(e) }
+            let n = tx.exec(sql"DELETE FROM things WHERE id = ${tid}") catch { e => fail StoreError.Sql(e) }
+            require_affected(n, 1i64, "remove device thing")?
         },
 
         core.domain.Event.DeviceOnlineChanged { id, online } => {
@@ -693,7 +713,7 @@ priv fn last_prompt_in(tx: sql.Tx, thread: core.domain.ThreadId) -> Option<core.
     if rows.is_empty() { .None } else { .Some(message_of(rows[0])?) }
 }
 
-priv fn apply_in_locked_tx(tx: sql.Tx, cmd: core.domain.Command, now_ms: i64, actor: Option<core.domain.PersonId> = .None) -> ApplyResult needs { sql.Db } fails { StoreError } {
+priv fn apply_in_locked_tx(tx: sql.Tx, cmd: core.domain.Command, now_ms: i64, actor: core.domain.Actor = .Server) -> ApplyResult needs { sql.Db } fails { StoreError } {
     let snap = load_snapshot_in(tx)?
     let msg_ctx: Option<core.domain.MessageContext> = match cmd {
         core.domain.Command.AppendMessage { id, thread_id, .. } => {
@@ -800,22 +820,22 @@ priv fn commit_decision_in_locked_tx(tx: sql.Tx, dec: core.domain.Decision) -> A
 /// Validates and applies `cmd` in one serialized write transaction: acquires the
 /// `store_meta` row lock before reading state, allocates monotonic event/outbox
 /// sequences from `store_meta`, projects events, and enqueues outbox effects atomically.
-/// `actor` is the person who asks for it. Without one, the server itself does.
-pub fn apply(cmd: core.domain.Command, actor: Option<core.domain.PersonId> = .None) -> ApplyResult needs { sql.Db, std.Log, std.sys.Clock } fails { StoreError } {
+/// `actor` is who asks for it, and may be refused.
+pub fn apply(cmd: core.domain.Command, actor: core.domain.Actor = .Server) -> ApplyResult needs { sql.Db, std.Log, std.sys.Clock } fails { StoreError } {
     let now_ms = std.sys.Clock.wall().ns / 1_000_000i64
     apply_at(cmd, now_ms, actor)?
 }
 
-pub fn apply_at(cmd: core.domain.Command, now_ms: i64, actor: Option<core.domain.PersonId> = .None) -> ApplyResult needs { sql.Db, std.Log } fails { StoreError } {
+pub fn apply_at(cmd: core.domain.Command, now_ms: i64, actor: core.domain.Actor = .Server) -> ApplyResult needs { sql.Db, std.Log } fails { StoreError } {
     apply_all_at([cmd.clone()], now_ms, actor)?
 }
 
 /// Applies every command in order, or none of them.
-pub fn apply_all(cmds: [core.domain.Command]) -> ApplyResult needs { sql.Db, std.Log, std.sys.Clock } fails { StoreError } {
-    apply_all_at(cmds, std.sys.Clock.wall().ns / 1_000_000i64)?
+pub fn apply_all(cmds: [core.domain.Command], actor: core.domain.Actor = .Server) -> ApplyResult needs { sql.Db, std.Log, std.sys.Clock } fails { StoreError } {
+    apply_all_at(cmds, std.sys.Clock.wall().ns / 1_000_000i64, actor)?
 }
 
-priv fn apply_all_at(cmds: [core.domain.Command], now_ms: i64, actor: Option<core.domain.PersonId> = .None) -> ApplyResult needs { sql.Db, std.Log } fails { StoreError } {
+priv fn apply_all_at(cmds: [core.domain.Command], now_ms: i64, actor: core.domain.Actor = .Server) -> ApplyResult needs { sql.Db, std.Log } fails { StoreError } {
     let result = try {
         sql.tx_write { mut tx =>
             lock_store_meta(tx)?

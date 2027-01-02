@@ -1,0 +1,358 @@
+namespace core.domain
+
+priv const OUTSIDERS: [str; 4] = ["", "ghost", "gone", "none"]
+
+priv fn who(id: str) -> PersonId { PersonId.new(id) }
+
+priv fn in_team() -> WorkspaceId { WorkspaceId.new("team") }
+
+/// Ann runs the network, Ed edits, Pat takes part, Vic only looks, "none" is known but has no role, and "gone" was an
+/// Editor until someone removed them. Ann's box has a thread that is busy and one that failed.
+priv fn staffed() -> Snapshot fails { DomainError } {
+    let snap = Snapshot.empty()
+    for (id, role) in [("ann", Role.Admin), ("ed", .Editor), ("pat", .Participant), ("vic", .Viewer), ("none", .None), ("gone", .Editor)] {
+        decide_and_apply(mut snap, .CreatePerson { id: who(id), name: id.clone(), email: "$id@example.com" })?
+        if role != .None { decide_and_apply(mut snap, network_role(id, role))? }
+    }
+    for cmd in [
+        Command.RemovePerson { id: who("gone") },
+        make_ws("team", "global"), make_ws("room", "team"), make_ws("attic", "team"), Command.ArchiveWorkspace { id: WorkspaceId.new("attic") },
+        make_thing("note", "team", .None), make_thing("dusty", "team", .None), Command.ArchiveThing { id: ThingId.new("dusty") },
+        Command.CreateGroup { id: GroupId.new("crew"), name: "Crew" }, Command.AddGroupMember { group_id: GroupId.new("crew"), person_id: who("vic") },
+        device_of("box", "ann"), device_of("spare", "ann"), Command.SetDeviceOnline { id: DeviceId.new("box"), online: true },
+        thread_by("busy", "ann"), thread_by("failed", "ann"), thread_by("old", "ann"), Command.ArchiveThread { id: ThreadId.new("old") },
+        Command.SetThreadStatus { thread_id: ThreadId.new("busy"), status: .Working },
+        Command.SetThreadStatus { thread_id: ThreadId.new("failed"), status: .Failed { reason: "No" } },
+        channel_called("general"), channel_called("quiet"), Command.ArchiveChannel { id: ChannelId.new("quiet") },
+        Command.AddThingComment { id: ThingCommentId.new("c-1"), thing_id: ThingId.new("note"), actor_id: who("ann"), body: "Nice" },
+    ] { decide_and_apply(mut snap, cmd)? }
+    snap
+}
+
+priv fn device_of(id: str, owner: str) -> Command {
+    .EnrollDevice {
+        id: DeviceId.new(id), owner_id: .Some(who(owner)), workspace_id: .None, thing_id: .None, name: id.clone(),
+        platform: .Linux, capabilities: DeviceCapabilities.desktop(), iroh_endpoint_id: "ep-$id",
+    }
+}
+
+priv fn thread_by(id: str, author: str) -> Command {
+    .CreateThread { id: ThreadId.new(id), workspace_id: in_team(), actor_id: who(author), device_id: .Some(DeviceId.new("box")), title: id.clone() }
+}
+
+priv fn channel_called(id: str) -> Command { .CreateChannel { id: ChannelId.new(id), workspace_id: in_team(), name: id.clone(), topic: "", private: false } }
+
+priv fn message(thread: str, author: Option<PersonId>, role: str) -> Command {
+    .AppendMessage { id: MessageId.new("m-new"), thread_id: ThreadId.new(thread), author_id: author.clone(), role: role.clone(), content: "Hi", parts: [] }
+}
+
+priv fn post_by(author: Option<PersonId>, agent: Option<ThingId>) -> Command {
+    .PostChannelMessage {
+        id: ChannelMessageId.new("p-new"), channel_id: ChannelId.new("general"), parent_id: .None, author_id: author.clone(), agent_thing_id: agent.clone(),
+        content: "Hi", parts: [],
+    }
+}
+
+priv fn join_of(person: str, device: str, place: Option<WorkspaceId> = .None) -> Command {
+    .Join {
+        person_id: who(person), name: person.clone(), email: "$person@example.com", device_id: DeviceId.new(device), device_name: device.clone(),
+        platform: .Linux, capabilities: DeviceCapabilities.desktop(), iroh_endpoint_id: "ep-$device", workspace_id: place.clone(),
+    }
+}
+
+priv fn run_as(snap: Snapshot, actor: Actor, cmd: Command) -> Result<Decision, DomainError> {
+    let prompt = Message { id: MessageId.new("m"), thread_id: ThreadId.new("failed"), author_id: .Some(who("ann")), role: "user", content: "Go", parts: [], seq: 1 }
+    let context = MessageContext { message_exists: cmd is .ToggleReaction { .. }, next_seq: 2, parent: .TopLevel }
+    decide_with_message_context(snap, cmd, .Some(context), 9, .Some(prompt), actor)
+}
+
+/// Every command that a person may run in their own name, and the least role that it takes.
+priv fn rules(me: PersonId) -> Vec<(Role, Command)> {
+    let (team, room, note) = (in_team(), WorkspaceId.new("room"), ThingId.new("note"))
+    [
+        (.Editor, make_ws("new", "team")),
+        (.Editor, .RenameWorkspace { id: room.clone(), name: "R" }),
+        (.Editor, .MoveWorkspace { id: room.clone(), new_parent_id: WorkspaceId.global() }),
+        (.Admin, .SetWorkspacePrivate { id: room.clone(), private: true }),
+        (.Editor, .ArchiveWorkspace { id: room.clone() }),
+        (.Editor, .UnarchiveWorkspace { id: WorkspaceId.new("attic") }),
+        (.Editor, make_thing("new", "team", .None)),
+        (.Editor, .UpdateThing { id: note.clone(), name: "N", payload_json: "{}", disabled: .None }),
+        (.Editor, .MoveThing { id: note.clone(), workspace_id: room.clone() }),
+        (.Editor, .ArchiveThing { id: note.clone() }),
+        (.Editor, .UnarchiveThing { id: ThingId.new("dusty") }),
+        (.Admin, .CreatePerson { id: who("new"), name: "New", email: "new@example.com" }),
+        (.Admin, .RemovePerson { id: who("none") }),
+        (.Admin, .CreateGroup { id: GroupId.new("new"), name: "New" }),
+        (.Admin, .AddGroupMember { group_id: GroupId.new("crew"), person_id: who("pat") }),
+        (.Admin, .RemoveGroupMember { group_id: GroupId.new("crew"), person_id: who("vic") }),
+        (.Admin, .SetRoleGrant { target: .Workspace(team.clone()), subject: .Person(who("none")), role: .Viewer }),
+        (.Participant, device_of("new", me.as_str().to_owned())),
+        (.Editor, .RenameDevice { id: DeviceId.new("spare"), name: "S" }),
+        (.Admin, .RemoveDevice { id: DeviceId.new("spare") }),
+        (.Participant, thread_by("new", me.as_str().to_owned())),
+        (.Participant, .ConfigureThread { thread_id: ThreadId.new("failed"), actor_id: .Some(me.clone()), device_id: .None, harness: .Some("codex"), model: .None }),
+        (.Editor, .SetThreadSchedule { thread_id: ThreadId.new("failed"), cron: .Some("0 9 * * *") }),
+        (.Participant, .CancelThread { thread_id: ThreadId.new("busy") }),
+        (.Participant, .RetryThread { thread_id: ThreadId.new("failed") }),
+        (.Participant, message("busy", .Some(me.clone()), "user")),
+        (.Participant, .MoveThread { id: ThreadId.new("busy"), workspace_id: room }),
+        (.Participant, .ArchiveThread { id: ThreadId.new("failed") }),
+        (.Participant, .UnarchiveThread { id: ThreadId.new("old") }),
+        (.Editor, channel_called("new")),
+        (.Editor, .UpdateChannel { id: ChannelId.new("general"), name: "general", topic: "All", private: false }),
+        (.Editor, .ArchiveChannel { id: ChannelId.new("general") }),
+        (.Editor, .UnarchiveChannel { id: ChannelId.new("quiet") }),
+        (.Participant, post_by(.Some(me.clone()), .None)),
+        (.Participant, .ToggleReaction { channel_id: ChannelId.new("general"), message_id: ChannelMessageId.new("x"), emoji: "👍", person_id: me.clone() }),
+        (.Editor, .AddThingComment { id: ThingCommentId.new("new"), thing_id: note, actor_id: me.clone(), body: "Hm" }),
+        (.Editor, .ResolveThingComment { comment_id: ThingCommentId.new("c-1"), actor_id: me.clone(), resolved: true }),
+    ]
+}
+
+/// What only the runner of a device says.
+priv fn runner_commands() -> Vec<Command> {
+    let busy = ThreadId.new("busy")
+    [
+        .SetDeviceOnline { id: DeviceId.new("box"), online: false },
+        .SetThreadStatus { thread_id: busy.clone(), status: .Idle },
+        .SetThreadDriverSession { thread_id: busy.clone(), session: .None },
+        .FireSchedule { target: .Thread { thread_id: busy }, window_minute: 1, device_id: DeviceId.new("box") },
+    ]
+}
+
+test "every command takes the role it says, over every way in, and someone unknown, removed or nameless has none" {
+    let snap = staffed()?
+    let kinds: Set<str> = Set.new()
+    let roles: Vec<(str, Role)> = [(id.clone(), Role.None) for id in OUTSIDERS]
+    for one in [("vic", Role.Viewer), ("pat", Role.Participant), ("ed", Role.Editor), ("ann", Role.Admin)] { roles.push((one.0.clone(), one.1)) }
+    for (id, role) in roles {
+        for (needed, cmd) in rules(who(id)) {
+            kinds.insert(variant_name(cmd))
+            let wanted = role.rank() >= needed.rank()
+            let done = run_as(snap, .Person(who(id)), cmd)
+            if done.is_ok() != wanted { assert "$id ${variant_name(cmd)} $done" == "" }
+            // An AI agent may do what its person may.
+            assert run_as(snap, .Agent(who(id)), cmd).is_ok() == wanted
+            // Nothing in a refusal tells an outsider more than that something isn't there or isn't theirs.
+            if role == .None { assert done is .Err(e) && !(e is .EditorRequired { .. } | .ParticipantRequired { .. }) }
+        }
+        for cmd in runner_commands() {
+            kinds.insert(variant_name(cmd))
+            assert run_as(snap, .Person(who(id)), cmd) is .Err(.Forbidden { .. })
+        }
+    }
+    // With `Join` that is every command there is. A new one needs a row above.
+    assert kinds.len() == 41 && !kinds.contains("Join")
+}
+
+priv fn variant_name(cmd: Command) -> str {
+    let text = std.json.encode(cmd)
+    text.split("\"")[1].clone()
+}
+
+test "moving, archiving or opening up a private workspace takes its Admin" {
+    let snap = staffed()?
+    let vault = WorkspaceId.new("vault")
+    decide_and_apply(mut snap, .CreateWorkspace { id: vault.clone(), parent_id: WorkspaceId.global(), name: "Vault", private: true })?
+    decide_and_apply(mut snap, .SetRoleGrant { target: .Workspace(vault.clone()), subject: .Person(who("pat")), role: .Editor })?
+    for cmd in [
+        Command.ArchiveWorkspace { id: vault.clone() },
+        .MoveWorkspace { id: vault.clone(), new_parent_id: in_team() },
+        .SetWorkspacePrivate { id: vault.clone(), private: false },
+    ] {
+        assert run_as(snap, .Person(who("pat")), cmd) is .Err(.AdminRequired { .. })
+        // An Editor of the network isn't in there.
+        assert run_as(snap, .Person(who("ed")), cmd) == .Err(.WorkspaceNotFound { id: vault.clone() })
+        if !(cmd is .MoveWorkspace { .. }) { assert run_as(snap, .Person(who("ann")), cmd).is_ok() }
+    }
+    assert run_as(snap, .Person(who("pat")), .RenameWorkspace { id: vault, name: "V" }).is_ok()
+}
+
+test "nobody writes, reacts or joins in someone else's name" {
+    let snap = staffed()?
+    let (ann, ed, helper) = (who("ann"), who("ed"), ThingId.new("helper"))
+    decide_and_apply(mut snap, .CreateThing {
+        id: helper.clone(), workspace_id: in_team(), kind: AGENT_KIND, name: "Helper", payload_json: "{}", override_of: .None, disabled: false,
+    })?
+    for cmd in [
+        thread_by("new", "ann"),
+        .ConfigureThread { thread_id: ThreadId.new("failed"), actor_id: .Some(ann.clone()), device_id: .None, harness: .Some("codex"), model: .None },
+        message("busy", .Some(ann.clone()), "user"), message("busy", .None, "user"), message("busy", .Some(ed.clone()), "system"),
+        message("busy", .None, "assistant"), message("busy", .None, "system"),
+        post_by(.Some(ann.clone()), .None), post_by(.None, .None), post_by(.None, .Some(helper.clone())),
+        .ToggleReaction { channel_id: ChannelId.new("general"), message_id: ChannelMessageId.new("x"), emoji: "👍", person_id: ann.clone() },
+        .AddThingComment { id: ThingCommentId.new("new"), thing_id: ThingId.new("note"), actor_id: ann.clone(), body: "Hm" },
+        .ResolveThingComment { comment_id: ThingCommentId.new("c-1"), actor_id: ann.clone(), resolved: true },
+        join_of("ann", "new"), join_of("", "new"),
+    ] {
+        for actor in [Actor.Person(ed.clone()), .Agent(ed.clone())] { assert run_as(snap, actor, cmd) is .Err(.Forbidden { .. }) }
+    }
+    assert run_as(snap, .Person(who("")), join_of("", "new")) is .Err(.Forbidden { .. })
+    // Only an Admin enrolls a device for someone else.
+    assert run_as(snap, .Person(ed.clone()), device_of("new", "ann")) is .Err(.AdminRequired { .. })
+    assert run_as(snap, .Person(ann), device_of("new", "ed")).is_ok()
+    // An AI agent speaks as the assistant or as the AI Agent that it is, and still says whose it is.
+    for cmd in [message("busy", .Some(ed.clone()), "assistant"), post_by(.Some(ed.clone()), .Some(helper))] {
+        assert run_as(snap, .Agent(ed.clone()), cmd).is_ok()
+        assert run_as(snap, .Person(ed.clone()), cmd) is .Err(.Forbidden { .. })
+    }
+}
+
+test "a runner speaks for its own device and threads, and does nothing that a person does" {
+    let snap = staffed()?
+    let (box, spare, busy) = (Actor.Runner(DeviceId.new("box")), Actor.Runner(DeviceId.new("spare")), ThreadId.new("busy"))
+    let own = runner_commands()
+    own.append_move([
+        message("busy", .None, "assistant"),
+        message("busy", .None, "system"),
+        .ConfigureThread { thread_id: busy.clone(), actor_id: .None, device_id: .None, harness: .None, model: .None, worktree_path: .Some("/w") },
+    ])
+    for cmd in own {
+        assert check_command_access(snap, cmd, box) == .Ok(())
+        assert check_command_access(snap, cmd, spare) is .Err(.Forbidden { .. })
+        assert check_command_access(snap, cmd, .Runner(DeviceId.new("unknown"))) is .Err(.DeviceNotFound { .. })
+    }
+    for (_, cmd) in rules(who("ann")) { assert check_command_access(snap, cmd, box).is_err() }
+    for cmd in [
+        join_of("new", "new"), message("busy", .Some(who("ann")), "user"), message("busy", .Some(who("ann")), "assistant"),
+        .ConfigureThread { thread_id: busy.clone(), actor_id: .None, device_id: .Some(DeviceId.new("spare")), harness: .None, model: .None },
+        .SetThreadDriverSession { thread_id: busy, session: .Some(DriverSession { device_id: DeviceId.new("spare"), harness: "codex", id: "s" }) },
+    ] { assert check_command_access(snap, cmd, box) is .Err(.Forbidden { .. }) }
+}
+
+priv fn wake(parent: str, id: str, author: str) -> Command {
+    .AppendMessage { id: MessageId.new(id), thread_id: ThreadId.new(parent), author_id: .Some(who(author)), role: "user", content: "Done", parts: [] }
+}
+
+test "a runner wakes only the parent of a thread on its device, for someone who may use the device" {
+    let snap = staffed()?
+    decide_and_apply(mut snap, .CreateThread {
+        id: ThreadId.new("kid"), workspace_id: in_team(), actor_id: who("ann"), device_id: .Some(DeviceId.new("box")), title: "Kid",
+        parent_thread_id: .Some(ThreadId.new("busy")),
+    })?
+    let box: Actor = .Runner(DeviceId.new("box"))
+    assert check_command_access(snap, wake("busy", "wakeup-1", "pat"), box) == .Ok(())
+    for (parent, id, author) in [("busy", "m-1", "pat"), ("failed", "wakeup-1", "pat"), ("busy", "wakeup-1", "vic"), ("busy", "wakeup-1", "gone")] {
+        assert check_command_access(snap, wake(parent, id, author), box).is_err()
+    }
+    assert check_command_access(snap, wake("busy", "wakeup-1", "pat"), .Runner(DeviceId.new("spare"))) is .Err(.Forbidden { .. })
+}
+
+priv fn as_self(snap: Snapshot, person: str, device: str) -> Result<Decision, DomainError> { run_as(snap, .Person(who(person)), join_of(person, device)) }
+
+test "the first to join runs the network, later ones edit, and joining again gives nobody more" {
+    let snap = Snapshot.empty()
+    let root = WorkspaceId.global()
+    for (person, role) in [("ann", Role.Admin), ("ben", Role.Editor)] {
+        let .Ok(done) = as_self(snap, person, "$person-mac") else { assert false }
+        assert done.events.len() == 3
+        apply_events(mut snap, done.events)
+        assert effective_workspace_role(snap, who(person), root) == role
+        assert snap.devices.get(DeviceId.new("$person-mac"))?.owner_id == .Some(who(person)) && snap.things.contains(ThingId.for_device(DeviceId.new("$person-mac")))
+    }
+    // The same device again changes nothing, and one of someone else can't be taken over.
+    assert as_self(snap, "ben", "ben-mac") is .Ok(same) && same.events.is_empty()
+    assert as_self(snap, "ben", "ann-mac") is .Err(.DeviceAlreadyExists { .. }) && as_self(snap, "cy", "ann-mac") is .Err(.DeviceAlreadyExists { .. })
+
+    // A Participant brings another device, and keeps the role they have.
+    decide_and_apply(mut snap, network_role("ben", .Participant))?
+    let .Ok(phone) = as_self(snap, "ben", "ben-phone") else { assert false }
+    assert phone.events.len() == 1 && phone.events[0] is .DeviceEnrolled { .. }
+    for role in [Role.Viewer, Role.None] {
+        decide_and_apply(mut snap, network_role("ben", role))?
+        assert as_self(snap, "ben", "ben-phone").is_err()
+        assert as_self(snap, "ben", "ben-mac") is .Ok(same) && same.events.is_empty()
+    }
+    decide_and_apply(mut snap, .RemovePerson { id: who("ben") })?
+    for device in ["ben-mac", "ben-phone"] { assert as_self(snap, "ben", device) is .Err(.Forbidden { .. }) }
+}
+
+test "a newcomer's device goes only where they may take part, and a bad join changes nothing" {
+    let snap = staffed()?
+    let vault = WorkspaceId.new("vault")
+    decide_and_apply(mut snap, .CreateWorkspace { id: vault.clone(), parent_id: WorkspaceId.global(), name: "Vault", private: true })?
+    let new: Actor = .Person(who("new"))
+    assert run_as(snap, new, join_of("new", "mac", .Some(vault.clone()))) == .Err(.WorkspaceNotFound { id: vault })
+    assert run_as(snap, new, join_of("new", "mac", .Some(in_team()))) is .Ok(done) && done.events.len() == 3
+    let .Join { person_id, platform, .. } = join_of("new", "mac") else { assert false }
+    for (name, email, device, device_name, endpoint) in [
+        ("", "e", "d", "D", "ep"), ("N\0", "e", "d", "D", "ep"), ("N", "", "d", "D", "ep"), ("N", "e\0", "d", "D", "ep"), ("N", "e", "", "D", "ep"),
+        ("N", "e", "d\0", "D", "ep"), ("N", "e", "d", "", "ep"), ("N", "e", "d", "D", ""), ("N", "e", "d", "D", "e\0"), ("N", "e", "d", "D", "ep-box"),
+    ] {
+        assert run_as(snap, new, .Join {
+            person_id: person_id.clone(), name: name.clone(), email: email.clone(), device_id: DeviceId.new(device), device_name: device_name.clone(), platform,
+            capabilities: DeviceCapabilities.desktop(), iroh_endpoint_id: endpoint.clone(), workspace_id: .None,
+        }).is_err()
+    }
+}
+
+test "someone who is removed loses roles, groups and devices, and the last Admin can't be" {
+    let snap = staffed()?
+    let (ann, ed, crew) = (who("ann"), who("ed"), GroupId.new("crew"))
+    for actor in [Actor.Person(ann.clone()), .Server] { assert run_as(snap, actor, .RemovePerson { id: ann.clone() }) == .Err(.LastAdminRequired) }
+    for cmd in [
+        device_of("ed-mac", "ed"), Command.SetDeviceOnline { id: DeviceId.new("ed-mac"), online: true },
+        Command.CreateThread { id: ThreadId.new("mine"), workspace_id: in_team(), actor_id: ed.clone(), device_id: .Some(DeviceId.new("ed-mac")), title: "Mine" },
+        Command.SetThreadStatus { thread_id: ThreadId.new("mine"), status: .Working },
+        Command.AddGroupMember { group_id: crew.clone(), person_id: ed.clone() },
+        Command.SetRoleGrant { target: .Thing(ThingId.new("note")), subject: .Person(ed.clone()), role: .Editor },
+        Command.RemovePerson { id: ed.clone() },
+    ] { decide_and_apply(mut snap, cmd)? }
+    assert !is_active(snap, ed) && snap.people.get(ed)?.name == "ed"
+    assert !snap.devices.contains(DeviceId.new("ed-mac")) && !snap.things.contains(ThingId.for_device(DeviceId.new("ed-mac")))
+    assert snap.threads.get(ThreadId.new("mine"))?.status is .Failed { .. }
+    assert !snap.groups.get(crew)?.member_ids.contains(ed) && !snap.grants.any({ g => g.subject == .Person(ed.clone()) })
+    // Even a role that a group still gives doesn't count for someone who is gone.
+    assert effective_workspace_role(snap, ed, WorkspaceId.global()) == .None && effective_thing_role(snap, ed, ThingId.new("note")) == .None
+    for cmd in [
+        Command.RemovePerson { id: ed.clone() }, .AddGroupMember { group_id: GroupId.new("crew"), person_id: ed.clone() }, network_role("ed", .Editor),
+        device_of("new", "ed"), .CreatePerson { id: ed, name: "Ed", email: "ed@example.com" },
+    ] { assert run_as(snap, .Person(ann.clone()), cmd).is_err() }
+}
+
+test "a device goes with its Thing, for its owner or an Admin, and its threads can get another" {
+    let snap = staffed()?
+    let (pats, busy) = (DeviceId.new("pat-mac"), ThreadId.new("busy"))
+    decide_and_apply(mut snap, device_of("pat-mac", "pat"))?
+    assert run_as(snap, .Person(who("ed")), .RemoveDevice { id: pats.clone() }) is .Err(.AdminRequired { .. })
+    for id in ["pat", "ann"] { assert run_as(snap, .Person(who(id)), .RemoveDevice { id: pats.clone() }).is_ok() }
+
+    let .Ok(done) = run_as(snap, .Person(who("ann")), .RemoveDevice { id: DeviceId.new("box") }) else { assert false }
+    apply_events(mut snap, done.events)
+    assert !snap.devices.contains(DeviceId.new("box")) && !snap.things.contains(ThingId.for_device(DeviceId.new("box")))
+    assert snap.threads.get(busy)?.status is .Failed { .. }
+    assert run_as(snap, .Person(who("ann")), .RemoveDevice { id: DeviceId.new("box") }) is .Err(.DeviceNotFound { .. })
+    decide_and_apply(mut snap, .SetDeviceOnline { id: pats.clone(), online: true })?
+    assert run_as(snap, .Person(who("pat")), .ConfigureThread {
+        thread_id: busy, actor_id: .Some(who("pat")), device_id: .Some(pats), harness: .None, model: .None,
+    }).is_ok()
+}
+
+test "a snapshot shows only what its reader may read, and a shared Thing without the workspace around it" {
+    let snap = staffed()?
+    let (vault, gem) = (WorkspaceId.new("vault"), ThingId.new("gem"))
+    for cmd in [
+        Command.CreateWorkspace { id: vault.clone(), parent_id: WorkspaceId.global(), name: "Vault", private: true },
+        make_thing("gem", "vault", .None), make_thing("dull", "vault", .None),
+        Command.MoveThing { id: ThingId.for_device(DeviceId.new("spare")), workspace_id: vault.clone() },
+        Command.CreateThread { id: ThreadId.new("plot"), workspace_id: vault.clone(), actor_id: who("ann"), device_id: .None, title: "Plot" },
+        Command.CreateChannel { id: ChannelId.new("whispers"), workspace_id: vault.clone(), name: "whispers", topic: "", private: false },
+        Command.SetRoleGrant { target: .Thing(gem.clone()), subject: .Person(who("none")), role: .Viewer },
+    ] { decide_and_apply(mut snap, cmd)? }
+    assert visible_to(snap, who("ann")) == snap
+    for id in OUTSIDERS {
+        let seen = visible_to(snap, who(id))
+        assert seen.workspaces.contains(vault) == false && seen.threads.is_empty() && seen.channels.is_empty() && seen.devices.is_empty()
+        if id == "none" { assert seen.things.keys() == [gem.clone()] } else { assert seen == Snapshot.empty() }
+    }
+    let eds = visible_to(snap, who("ed"))
+    assert !std.json.encode(eds).contains("vault") && !eds.things.contains(gem) && !eds.devices.contains(DeviceId.new("spare"))
+    assert eds.threads.len() == 3 && eds.channels.len() == 2 && eds.devices.contains(DeviceId.new("box"))
+
+    let events = [
+        SequencedEvent { seq: 7, event: .ThingUpdated { id: ThingId.new("dull"), name: "x", payload_json: "{}", disabled: false } },
+        SequencedEvent { seq: 8, event: .ThingUpdated { id: ThingId.new("note"), name: "x", payload_json: "{}", disabled: false } },
+    ]
+    assert visible_events(snap, sight_of_person(snap, who("ed")), events) == [SequencedEvent { seq: 7, event: .Hidden }, events[1].clone()]
+}

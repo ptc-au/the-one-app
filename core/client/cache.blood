@@ -186,6 +186,9 @@ priv fn tighten_cache_db_permissions(path: str) needs { std.sys.Fs } fails { std
     }
 }
 
+// Snapshots from before servers left out what the person may not see.
+priv const MIGRATION_V10: str = "UPDATE networks SET head_seq = 0;"
+
 pub fn migrate_cache() needs { sql.Db } fails { CacheError } {
     let migrations: Vec<sql.Migration> = [
         sql.Migration { version: 1i64, name: "init_client_cache", up: MIGRATION_V1 },
@@ -197,6 +200,7 @@ pub fn migrate_cache() needs { sql.Db } fails { CacheError } {
         sql.Migration { version: 7i64, name: "comments_and_pinned_threads", up: MIGRATION_V7 },
         sql.Migration { version: 8i64, name: "refetch_thread_model_options", up: MIGRATION_V8 },
         sql.Migration { version: 9i64, name: "devices_are_things", up: MIGRATION_V9 },
+        sql.Migration { version: 10i64, name: "refetch_only_what_is_visible", up: MIGRATION_V10 },
     ]
     match try sql.migrate(migrations.view_of()) {
         .Ok(_) => (),

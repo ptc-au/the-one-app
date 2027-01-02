@@ -125,6 +125,7 @@ pub fn JoinedNetwork.receive(mut net: JoinedNetwork, msg: core.wire.ServerMsg) -
                 net.stale = Set.new()
                 drop_channel_logs(mut net)
             }
+            forget_lost_logs(mut net)
             net.mark_logs_stale()
             mark_channels_stale(mut net)
         },
@@ -176,6 +177,20 @@ pub fn JoinedNetwork.messages_in(net: JoinedNetwork, events: [core.domain.Sequen
         }
     }
     out
+}
+
+/// Drops the messages of threads and channels that this person can't see any more.
+priv fn forget_lost_logs(mut net: JoinedNetwork) {
+    for id in net.messages.keys() {
+        if net.snapshot().threads.contains(id) { continue }
+        let _ = net.messages.remove(id)
+        let _ = net.stale.remove(id)
+    }
+    for id in net.channel_messages.keys() {
+        if net.snapshot().channels.contains(id) { continue }
+        let _ = net.channel_messages.remove(id)
+        let _ = net.stale_channels.remove(id)
+    }
 }
 
 priv fn JoinedNetwork.mark_logs_stale(mut net: JoinedNetwork) {

@@ -21,8 +21,8 @@ priv struct Peer {
     // Set while this client is the one that runs its device's threads.
     priv runs: Option<core.domain.DeviceId>,
     priv subscribed: bool,
-    // Newest event this subscriber has been sent.
-    priv sent_seq: u64,
+    // What this client may see of `Hub.snapshot`.
+    priv sight: core.domain.Sight,
     priv attached_ns: u64,
     priv heard_ns: u64,
     priv closing_since_ns: Option<u64>,
@@ -39,7 +39,10 @@ priv struct Peer {
 pub struct Hub {
     priv peers: Vec<Peer>,
     priv presence: core.wire.PresenceState,
+    // The state after event `seq`, which every subscriber has as much of as they may see.
+    priv snapshot: core.domain.Snapshot,
     priv seq: u64,
+    priv invite_token: str,
     priv epoch: str,
     // The runner that each device had last, which may be gone.
     priv runners: Map<core.domain.DeviceId, str>,
@@ -57,13 +60,15 @@ pub struct Hub {
 }
 
 pub fn Hub.open(offline_grace_ns: u64 = 0) -> Hub needs { sql.Db, std.sys.Clock } fails { core.store.StoreError } {
-    let seq = core.store.head_seq()?
+    let (seq, snapshot) = core.store.load_snapshot_at_head()?
     // Clients read anything committed before a restart when they reconnect.
     let _ = core.store.mark_outbox_published(seq)?
     Hub {
         peers: [],
         presence: core.wire.PresenceState.new(),
+        snapshot,
         seq,
+        invite_token: core.store.load_network_config()?.invite_token,
         epoch: core.store.db_epoch()?,
         runners: Map.new(),
         device_providers: Map.new(),
@@ -96,7 +101,7 @@ pub fn Hub.attach(mut hub: Hub, now_ns: u64) -> Option<u64> {
         device_id: .None,
         runs: .None,
         subscribed: false,
-        sent_seq: 0,
+        sight: core.domain.sight_of_nobody(),
         attached_ns: now_ns,
         heard_ns: now_ns,
         closing_since_ns: .None,
@@ -116,7 +121,7 @@ pub fn Hub.detach(mut hub: Hub, client_id: u64) needs { sql.Db, std.Log, std.sys
 
 /// The device's runner is gone, and may come back. Its device is offline until then.
 priv fn runner_left(mut hub: Hub, device: core.domain.DeviceId) needs { sql.Db, std.Log, std.sys.Clock } {
-    if hub.device_providers.remove(device).is_some() { broadcast(mut hub, providers_text(device, [])) }
+    if hub.device_providers.remove(device).is_some() { broadcast_about(mut hub, device, providers_text(device, [])) }
     forget_update(mut hub, device)
     let may_return = hub.offline_grace_ns > 0
     if may_return { hub.lost_at.insert(device.clone(), std.sys.Clock.now() + hub.offline_grace_ns) }
@@ -165,6 +170,7 @@ pub fn Hub.receive(mut hub: Hub, client_id: u64, data: [u8], now_ns: u64) needs 
 /// If a corrupt/unreadable event row (bad JSON or invalid UTF-8) is encountered, logs it, falls back
 /// to a fresh snapshot at current head for connected subscribers, and advances `hub.seq` so live sync never stalls.
 pub fn Hub.publish(mut hub: Hub) needs { sql.Db, std.Log } fails { core.store.StoreError } {
+    close_old_invites(mut hub)?
     let events = match try core.store.events_since(hub.seq) {
         .Ok(ev) => ev,
         .Err(core.store.StoreError.Codec(msg)) => {
@@ -178,44 +184,112 @@ pub fn Hub.publish(mut hub: Hub) needs { sql.Db, std.Log } fails { core.store.St
         .Err(e) => fail e,
     }
     if events.len() == 0 { return }
-    let first = events[0].seq
     let last = events[events.len() - 1].seq
-    let shared = event_batches(events)
-    for p in mut hub.peers {
-        if !p.subscribed || p.sent_seq >= last { continue }
-        if p.sent_seq < first {
-            for text in shared { p.ws.send_text(text) }
-        } else {
-            // A snapshot taken after hub.seq already covers some of these.
-            let rest = [e.clone() for e in events if e.seq > p.sent_seq]
-            for text in event_batches(rest) { p.ws.send_text(text) }
-        }
-        p.sent_seq = last
-    }
+    let after = hub.snapshot.clone()
+    for e in events { core.domain.apply_event(mut after, e.event) }
+    let before = std.mem.replace(mut hub.snapshot, after)
     hub.seq = last
+    let shared = event_batches(events)
+    for i in 0..hub.peers.len() {
+        if hub.peers[i].subscribed { send_events(mut hub, i, before, events, shared) }
+    }
+    close_removed_people(mut hub)
     let _ = core.store.mark_outbox_published(last)?
     let _ = core.store.prune_done_outbox(.Some(last))?
-    for event in events {
-        if changes_access(event.event) {
-            show_all_updates(mut hub, .None)?
-            break
-        }
+}
+
+/// Sends client `i` what it may see of `events`, which led from `before` to the hub's snapshot. When the events alone don't
+/// bring it there, because it may see more or less now, a snapshot follows.
+priv fn send_events(mut hub: Hub, i: u64, before: core.domain.Snapshot, events: [core.domain.SequencedEvent], shared: [str]) {
+    let old = hub.peers[i].sight.clone()
+    let may_differ = events.any { e => hub.peers[i].looks_again_after(e.event) || e.event is .WorkspaceCreated { .. } }
+    let now = if may_differ { sight_of(hub.peers[i], hub.snapshot) } else { old.clone() }
+    let shown = core.domain.visible_events(hub.snapshot, now, events)
+    let texts = if shown.view_of() == events { shared.to_vec() } else { event_batches(shown) }
+    for text in texts { hub.peers[i].ws.send_text(text) }
+    if !may_differ { return }
+    hub.peers[i].sight = now.clone()
+    let replica = core.domain.visible_in(before, old)
+    for e in shown { core.domain.apply_event(mut replica, e.event) }
+    if replica != core.domain.visible_in(hub.snapshot, now) { send_snapshot(mut hub, i) }
+    show_live_state(mut hub, i, before, old)
+}
+
+/// Whether the client may see something else after this event.
+priv fn Peer.looks_again_after(p: Peer, event: core.domain.Event) -> bool {
+    match event {
+        .PersonCreated { id, .. } => p.person_id == .Some(id.clone()),
+        .ThreadCreated { device_id, .. } | .ThreadConfigured { device_id, .. } => p.runs.is_some() && p.runs == device_id.clone(),
+        _ => core.domain.changes_sight(event),
+    }
+}
+
+/// Who the client acts for. Someone who doesn't say who they are is nobody, and sees and may do nothing.
+priv fn actor_of(p: Peer) -> core.domain.Actor {
+    if p.runs is .Some(device) { return .Runner(device.clone()) }
+    .Person(p.person_id.clone() ?? core.domain.PersonId.new(""))
+}
+
+priv fn sight_of(p: Peer, snapshot: core.domain.Snapshot) -> core.domain.Sight { core.domain.sight_of(snapshot, actor_of(p)) }
+
+fn Peer.sees_device(p: Peer, snapshot: core.domain.Snapshot, id: core.domain.DeviceId) -> bool {
+    p.runs == .Some(id.clone()) || p.sight.has_device(snapshot, id)
+}
+
+priv fn snapshot_text(hub: Hub, sight: core.domain.Sight) -> str {
+    std.json.encode(core.wire.ServerMsg.Snapshot { seq: hub.seq, snapshot: core.domain.visible_in(hub.snapshot, sight), epoch: hub.epoch.clone() })
+}
+
+priv fn send_snapshot(mut hub: Hub, i: u64) {
+    let text = snapshot_text(hub, hub.peers[i].sight)
+    hub.peers[i].ws.send_catch_up([text])
+}
+
+/// Tells client `i` what it may see of presence, models and versions, after its sight was `old` in the state `before`.
+priv fn show_live_state(mut hub: Hub, i: u64, before: core.domain.Snapshot, old: core.domain.Sight) {
+    if presence_for(hub, hub.peers[i], before, old) != presence_for(hub, hub.peers[i], hub.snapshot, hub.peers[i].sight) { send_presence(mut hub, i) }
+    for device in hub.device_providers.keys_view().to_vec() {
+        if hub.peers[i].runs == .Some(device.clone()) { continue }
+        let (had, has) = (old.has_device(before, device), hub.peers[i].sight.has_device(hub.snapshot, device))
+        if had == has { continue }
+        let text = if has { hub.device_providers.get_cloned(device) ?? "" } else { providers_text(device, []) }
+        hub.peers[i].ws.send_text(text)
+    }
+    let devices = hub.device_updates.keys_view().to_vec()
+    devices.sort()
+    show_updates(mut hub, i, devices, false)
+}
+
+/// A new invite link ends every connection that was made with the old one.
+priv fn close_old_invites(mut hub: Hub) needs { sql.Db } fails { core.store.StoreError } {
+    let token = core.store.load_network_config()?.invite_token
+    if token == hub.invite_token { return }
+    hub.invite_token = token
+    for p in mut hub.peers { p.ws.close(http.WS_CLOSE_POLICY_VIOLATION) }
+}
+
+priv fn close_removed_people(mut hub: Hub) {
+    for p in mut hub.peers {
+        let was_removed = p.person_id is .Some(id) && hub.snapshot.people.get_view(id) is .Some(person) && !person.active
+        if was_removed { p.ws.close(http.WS_CLOSE_POLICY_VIOLATION) }
     }
 }
 
 priv fn recover_corrupt_publish(mut hub: Hub, reason: str) needs { sql.Db, std.Log } fails { core.store.StoreError } {
     std.Log.error("core.server.publish.corrupt_event", [.Uint("after_seq", hub.seq), .Str("error", reason)])
     let (seq, snapshot) = core.store.load_snapshot_at_head()?
-    let snap_text = std.json.encode(core.wire.ServerMsg.Snapshot { seq, snapshot, epoch: hub.epoch.clone() })
-    for p in mut hub.peers {
-        if !p.subscribed || p.sent_seq >= seq { continue }
-        p.ws.send_catch_up([snap_text.clone()])
-        p.sent_seq = seq
-    }
+    let before = std.mem.replace(mut hub.snapshot, snapshot)
     hub.seq = seq
+    for i in 0..hub.peers.len() {
+        if !hub.peers[i].subscribed { continue }
+        let old = hub.peers[i].sight.clone()
+        hub.peers[i].sight = sight_of(hub.peers[i], hub.snapshot)
+        send_snapshot(mut hub, i)
+        show_live_state(mut hub, i, before, old)
+    }
+    close_removed_people(mut hub)
     let _ = core.store.mark_outbox_published(seq)?
     let _ = core.store.prune_done_outbox(.Some(seq))?
-    show_all_updates(mut hub, .None)?
 }
 
 /// Pings quiet clients and drops ones that stopped answering, never subscribed, or lingered while closing.
@@ -295,6 +369,8 @@ fn Peer.fail_store(mut p: Peer, what: str, e: core.store.StoreError) needs { std
 priv fn handle(mut hub: Hub, i: u64, msg: core.wire.ClientMsg) needs { sql.Db, std.Log, std.sys.Clock } {
     match msg {
         core.wire.ClientMsg.Subscribe { after_seq, person_id, device_id, epoch, runner_id } => {
+            // Events that were left out for who it was before can't be told apart from ones it has.
+            let is_someone_else = hub.peers[i].subscribed && hub.peers[i].person_id != person_id.clone()
             hub.peers[i].person_id = person_id.clone()
             hub.peers[i].device_id = device_id.clone()
             let runs: Option<core.domain.DeviceId> = if runner_id.is_some() { device_id.clone() } else { .None }
@@ -309,7 +385,7 @@ priv fn handle(mut hub: Hub, i: u64, msg: core.wire.ClientMsg) needs { sql.Db, s
                 (.Some(device), .Some(runner)) => (if take_over(mut hub, i, device, runner) { 0 } else { after_seq }, std.u64.MAX),
                 _ => (after_seq, MAX_CATCH_UP_EVENTS),
             }
-            subscribe(mut hub, i, if same_log { from } else { 0 }, limit)
+            subscribe(mut hub, i, if same_log && !is_someone_else { from } else { 0 }, limit)
         },
         core.wire.ClientMsg.Command { req_id, cmd } => run_command(mut hub, i, req_id, cmd),
         core.wire.ClientMsg.Presence { workspace_id, thread_id } => {
@@ -355,14 +431,13 @@ priv fn take_over(mut hub: Hub, i: u64, device: core.domain.DeviceId, runner: st
 
 /// Brings client `i` up to date from `after_seq` on. It gets a snapshot after 0, or when it missed more than `limit`.
 priv fn subscribe(mut hub: Hub, i: u64, after_seq: u64, limit: u64) needs { sql.Db, std.Log } {
-    let (seq, reply) = catch_up(mut hub, after_seq, limit) catch {
+    let reply = catch_up(mut hub, i, after_seq, limit) catch {
         e => {
             hub.peers[i].fail_store("subscribe", e)
             return
         },
     }
     hub.peers[i].ws.send_catch_up(reply)
-    hub.peers[i].sent_seq = seq
     hub.peers[i].subscribed = true
 
     // Resubscribing keeps the place the client already said it is in.
@@ -371,36 +446,43 @@ priv fn subscribe(mut hub: Hub, i: u64, after_seq: u64, limit: u64) needs { sql.
     } else {
         set_presence(mut hub, i, .None, .None)
     }
-    if !told { hub.peers[i].ws.send_text(presence_text(hub)) }
+    if !told { send_presence(mut hub, i) }
     // Deliver live provider catalogs of all currently online devices to the newly subscribed peer.
     let dev_ids = hub.device_providers.keys_view().to_vec()
     dev_ids.sort()
-    for text in [hub.device_providers.get_cloned(dev_id) ?? "" for dev_id in dev_ids] { hub.peers[i].ws.send_text(text) }
-    show_all_updates(mut hub, .Some(i)) catch { e => hub.peers[i].fail_store("subscribe", e) }
+    for id in dev_ids {
+        if hub.peers[i].sees_device(hub.snapshot, id) { hub.peers[i].ws.send_text(hub.device_providers.get_cloned(id) ?? "") }
+    }
+    let reported = hub.device_updates.keys_view().to_vec()
+    reported.sort()
+    show_updates(mut hub, i, reported, true)
 }
 
-/// Returns what brings a client from `after_seq` up to date, and the sequence it ends at.
-priv fn catch_up(mut hub: Hub, after_seq: u64, limit: u64) -> (u64, Vec<str>) needs { sql.Db, std.Log } fails { core.store.StoreError } {
+/// Returns what brings client `i` from `after_seq` up to the hub's own place in the log, and decides what it may see.
+priv fn catch_up(mut hub: Hub, i: u64, after_seq: u64, limit: u64) -> Vec<str> needs { sql.Db, std.Log } fails { core.store.StoreError } {
     hub.publish()?
-    if after_seq == 0 || after_seq > hub.seq || hub.seq - after_seq > limit {
-        let (seq, snapshot) = core.store.load_snapshot_at_head()?
-        return (seq, [std.json.encode(core.wire.ServerMsg.Snapshot { seq, snapshot, epoch: hub.epoch.clone() })])
-    }
-    let events = match try core.store.events_since(after_seq) {
+    let sight = sight_of(hub.peers[i], hub.snapshot)
+    hub.peers[i].sight = sight.clone()
+    let whole = snapshot_text(hub, sight)
+    if after_seq == 0 || after_seq > hub.seq || hub.seq - after_seq > limit { return [whole] }
+    let found = match try core.store.events_since(after_seq) {
         .Ok(ev) => ev,
         .Err(core.store.StoreError.Codec(msg)) => {
             std.Log.error("core.server.catch_up.corrupt_event", [.Uint("after_seq", after_seq), .Str("error", msg)])
-            let (seq, snapshot) = core.store.load_snapshot_at_head()?
-            return (seq, [std.json.encode(core.wire.ServerMsg.Snapshot { seq, snapshot, epoch: hub.epoch.clone() })])
+            return [whole]
         },
         .Err(core.store.StoreError.Sql(sql.Error.Decode)) => {
             std.Log.error("core.server.catch_up.corrupt_event", [.Uint("after_seq", after_seq), .Str("error", "row decode / invalid UTF-8")])
-            let (seq, snapshot) = core.store.load_snapshot_at_head()?
-            return (seq, [std.json.encode(core.wire.ServerMsg.Snapshot { seq, snapshot, epoch: hub.epoch.clone() })])
+            return [whole]
         },
         .Err(e) => fail e,
     }
-    (after_seq + events.len(), event_batches(events))
+    // Another process may have committed more since. That comes with the next publish.
+    let events = [e.clone() for e in found if e.seq <= hub.seq]
+    let out = event_batches(core.domain.visible_events(hub.snapshot, sight, events))
+    // The events come first even then, because a runner takes its prompts from them.
+    if events.any({ e => hub.peers[i].looks_again_after(e.event) }) { out.push(whole) }
+    out
 }
 
 /// Splits events over messages of a bounded size. One event that is bigger goes alone, and no events make one empty batch.
@@ -422,17 +504,13 @@ priv fn event_batches(events: [core.domain.SequencedEvent]) -> Vec<str> {
 }
 
 priv fn run_command(mut hub: Hub, i: u64, req_id: str, cmd: core.domain.Command) needs { sql.Db, std.Log, std.sys.Clock } {
-    // Someone who doesn't say who they are is nobody, and may only do what anyone may.
-    let actor = hub.peers[i].person_id.clone() ?? core.domain.PersonId.new("")
-    match try core.store.apply(cmd, .Some(actor)) {
+    match try core.store.apply(cmd, actor_of(hub.peers[i])) {
         .Ok(done) => {
             // Publish first, so events reach the sender in log order before its CommandOk.
             hub.publish() catch { e => log_store_error("publish", e) }
-            hub.peers[i].send(core.wire.ServerMsg.CommandOk {
-                req_id: req_id.clone(),
-                seq: done.seq,
-                events: done.events.clone(),
-            })
+            // What the hub didn't get to publish comes later, because only then is it known who may see it.
+            let events = if hub.seq >= done.seq { core.domain.visible_events(hub.snapshot, hub.peers[i].sight, done.events) } else { [] }
+            hub.peers[i].send(core.wire.ServerMsg.CommandOk { req_id: req_id.clone(), seq: done.seq, events })
         },
         .Err(core.store.StoreError.Domain(e)) => hub.peers[i].send(command_err(req_id, e)),
         .Err(e) => hub.peers[i].fail_store("command", e),
@@ -457,18 +535,36 @@ priv fn set_presence(
     changed
 }
 
-priv fn presence_text(hub: Hub) -> str {
-    std.json.encode(core.wire.ServerMsg.PresenceUpdate { entries: hub.presence.entries().to_vec() })
+/// Who is there, for client `p`. Where someone is, and on which device, is left out when `p` may not see that.
+priv fn presence_for(hub: Hub, p: Peer, snapshot: core.domain.Snapshot, sight: core.domain.Sight) -> Vec<core.wire.PresenceEntry> {
+    let out: Vec<core.wire.PresenceEntry> = []
+    for e in hub.presence.entries() {
+        if e.client_id == p.client_id {
+            out.push(e.clone())
+            continue
+        }
+        let person_id: Option<core.domain.PersonId> =
+            if sight.is_known && e.person_id is .Some(id) && core.domain.is_active(snapshot, id) { .Some(id.clone()) } else { .None }
+        let device_id: Option<core.domain.DeviceId> = if e.device_id is .Some(id) && sight.has_device(snapshot, id) { .Some(id.clone()) } else { .None }
+        if person_id.is_none() && device_id.is_none() { continue }
+        let workspace_id: Option<core.domain.WorkspaceId> =
+            if e.workspace_id is .Some(id) && sight.workspaces.contains(id) { .Some(id.clone()) } else { .None }
+        let thread_id: Option<core.domain.ThreadId> = if e.thread_id is .Some(id) && sight.has_thread(snapshot, id) { .Some(id.clone()) } else { .None }
+        out.push(core.wire.PresenceEntry { client_id: e.client_id, person_id, device_id, workspace_id, thread_id })
+    }
+    out
 }
+
+priv fn send_presence(mut hub: Hub, i: u64) { send_updates(mut hub, i, []) }
 
 priv fn broadcast_presence(mut hub: Hub) {
-    let text = presence_text(hub)
-    broadcast(mut hub, text)
+    for i in 0..hub.peers.len() { if hub.peers[i].subscribed { send_presence(mut hub, i) } }
 }
 
-priv fn broadcast(mut hub: Hub, text: str) {
+/// Sends `text`, which is about one device, to those who may see that device.
+priv fn broadcast_about(mut hub: Hub, device: core.domain.DeviceId, text: str) {
     for p in mut hub.peers {
-        if p.subscribed { p.ws.send_text(text) }
+        if p.subscribed && p.sees_device(hub.snapshot, device) { p.ws.send_text(text) }
     }
 }
 
@@ -504,7 +600,7 @@ priv fn report_providers(
     } else {
         hub.device_providers.insert(device_id.clone(), text.clone())
     }
-    broadcast(mut hub, text)
+    broadcast_about(mut hub, device_id, text)
 }
 
 priv fn providers_text(device_id: core.domain.DeviceId, providers: Vec<core.domain.ServerProvider>) -> str {

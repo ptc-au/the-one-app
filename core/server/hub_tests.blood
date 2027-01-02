@@ -29,6 +29,25 @@ priv fn subscribe_from(after_seq: u64) -> core.wire.ClientMsg {
     core.wire.ClientMsg.Subscribe { after_seq, person_id: .None, device_id: .None }
 }
 
+priv fn subscribe_as(who: str, after_seq: u64) -> core.wire.ClientMsg {
+    core.wire.ClientMsg.Subscribe { after_seq, person_id: .Some(core.domain.PersonId.new(who)), device_id: .None }
+}
+
+/// A new database whose Admin is Eve, who has a laptop.
+priv fn open_for_eve() -> Hub needs { sql.Db, std.Log, std.sys.Clock } fails { sql.Error, core.store.StoreError } {
+    core.store.migrate()?
+    let _ = core.store.apply(join_as("eve"))?
+    Hub.open()?
+}
+
+priv fn join_as(who: str) -> core.domain.Command {
+    .Join {
+        person_id: core.domain.PersonId.new(who), name: who.clone(), email: "$who@example.com", device_id: core.domain.DeviceId.new("$who-laptop"),
+        device_name: "Laptop", platform: .Linux, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "$who-laptop",
+        workspace_id: .None,
+    }
+}
+
 priv fn let_in(id: str) -> core.domain.Command {
     .SetRoleGrant { target: .Workspace(core.domain.WorkspaceId.global()), subject: .Person(core.domain.PersonId.new(id)), role: .Participant }
 }
@@ -39,11 +58,10 @@ priv fn add_person(id: str) -> core.domain.Command {
 
 test "publish sends commits from elsewhere once, in order, and settles the outbox" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
-        core.store.migrate()?
-        let hub = Hub.open()?
+        let hub = open_for_eve()?
         let a = attach_ok(mut hub, 0)
         let idle = attach_ok(mut hub, 0)
-        tell(mut hub, a, subscribe_from(0))
+        tell(mut hub, a, subscribe_as("eve", 0))
         let sync = core.wire.ClientSync.new()
         for m in told(mut hub, a)? { let _ = sync.receive(m) }
         assert sync.action() == core.wire.SyncAction.Ready
@@ -61,7 +79,7 @@ test "publish sends commits from elsewhere once, in order, and settles the outbo
         let msgs = told(mut hub, a)?
         assert msgs.len() == 1
         let _ = sync.receive(msgs[0])
-        assert sync.last_seq == 2 && sync.snapshot == core.store.load_snapshot()?
+        assert sync.last_seq == 5 && sync.snapshot == core.store.load_snapshot()?
         assert core.store.pending_outbox(10)?.len() == 0
         assert told(mut hub, idle)?.len() == 0
     }
@@ -136,10 +154,9 @@ test "quiet clients are pinged then dropped, and a store failure closes the conn
 
 test "presence needs a subscription, and every subscribe is answered with it" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
-        core.store.migrate()?
-        let hub = Hub.open()?
+        let hub = open_for_eve()?
         let watcher = attach_ok(mut hub, 0)
-        tell(mut hub, watcher, subscribe_from(0))
+        tell(mut hub, watcher, subscribe_as("eve", 0))
         let _ = told(mut hub, watcher)?
 
         let c = attach_ok(mut hub, 0)
@@ -149,12 +166,12 @@ test "presence needs a subscription, and every subscribe is answered with it" {
         assert refused.len() == 1 && refused[0] is core.wire.ServerMsg.ProtocolError { .. }
         assert told(mut hub, watcher)?.len() == 0
 
-        tell(mut hub, c, subscribe_from(0))
+        tell(mut hub, c, subscribe_as("eve", 0))
         tell(mut hub, c, here)
         let _ = told(mut hub, c)?
         let _ = told(mut hub, watcher)?
 
-        tell(mut hub, c, subscribe_from(0))
+        tell(mut hub, c, subscribe_as("eve", 0))
         let again = told(mut hub, c)?
         assert again.len() == 2
         assert again[1] is core.wire.ServerMsg.PresenceUpdate { entries }
@@ -191,28 +208,31 @@ test "a client that never reads is dropped and leaves everyone's presence" {
 
 test "commands sent together stop once the server closes or drops the client" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
-        core.store.migrate()?
-        let hub = Hub.open()?
+        let hub = open_for_eve()?
         let c = attach_ok(mut hub, 0)
+        tell(mut hub, c, subscribe_as("eve", 0))
         let first = core.wire.ClientMsg.Command { req_id: "1", cmd: add_person("p-1") }
         let second = core.wire.ClientMsg.Command { req_id: "2", cmd: add_person("p-2") }
         let wire = text_frame(first)
         wire.push_bytes(http.ws_encode_frame(true, http.WS_OPCODE_BINARY, "x", .Some([1u8, 2, 3, 4])).view_of())
         wire.push_bytes(text_frame(second).view_of())
         hub.receive(c, wire.view_of(), 0)
-        assert core.store.head_seq()? == 1
+        assert core.store.head_seq()? == 4
 
         // The first reply overflows the backlog, so the command behind it never runs.
         let d = attach_ok(mut hub, 0)
+        tell(mut hub, d, subscribe_as("eve", 0))
         hub.peers[1].ws.send_text("x".repeat(MAX_BACKLOG_BYTES + 1))
         let more = text_frame(core.wire.ClientMsg.Ping { ts: 1 })
         more.push_bytes(text_frame(second).view_of())
         hub.receive(d, more.view_of(), 0)
         assert hub.is_finished(d)
-        assert core.store.head_seq()? == 1
+        assert core.store.head_seq()? == 4
 
         // A failed first command closes the connection with one error, not two.
         let e = attach_ok(mut hub, 0)
+        tell(mut hub, e, subscribe_as("eve", 0))
+        let _ = told(mut hub, e)?
         sql.exec_script("ALTER TABLE store_meta RENAME TO gone")?
         let both = text_frame(first)
         both.push_bytes(text_frame(second).view_of())
@@ -306,10 +326,10 @@ test "a device has one runner, and goes offline with its turns when that one is 
 
 test "Slice T1: ReportProviders validates caps/device, broadcasts to subscribers, delivers to late joiners, and clears on disconnect" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
-        core.store.migrate()?
-        let hub = Hub.open()?
+        let hub = open_for_eve()?
         let mac = core.domain.DeviceId.new("mac-1")
         let other = core.domain.DeviceId.new("other-1")
+        let _ = core.store.apply(enroll("mac-1", "eve", core.domain.WorkspaceId.global()))?
 
         // 1. Unsubscribed peer cannot report providers.
         let r = attach_ok(mut hub, 0)
@@ -320,7 +340,7 @@ test "Slice T1: ReportProviders validates caps/device, broadcasts to subscribers
         tell(mut hub, r, .Subscribe { after_seq: 0, person_id: .None, device_id: .Some(mac.clone()), runner_id: .Some("run-1") })
         let _ = told(mut hub, r)?
         let v1 = attach_ok(mut hub, 0)
-        tell(mut hub, v1, subscribe_from(0))
+        tell(mut hub, v1, subscribe_as("eve", 0))
         let sync1 = core.wire.ClientSync.new()
         for m in told(mut hub, v1)? { let _ = sync1.receive(m) }
         // Drain presence update sent to `r` when `v1` joined.
@@ -362,7 +382,7 @@ test "Slice T1: ReportProviders validates caps/device, broadcasts to subscribers
         assert sync1.device_providers.get_cloned(mac) == .Some(provs.clone())
 
         let v2 = attach_ok(mut hub, 0)
-        tell(mut hub, v2, subscribe_from(0))
+        tell(mut hub, v2, subscribe_as("eve", 0))
         let sync2 = core.wire.ClientSync.new()
         for m in told(mut hub, v2)? { let _ = sync2.receive(m) }
         assert sync2.device_providers.get_cloned(mac) == .Some(provs)
@@ -427,7 +447,7 @@ test "only the runner of a device reports its providers, and takes them along wh
         let report: core.wire.ClientMsg = .ReportProviders { device_id: box.clone(), providers: core.domain.builtin_provider_snapshots() }
         // An app on the same device isn't its runner.
         let app = attach_ok(mut hub, 0)
-        tell(mut hub, app, .Subscribe { after_seq: 0, person_id: .None, device_id: .Some(box.clone()) })
+        tell(mut hub, app, .Subscribe { after_seq: 0, person_id: .Some(core.domain.PersonId.new("p-1")), device_id: .Some(box.clone()) })
         let sync = core.wire.ClientSync.new()
         for m in told(mut hub, app)? { let _ = sync.receive(m) }
         tell(mut hub, app, report)
@@ -449,8 +469,7 @@ test "only the runner of a device reports its providers, and takes them along wh
 
 test "catalogs that are too big, alone or together, are refused and nobody is dropped" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
-        core.store.migrate()?
-        let hub = Hub.open()?
+        let hub = open_for_eve()?
         let models = [core.domain.ServerProviderModel { slug: "m-$i", name: "n".repeat(150) } for i in 0u64..512]
         let catalog = [
             core.domain.ServerProvider { id: "p-$i", driver_kind: "x", display_name: "X", installed: true, state: .Ready, models: models.clone() } for i in 0u64..4
@@ -459,6 +478,7 @@ test "catalogs that are too big, alone or together, are refused and nobody is dr
         let accepted: u64 = 0
         for n in 0u64..40 {
             let device = core.domain.DeviceId.new("d-$n")
+            let _ = core.store.apply(enroll("d-$n", "eve", core.domain.WorkspaceId.global()))?
             let runner = attach_ok(mut hub, 0)
             tell(mut hub, runner, .Subscribe { after_seq: 0, person_id: .None, device_id: .Some(device.clone()), runner_id: .Some("r-$n") })
             let _ = told(mut hub, runner)?
@@ -473,7 +493,7 @@ test "catalogs that are too big, alone or together, are refused and nobody is dr
         }
         assert accepted > 10 && accepted < 40
         let late = attach_ok(mut hub, 0)
-        tell(mut hub, late, subscribe_from(0))
+        tell(mut hub, late, subscribe_as("eve", 0))
         assert hub.pending(late).len() < 16_777_216 && !hub.is_finished(late)
         assert told(mut hub, late)?.len() == accepted + 2
     }
@@ -505,20 +525,19 @@ test "a failed thread is tried again only for someone who may use its device" {
             tell(mut hub, app, .Command { req_id: "r", cmd: .RetryThread { thread_id: chat.clone() } })
             let replies = told(mut hub, app)?
             let last = replies[replies.len() - 1].clone()
-            assert if allowed { last is .CommandOk { .. } } else { last is .CommandErr { error: .DeviceNotAccessible { .. }, .. } }
+            assert if allowed { last is .CommandOk { .. } } else { last is .CommandErr { error: .ThreadNotFound { .. }, .. } }
         }
     }
 }
 
 test "unreadable event row falls back to snapshot and never stalls subsequent live sync" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
-        core.store.migrate()?
-        let hub = Hub.open()?
+        let hub = open_for_eve()?
         let client = attach_ok(mut hub, 0)
-        tell(mut hub, client, subscribe_from(0))
+        tell(mut hub, client, subscribe_as("eve", 0))
         let sync = core.wire.ClientSync.new()
         for m in told(mut hub, client)? { let _ = sync.receive(m) }
-        assert sync.last_seq == 0
+        assert sync.last_seq == 3
 
         // Commit a valid event first.
         let r1 = core.store.apply(add_person("ada"))?

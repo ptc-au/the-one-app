@@ -46,6 +46,8 @@ pub enum DomainError {
     ScheduleAlreadyFired { window_minute: i64 },
     EditorRequired { workspace_id: WorkspaceId },
     ParticipantRequired { workspace_id: WorkspaceId },
+    AdminRequired { workspace_id: WorkspaceId },
+    Forbidden { reason: str },
     DelegatedThreadStays { id: ThreadId },
     SecretNotSet { id: ThingId },
     ThingCommentNotFound { id: ThingCommentId },
@@ -97,7 +99,9 @@ pub fn DomainError.describe(e: DomainError) -> str {
         .ScheduleNotFound => "This schedule doesn't exist or is off",
         .ScheduleAlreadyFired { .. } => "Another device already took this run",
         .EditorRequired { workspace_id } => "Only an Editor or Admin of workspace ${workspace_id.as_str()} can do this",
-        .ParticipantRequired { workspace_id } => "You can't start AI Threads in workspace ${workspace_id.as_str()}",
+        .ParticipantRequired { workspace_id } => "Only a Participant, Editor or Admin of workspace ${workspace_id.as_str()} can do this",
+        .AdminRequired { workspace_id } => "Only an Admin of workspace ${workspace_id.as_str()} can do this",
+        .Forbidden { reason } => reason.clone(),
         .DelegatedThreadStays { id } => "AI thread ${id.as_str()} moves with the one that delegated it",
         .SecretNotSet { id } => "Secret ${id.as_str()} has no value yet",
         .ThingCommentNotFound { id } => "Comment ${id.as_str()} doesn't exist",
@@ -129,7 +133,21 @@ pub enum Command {
     ArchiveThing { id: ThingId },
     UnarchiveThing { id: ThingId },
 
+    /// What an install asks for when it joins: makes the person if the network doesn't know them, and enrolls their device.
+    Join {
+        person_id: PersonId,
+        name: str,
+        email: str,
+        device_id: DeviceId,
+        device_name: str,
+        platform: DevicePlatform,
+        capabilities: DeviceCapabilities,
+        iroh_endpoint_id: str,
+        workspace_id: Option<WorkspaceId> = .None,
+    },
     CreatePerson { id: PersonId, name: str, email: str },
+    /// Their devices go too. Their name stays with what they wrote, and the same person can't join again.
+    RemovePerson { id: PersonId },
     CreateGroup { id: GroupId, name: str },
     AddGroupMember { group_id: GroupId, person_id: PersonId },
     RemoveGroupMember { group_id: GroupId, person_id: PersonId },
@@ -148,6 +166,7 @@ pub enum Command {
         iroh_endpoint_id: str,
     },
     RenameDevice { id: DeviceId, name: str },
+    RemoveDevice { id: DeviceId },
     /// The busy threads of a device that goes offline fail, unless `keep_threads` says that it may be back soon.
     SetDeviceOnline { id: DeviceId, online: bool, keep_threads: bool = false },
 
@@ -227,6 +246,9 @@ pub enum Command {
 
 @derive(Eq, Show, std.Json)
 pub enum Event {
+    /// Stands in for an event that whoever reads the log may not see. It changes nothing, and is never stored.
+    Hidden,
+
     WorkspaceCreated { id: WorkspaceId, parent_id: WorkspaceId, name: str, private: bool },
     WorkspaceRenamed { id: WorkspaceId, name: str },
     WorkspaceMoved { id: WorkspaceId, new_parent_id: WorkspaceId },
@@ -249,6 +271,8 @@ pub enum Event {
     ThingUnarchived { id: ThingId },
 
     PersonCreated { id: PersonId, name: str, email: str },
+    /// Takes away their roles and groups too.
+    PersonRemoved { id: PersonId },
     GroupCreated { id: GroupId, name: str },
     GroupMemberAdded { group_id: GroupId, person_id: PersonId },
     GroupMemberRemoved { group_id: GroupId, person_id: PersonId },
@@ -266,6 +290,8 @@ pub enum Event {
         iroh_endpoint_id: str,
     },
     DeviceRenamed { id: DeviceId, name: str },
+    /// Takes its Thing along.
+    DeviceRemoved { id: DeviceId },
     DeviceOnlineChanged { id: DeviceId, online: bool },
 
     ThreadCreated {

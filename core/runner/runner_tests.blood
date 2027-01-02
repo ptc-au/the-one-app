@@ -227,13 +227,22 @@ priv fn send(mut net: core.client.JoinedNetwork, cmd: core.domain.Command) needs
 priv fn move_in(url: str) -> core.client.JoinedNetwork needs { http.Client } fails { LiveFailed } {
     let me = core.domain.PersonId.new("bo")
     let net = core.client.join_network(url, TOKEN, me, core.domain.DeviceId.new("phone")) catch { e => fail broken(e) }
-    send(mut net, .CreatePerson { id: me.clone(), name: "Bo", email: "bo@example.com" })?
-    send(mut net, .SetRoleGrant { target: .Workspace(core.domain.WorkspaceId.global()), subject: .Person(me.clone()), role: .Editor })?
+    let who = core.client.Newcomer { name: "Bo", email: "bo@example.com", device_name: "Phone", platform: .IOS }
+    core.client.introduce(mut net, who) catch { e => fail broken(e) }
     send(mut net, .EnrollDevice {
         id: laptop(), owner_id: .Some(me.clone()), workspace_id: .None, thing_id: .None, name: "Laptop",
         platform: .Linux, capabilities: core.domain.DeviceCapabilities.desktop(), iroh_endpoint_id: "laptop",
     })?
     net
+}
+
+/// Says what the laptop's runner says first, for what has to be there before one runs.
+priv fn come_online(url: str) needs { http.Client } fails { LiveFailed } {
+    try {
+        let online: core.domain.Command = .SetDeviceOnline { id: laptop(), online: true }
+        let request = http.ClientRequest.post("$url/api/commands").with_json(online).with_bearer(TOKEN)?.with_header("X-Device-Id", laptop().as_str())?
+        assert http.Client.execute(request)?.is_ok()
+    } catch { _ => fail LiveFailed { why: "the laptop couldn't come online" } }
 }
 
 /// A thread can only go to a device that is online, so this waits for the runner.
@@ -246,7 +255,7 @@ priv fn start_thread(mut net: core.client.JoinedNetwork, mut link: core.client.L
         id: plan(), workspace_id: core.domain.WorkspaceId.global(), actor_id: net.person_id.clone(), device_id: .Some(laptop()), title: "Plan",
     })?
     send(mut net, .ConfigureThread { thread_id: plan(), actor_id: .Some(net.person_id.clone()), device_id: .None, harness: .None, model: .Some("big") })?
-    net.set_messages(plan(), core.client.fetch_messages(net.base_url, TOKEN, plan()) catch { e => fail broken(e) })
+    net.set_messages(plan(), core.client.fetch_messages(net.base_url, TOKEN, .Person(net.person_id.clone()), plan()) catch { e => fail broken(e) })
 }
 
 priv fn wait_online(mut net: core.client.JoinedNetwork, mut link: core.client.Link, online: bool)
@@ -363,9 +372,10 @@ priv fn lose_device(mut net: core.client.JoinedNetwork, mut link: core.client.Li
     let (root, home) = (core.domain.WorkspaceId.global(), core.domain.WorkspaceId.new("bo-home"))
     send(mut net, .SetRoleGrant { target: .Workspace(root.clone()), subject: .Person(cy.clone()), role: .Participant })?
     send(mut net, .CreateWorkspace { id: home.clone(), parent_id: root.clone(), name: "Private", private: true })?
+    let guest = core.client.join_network(net.base_url, TOKEN, cy, core.domain.DeviceId.new("cy-phone")) catch { e => fail broken(e) }
     for mode in ["stubborn", "deploy"] {
         send(mut net, .MoveThing { id: core.domain.ThingId.for_device(laptop()), workspace_id: root.clone() })?
-        send(mut net, .AppendMessage {
+        send(mut guest, .AppendMessage {
             id: core.domain.MessageId.new(mode), thread_id: plan(), author_id: .Some(cy.clone()), role: "user", content: "$mode please", parts: [],
         })?
         while status(net) != .Working { hear(mut net, mut link, "$mode to start")? }
@@ -453,7 +463,7 @@ priv fn mention_agent(mut net: core.client.JoinedNetwork, mut link: core.client.
     let prompt = shell(r"cat $1/notes/prompt", dir, "")?
     assert prompt.contains("The thread so far:\n\nBo: @Campus check receipts\n\nCampus: Checking.")
     assert prompt.ends_with("Bo asks you:\n\n@Campus are you sure?")
-    let stored = core.client.fetch_channel_messages(net.base_url, TOKEN, general) catch { e => fail broken(e) }
+    let stored = core.client.fetch_channel_messages(net.base_url, TOKEN, .Person(net.person_id.clone()), general) catch { e => fail broken(e) }
     assert net.channel_messages.get_cloned(general) == .Some(stored)
 }
 
@@ -476,7 +486,16 @@ priv fn one_network(scene: Scene, url: str, dir: str)
         let played = try {
             start_thread(mut net, mut link)?
             match scene {
-                .FullTurn => full_turn(mut net, mut link, "m1")?,
+                .FullTurn => {
+                    full_turn(mut net, mut link, "m1")?
+                    // The server lets the runner read its own thread, for an agent that starts afresh.
+                    let next = Turn {
+                        id: core.domain.MessageId.new("m2"), thread_id: plan(), actor_id: .None, text: "go on", harness: .None, model: .None,
+                        include_prior_transcript: true,
+                    }
+                    let (ready, has_handoff) = with_thread(configs[0], next) catch { e => fail broken(e) }
+                    assert has_handoff && ready.text.contains("user: deploy it") && ready.text.contains("Done with yes-1") && ready.text.ends_with("go on")
+                },
                 .Stop => stop_turns(mut net, mut link, dir)?,
                 .Unshared => lose_device(mut net, mut link, dir)?,
                 .Mention => mention_agent(mut net, mut link, dir)?,
@@ -506,7 +525,7 @@ priv fn run_on_schedule(url: str, dir: str)
     furnish(dir)?
     let net = move_in(url)?
     let (root, general, campus) = (core.domain.WorkspaceId.global(), core.domain.ChannelId.new("general"), core.domain.ThingId.new("campus"))
-    send(mut net, .SetDeviceOnline { id: laptop(), online: true })?
+    come_online(url)?
     send(mut net, .CreateThread {
         id: plan(), workspace_id: root.clone(), actor_id: net.person_id.clone(), device_id: .Some(laptop()), title: "Plan", schedule_cron: .Some("* * * * *"),
     })?
@@ -555,7 +574,7 @@ priv fn agent_threads(net: core.client.JoinedNetwork) -> Vec<core.domain.Thread>
 }
 
 priv fn messages_in(net: core.client.JoinedNetwork, id: core.domain.ThreadId) -> Vec<core.domain.Message> needs { http.Client } fails { LiveFailed } {
-    core.client.fetch_messages(net.base_url, TOKEN, id) catch { e => fail broken(e) }
+    core.client.fetch_messages(net.base_url, TOKEN, .Person(net.person_id.clone()), id) catch { e => fail broken(e) }
 }
 
 /// Whether the channel has its post, and both threads have their answer.

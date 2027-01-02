@@ -179,11 +179,22 @@ pub fn Coordinator.synced(mut c: Coordinator, snapshot: core.domain.Snapshot, se
         c.wake_for_lost(snapshot, thread, mut out)
     }
     c.synced = true
+    c.cancel_unwanted(snapshot, mut out)
+    out
+}
+
+/// Takes in a snapshot that shows more or less than before, though no new events came with it.
+pub fn Coordinator.sees(mut c: Coordinator, snapshot: core.domain.Snapshot) -> Vec<Action> {
+    let out: Vec<Action> = []
+    c.cancel_unwanted(snapshot, mut out)
+    out
+}
+
+priv fn Coordinator.cancel_unwanted(mut c: Coordinator, snapshot: core.domain.Snapshot, mut out: Vec<Action>) {
     c.cancel_strays(snapshot, mut out)
     c.cancel_locked_out(snapshot, mut out)
     cancel_unwanted_mentions(mut c, snapshot, mut out)
     c.tidy_archived(snapshot, mut out)
-    out
 }
 
 /// Takes in the events that `snapshot`, which reflects the log up to `seq`, has and the coordinator hasn't.

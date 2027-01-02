@@ -17,7 +17,7 @@ priv struct HeldUpdate {
 
 priv fn Peer.refuse(mut p: Peer, why: str) { p.send(core.wire.ServerMsg.ProtocolError { message: why.clone() }) }
 
-priv fn report_device_update(mut hub: Hub, i: u64, report: core.domain.DeviceUpdateReport) needs { sql.Db, std.Log, std.sys.Clock } {
+priv fn report_device_update(mut hub: Hub, i: u64, report: core.domain.DeviceUpdateReport) needs { std.sys.Clock } {
     if !hub.peers[i].subscribed {
         hub.peers[i].refuse("Subscribe before reporting updates")
         return
@@ -34,33 +34,26 @@ priv fn report_device_update(mut hub: Hub, i: u64, report: core.domain.DeviceUpd
         hub.peers[i].refuse("Too many devices report their updates")
         return
     }
-    let snap = core.store.load_snapshot() catch {
-        e => {
-            hub.peers[i].fail_store("report_update", e)
-            return
-        },
-    }
     hub.device_updates.insert(report.device_id.clone(), report.clone())
-    for at in 0..hub.peers.len() { show_updates(mut hub, at, snap, [report.device_id.clone()], true) }
+    for at in 0..hub.peers.len() { show_updates(mut hub, at, [report.device_id.clone()], true) }
     hub.send_held(std.sys.Clock.now())
 }
 
 /// The device's runner is gone, so nobody knows its versions any more.
 priv fn forget_update(mut hub: Hub, device: core.domain.DeviceId) needs { std.sys.Clock } {
     if hub.device_updates.remove(device).is_none() { return }
-    let nobody = core.domain.Snapshot.empty()
-    for at in 0..hub.peers.len() { show_updates(mut hub, at, nobody, [device.clone()], true) }
+    for at in 0..hub.peers.len() { show_updates(mut hub, at, [device.clone()], true) }
     hub.send_held(std.sys.Clock.now())
 }
 
 /// Tells client `i` the versions on those of `devices` that its person may see, and takes back what they may not see any
 /// more. Without `news`, it leaves out what the client was shown before.
-priv fn show_updates(mut hub: Hub, i: u64, snap: core.domain.Snapshot, devices: [core.domain.DeviceId], news: bool) {
+priv fn show_updates(mut hub: Hub, i: u64, devices: [core.domain.DeviceId], news: bool) {
     if !hub.peers[i].subscribed { return }
     let updates: Vec<core.wire.UpdateMsg> = []
     for device in devices {
         match hub.device_updates.get_cloned(device) {
-            .Some(report) if may_see_device(hub.peers[i], snap, device) => {
+            .Some(report) if hub.peers[i].person_id.is_some() && hub.peers[i].sees_device(hub.snapshot, device) => {
                 if hub.peers[i].updates_shown.insert(device.clone()) || news { updates.push(.DeviceUpdateStatus { report }) }
             },
             _ => if hub.peers[i].updates_shown.remove(device) { updates.push(.DeviceUpdateCleared { device_id: device.clone() }) },
@@ -69,31 +62,8 @@ priv fn show_updates(mut hub: Hub, i: u64, snap: core.domain.Snapshot, devices: 
     if !updates.is_empty() { send_updates(mut hub, i, updates) }
 }
 
-/// Shows client `i` every device that it may see, or everyone what they didn't see before.
-priv fn show_all_updates(mut hub: Hub, only: Option<u64>) needs { sql.Db } fails { core.store.StoreError } {
-    if hub.device_updates.is_empty() { return }
-    let snap = core.store.load_snapshot()?
-    let devices = hub.device_updates.keys_view().to_vec()
-    devices.sort()
-    match only {
-        .Some(i) => show_updates(mut hub, i, snap, devices, true),
-        .None => for i in 0..hub.peers.len() { show_updates(mut hub, i, snap, devices, false) },
-    }
-}
-
-priv fn may_see_device(p: Peer, snap: core.domain.Snapshot, id: core.domain.DeviceId) -> bool {
-    p.person_id is .Some(person) && snap.devices.get_view(id) is .Some(device)
-        && core.domain.can_read(core.domain.effective_workspace_role(snap, person, device.workspace_id))
-}
-
-/// Whether someone may see or lose sight of a device because of this event.
-priv fn changes_access(event: core.domain.Event) -> bool {
-    event is .RoleGrantSet { .. } | .GroupMemberAdded { .. } | .GroupMemberRemoved { .. } | .WorkspaceMoved { .. }
-        | .WorkspacePrivacyChanged { .. } | .ThingMoved { .. } | .DeviceEnrolled { .. }
-}
-
 priv fn send_updates(mut hub: Hub, i: u64, move updates: Vec<core.wire.UpdateMsg>) {
-    let entries = hub.presence.entries().to_vec()
+    let entries = presence_for(hub, hub.peers[i], hub.snapshot, hub.peers[i].sight)
     hub.peers[i].send(core.wire.ServerMsg.PresenceUpdate { entries, updates })
 }
 

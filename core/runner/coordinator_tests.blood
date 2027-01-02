@@ -16,7 +16,7 @@ pub fn World.new() -> World fails { core.domain.DomainError } {
     let _ = w.run(.CreatePerson { id: ada(), name: "Ada", email: "ada@example.com" })?
     let root = core.domain.WorkspaceId.global()
     let _ = w.run(.SetRoleGrant { target: .Workspace(root.clone()), subject: .Person(ada()), role: .Editor })?
-    let _ = w.run(.CreateWorkspace { id: ada_home(), parent_id: root, name: "Private", private: true })?
+    let _ = w.run(.CreateWorkspace { id: ada_home(), parent_id: root, name: "Private", private: true }, .Person(ada()))?
     for name in [LAPTOP, "desktop"] {
         let id = core.domain.DeviceId.new(name)
         let _ = w.run(.EnrollDevice {
@@ -33,7 +33,7 @@ pub fn World.new() -> World fails { core.domain.DomainError } {
 }
 
 /// Commits a command, and returns what the coordinator makes of its events.
-pub fn World.run(mut w: World, move cmd: core.domain.Command, actor: Option<core.domain.PersonId> = .Some(ada())) -> Vec<Action> fails { core.domain.DomainError } {
+pub fn World.run(mut w: World, move cmd: core.domain.Command, actor: core.domain.Actor = .Server) -> Vec<Action> fails { core.domain.DomainError } {
     let place = core.domain.MessageContext { message_exists: false, next_seq: w.seq + 1, parent: .TopLevel }
     let prompt = if cmd is .RetryThread { .. } { w.last_prompt.clone() } else { w.first_prompt.clone() }
     let decision = match core.domain.decide_with_message_context(w.snapshot, cmd, .Some(place), 0, prompt, actor) {
@@ -69,7 +69,7 @@ pub fn World.serve(mut w: World, move actions: Vec<Action>) -> Vec<Action> fails
     let out: Vec<Action> = []
     for action in move actions {
         match move action {
-            .Post(cmd) => { assert w.run(cmd, .None)?.len() == 0 },
+            .Post(cmd) => { assert w.run(cmd, .Runner(w.c.device_id.clone()))?.len() == 0 },
             rest => out.push(rest),
         }
     }
@@ -930,7 +930,7 @@ test "Coordinator.cancel preserves queued wakeup- prompts across cancel, and rec
 test "archiving or moving a parent does not tidy its worktree while an active shared child still uses it" {
     let w = World.new()?
     let wt_path = "/data/${core.domain.WORKTREES_DIR}/0/s-1"
-    let _ = w.run(.ConfigureThread { thread_id: chat(), actor_id: .None, device_id: .None, harness: .None, model: .None, branch: .Some("fix/shared") }, .None)?
+    let _ = w.run(.ConfigureThread { thread_id: chat(), actor_id: .None, device_id: .None, harness: .None, model: .None, branch: .Some("fix/shared") })?
     let _ = w.serve(w.say("m-1", "user", "Work")?)?
     let _ = w.serve(w.report(.Placed { worktree_path: wt_path.clone() }))?
     let _ = w.serve(w.report(ended(.Completed)))?
@@ -1096,7 +1096,7 @@ test "needs_transcript_handoff survives failed fresh turns, failed handoff fetch
 
     // After runner restart on a thread with prior prompts (has_prompt: true) and cleared driver_session:
     // Coordinator.synced marks it for prior-transcript handoff.
-    let _ = w.run(.SetThreadDriverSession { thread_id: chat(), session: .None }, .None)?
+    let _ = w.run(.SetThreadDriverSession { thread_id: chat(), session: .None })?
     w.c = Coordinator.new(core.domain.DeviceId.new(LAPTOP))
     let _ = w.c.synced(w.snapshot, w.seq)
     let t7_acts = w.serve(w.say("m-7", "user", "After restart")?)?
@@ -1106,7 +1106,7 @@ test "needs_transcript_handoff survives failed fresh turns, failed handoff fetch
 test "shared child keeps using its saved parent worktree_path after parent moves to another device" {
     let w = World.new()?
     let wt_path = "/data/${core.domain.WORKTREES_DIR}/0/s-1"
-    let _ = w.run(.ConfigureThread { thread_id: chat(), actor_id: .None, device_id: .None, harness: .None, model: .None, branch: .Some("fix/shared") }, .None)?
+    let _ = w.run(.ConfigureThread { thread_id: chat(), actor_id: .None, device_id: .None, harness: .None, model: .None, branch: .Some("fix/shared") })?
     let _ = w.serve(w.say("m-1", "user", "Work")?)?
     let _ = w.serve(w.report(.Placed { worktree_path: wt_path.clone() }))?
     let _ = w.serve(w.report(ended(.Completed)))?

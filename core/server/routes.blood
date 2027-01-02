@@ -139,20 +139,22 @@ priv fn respond(req: http.Request, inbox: HubInbox) -> http.Response needs { sql
         ROUTE_HEALTH => http.Response.json(200, HealthBody { ok: true, seq: core.store.head_seq()? }),
         ROUTE_SNAPSHOT => {
             let (seq, snapshot) = core.store.load_snapshot_at_head()?
-            http.Response.json(200, SnapshotBody { seq, snapshot, epoch: core.store.db_epoch()? })
+            http.Response.json(200, SnapshotBody { seq, snapshot: core.domain.visible_in(snapshot, sight_for(req, snapshot)), epoch: core.store.db_epoch()? })
         },
         ROUTE_COMMANDS => post_command(req, inbox)?,
         ROUTE_THINGS => {
             let .Some(raw) = path_id(req) else { return bad_path() }
             let id = core.domain.WorkspaceId.new(raw)
             let snap = core.store.load_snapshot()?
-            if !snap.workspaces.contains(id) { return domain_error(.WorkspaceNotFound { id }) }
-            http.Response.json(200, core.domain.effective_things(snap, id))
+            let sight = sight_for(req, snap)
+            if !sight.workspaces.contains(id) { return domain_error(.WorkspaceNotFound { id }) }
+            http.Response.json(200, core.domain.effective_things(core.domain.visible_in(snap, sight), id))
         },
         ROUTE_MESSAGES => {
             let .Some(raw) = path_id(req) else { return bad_path() }
             let id = core.domain.ThreadId.new(raw)
-            if !core.store.thread_exists(id)? { return domain_error(.ThreadNotFound { id }) }
+            let snap = core.store.load_snapshot()?
+            if !sight_for(req, snap).has_thread(snap, id) { return domain_error(.ThreadNotFound { id }) }
             let (.Some(after), .Some(limit)) = (number_param(req, "after_seq", 0), number_param(req, "limit", std.u64.MAX)) else {
                 return http.Response.error_json(400, "bad_page", "after_seq and limit must be numbers")
             }
@@ -164,7 +166,8 @@ priv fn respond(req: http.Request, inbox: HubInbox) -> http.Response needs { sql
             let id = core.domain.ChannelId.new(raw)
             let root_id = query_value(req, "root_id")
             if root_id is .Some(raw) && core.domain.require_no_nul(raw, "root_id") is .Err(e) { return domain_error(e) }
-            if !core.store.channel_exists(id)? { return domain_error(.ChannelNotFound { id }) }
+            let snap = core.store.load_snapshot()?
+            if !sight_for(req, snap).has_channel(snap, id) { return domain_error(.ChannelNotFound { id }) }
             let (.Some(after), .Some(limit)) = (number_param(req, "after_seq", 0), number_param(req, "limit", std.u64.MAX)) else {
                 return http.Response.error_json(400, "bad_page", "after_seq and limit must be numbers")
             }
@@ -182,7 +185,8 @@ priv fn respond(req: http.Request, inbox: HubInbox) -> http.Response needs { sql
             }
             let limit = if raw_limit == 0 || raw_limit > MAX_EVENTS_LIMIT { MAX_EVENTS_LIMIT } else { raw_limit }
             let page = core.store.events_page(after, limit, PAGE_BYTES)?
-            http.Response.json(200, page.events).with_header(HAS_MORE, if page.has_more { "true" } else { "false" })
+            let snap = core.store.load_snapshot()?
+            http.Response.json(200, core.domain.visible_events(snap, sight_for(req, snap), page.events)).with_header(HAS_MORE, if page.has_more { "true" } else { "false" })
         },
         ROUTE_MCP => {
             let agent: Option<str> = match req.header("X-Agent-Thing-Id") { .Some(id) => .Some(id.trim().clone()), .None => .None }
@@ -213,16 +217,32 @@ priv fn respond(req: http.Request, inbox: HubInbox) -> http.Response needs { sql
     }
 }
 
+/// Who sent a request: the person in X-Actor-Id, or else the runner of the device in X-Device-Id. Someone who says neither
+/// is nobody, and sees and may do nothing.
+priv fn sender_of(req: http.Request) -> core.domain.Actor {
+    let person = (req.header("X-Actor-Id") ?? "").trim().clone()
+    let device = (req.header("X-Device-Id") ?? "").trim().clone()
+    if person.is_empty() && !device.is_empty() { return .Runner(core.domain.DeviceId.new(device)) }
+    .Person(core.domain.PersonId.new(person))
+}
+
+priv fn sight_for(req: http.Request, snap: core.domain.Snapshot) -> core.domain.Sight { core.domain.sight_of(snap, sender_of(req)) }
+
+/// The answer to a command that worked, with what its sender may see of it.
+priv fn command_ok(req: http.Request, done: core.store.ApplyResult) -> http.Response needs { sql.Db } fails { core.store.StoreError } {
+    let snap = core.store.load_snapshot()?
+    let events = core.domain.visible_events(snap, sight_for(req, snap), done.events)
+    http.Response.json(200, core.wire.ServerMsg.CommandOk { req_id: "", seq: done.seq, events })
+}
+
 priv fn post_command(req: http.Request, inbox: HubInbox) -> http.Response needs { sql.Db, std.Log, std.sys.Clock } fails { core.store.StoreError } {
     let cmd = std.json.decode_bytes<core.domain.Command>(req.body_bytes()) catch {
         bad => return http.Response.error_json(400, "bad_command", bad.format()),
     }
-    // Someone who doesn't say who they are is nobody, and may only do what anyone may.
-    let actor = core.domain.PersonId.new((req.header("X-Actor-Id") ?? "").trim())
-    match try core.store.apply(cmd, .Some(actor)) {
+    match try core.store.apply(cmd, sender_of(req)) {
         .Ok(done) => {
             inbox.wake()
-            http.Response.json(200, core.wire.ServerMsg.CommandOk { req_id: "", seq: done.seq, events: done.events.clone() })
+            command_ok(req, done)?
         },
         .Err(core.store.StoreError.Domain(e)) => domain_error(e),
         .Err(e) => fail e,
@@ -249,7 +269,7 @@ priv fn use_secret(req: http.Request, inbox: HubInbox) -> http.Response needs { 
     match try core.store.set_secret(actor, id, body.value, body.used_by, body.notes) {
         .Ok(done) => {
             inbox.wake()
-            http.Response.json(200, core.wire.ServerMsg.CommandOk { req_id: "", seq: done.seq, events: done.events.clone() })
+            command_ok(req, done)?
         },
         .Err(core.store.StoreError.Domain(e)) => domain_error(e),
         .Err(e) => fail e,

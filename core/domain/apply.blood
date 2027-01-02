@@ -37,6 +37,8 @@ pub fn has_reacted(reactions: [Reaction], emoji: str, person_id: PersonId) -> bo
 
 pub fn apply_event(mut snap: Snapshot, ev: Event) {
     match ev {
+        Event.Hidden => {},
+
         Event.WorkspaceCreated { id, parent_id, name, private } => {
             let ws = Workspace {
                 id: id.clone(),
@@ -143,6 +145,15 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
             snap.people.insert(id.clone(), move p)
         },
 
+        Event.PersonRemoved { id } => {
+            if snap.people.get_cloned(id) is .Some(p) { snap.people.insert(id.clone(), Person { active: false, ..p }) }
+            for g in snap.groups.values_view().to_vec() {
+                if !g.member_ids.contains(id) { continue }
+                snap.groups.insert(g.id.clone(), Group { member_ids: [m.clone() for m in g.member_ids if m != id], ..g.clone() })
+            }
+            snap.grants.retain { g => g.subject != .Person(id.clone()) }
+        },
+
         Event.GroupCreated { id, name } => {
             let g = Group { id: id.clone(), name: name.clone(), member_ids: [] }
             snap.groups.insert(id.clone(), move g)
@@ -224,6 +235,16 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
                     snap.things.insert(d.thing_id.clone(), Thing { name: name.clone(), ..t })
                 }
                 snap.devices.insert(id.clone(), Device { name: name.clone(), ..d })
+            }
+        },
+
+        Event.DeviceRemoved { id } => {
+            if snap.devices.remove(id) is .Some(d) {
+                let _ = snap.things.remove(d.thing_id)
+                snap.grants.retain { g => g.target != .Thing(d.thing_id.clone()) }
+                for c in snap.thing_comments.values_view().to_vec() {
+                    if c.thing_id == d.thing_id { let _ = snap.thing_comments.remove(c.id) }
+                }
             }
         },
 

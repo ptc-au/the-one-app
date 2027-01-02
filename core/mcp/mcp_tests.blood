@@ -546,7 +546,9 @@ test "an agent delegates to a child thread that starts with its prompt, or to no
             assert delegate_from(who, thread, "{\"title\":\"T\",\"prompt\":\"P\"$rest}") is .Err(text) && text.contains(why)
         }
         // The thread isn't left behind when its prompt is refused.
-        assert delegate_from("ed", .Some("plan"), "{\"title\":\"T\",\"prompt\":\"\"}") is .Err(_)
+        for blank in ["", "  ", "\\n\\t "] {
+            assert delegate_from("ed", .Some("plan"), "{\"title\":\"T\",\"prompt\":\"$blank\"}") is .Err(why) && why.contains("prompt")
+        }
         assert core.store.head_seq()? == before
 
         for (rest, wanted) in [(",\"branch\":\"fix/it\"", "fix/it"), ("", "one/thread-")] {

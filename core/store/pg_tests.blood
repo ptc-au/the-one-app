@@ -613,7 +613,7 @@ test "Postgres refuses opening newer database schema version 999 without modifyi
 }
 
 @tag("pg")
-test "all 50 event types match pure replay step-by-step on Postgres 17 and outbox drains and prunes cleanly" {
+test "all event types match pure replay step-by-step on Postgres 17 and outbox drains and prunes cleanly" {
     provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, crypto.Unaudited, tls.Disabled } {
         let .Some(url) = std.sys.Env.var("ONE_PG_URL") else {
             std.test.fail_msg("ONE_PG_URL must be set to run @tag(\"pg\") tests")

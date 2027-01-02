@@ -261,3 +261,29 @@ test "DST fall-back does not double-fire a cron schedule, and disabling an agent
     })?
     assert cancel_actions == [Action.Cancel { turn_id: turn.id.clone() }]
 }
+
+test "a prompt that came while a runner was away still starts a turn when a snapshot follows it" {
+    provide { std.sys.Clock.Fixed, std.tasks.PoolTasks, std.Log.Sim } {
+        let chores = std.sync.Channel.unbounded<Chore>()
+        defer std.sync.Channel.release(move chores)
+        let signals = Signals.new()
+        defer signals.release()
+        let machine = MachineUpdates.new()
+        defer machine.release()
+        let w = World.new()?
+        let before = w.snapshot.clone()
+        let said: core.domain.Event = .MessageAppended {
+            id: core.domain.MessageId.new("m-1"), thread_id: chat(), author_id: .Some(ada()), role: "user", content: "Go", parts: [], seq: 1,
+        }
+        core.domain.apply_event(mut w.snapshot, said)
+        let config = RunnerConfig { base_url: "http://a.example", token: "", device_id: core.domain.DeviceId.new(LAPTOP), workdir: "/w" }
+        let desk = Desk.new(config.device_id, "r")
+        let _ = desk.hear(.Snapshot { seq: w.seq, snapshot: before }, chores, signals, machine)
+        let _ = desk.hear(.EventBatch { events: [core.domain.SequencedEvent { seq: w.seq + 1, event: said }] }, chores, signals, machine)
+        let _ = desk.hear(.Snapshot { seq: w.seq + 1, snapshot: w.snapshot }, chores, signals, machine)
+        desk.catch_up(config, chores, signals, machine)
+        let started: u64 = 0
+        while chores.try_recv() is .Ok(chore) { if chore is .Run(turn) && turn.text.ends_with("Go") { started += 1 } }
+        assert started == 1
+    }
+}

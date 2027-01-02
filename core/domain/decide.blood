@@ -360,15 +360,16 @@ pub fn decide(snap: Snapshot, cmd: Command, now_ms: i64 = 0i64) -> Result<Decisi
 }
 
 /// `prompt` is what a run sends again: the first thing that a person said for a schedule, and the last one for a retry.
-/// `actor` is who asks for a command that doesn't say so itself. Without one, this process asks, and not a person.
+/// `actor` is who asks for it.
 pub fn decide_with_message_context(
     snap: Snapshot,
     cmd: Command,
     msg_ctx: Option<MessageContext>,
     now_ms: i64 = 0i64,
     prompt: Option<Message> = .None,
-    actor: Option<PersonId> = .None,
+    actor: Actor = .Server,
 ) -> Result<Decision, DomainError> {
+    check_command_access(snap, cmd, actor)?
     match cmd {
         Command.CreateWorkspace { id, parent_id, name, private } => {
             require_id(id.as_str(), "id")?
@@ -386,7 +387,7 @@ pub fn decide_with_message_context(
                 },
             ]
             // Nobody else gives its maker a role in a private workspace, because it inherits none but Admin.
-            if private && actor is .Some(maker) && snap.people.contains(maker) {
+            if private && actor.person() is .Some(maker) {
                 events.push(Event.RoleGrantSet { target: .Workspace(id.clone()), subject: .Person(maker.clone()), role: .Admin })
             }
             let effects: Vec<OutboxEffect> = [
@@ -561,7 +562,7 @@ pub fn decide_with_message_context(
             .Ok(decision_new(move events, move effects))
         },
 
-        Command.MoveThing { id, workspace_id } => move_thing(snap, id, workspace_id, actor, now_ms),
+        Command.MoveThing { id, workspace_id } => move_thing(snap, id, workspace_id, now_ms),
 
         Command.ArchiveThing { id } => {
             let .Some(existing) = snap.things.get_view(id) else {
@@ -629,7 +630,7 @@ pub fn decide_with_message_context(
             if !snap.groups.contains(group_id) {
                 return .Err(DomainError.GroupNotFound { id: group_id.clone() })
             }
-            if !snap.people.contains(person_id) {
+            if !is_active(snap, person_id) {
                 return .Err(DomainError.PersonNotFound { id: person_id.clone() })
             }
             let events: Vec<Event> = [
@@ -691,7 +692,7 @@ pub fn decide_with_message_context(
             }
             match subject {
                 GrantSubject.Person(pid) => {
-                    if !snap.people.contains(pid) {
+                    if !is_active(snap, pid) {
                         return .Err(DomainError.PersonNotFound { id: pid.clone() })
                     }
                 },
@@ -715,53 +716,14 @@ pub fn decide_with_message_context(
             .Ok(decision_new(move events, move effects))
         },
 
-        Command.EnrollDevice { id, owner_id, workspace_id, thing_id, name, platform, capabilities, iroh_endpoint_id } => {
-            require_id(id.as_str(), "id")?
-            require_name(name, "name")?
-            require_id(iroh_endpoint_id, "iroh_endpoint_id")?
-            if (platform == DevicePlatform.IOS || platform == DevicePlatform.Android) && capabilities.run_harness {
-                return .Err(DomainError.InvalidPayload {
-                    reason: "mobile devices (ios/android) cannot enable run_harness",
-                })
-            }
-            if snap.devices.contains(id) {
-                return .Err(DomainError.DeviceAlreadyExists { id: id.clone() })
-            }
-            if owner_id is .Some(pid) && !snap.people.contains(pid) {
-                return .Err(DomainError.PersonNotFound { id: pid.clone() })
-            }
-            for existing_id in snap.devices.keys_view() {
-                let .Some(dev) = snap.devices.get_view(existing_id) else { continue }
-                if dev.iroh_endpoint_id == iroh_endpoint_id {
-                    return .Err(DomainError.DuplicateIrohEndpoint {
-                        endpoint_id: iroh_endpoint_id.clone(),
-                    })
-                }
-            }
-            let ws_id = workspace_id.clone() ?? WorkspaceId.global()
-            if actor is .Some(person) {
-                require_participant(snap, person, ws_id, .WorkspaceNotFound { id: ws_id.clone() })?
-            }
-            require_active_workspace(snap, ws_id)?
-            if thing_id is .Some(tid) { require_id(tid.as_str(), "thing_id")? }
-            let tid = thing_id.clone() ?? ThingId.for_device(id)
-            if snap.things.contains(tid) { return .Err(DomainError.ThingAlreadyExists { id: tid }) }
-            .Ok(decision_new([
-                Event.DeviceEnrolled {
-                    id: id.clone(),
-                    owner_id: owner_id.clone(),
-                    workspace_id: ws_id.clone(),
-                    thing_id: tid,
-                    name: name.clone(),
-                    platform,
-                    capabilities,
-                    iroh_endpoint_id: iroh_endpoint_id.clone(),
-                },
-            ], [
-                OutboxEffect.NotifyWorkspaceChanged { workspace_id: ws_id },
-                OutboxEffect.NotifyDeviceEnrolled { device_id: id.clone(), iroh_endpoint_id: iroh_endpoint_id.clone() },
-            ]))
-        },
+        Command.EnrollDevice { id, owner_id, workspace_id, thing_id, name, platform, capabilities, iroh_endpoint_id } =>
+            enroll(snap, id, owner_id, workspace_id, thing_id, name, platform, capabilities, iroh_endpoint_id),
+
+        Command.Join { person_id, name, email, device_id, device_name, platform, capabilities, iroh_endpoint_id, workspace_id } =>
+            join(snap, person_id, name, email, device_id, device_name, platform, capabilities, iroh_endpoint_id, workspace_id),
+
+        Command.RemovePerson { id } => remove_person(snap, id, now_ms),
+        Command.RemoveDevice { id } => remove_device(snap, id, now_ms),
 
         Command.RenameDevice { id, name } => {
             require_name(name, "name")?
@@ -796,7 +758,7 @@ pub fn decide_with_message_context(
             if snap.threads.contains(id) {
                 return .Err(DomainError.ThreadAlreadyExists { id: id.clone() })
             }
-            if !snap.people.contains(actor_id) {
+            if !is_active(snap, actor_id) {
                 return .Err(DomainError.PersonNotFound { id: actor_id.clone() })
             }
             require_active_workspace(snap, workspace_id)?
@@ -868,11 +830,12 @@ pub fn decide_with_message_context(
             }
             let ws_id = thread.workspace_id.clone()
             require_active_workspace(snap, ws_id)?
-            if actor_id is .Some(pid) && !snap.people.contains(pid) {
+            if actor_id is .Some(pid) && !is_active(snap, pid) {
                 return .Err(DomainError.PersonNotFound { id: pid.clone() })
             }
             if device_id is .Some(did) {
-                is_device_usable(snap, did, actor_id, ws_id)?
+                let asker = if actor_id.is_some() { actor_id.clone() } else { actor.person() }
+                is_device_usable(snap, did, asker, ws_id)?
             }
             let (final_effort, final_opts): (Option<str>, Option<Map<str, str>>) = match model_options {
                 .Some(raw_opts) => {
@@ -897,8 +860,7 @@ pub fn decide_with_message_context(
                 (harness.clone(), "harness"), (model.clone(), "model"), (branch.clone(), "branch"), (worktree_path.clone(), "worktree_path"),
             ])?
             require_branch(branch)?
-            let has_person_actor = actor_id.is_some() || (actor is .Some(p) && !p.as_str().is_empty())
-            let trusted_runner = !has_person_actor && (branch.is_some() || thread.branch.is_some())
+            let trusted_runner = actor_id.is_none() && actor.person().is_none() && (branch.is_some() || thread.branch.is_some())
             require_safe_worktree_path(snap, worktree_path, thread.parent_thread_id, trusted_runner)?
             if branch.is_some() || device_id.is_some() || worktree_path.is_some() {
                 let device_changed = device_id.is_some() && device_id != thread.device_id
@@ -1011,7 +973,7 @@ pub fn decide_with_message_context(
             let .Some(again) = prompt else { return .Err(DomainError.EmptyField { field: "prompt" }) }
             if thread.device_id is .Some(did) {
                 // It runs for the prompt's author, and someone else may have asked for it.
-                if actor.is_some() { require_device_access(snap, did, actor, thread.workspace_id)? }
+                if actor.person() is .Some(asker) { require_device_access(snap, did, .Some(asker), thread.workspace_id)? }
                 require_device_access(snap, did, again.author_id, thread.workspace_id)?
             }
             let .Some(ctx) = msg_ctx else { return .Err(DomainError.MissingMessageContext) }
@@ -1054,7 +1016,7 @@ pub fn decide_with_message_context(
                 return .Err(DomainError.ThreadArchived { id: thread_id.clone() })
             }
             require_active_workspace(snap, thread.workspace_id)?
-            if author_id is .Some(pid) && !snap.people.contains(pid) {
+            if author_id is .Some(pid) && !is_active(snap, pid) {
                 return .Err(DomainError.PersonNotFound { id: pid.clone() })
             }
             // What a person says starts a turn, so the device may have moved out of reach since the thread got it. One that is
@@ -1089,7 +1051,7 @@ pub fn decide_with_message_context(
             .Ok(decision_new(move events, move effects))
         },
 
-        Command.MoveThread { id, workspace_id } => move_thread(snap, id, workspace_id, actor, now_ms),
+        Command.MoveThread { id, workspace_id } => move_thread(snap, id, workspace_id, now_ms),
 
         Command.ArchiveThread { id } => {
             let .Some(thread) = snap.threads.get_view(id) else {
@@ -1182,7 +1144,7 @@ pub fn decide_with_message_context(
             }
             let channel = require_open_channel(snap, channel_id)?
             if author_id.is_none() && agent_thing_id.is_none() { return .Err(DomainError.EmptyField { field: "author_id" }) }
-            if author_id is .Some(pid) && !snap.people.contains(pid) {
+            if author_id is .Some(pid) && !is_active(snap, pid) {
                 return .Err(DomainError.PersonNotFound { id: pid.clone() })
             }
             if agent_thing_id is .Some(tid) { require_agent(snap, tid, channel.workspace_id)? }
@@ -1216,7 +1178,7 @@ pub fn decide_with_message_context(
         Command.ToggleReaction { channel_id, message_id, emoji, person_id } => {
             require_short_text(emoji, "emoji", MAX_EMOJI_BYTES)?
             let _ = require_open_channel(snap, channel_id)?
-            if !snap.people.contains(person_id) { return .Err(DomainError.PersonNotFound { id: person_id.clone() }) }
+            if !is_active(snap, person_id) { return .Err(DomainError.PersonNotFound { id: person_id.clone() }) }
             let .Some(ctx) = msg_ctx else { return .Err(DomainError.MissingMessageContext) }
             if !ctx.message_exists { return .Err(DomainError.ChannelMessageNotFound { id: message_id.clone() }) }
             let events: Vec<Event> = [

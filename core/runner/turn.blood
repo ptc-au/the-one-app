@@ -29,7 +29,7 @@ priv fn work(
             },
             .RecoverWakeups(thread) => {
                 let messages = provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
-                    core.client.fetch_messages(config.base_url, config.token, thread) catch {
+                    core.client.fetch_messages(config.base_url, config.token, .Runner(config.device_id.clone()), thread) catch {
                         e => {
                             let why = "$e"
                             std.Log.warn("core.runner.recover_wakeups_failed", [.Str("thread", thread.as_str()), .Str("error", why)])
@@ -132,20 +132,21 @@ priv fn reason_of(e: core.harness.HarnessError) -> str {
 /// The turn with everything its agent has to know in the prompt, plus whether any requested prior-transcript handoff
 /// succeeded. A mention gets what was said in its thread so far, and a fresh session recovering prior history gets a
 /// bounded, redacted transcript handoff.
-priv fn with_thread(config: RunnerConfig, turn: Turn) -> (Turn, bool)
+fn with_thread(config: RunnerConfig, turn: Turn) -> (Turn, bool)
     needs { http.HostLookup, tls.Tls, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
     fails { core.client.LinkError }
 {
+    let reader: core.domain.Actor = .Runner(config.device_id.clone())
     if turn.mention is .Some(mention) {
         if mention.scheduled { return (Turn { text: mention_prompt(mention, turn.text, []), ..turn.clone() }, true) }
         return provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
-            let said = core.client.fetch_channel_thread(config.base_url, config.token, mention.channel_id, mention.root_id)?
+            let said = core.client.fetch_channel_thread(config.base_url, config.token, reader, mention.channel_id, mention.root_id)?
             (Turn { text: mention_prompt(mention, turn.text, said), ..turn.clone() }, true)
         }
     }
     if turn.include_prior_transcript && turn.resume_driver_id.is_none() {
         let messages = provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
-            core.client.fetch_messages(config.base_url, config.token, turn.thread_id) catch {
+            core.client.fetch_messages(config.base_url, config.token, reader, turn.thread_id) catch {
                 e => {
                     let why = "$e"
                     std.Log.warn("core.runner.handoff_fetch_failed", [.Str("thread", turn.thread_id.as_str()), .Str("error", why)])

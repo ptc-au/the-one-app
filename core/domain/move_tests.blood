@@ -20,7 +20,7 @@ priv fn role_in(place: str, who: str, role: Role) -> Command {
 }
 
 priv fn as_person(snap: Snapshot, who: str, cmd: Command) -> Result<Decision, DomainError> {
-    decide_with_message_context(snap, cmd, .None, 7, .None, .Some(PersonId.new(who)))
+    decide_with_message_context(snap, cmd, .None, 7, .None, .Person(PersonId.new(who)))
 }
 
 priv fn note_to(place: str) -> Command { .MoveThing { id: ThingId.new("note"), workspace_id: WorkspaceId.new(place) } }
@@ -111,7 +111,7 @@ test "a device is enrolled only by who takes part where it goes, and the root is
     decide_and_apply(mut snap, network_role("vic", .Viewer))?
     for place in [Option<WorkspaceId>.Some(root.clone()), .None] {
         let phone: Command = .EnrollDevice {
-            id: DeviceId.new("phone"), owner_id: .None, workspace_id: place.clone(), thing_id: .None,
+            id: DeviceId.new("phone"), owner_id: .Some(PersonId.new("vic")), workspace_id: place.clone(), thing_id: .None,
             name: "Phone", platform: .IOS, capabilities: DeviceCapabilities.mobile(), iroh_endpoint_id: "ep-phone",
         }
         assert as_person(snap, "vic", phone) == .Err(.ParticipantRequired { workspace_id: root.clone() })

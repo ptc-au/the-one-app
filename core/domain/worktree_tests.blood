@@ -70,7 +70,7 @@ test "duplicate worktree branch on same device is rejected, spoofed worktree_pat
     assert decide_with_message_context(snap, .ConfigureThread {
         thread_id: t1.clone(), actor_id: .None, device_id: .None, harness: .None, model: .None,
         worktree_path: .Some(spoof.clone()),
-    }, .None, 0, .None, .Some(ada.clone())) is .Err(.InvalidPayload { .. })
+    }, .None, 0, .None, .Person(ada.clone())) is .Err(.InvalidPayload { .. })
 
     // Trusted runner (actor_id: .None, actor: .None) CAN set worktree_path inside WORKTREES_DIR.
     let real_wt = "/data/$WORKTREES_DIR/space/t1"

@@ -467,6 +467,8 @@ priv fn delegate(args: ThreadDelegateArgs, ctx: McpContext) -> mcp.Tool.Result n
         return mcp.Tool.Result.error("parent_thread_id is required")
     }
     let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
+    // The child would count as busy forever, because a blank prompt starts no turn.
+    if args.prompt.trim().is_empty() { return mcp.Tool.Result.error("prompt can't be empty") }
     let parent_id = core.domain.ThreadId.new(parent_str)
     let snap = core.store.load_snapshot() catch { e => return err_store(e) }
     require_thread(snap, actor, parent_id, .Editor) catch { e => return mcp.Tool.Result.error(e.why) }
@@ -544,7 +546,7 @@ priv fn delegate(args: ThreadDelegateArgs, ctx: McpContext) -> mcp.Tool.Result n
         core.domain.Command.AppendMessage {
             id: core.domain.MessageId.new(id),
             thread_id: thread_id.clone(),
-            author_id: .Some(actor),
+            author_id: .Some(actor.clone()),
             role: "user",
             content: args.prompt.clone(),
             parts: [],
@@ -554,7 +556,7 @@ priv fn delegate(args: ThreadDelegateArgs, ctx: McpContext) -> mcp.Tool.Result n
             thread_id,
             status: core.domain.ThreadStatus.Working,
         },
-    ]) catch {
+    ], .Agent(actor)) catch {
         e => {
             if is_idempotent && e is core.store.StoreError.Domain(.ThreadAlreadyExists { .. }) {
                 return ok_json(DelegatedReply { thread_id: id, seq: 0 })
@@ -617,14 +619,12 @@ pub fn dispatch_tool(
         }
         let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
         let parent_id = core.domain.WorkspaceId.new(args.parent_id)
-        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
-        require_workspace(snap, actor, parent_id, .Editor) catch { e => return mcp.Tool.Result.error(e.why) }
         let res = core.store.apply(core.domain.Command.CreateWorkspace {
             id: core.domain.WorkspaceId.new(args.id),
             parent_id,
             name: args.name,
             private: args.private,
-        }, .Some(actor)) catch { e => return err_store(e) }
+        }, .Agent(actor)) catch { e => return err_store(e) }
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }
 
@@ -636,7 +636,7 @@ pub fn dispatch_tool(
         let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
         let snap = core.store.load_snapshot() catch { e => return err_store(e) }
         require_workspace(snap, actor, ws_id, .Viewer) catch { e => return mcp.Tool.Result.error(e.why) }
-        let things = core.domain.effective_things(snap, ws_id)
+        let things = core.domain.effective_things(core.domain.visible_to(snap, actor), ws_id)
         return ok_json(ThingsListReply { things: move things })
     }
 
@@ -650,8 +650,6 @@ pub fn dispatch_tool(
         }
         let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
         let ws_id = core.domain.WorkspaceId.new(args.workspace_id)
-        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
-        require_workspace(snap, actor, ws_id, .Editor) catch { e => return mcp.Tool.Result.error(e.why) }
         let res = core.store.apply(core.domain.Command.CreateThing {
             id: core.domain.ThingId.new(args.id),
             workspace_id: ws_id,
@@ -660,7 +658,7 @@ pub fn dispatch_tool(
             payload_json: args.payload_json,
             override_of: move ov,
             disabled: args.disabled,
-        }) catch { e => return err_store(e) }
+        }, .Agent(actor)) catch { e => return err_store(e) }
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }
 
@@ -670,14 +668,12 @@ pub fn dispatch_tool(
         }
         let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
         let thing_id = core.domain.ThingId.new(args.id)
-        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
-        require_thing(snap, actor, thing_id, .Editor) catch { e => return mcp.Tool.Result.error(e.why) }
         let res = core.store.apply(core.domain.Command.UpdateThing {
             id: thing_id,
             name: args.name,
             payload_json: args.payload_json,
             disabled: args.disabled,
-        }) catch { e => return err_store(e) }
+        }, .Agent(actor)) catch { e => return err_store(e) }
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }
 
@@ -689,7 +685,7 @@ pub fn dispatch_tool(
         let res = core.store.apply(core.domain.Command.MoveThing {
             id: core.domain.ThingId.new(args.id),
             workspace_id: core.domain.WorkspaceId.new(args.workspace_id),
-        }, .Some(actor)) catch { e => return err_store(e) }
+        }, .Agent(actor)) catch { e => return err_store(e) }
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }
 
@@ -748,8 +744,6 @@ pub fn dispatch_tool(
         }
         let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
         let ws_id = core.domain.WorkspaceId.new(args.workspace_id)
-        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
-        require_workspace(snap, actor, ws_id, .Participant) catch { e => return mcp.Tool.Result.error(e.why) }
         let dev: Option<core.domain.DeviceId> = match args.device_id {
             .Some(did) => .Some(core.domain.DeviceId.new(did)),
             .None => .None,
@@ -757,10 +751,10 @@ pub fn dispatch_tool(
         let res = core.store.apply(core.domain.Command.CreateThread {
             id: core.domain.ThreadId.new(args.id),
             workspace_id: ws_id,
-            actor_id: actor,
+            actor_id: actor.clone(),
             device_id: move dev,
             title: args.title,
-        }) catch { e => return err_store(e) }
+        }, .Agent(actor)) catch { e => return err_store(e) }
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }
 
@@ -773,15 +767,13 @@ pub fn dispatch_tool(
         }
         let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
         let thread_id = core.domain.ThreadId.new(sid_str)
-        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
-        require_thread(snap, actor, thread_id, .Participant) catch { e => return mcp.Tool.Result.error(e.why) }
         let dev: Option<core.domain.DeviceId> = match args.device_id {
             .Some(did) => .Some(core.domain.DeviceId.new(did)),
             .None => .None,
         }
         let res = core.store.apply(core.domain.Command.ConfigureThread {
             thread_id,
-            actor_id: .Some(actor),
+            actor_id: .Some(actor.clone()),
             device_id: move dev,
             harness: args.harness,
             model: args.model,
@@ -789,7 +781,7 @@ pub fn dispatch_tool(
             model_options: args.model_options,
             branch: args.branch,
             worktree_path: args.worktree_path,
-        }) catch { e => return err_store(e) }
+        }, .Agent(actor)) catch { e => return err_store(e) }
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }
 
@@ -802,7 +794,7 @@ pub fn dispatch_tool(
         let res = core.store.apply(core.domain.Command.MoveThread {
             id: core.domain.ThreadId.new(thread),
             workspace_id: core.domain.WorkspaceId.new(args.workspace_id),
-        }, .Some(actor)) catch { e => return err_store(e) }
+        }, .Agent(actor)) catch { e => return err_store(e) }
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }
 
@@ -835,7 +827,7 @@ pub fn dispatch_tool(
                 return mcp.Tool.Result.error("A thread can only cancel itself or its delegated descendants")
             }
         }
-        let res = core.store.apply(core.domain.Command.CancelThread { thread_id: target_id }) catch { e => return err_store(e) }
+        let res = core.store.apply(core.domain.Command.CancelThread { thread_id: target_id }, .Agent(actor)) catch { e => return err_store(e) }
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }
 
@@ -852,16 +844,14 @@ pub fn dispatch_tool(
         }
         let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
         let thread_id = core.domain.ThreadId.new(sid_str)
-        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
-        require_thread(snap, actor, thread_id, .Participant) catch { e => return mcp.Tool.Result.error(e.why) }
         let res = core.store.apply(core.domain.Command.AppendMessage {
             id: core.domain.MessageId.new(args.message_id),
             thread_id,
-            author_id: .Some(actor),
+            author_id: .Some(actor.clone()),
             role: args.role,
             content: args.content,
             parts: [args.part],
-        }) catch { e => return err_store(e) }
+        }, .Agent(actor)) catch { e => return err_store(e) }
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }
 
@@ -885,15 +875,13 @@ pub fn dispatch_tool(
         }
         let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
         let ws_id = core.domain.WorkspaceId.new(args.workspace_id)
-        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
-        require_workspace(snap, actor, ws_id, .Editor) catch { e => return mcp.Tool.Result.error(e.why) }
         let res = core.store.apply(core.domain.Command.CreateChannel {
             id: core.domain.ChannelId.new(args.id),
             workspace_id: ws_id,
             name: args.name,
             topic: args.topic,
             private: args.private,
-        }) catch { e => return err_store(e) }
+        }, .Agent(actor)) catch { e => return err_store(e) }
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }
 
@@ -903,23 +891,20 @@ pub fn dispatch_tool(
         }
         let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
         let channel_id = core.domain.ChannelId.new(args.channel_id)
-        let snap = core.store.load_snapshot() catch { e => return err_store(e) }
-        require_channel(snap, actor, channel_id, .Participant) catch { e => return mcp.Tool.Result.error(e.why) }
         let parent: Option<core.domain.ChannelMessageId> = match args.parent_id {
             .Some(id) => .Some(core.domain.ChannelMessageId.new(id)),
             .None => .None,
         }
         let agent = posting_agent(ctx, args.agent_thing_id) catch { e => return mcp.Tool.Result.error(e.why) }
-        if agent is .Some(id) { require_thing(snap, actor, id, .Viewer) catch { e => return mcp.Tool.Result.error(e.why) } }
         let res = core.store.apply(core.domain.Command.PostChannelMessage {
             id: core.domain.ChannelMessageId.new(args.message_id),
             channel_id,
             parent_id: move parent,
-            author_id: .Some(actor),
+            author_id: .Some(actor.clone()),
             agent_thing_id: move agent,
             content: args.content,
             parts: [],
-        }) catch { e => return err_store(e) }
+        }, .Agent(actor)) catch { e => return err_store(e) }
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }
 
@@ -951,10 +936,10 @@ pub fn dispatch_tool(
         let res = core.store.apply(core.domain.Command.AddThingComment {
             id: core.domain.ThingCommentId.new(args.id),
             thing_id: core.domain.ThingId.new(args.thing_id),
-            actor_id: actor,
+            actor_id: actor.clone(),
             quote: args.quote,
             body: args.body,
-        }) catch { e => return err_store(e) }
+        }, .Agent(actor)) catch { e => return err_store(e) }
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }
 
@@ -965,9 +950,9 @@ pub fn dispatch_tool(
         let actor = acting(ctx) catch { e => return mcp.Tool.Result.error(e.why) }
         let res = core.store.apply(core.domain.Command.ResolveThingComment {
             comment_id: core.domain.ThingCommentId.new(args.comment_id),
-            actor_id: actor,
+            actor_id: actor.clone(),
             resolved: args.resolved,
-        }) catch { e => return err_store(e) }
+        }, .Agent(actor)) catch { e => return err_store(e) }
         return ok_json(AppliedReply { seq: res.seq, events_count: res.events.len() })
     }
 

@@ -30,7 +30,7 @@ fn Movable.command(what: Movable, to: core.domain.WorkspaceId) -> core.domain.Co
 fn App.can_move(app: App, network: core.client.NetworkId, what: Movable, to: core.domain.WorkspaceId) -> bool {
     let .Some(net) = app.state.network(network) else { return false }
     net.connected
-        && core.domain.decide_with_message_context(net.snapshot(), what.command(to), .None, 0, .None, .Some(net.person_id.clone())) is .Ok(done)
+        && core.domain.decide_with_message_context(net.snapshot(), what.command(to), .None, 0, .None, .Person(net.person_id.clone())) is .Ok(done)
         && !done.events.is_empty()
 }
 
