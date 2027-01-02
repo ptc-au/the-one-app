@@ -118,28 +118,38 @@ pub fn run_network_on(machine: MachineUpdates, config: RunnerConfig, stopping: s
         std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
     }
 {
+    let _ = run_network_checking_replaced(machine, config, stopping)
+}
+
+/// Like `run_network_on`, returning `true` when the runner exited because a newer runner replaced this device on the server.
+fn run_network_checking_replaced(machine: MachineUpdates, config: RunnerConfig, stopping: std.sync.Atomic<bool>) -> bool
+    needs {
+        http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
+        std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+    }
+{
     if config.data_dir.is_empty() {
-        serve_network(machine, config, stopping)
-        return
+        return serve_network(machine, config, stopping)
     }
     match take_turf(config, stopping) catch {
         std.sys.IoError { path, kind } => {
             // Two runners are better than none, and the server lets only the newest one work.
             std.Log.warn("core.runner.no_lock", [.Str("path", path), .Str("error", kind.message())])
-            serve_network(machine, config, stopping)
-            return
+            return serve_network(machine, config, stopping)
         },
     } {
         .Some(turf) => {
-            serve_network(machine, config, stopping)
+            let replaced = serve_network(machine, config, stopping)
             turf.leave()
+            replaced
         },
-        .None => {},
+        .None => false,
     }
 }
 
 /// Keeps this computer online in one network and runs its threads. The server marks it offline when the connection ends.
-priv fn serve_network(machine: MachineUpdates, config: RunnerConfig, stopping: std.sync.Atomic<bool>)
+/// Returns `true` when the runner exited because a newer runner replaced it on the server.
+priv fn serve_network(machine: MachineUpdates, config: RunnerConfig, stopping: std.sync.Atomic<bool>) -> bool
     needs {
         http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net,
         std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
@@ -195,6 +205,7 @@ priv fn log_link(config: RunnerConfig, what: str, e: core.client.LinkError) need
 }
 
 /// Connects, and connects again whenever the connection ends. Turns go on without one.
+/// Returns `true` if the server reported `LinkError.Replaced`.
 priv fn keep_connected(
     config: RunnerConfig,
     runner_id: str,
@@ -205,7 +216,7 @@ priv fn keep_connected(
     updater: Updater,
     machine: MachineUpdates,
     stopping: std.sync.Atomic<bool>,
-)
+) -> bool
     needs {
         http.HostLookup, tls.Tls, std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock,
         std.sys.Random, std.sys.TlsRoots,
@@ -230,7 +241,7 @@ priv fn keep_connected(
                 if ended is .Err(e) {
                     log_link(config, "connection", e)
                     // Connecting again would only take the device from the newer one.
-                    if e == .Replaced { return }
+                    if e == .Replaced { return true }
                 }
                 desk.sync.disconnected()
                 desk.resync_in_flight = false
@@ -246,9 +257,10 @@ priv fn keep_connected(
         let until = now + delay_ns
         while !desk.is_done() && std.sys.Clock.now() < until {
             desk.catch_up_with_workers(chores, signals, machine, reports, stopping)
-            std.tasks.sleep(std.time.nanos(LISTEN_MS * 1_000_000)) catch { std.tasks.Cancelled { .. } => return }
+            std.tasks.sleep(std.time.nanos(LISTEN_MS * 1_000_000)) catch { std.tasks.Cancelled { .. } => return false }
         }
     }
+    false
 }
 
 priv fn random_u64() -> u64 needs { std.sys.Random } {
@@ -476,8 +488,9 @@ fn Desk.check_schedules(mut d: Desk, chores: std.sync.Channel<Chore>, signals: S
     let online = d.sync.snapshot.devices.get_view(d.coordinator.device_id) is .Some(device) && device.online
     if !online { return }
     if d.checked_minute is .Some(last) {
-        // Reset on any backward clock jump (> 1 min, e.g. NTP step) so schedules don't stall;
-        // the server deduplicates already-fired slots via ScheduleAlreadyFired.
+        // Reset on backward NTP clock steps (> 1 min) so schedules that have not yet recorded a future-minute
+        // fire can recover instead of stalling, while server-side ScheduleAlreadyFired prevents duplicate fires
+        // for already-recorded minutes.
         if minute < last - 1 {
             d.checked_minute = .None
         } else if minute <= last {

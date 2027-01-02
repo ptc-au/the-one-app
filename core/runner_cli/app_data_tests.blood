@@ -31,108 +31,143 @@ test "the runner finds the networks that the app has joined, also while the app 
     }
 }
 
-test "rotating invite_token or device_id in networks.db reaps old runner, and finished Replaced tasks are reaped" {
+test "reap_runners is scope-safe beside a slow stopping runner, and Replaced runners stay idle until config rotates" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let temp = std.test.TempDir.with_prefix("one-app-rotate")?
         defer temp.close_quiet()
         let dir = temp.path().clone()
         let base = core.runner.RunnerConfig { base_url: "", token: "", device_id: core.domain.DeviceId.new(""), workdir: "/work", data_dir: dir.clone() }
-        let url = "https://one.example.com"
+        let url_a = "https://a.example.com"
+        let url_b = "https://b.example.com"
         provide { sql.sqlite.Open("$dir/networks.db", .{}) } {
             core.client.migrate_cache()?
-            core.client.save_network(saved(url, "tok-1", "laptop-1"))?
+            core.client.save_network(saved(url_a, "tok-1", "laptop-1"))?
+            core.client.save_network(saved(url_b, "tok-b", "laptop-b"))?
         }
 
         let jobs = std.sync.Channel.unbounded<std.sync.Shared<core.runner.Job>>()
         defer std.sync.Channel.close_drain(move jobs) { move job => std.sync.Shared.release(move job) }
-        let hold1 = std.sync.Channel.unbounded<()>()
-        defer std.sync.Channel.release(move hold1)
-        let hold2 = std.sync.Channel.unbounded<()>()
-        defer std.sync.Channel.release(move hold2)
-        let replaced_done = std.sync.Channel.unbounded<()>()
-        defer std.sync.Channel.release(move replaced_done)
+        let hold_slow_a = std.sync.Channel.unbounded<()>()
+        defer std.sync.Channel.release(move hold_slow_a)
+        let hold_healthy_b = std.sync.Channel.unbounded<()>()
+        defer std.sync.Channel.release(move hold_healthy_b)
+        let hold_new_a = std.sync.Channel.unbounded<()>()
+        defer std.sync.Channel.release(move hold_new_a)
+        let slow_a_exited = std.sync.Channel.unbounded<()>()
+        defer std.sync.Channel.release(move slow_a_exited)
+        let replaced_exited = std.sync.Channel.unbounded<()>()
+        defer std.sync.Channel.release(move replaced_exited)
+        let healthy_b_cancelled = std.sync.Atomic.new<bool>(false)
+
         scope {
             let runners = Vec.new_linear<core.runner.LocalRunner>()
             defer {
-                hold1.close()
-                hold2.close()
+                hold_slow_a.close()
+                hold_healthy_b.close()
+                hold_new_a.close()
                 core.runner.stop_runners(move runners, 500i64)
             }
 
-            // Spawn initial runner from networks.db.
+            // Spawn initial runners for network A (slow to stop) and network B (healthy sibling in same scope).
             let configs1 = joined_networks(base)?
-            assert configs1.len() == 1
-            for config in configs1 {
-                if !core.runner.has_runner(runners.view_linear(), config) {
-                    let job = core.runner.post_job(jobs, config)
-                    let task = fork {
-                        if (try jobs.recv()) is .Ok(got) {
-                            match try hold1.recv() {
-                                .Ok(_) | .Err(_) => {},
-                            }
-                            std.sync.Shared.release(move got)
-                        }
-                    }
-                    runners.push_linear(core.runner.LocalRunner.new(move job, move task))
+            assert configs1.len() == 2
+            let job_a = core.runner.post_job(jobs, configs1[0])
+            let task_a = fork {
+                if (try jobs.recv()) is .Ok(got) {
+                    match try hold_slow_a.recv() { .Ok(_) | .Err(_) => {} }
+                    std.sync.Shared.release(move got)
+                }
+                let _ = slow_a_exited.send(())
+            }
+            runners.push_linear(core.runner.LocalRunner.new(move job_a, move task_a))
+
+            let job_b = core.runner.post_job(jobs, configs1[1])
+            let task_b = fork {
+                if (try jobs.recv()) is .Ok(got) {
+                    match try hold_healthy_b.recv() { .Ok(_) | .Err(_) => {} }
+                    if std.tasks.scope_cancelled() { healthy_b_cancelled.store(true, .Release) }
+                    std.sync.Shared.release(move got)
                 }
             }
-            assert runners.len() == 1
+            runners.push_linear(core.runner.LocalRunner.new(move job_b, move task_b))
+            assert runners.len() == 2
 
-            // Rotate invite_token in networks.db: old runner must be reaped and runners.len() stays 1.
+            // Rotate invite_token on network A while old A is still blocked in hold_slow_a.
+            // reap_runners MUST NOT cancel the shared scope (healthy B stays alive!), and new A starts cleanly.
             provide { sql.sqlite.Open("$dir/networks.db", .{}) } {
-                core.client.save_network(saved(url, "tok-2", "laptop-1"))?
+                core.client.save_network(saved(url_a, "tok-2", "laptop-1"))?
             }
             let configs2 = joined_networks(base)?
             runners = core.runner.keep_runners(move runners, [c.base_url.clone() for c in configs2], 200i64)
             for config in configs2 {
                 if core.runner.has_runner(runners.view_linear(), config) { continue }
-                hold1.close()
-                runners = core.runner.reap_runners(move runners, 200i64)
+                runners = core.runner.reap_runners(move runners)
                 let job = core.runner.post_job(jobs, config)
                 let task = fork {
                     if (try jobs.recv()) is .Ok(got) {
-                        match try hold2.recv() {
-                            .Ok(_) | .Err(_) => {},
-                        }
+                        got.with { it => it.mark_replaced() }
                         std.sync.Shared.release(move got)
                     }
+                    let _ = replaced_exited.send(())
                 }
                 runners.push_linear(core.runner.LocalRunner.new(move job, move task))
             }
-            assert runners.len() == 1
-            assert core.runner.has_runner(runners.view_linear(), configs2[0])
+            assert !std.tasks.scope_cancelled()
+            assert !healthy_b_cancelled.load(.Acquire)
+            assert core.runner.has_runner(runners.view_linear(), configs2[1])
+            // Old A is still winding down, so runners has [old A, healthy B, replaced A].
+            assert runners.len() == 3
 
-            // Rotate device_id in networks.db: old runner must be reaped and runners.len() stays 1.
+            // Now let old A finish cleanly and verify reap_runners joins & removes it without touching healthy B.
+            hold_slow_a.close()
+            let () = slow_a_exited.recv()?
+            let () = replaced_exited.recv()?
+            let until = std.sys.Clock.now() + 2_000_000_000u64
+            while runners.len() > 2 && std.sys.Clock.now() < until {
+                runners = core.runner.reap_runners(move runners)
+                if runners.len() > 2 { let _ = slow_a_exited.recv_timeout(1_000_000u64) }
+            }
+            assert runners.len() == 2
+            assert !std.tasks.scope_cancelled()
+            assert !healthy_b_cancelled.load(.Acquire)
+
+            // P1-3: The Replaced runner for A has finished with replaced=true. Across multiple CLI poll passes
+            // with unchanged config, it must NOT respawn and fight for the device!
+            for _ in 0..5 {
+                runners = core.runner.keep_runners(move runners, [c.base_url.clone() for c in configs2], 200i64)
+                for config in configs2 {
+                    assert core.runner.has_runner(runners.view_linear(), config)
+                }
+                assert runners.len() == 2
+            }
+
+            // Once device_id rotates in networks.db, has_runner marks the Replaced tombstone stopping=true and returns
+            // false, reap_runners immediately reaps the tombstone, and 1 fresh runner spawns.
             provide { sql.sqlite.Open("$dir/networks.db", .{}) } {
-                core.client.save_network(saved(url, "tok-2", "laptop-2"))?
+                core.client.save_network(saved(url_a, "tok-2", "laptop-2"))?
             }
             let configs3 = joined_networks(base)?
             runners = core.runner.keep_runners(move runners, [c.base_url.clone() for c in configs3], 200i64)
+            let respawned: u64 = 0
             for config in configs3 {
                 if core.runner.has_runner(runners.view_linear(), config) { continue }
-                hold2.close()
-                runners = core.runner.reap_runners(move runners, 200i64)
-                // Simulate a runner that exits immediately with LinkError.Replaced (stopping stays false).
+                runners = core.runner.reap_runners(move runners)
+                respawned += 1
                 let job = core.runner.post_job(jobs, config)
                 let task = fork {
                     if (try jobs.recv()) is .Ok(got) {
+                        match try hold_new_a.recv() { .Ok(_) | .Err(_) => {} }
                         std.sync.Shared.release(move got)
                     }
-                    let _ = replaced_done.send(())
                 }
                 runners.push_linear(core.runner.LocalRunner.new(move job, move task))
             }
-            assert runners.len() == 1
-
-            // Wait for the Replaced task to finish, then verify has_runner returns false and reap_runners removes it.
-            let () = replaced_done.recv()?
-            let until = std.sys.Clock.now() + 2_000_000_000u64
-            while core.runner.has_runner(runners.view_linear(), configs3[0]) && std.sys.Clock.now() < until {
-                let _ = replaced_done.recv_timeout(1_000_000u64)
-            }
-            assert !core.runner.has_runner(runners.view_linear(), configs3[0])
-            runners = core.runner.reap_runners(move runners, 200i64)
-            assert runners.len() == 0
+            assert respawned == 1
+            assert runners.len() == 2
+            assert core.runner.has_runner(runners.view_linear(), configs3[0])
+            assert core.runner.has_runner(runners.view_linear(), configs3[1])
+            assert !std.tasks.scope_cancelled()
+            assert !healthy_b_cancelled.load(.Acquire)
         }
     }
 }

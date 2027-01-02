@@ -1532,19 +1532,52 @@ test "Desk.is_done finishes within stop_turns_grace_ns when a worker never emits
     }
 }
 
-test "Outbox bounds streaming deltas while preserving terminal commands and paces reconnect bursts" {
+test "Outbox preserves finished text chunks and completed tool steps while coalescing same-call_id updates and pacing reconnects" {
     let outbox = Outbox.new("boot-1")
     let thread_a = core.domain.ThreadId.new("thread-a")
-    let thread_b = core.domain.ThreadId.new("thread-b")
 
-    // Thread A completes while offline: its final assistant message and terminal status must never be dropped.
+    // Turn 1 on thread_a: a 2-chunk (>64 KiB) finished reply, a running->completed tool step, a second distinct
+    // tool step, and terminal/critical commands.
+    let big_chunk = "x".repeat(65_536)
     outbox.push(.AppendMessage {
-        id: core.domain.MessageId.new("a-final"),
+        id: core.domain.MessageId.new("t1-chunk-1"),
         thread_id: thread_a.clone(),
         author_id: .None,
         role: "assistant",
-        content: "Final answer for A",
-        parts: [.Text { text: "Final answer for A" }],
+        content: big_chunk.clone(),
+        parts: [.Text { text: big_chunk.clone() }],
+    })
+    outbox.push(.AppendMessage {
+        id: core.domain.MessageId.new("t1-chunk-2"),
+        thread_id: thread_a.clone(),
+        author_id: .None,
+        role: "assistant",
+        content: "Second half of 128 KiB reply",
+        parts: [.Text { text: "Second half of 128 KiB reply" }],
+    })
+    outbox.push(.AppendMessage {
+        id: core.domain.MessageId.new("t1-step-1-run"),
+        thread_id: thread_a.clone(),
+        author_id: .None,
+        role: "assistant",
+        content: "",
+        parts: [.ToolCall { call_id: "call-1", name: "bash", status: "in_progress", summary: "Running", payload_json: "{}" }],
+    })
+    outbox.push(.AppendMessage {
+        id: core.domain.MessageId.new("t1-step-1-done"),
+        thread_id: thread_a.clone(),
+        author_id: .None,
+        role: "assistant",
+        content: "",
+        parts: [.ToolCall { call_id: "call-1", name: "bash", status: "completed", summary: "Done", payload_json: "{\"ok\":true}" }],
+    })
+    outbox.push(.AppendMessage {
+        id: core.domain.MessageId.new("t1-step-2-done"),
+        thread_id: thread_a.clone(),
+        author_id: .None,
+        role: "assistant",
+        content: "",
+        parts: [.ToolCall { call_id: "call-2", name: "read", status: "completed", summary: "Read", payload_json: "{}" }],
     })
     outbox.push(.SetThreadStatus { thread_id: thread_a.clone(), status: .Idle })
     outbox.push(.SetThreadDriverSession {
@@ -1574,64 +1607,83 @@ test "Outbox bounds streaming deltas while preserving terminal commands and pace
         parts: [.Text { text: "Done in channel" }],
     })
 
-    // Flood 2,000 streaming deltas on Thread B, followed by Thread B's final message and terminal status.
-    for i in 0u64..2_000 {
+    // Turn 2 on the SAME thread_a: 600 repeated running updates for call-3 followed by completed,
+    // plus 80 finished text messages to exercise multi-batch reconnect pacing.
+    for i in 0u64..600 {
         outbox.push(.AppendMessage {
-            id: core.domain.MessageId.new("b-delta-$i"),
-            thread_id: thread_b.clone(),
+            id: core.domain.MessageId.new("t2-step-3-$i"),
+            thread_id: thread_a.clone(),
             author_id: .None,
             role: "assistant",
-            content: "chunk $i",
-            parts: [.Text { text: "chunk $i" }],
+            content: "",
+            parts: [.ToolCall { call_id: "call-3", name: "build", status: "in_progress", summary: "line $i", payload_json: "{}" }],
         })
     }
     outbox.push(.AppendMessage {
-        id: core.domain.MessageId.new("b-final"),
-        thread_id: thread_b.clone(),
+        id: core.domain.MessageId.new("t2-step-3-done"),
+        thread_id: thread_a.clone(),
         author_id: .None,
         role: "assistant",
-        content: "Final answer for B",
-        parts: [.Text { text: "Final answer for B" }],
+        content: "",
+        parts: [.ToolCall { call_id: "call-3", name: "build", status: "completed", summary: "built", payload_json: "{}" }],
     })
-    outbox.push(.SetThreadStatus { thread_id: thread_b.clone(), status: .Idle })
+    for i in 0u64..80 {
+        outbox.push(.AppendMessage {
+            id: core.domain.MessageId.new("t2-text-$i"),
+            thread_id: thread_a.clone(),
+            author_id: .None,
+            role: "assistant",
+            content: "Finished paragraph $i",
+            parts: [.Text { text: "Finished paragraph $i" }],
+        })
+    }
+    outbox.push(.SetThreadStatus { thread_id: thread_a.clone(), status: .Idle })
 
-    // Outbox length stayed bounded to MAX_OUTBOX_LETTERS.
-    assert outbox.len() <= MAX_OUTBOX_LETTERS
+    // All 600 superseded in_progress updates for call-3 and the superseded in_progress update for call-1 were coalesced.
+    // Remaining letters: 9 from Turn 1 + 1 (call-3 completed) + 80 (Turn 2 text) + 1 (Turn 2 status) = 91.
+    assert outbox.len() == 91
 
-    // Drain in paced batches of MAX_OUTBOX_INFLIGHT, checking that reconnect pacing caps in-flight commands.
+    // First paced batch caps in-flight commands at MAX_OUTBOX_INFLIGHT (32).
     let first_batch: Vec<str> = []
     while outbox.next_paced(MAX_OUTBOX_INFLIGHT) is .Some(.Command { req_id, .. }) {
         first_batch.push(req_id)
     }
     assert first_batch.len() == MAX_OUTBOX_INFLIGHT
     assert outbox.in_flight() == MAX_OUTBOX_INFLIGHT
-    // Further next_paced returns None until at least one command is acked.
     assert outbox.next_paced(MAX_OUTBOX_INFLIGHT).is_none()
 
     // Simulate reconnect (send_again resets sent flags) and drain all commands in paced batches.
     outbox.send_again()
     assert outbox.in_flight() == 0
 
-    let saw_a_final = false
-    let saw_a_status = false
-    let saw_a_session = false
+    let saw_chunk1 = false
+    let saw_chunk2 = false
+    let saw_call1_done = false
+    let saw_call2_done = false
+    let saw_call3_done = false
+    let saw_in_progress = false
+    let saw_status: u64 = 0
+    let saw_session = false
     let saw_fire = false
     let saw_wakeup = false
     let saw_channel = false
-    let saw_b_final = false
-    let saw_b_status = false
+    let saw_t2_texts: u64 = 0
     let batches: u64 = 0
     while !outbox.is_empty() {
         let batch_ids: Vec<str> = []
         while outbox.next_paced(MAX_OUTBOX_INFLIGHT) is .Some(.Command { req_id, cmd }) {
             batch_ids.push(req_id)
             match cmd {
-                .AppendMessage { id, .. } if id == core.domain.MessageId.new("a-final") => saw_a_final = true,
-                .AppendMessage { id, .. } if id == core.domain.MessageId.new("b-final") => saw_b_final = true,
+                .AppendMessage { id, .. } if id == core.domain.MessageId.new("t1-chunk-1") => saw_chunk1 = true,
+                .AppendMessage { id, .. } if id == core.domain.MessageId.new("t1-chunk-2") => saw_chunk2 = true,
                 .AppendMessage { id, .. } if id == core.domain.MessageId.new("wakeup-child-1") => saw_wakeup = true,
-                .SetThreadStatus { thread_id, status: .Idle } if thread_id == thread_a => saw_a_status = true,
-                .SetThreadStatus { thread_id, status: .Idle } if thread_id == thread_b => saw_b_status = true,
-                .SetThreadDriverSession { thread_id, .. } if thread_id == thread_a => saw_a_session = true,
+                .AppendMessage { parts, .. } if parts.len() == 1 && parts[0] is .ToolCall { call_id: "call-1", status: "completed", .. } => saw_call1_done = true,
+                .AppendMessage { parts, .. } if parts.len() == 1 && parts[0] is .ToolCall { call_id: "call-2", status: "completed", .. } => saw_call2_done = true,
+                .AppendMessage { parts, .. } if parts.len() == 1 && parts[0] is .ToolCall { call_id: "call-3", status: "completed", .. } => saw_call3_done = true,
+                .AppendMessage { parts, .. } if parts.len() == 1 && parts[0] is .ToolCall { status: "in_progress", .. } => saw_in_progress = true,
+                .AppendMessage { id, .. } if id.as_str().starts_with("t2-text-") => saw_t2_texts += 1,
+                .SetThreadStatus { thread_id, status: .Idle } if thread_id == thread_a => saw_status += 1,
+                .SetThreadDriverSession { thread_id, .. } if thread_id == thread_a => saw_session = true,
                 .FireSchedule { window_minute: 42i64, .. } => saw_fire = true,
                 .PostChannelMessage { id, .. } if id == core.domain.ChannelMessageId.new("ch-1") => saw_channel = true,
                 _ => {},
@@ -1641,6 +1693,8 @@ test "Outbox bounds streaming deltas while preserving terminal commands and pace
         batches += 1
         for req_id in batch_ids { outbox.answered(req_id) }
     }
-    assert batches > 1
-    assert saw_a_final && saw_a_status && saw_a_session && saw_fire && saw_wakeup && saw_channel && saw_b_final && saw_b_status
+    assert batches == 3
+    assert !saw_in_progress
+    assert saw_chunk1 && saw_chunk2 && saw_call1_done && saw_call2_done && saw_call3_done
+    assert saw_t2_texts == 80 && saw_status == 2 && saw_session && saw_fire && saw_wakeup && saw_channel
 }

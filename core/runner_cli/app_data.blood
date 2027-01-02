@@ -2,8 +2,8 @@ namespace core.runner_cli
 
 /// How often the runner looks for networks that the app joined or left.
 priv const LOOK_NS: u64 = 10_000_000_000
-/// Longer than a runner's own goodbye.
-priv const CLOSE_MS: i64 = 8_000
+/// Longer than a runner's own stop-turns grace window (15s) and goodbye.
+priv const CLOSE_MS: i64 = 20_000
 
 /// Serves every network in the app's data folder until a signal comes, also those that are joined later on. `base` has
 /// what they all share.
@@ -29,13 +29,14 @@ priv fn serve_app(base: core.runner.RunnerConfig, signals: std.sys.SignalWatcher
                     runners = core.runner.keep_runners(move runners, [c.base_url.clone() for c in configs], CLOSE_MS)
                     for config in configs {
                         if core.runner.has_runner(runners.view_linear(), config) { continue }
-                        runners = core.runner.reap_runners(move runners, CLOSE_MS)
+                        runners = core.runner.reap_runners(move runners)
                         let job = core.runner.post_job(jobs, config)
                         let task = fork { core.runner.run_job_on(machine, jobs) }
                         runners.push_linear(core.runner.LocalRunner.new(move job, move task))
                     }
                 },
                 .Err(e) => {
+                    runners = core.runner.reap_runners(move runners)
                     // The app may be making the file right now. What runs already goes on.
                     if trouble != e.why { std.Log.warn("one_runner.no_networks", [.Str("folder", base.data_dir), .Str("error", e.why)]) }
                     trouble = e.why

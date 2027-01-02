@@ -188,10 +188,12 @@ priv fn run(args: Args, dir: str, workdir: str)
                     workers.push_linear(Worker { network: net.id.clone(), asks, task })
                 }
                 if !args.no_runner {
+                    runners = core.runner.reap_runners(move runners)
                     for i in 0..model.state.networks.len() {
                         let net = model.state.networks[i]
                         let config = runner_config(net, workdir, dir)
                         if core.runner.has_runner(runners.view_linear(), config) { continue }
+                        runners = core.runner.reap_runners(move runners)
                         let job = core.runner.post_job(jobs, config)
                         let task = fork { core.runner.run_job_on(machine, jobs) }
                         runners.push_linear(core.runner.LocalRunner.new(move job, move task))

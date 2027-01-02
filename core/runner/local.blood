@@ -3,7 +3,14 @@ namespace core.runner
 priv const CLOSE_STEP_MS: i64 = 20
 
 /// What a runner's task shares with the one who started it.
-pub struct Job { priv config: RunnerConfig, priv stopping: std.sync.Atomic<bool> }
+pub struct Job {
+    priv config: RunnerConfig,
+    priv stopping: std.sync.Atomic<bool>,
+    priv replaced: std.sync.Atomic<bool>,
+}
+
+/// Marks this job as having exited because a newer runner replaced it on the server.
+pub fn Job.mark_replaced(j: Job) { j.replaced.store(true, .Release) }
 
 /// This computer's runner in one network, which can be stopped on its own.
 pub linear struct LocalRunner { priv job: std.sync.Shared<Job>, priv task: std.tasks.Task<(), std.tasks.NoError> }
@@ -23,7 +30,11 @@ pub fn app_data_dir() -> Option<str> needs { std.sys.Env } {
 
 /// Puts a job up for `run_job`, and returns the caller's share of it.
 pub fn post_job(jobs: std.sync.Channel<std.sync.Shared<Job>>, config: RunnerConfig) -> std.sync.Shared<Job> {
-    let job = std.sync.Shared.new(Job { config: config.clone(), stopping: std.sync.Atomic.new<bool>(false) })
+    let job = std.sync.Shared.new(Job {
+        config: config.clone(),
+        stopping: std.sync.Atomic.new<bool>(false),
+        replaced: std.sync.Atomic.new<bool>(false),
+    })
     match jobs.try_send(job.share()) {
         .Ok(_) => {},
         .Err(.Full { item } | .Closed { item }) => std.sync.Shared.release(move item),
@@ -31,17 +42,20 @@ pub fn post_job(jobs: std.sync.Channel<std.sync.Shared<Job>>, config: RunnerConf
     job
 }
 
-/// Whether one of these already runs the network's threads. A runner with the device or token that the network was
-/// joined with before is told to stop. Finished runners (e.g. replaced by a newer runner) are ignored.
+/// Whether one of these already runs the network's threads (or intentionally stepped aside after being replaced
+/// with the same config). A runner with a different device or token is told to stop so a fresh one can start.
 pub fn has_runner(runners: [LocalRunner], config: RunnerConfig) -> bool {
     let found = false
     for i in 0..runners.len() {
-        if runners[i].task.is_finished() { continue }
+        let finished = runners[i].task.is_finished()
         let current = runners[i].job.with { job =>
             if job.config.base_url != config.base_url || job.stopping.load(.Acquire) { return false }
             let same = job.config.device_id == config.device_id && job.config.token == config.token
-            if !same { job.stopping.store(true, .Release) }
-            same
+            if !same {
+                job.stopping.store(true, .Release)
+                return false
+            }
+            !finished || job.replaced.load(.Acquire)
         }
         if current { found = true }
     }
@@ -68,47 +82,67 @@ pub fn run_job_on(machine: MachineUpdates, jobs: std.sync.Channel<std.sync.Share
     }
 {
     let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
-    job.with { it => run_network_on(machine, it.config, it.stopping) }
+    job.with { it =>
+        if run_network_checking_replaced(machine, it.config, it.stopping) {
+            it.replaced.store(true, .Release)
+        }
+    }
     std.sync.Shared.release(move job)
 }
 
-/// Stops and removes the runners of networks that aren't in `urls`, as well as any finished or stopping runners,
-/// so that one that is joined again or rotated gets a fresh one without leaking old tasks.
+/// Tells runners of networks not in `urls` to stop, waits up to `wait_ms` for them to finish, and joins any finished
+/// runners (except active `Replaced` tombstones for wanted URLs). Never cancels the enclosing scope.
 pub fn keep_runners(move runners: Vec<LocalRunner>, urls: Vec<str>, wait_ms: i64) -> Vec<LocalRunner>
     needs { std.tasks.Tasks, std.sys.Clock }
 {
     let kept = Vec.new_linear<LocalRunner>()
-    let to_stop = Vec.new_linear<LocalRunner>()
+    let waiting = Vec.new_linear<LocalRunner>()
     for runner in move runners {
-        let wanted = !runner.task.is_finished() && runner.job.with { job =>
-            !job.stopping.load(.Acquire) && urls.contains(job.config.base_url)
+        let wanted_url = runner.job.with { job =>
+            let in_urls = urls.contains(job.config.base_url)
+            if !in_urls { job.stopping.store(true, .Release) }
+            in_urls
         }
-        if wanted {
-            kept.push_linear(move runner)
+        if !wanted_url {
+            waiting.push_linear(move runner)
         } else {
-            to_stop.push_linear(move runner)
+            kept.push_linear(move runner)
         }
     }
-    stop_runners(move to_stop, wait_ms)
-    kept
+    if waiting.len() > 0 {
+        let until = std.sys.Clock.now() + wait_ms.to_u64() * 1_000_000
+        while !all_finished(waiting.view_linear()) && std.sys.Clock.now() < until {
+            std.tasks.sleep(std.time.millis(CLOSE_STEP_MS)) catch { std.tasks.Cancelled { .. } => break }
+        }
+    }
+    for runner in move waiting {
+        if runner.task.is_finished() {
+            let LocalRunner { job, task } = move runner
+            std.sync.Shared.release(move job)
+            task.join_ok()
+        } else {
+            kept.push_linear(move runner)
+        }
+    }
+    reap_runners(move kept)
 }
 
-/// Joins and removes runners whose tasks have already finished or have been marked `stopping`, waiting up to `wait_ms`
-/// for stopping ones without touching healthy runners.
-pub fn reap_runners(move runners: Vec<LocalRunner>, wait_ms: i64) -> Vec<LocalRunner>
-    needs { std.tasks.Tasks, std.sys.Clock }
-{
+/// Joins and removes runners whose tasks have already finished, except active `Replaced` tombstones that still guard
+/// against respawning for an unchanged config. Strictly non-blocking and never cancels the enclosing scope.
+pub fn reap_runners(move runners: Vec<LocalRunner>) -> Vec<LocalRunner> needs { std.tasks.Tasks } {
     let kept = Vec.new_linear<LocalRunner>()
-    let to_reap = Vec.new_linear<LocalRunner>()
     for runner in move runners {
-        let dead_or_stopping = runner.task.is_finished() || runner.job.with { job => job.stopping.load(.Acquire) }
-        if dead_or_stopping {
-            to_reap.push_linear(move runner)
+        let should_reap = runner.task.is_finished() && runner.job.with { job =>
+            !job.replaced.load(.Acquire) || job.stopping.load(.Acquire)
+        }
+        if should_reap {
+            let LocalRunner { job, task } = move runner
+            std.sync.Shared.release(move job)
+            task.join_ok()
         } else {
             kept.push_linear(move runner)
         }
     }
-    stop_runners(move to_reap, wait_ms)
     kept
 }
 

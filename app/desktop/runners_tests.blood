@@ -279,6 +279,73 @@ test "the app closes soon when a server never answers" {
     }
 }
 
+test "desktop frame loop does not respawn a Replaced runner, and respawns cleanly when token or device rotates" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let info = core.store.NetworkInfo { name: "Home", icon: "", iroh_relay_url: "" }
+        let net1 = core.client.JoinedNetwork.new("https://one.example.com", "tok-1", info.clone(), core.domain.PersonId.new("ada"), core.domain.DeviceId.new("desk-1"))
+        let net2 = core.client.JoinedNetwork.new("https://one.example.com", "tok-2", info, core.domain.PersonId.new("ada"), core.domain.DeviceId.new("desk-1"))
+        let jobs = std.sync.Channel.unbounded<std.sync.Shared<core.runner.Job>>()
+        defer std.sync.Channel.close_drain(move jobs) { move job => std.sync.Shared.release(move job) }
+        let replaced_done = std.sync.Channel.unbounded<()>()
+        defer std.sync.Channel.release(move replaced_done)
+        let hold_next = std.sync.Channel.unbounded<()>()
+        defer std.sync.Channel.release(move hold_next)
+        scope {
+            let runners = Vec.new_linear<core.runner.LocalRunner>()
+            defer {
+                hold_next.close()
+                core.runner.stop_runners(move runners, 500i64)
+            }
+            let spawned: u64 = 0
+
+            // Frame 1: spawns runner which immediately exits as Replaced.
+            let cfg1 = runner_config(net1, "/work", "/data")
+            runners = core.runner.reap_runners(move runners)
+            if !core.runner.has_runner(runners.view_linear(), cfg1) {
+                runners = core.runner.reap_runners(move runners)
+                spawned += 1
+                let job = core.runner.post_job(jobs, cfg1)
+                let task = fork {
+                    if (try jobs.recv()) is .Ok(got) {
+                        got.with { it => it.mark_replaced() }
+                        std.sync.Shared.release(move got)
+                    }
+                    let _ = replaced_done.send(())
+                }
+                runners.push_linear(core.runner.LocalRunner.new(move job, move task))
+            }
+            let () = replaced_done.recv()?
+
+            // Next 20 frames with unchanged config: must NOT respawn or drop the Replaced tombstone.
+            for _ in 0..20 {
+                runners = core.runner.reap_runners(move runners)
+                if !core.runner.has_runner(runners.view_linear(), cfg1) {
+                    spawned += 1
+                }
+            }
+            assert spawned == 1 && runners.len() == 1
+
+            // Rotate invite_token: tombstone is marked stopping, reaped immediately, and 1 fresh runner spawns.
+            let cfg2 = runner_config(net2, "/work", "/data")
+            runners = core.runner.reap_runners(move runners)
+            if !core.runner.has_runner(runners.view_linear(), cfg2) {
+                runners = core.runner.reap_runners(move runners)
+                spawned += 1
+                let job = core.runner.post_job(jobs, cfg2)
+                let task = fork {
+                    if (try jobs.recv()) is .Ok(got) {
+                        match try hold_next.recv() { .Ok(_) | .Err(_) => {} }
+                        std.sync.Shared.release(move got)
+                    }
+                }
+                runners.push_linear(core.runner.LocalRunner.new(move job, move task))
+            }
+            assert spawned == 2 && runners.len() == 1
+            assert core.runner.has_runner(runners.view_linear(), cfg2)
+        }
+    }
+}
+
 test "agents work in the chosen folder, or where the app was started, but never in the root" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         for dir in ["/home/ada", "/code", "/data"] { std.sys.Fs.make_dir_all(dir)? }
