@@ -1185,6 +1185,13 @@ test "mid-turn Session not found after a tool step does not drop driver_session,
         role: "user", content: "Continue on laptop", parts: [],
     })?)?
     assert m2.len() == 1 && m2[0] is .Start(mt2) && mt2.resume_driver_id.is_none() && mt2.include_prior_transcript
+
+    // P2-2: Moving a thread away from laptop to desktop forgets laptop's cached driver_session,
+    // so moving it back later starts a fresh session with prior-transcript handoff instead of resuming stale pre-move state!
+    let _ = w.run(move_to("desktop"))?
+    let _ = w.run(move_to(LAPTOP))?
+    let back_acts = w.serve(w.say("m-back", "user", "Back on laptop")?)?
+    assert back_acts.len() == 1 && back_acts[0] is .Start(bt) && bt.resume_driver_id.is_none() && bt.include_prior_transcript
 }
 
 test "shared child keeps using its saved parent worktree_path after parent moves to another device" {

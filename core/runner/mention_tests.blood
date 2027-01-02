@@ -249,4 +249,11 @@ test "channel mentions deliver free-text answers and keep 0-option free-text que
     // Plain reply still answers Campus's open 0-option free-text question.
     let ans2 = w.post("m-3", "m-1", "Keep it fast")?
     assert ans2 == [Action.Answer { turn_id: turn.id.clone(), option_id: .Some("Keep it fast"), question_seq: 2 }]
+
+    // P2-1: Mentioning BOTH the waiting agent and another agent ("@Campus do what @Helper said")
+    // delivers the answer to Campus instead of skipping it!
+    let asked3 = w.hear(turn.thread_id, .Asked { summary: "What next?", options: [], question_seq: 3, allow_free_text: true })
+    assert asked3.len() == 1 && asked3[0] is .Post(.PostChannelMessage { .. })
+    let ans3 = w.post("m-4", "m-1", "@Campus do what @Helper said")?
+    assert ans3 == [Action.Answer { turn_id: turn.id.clone(), option_id: .Some("do what @Helper said"), question_seq: 3 }]
 }

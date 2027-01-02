@@ -278,6 +278,9 @@ pub fn Coordinator.observe(
             .ThreadConfigured { thread_id, device_id, .. } => {
                 c.cancel_strays(snapshot, mut out)
                 c.tidy_archived(snapshot, mut out)
+                if device_id.is_some() && device_id != .Some(c.device_id.clone()) {
+                    let _ = c.driver_sessions.remove(thread_id)
+                }
                 // A busy thread that comes from another device left its turn there. One that was here already may only look
                 // busy, because the end of its turn is still on the way to the server.
                 if device_id.is_none() || !c.note_owner(thread_id, device_id) { continue }

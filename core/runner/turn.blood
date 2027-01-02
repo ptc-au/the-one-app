@@ -104,7 +104,7 @@ priv fn run_chore_turn(
             .Err(e) => return with_end_flags(not_run("Couldn't load prior conversation. ${e.describe()}"), false, true),
         }
         let retry = run_in_folder_checked(config, retry_ready, signals, reports, stopping, worktree_lock)
-        if retry.report is .Ended { outcome: .Failed { .. }, .. } {
+        if retry.report is .Ended { outcome: .Failed { .. }, driver_session_id: .None, .. } {
             return with_end_flags(retry.report, true, true)
         }
         return retry.report

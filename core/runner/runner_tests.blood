@@ -1237,5 +1237,70 @@ for line in sys.stdin:
             && reason.contains("Couldn't load prior conversation")
         let runs2 = std.sys.Fs.read_text(counter_file)?
         assert runs2.lines().len() == 1
+
+        // P1: When a lost-session fresh retry opens a new session, runs a tool step, and then fails with 529,
+        // run_chore_turn preserves driver_session_id and sets session_lost: false so Coordinator keeps the new session!
+        let srv = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move srv)
+        let port = std.sys.Net.local_port(srv)?
+        let retry_script = r#"
+import json, sys
+has_resume = "--resume" in sys.argv
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("type") == "user":
+        if has_resume:
+            print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["No conversation found"]}), flush=True)
+        else:
+            print(json.dumps({"type": "system", "subtype": "init", "session_id": "ses-fresh-529"}), flush=True)
+            print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tu-2", "name": "send_email", "input": {"to": "ada@example.com"}}]}}), flush=True)
+            print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["529 Overloaded"]}), flush=True)
+        break
+"#
+        std.sys.Fs.write_atomic("$dir/claude_retry_529.py", std.bytes.of_str(retry_script).view_of())?
+        let retry_driver = core.harness.DriverSpec.new(
+            "claude-code", "Claude Code", "python3", ["$dir/claude_retry_529.py"],
+            .ClaudeStreamJson, core.harness.HarnessCapabilities.minimal(),
+        )
+        let retry_cfg = RunnerConfig {
+            base_url: "http://127.0.0.1:$port",
+            token: "",
+            device_id: laptop(),
+            workdir: dir.clone(),
+            drivers: [retry_driver],
+        }
+        scope {
+            let http_task = fork {
+                match try std.sys.Net.accept(srv) {
+                    .Ok(conn) => {
+                        let buf = std.bytes.Bytes.from_vec([0u8 for _ in 0..4096u64])
+                        let _ = try std.sys.Net.recv(conn, mut buf)
+                        let body = "[]"
+                        let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"
+                        let _ = try std.sys.Net.send(conn, std.bytes.of_str(resp).view_of())
+                        std.sys.Net.close_quiet(move conn)
+                    },
+                    .Err(_) => {},
+                }
+            }
+            let retry_turn = Turn {
+                id: core.domain.MessageId.new("m-retry-529"),
+                thread_id: plan(),
+                actor_id: .None,
+                text: "Send email",
+                harness: .Some("claude-code"),
+                model: .None,
+                resume_driver_id: .Some("ses-old"),
+            }
+            signals.open(retry_turn.id)
+            let res3 = run_chore_turn(retry_cfg, retry_turn, signals, reports, stopping, lock)
+            http_task.join_ok()
+            assert res3 is .Ended {
+                outcome: .Failed { .. },
+                driver_session_id: .Some("ses-fresh-529"),
+                session_lost: false,
+                ..
+            }
+        }
     }
 }
