@@ -147,8 +147,14 @@ priv fn run_desk(move desk: Desk)
         provide { http.ClientFetch(.{ allow_http: true, allow_private_ips: true }) } {
             let db_path = "${desk.data}/networks.db"
             let broken: Option<str> = .None
-            let is_corrupt = bytes_report_corruption(db_path)
-            if !is_corrupt {
+            // First, so that a link is refused and not followed, and a damaged cache is private before it is set aside.
+            ready_cache_file(desk.data) catch {
+                std.sys.IoError { path, kind } => { broken = .Some("$path: ${kind.message()}") },
+            }
+            let is_corrupt = broken.is_none() && bytes_report_corruption(db_path)
+            if is_corrupt {
+                broken = .Some("file is not a database")
+            } else if broken.is_none() {
                 keep_on_disk(desk) catch {
                     std.sys.IoError { path, kind } => { broken = .Some("$path: ${kind.message()}") },
                     core.client.CacheError.Sql(e) => {
@@ -163,8 +169,6 @@ priv fn run_desk(move desk: Desk)
                     | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax { .. } | sql.Error.NotFound
                     | sql.Error.Transaction | sql.Error.Usage => { broken = .Some("the cache can't be opened") },
                 }
-            } else {
-                broken = .Some("file is not a database")
             }
             if is_corrupt {
                 let exists = std.sys.Fs.exists(db_path) catch {
@@ -201,6 +205,11 @@ priv fn run_desk(move desk: Desk)
     close_desk(move desk)
 }
 
+priv fn ready_cache_file(data: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(data)?
+    core.client.prepare_private_cache_db("$data/networks.db")?
+}
+
 priv fn move_sidecar(src: str, dst: str) needs { std.sys.Fs, std.sys.Stdio } {
     let exists = std.sys.Fs.exists(src) catch {
         std.sys.IoError { .. } => false,
@@ -219,10 +228,9 @@ priv fn keep_on_disk(desk: Desk)
     }
     fails { std.sys.IoError, core.client.CacheError, sql.Error }
 {
-    std.sys.Fs.make_dir_all(desk.data)?
-    let db_path = "${desk.data}/networks.db"
-    core.client.prepare_private_cache_db(db_path)?
-    provide { sql.sqlite.Open(db_path, .{}) } {
+    // Again, as a damaged one may have been set aside since.
+    ready_cache_file(desk.data)?
+    provide { sql.sqlite.Open("${desk.data}/networks.db", .{}) } {
         core.client.migrate_cache()?
         let theme = core.client.load_theme()?
         let provider_prefs: Option<core.client.ProviderPrefs> = match try core.client.load_provider_prefs() {
