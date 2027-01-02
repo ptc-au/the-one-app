@@ -764,3 +764,74 @@ test "Desktop real TTF fonts: first drag matches second drag on non-ASCII UTF-8 
         assert !c1.is_empty() && c1 == c2
     }
 }
+
+test "desktop real-font first drag preserves trailing multi-part emoji clusters" {
+    provide { ui.WindowHost, std.sys.Host } {
+        let window = ui.Window.open(1280.0, 800.0, "the One App", .Dark, .Headless { scale: .Retina2x })
+        assert window.is_open()
+        defer window.close()
+        load_fonts(mut window)?
+
+        let model = app.ui.sample_app(.Dark, .Desktop)?
+        model.local_coding = true
+        let acme = on(app.ui.ACME_URL)
+        let t = core.domain.ThreadId.new("s-ttf-emoji")
+        let s_flag = "abc \u{1F3F3}\u{FE0F}\u{200D}\u{1F308}"
+        let s_skin = "ok \u{1F44D}\u{1F3FD}"
+        let s_au = "\u{1F1E6}\u{1F1FA}"
+        let md_msg = "$s_flag\n\n$s_skin\n\n$s_au"
+        let seq = model.state.networks[0].sync.last_seq
+        let _ = model.receive(acme.clone(), .EventBatch {
+            events: [
+                core.domain.SequencedEvent {
+                    seq: seq + 1,
+                    event: .ThreadCreated {
+                        id: t.clone(),
+                        workspace_id: core.domain.WorkspaceId.new("mobile"),
+                        device_id: .Some(core.domain.DeviceId.new("ada-laptop")),
+                        title: "Emoji Drag",
+                        at_ms: 8_900_000i64,
+                    },
+                },
+                core.domain.SequencedEvent {
+                    seq: seq + 2,
+                    event: .MessageAppended {
+                        id: core.domain.MessageId.new("ttf-e1"),
+                        thread_id: t.clone(),
+                        author_id: .None,
+                        role: "assistant",
+                        content: md_msg.clone(),
+                        parts: [.Text { text: md_msg.clone() }],
+                        seq: 1,
+                        created_at_ms: 8_900_000i64,
+                    },
+                },
+            ],
+        })
+        model.update(.Show(.Thread { network: acme, id: t }))
+
+        let scene = ui.Scene.open<app.ui.Msg>(4096, 1280.0, 800.0)
+        defer scene.close()
+        for _ in 0..3 { step_desktop_frame(mut scene, model, mut window) }
+
+        let prose = ui.Id.root()
+            .child("root").child("window").child("body").child("page")
+            .child("thread").child("messages").child("outer").child("column")
+            .child("item0").child("item").child("prose")
+
+        let cases: Vec<(u64, str)> = [
+            (0u64, s_flag.clone()),
+            (1u64, s_skin.clone()),
+            (2u64, s_au.clone()),
+        ]
+        for (idx, expected) in cases {
+            model.clear_active_select()
+            step_desktop_frame(mut scene, model, mut window)
+            let id = prose.index(idx).child("body").child("content")
+            let r = scene.rect_of(id) ?? { assert false; return }
+            let first = desktop_drag_and_copy(mut scene, mut model, mut window, r.x + 1.0, r.y + 6.0, r.x + r.w - 4.0, r.y + 6.0)
+            let second = desktop_drag_and_copy(mut scene, mut model, mut window, r.x + 1.0, r.y + 6.0, r.x + r.w - 4.0, r.y + 6.0)
+            assert first == expected && first == second
+        }
+    }
+}

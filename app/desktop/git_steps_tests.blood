@@ -87,5 +87,53 @@ test "a commit or push that Git refuses gives Git's reason" {
         std.sys.Fs.write("$dir/repo/.git/hooks/pre-commit", std.bytes.of_str(hook))?
         let _ = sh(r"chmod +x $1/repo/.git/hooks/pre-commit && echo more >> $1/repo/a.txt", dir)?
         assert step_in(dir, .Commit { message: "Fix" }) == (.Err("Lint found 2 problems"), 1)
+
+        // Multi-line hook error surfaces the complete meaningful message rather than half a sentence.
+        let multi_hook = "#!/bin/sh\necho 'Please fix formatting' >&2\necho 'in app/ui/coding.blood before committing.' >&2\nexit 1\n"
+        std.sys.Fs.write("$dir/repo/.git/hooks/pre-commit", std.bytes.of_str(multi_hook))?
+        assert step_in(dir, .Commit { message: "Fix" }) == (.Err("Please fix formatting in app/ui/coding.blood before committing."), 1)
+    }
+}
+
+test "Commit refuses merge conflicts cleanly without staging or committing" {
+    provide { std.sys.Host, NoWake } {
+        let temp = std.test.TempDir.with_prefix("one-git-conflict")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let _ = sh(REPO, dir)?
+        let _ = sh("""
+cd $$1/repo
+git checkout -q -b other
+echo theirs > a.txt
+git commit -q -a -m theirs
+git checkout -q main
+echo ours > a.txt
+git commit -q -a -m ours
+git merge -q other || true
+""", dir)?
+        let before_count = sh(r"git -C $1/repo rev-list --count HEAD", dir)?
+        let (ended, _) = step_in(dir, .Commit { message: "Should refuse conflict" })
+        assert ended is .Err(why) && why.contains("Resolve merge conflicts first") && why.contains("a.txt")
+        // No commit was created and the unmerged index entry was not staged away.
+        assert sh(r"git -C $1/repo rev-list --count HEAD", dir)? == before_count
+        assert sh(r"git -C $1/repo diff --name-only --diff-filter=U", dir)? == "a.txt"
+    }
+}
+
+test "Commit passes huge messages via stdin without hitting E2BIG" {
+    provide { std.sys.Host, NoWake } {
+        let temp = std.test.TempDir.with_prefix("one-git-bigmsg")?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let _ = sh(REPO, dir)?
+        let _ = sh(r"cd $1/repo && echo big >> a.txt", dir)?
+        // >160 KiB exceeds Linux MAX_ARG_STRLEN (128 KiB) if passed as a CLI argument.
+        let chunk = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
+        let big = "Big commit title\n\n"
+        for _ in 0..2600 { big.push(chunk) }
+        let wanted = big.trim().clone()
+        let (ended, left) = step_in(dir, .Commit { message: wanted.clone() })
+        assert ended == .Ok("Committed ${sh(r"git -C $1/repo rev-parse --short HEAD", dir)?}") && left == 0
+        assert sh(r"git -C $1/repo log -1 --format=%B", dir)? == wanted
     }
 }

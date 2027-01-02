@@ -54,7 +54,7 @@ priv fn start_head(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.J
         say(mut v, "ask", "What do you want to do?", TEXT_XL, SEMIBOLD, p.foreground)
         v.describe_heading()
         v.row("where", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
-            say(mut v, "on", "Work on", TEXT_SM, REGULAR, p.muted_foreground)
+            say(mut v, "on", "Work in", TEXT_SM, REGULAR, p.muted_foreground)
             workspace_opener(mut v, "ws-picker", ui.Box { w: .Hug, h: .Fixed(30.0), gap: 6.0, align: .Center, style: btn_style, pad: ui.Insets.xy(10.0, 0.0) }, "Switch workspace: $ws_name", in_split) { mut v =>
                 draw_icon(mut v, "icon", .Folder, 15.0, p.foreground)
                 say_within(mut v, "name", ws_name, 220.0, TEXT_SM, MEDIUM, p.foreground)

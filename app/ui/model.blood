@@ -185,6 +185,7 @@ pub enum Msg {
     Commit(WorkspaceKey),
     Push(WorkspaceKey),
     ChangesSelect { key: WorkspaceKey, path: str },
+    ChangesFocus(WorkspaceKey),
     TermFocus(WorkspaceKey),
     TermRestart(WorkspaceKey),
     TermInput { key: WorkspaceKey, data: str },
@@ -1279,6 +1280,9 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
     if app.special_page == .Inbox && msg is .Snapshot { .. } | .EventBatch { .. } | .CommandOk { .. } {
         app.fetch_inbox_messages_for(network)
     }
+    if msg is .Snapshot { .. } | .EventBatch { .. } | .CommandOk { .. } {
+        app.ensure_open_changes_loaded(network)
+    }
     action
 }
 
@@ -1623,6 +1627,7 @@ pub fn App.update(mut app: App, move msg: Msg) {
         .Commit(key) => app.commit_changes(key),
         .Push(key) => app.push_changes(key),
         .ChangesSelect { key, path } => app.select_changed_file(key, path),
+        .ChangesFocus(key) => app.focus_tool_pane(key, .Changes),
         .TermFocus(key) => app.focus_terminal(key),
         .TermRestart(key) => app.restart_terminal(key),
         .TermInput { key, data } => app.send_terminal_input(key, data),

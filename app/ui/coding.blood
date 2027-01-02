@@ -417,6 +417,47 @@ fn App.ensure_coding_loaded(mut app: App) {
     app.ensure_tool_loaded(network, workspace, thread, tool)
 }
 
+/// When an event batch or snapshot updates a thread (e.g. its `worktree_path` arrives from the runner)
+/// while `.Changes` is open in the main or split pane, load the newly-resolved `WorkspaceKey`.
+fn App.ensure_open_changes_loaded(mut app: App, network: core.client.NetworkId) {
+    if !app.local_coding { return }
+    if app.state.view.clone() is .Tool { network: vn, workspace, thread, tool: .Changes } && vn == network {
+        app.ensure_tool_loaded(vn, workspace, thread, .Changes)
+    }
+    if app.split.clone() is .Some(.Tool { network: sn, workspace, thread, tool: .Changes }) && sn == network {
+        app.ensure_tool_loaded(sn, workspace, thread, .Changes)
+    }
+}
+
+/// Invalidates sibling cached `Changes` keys that share the same folder as `key` (all non-worktree keys
+/// share the local workspace directory) and reloads any open `.Changes` view for those siblings.
+fn App.refresh_sibling_changes(mut app: App, key: WorkspaceKey) {
+    if !app.local_coding || key.worktree.is_some() { return }
+    let siblings: Vec<WorkspaceKey> = []
+    for k in app.coding.changes.keys() {
+        if k != key && k.worktree.is_none() { siblings.push(k.clone()) }
+    }
+    for k in siblings {
+        if app.coding.changes.get_cloned(k) is .Some(st) {
+            st.loaded = false
+            st.loading = false
+            app.coding.changes.insert(k.clone(), st)
+        }
+    }
+    if app.state.view.clone() is .Tool { network, workspace, thread, tool: .Changes } {
+        let open_key = changes_key(app, network, workspace, thread)
+        if open_key != key && open_key.worktree.is_none() {
+            app.ensure_tool_loaded(network, workspace, thread, .Changes)
+        }
+    }
+    if app.split.clone() is .Some(.Tool { network, workspace, thread, tool: .Changes }) {
+        let open_key = changes_key(app, network, workspace, thread)
+        if open_key != key && open_key.worktree.is_none() {
+            app.ensure_tool_loaded(network, workspace, thread, .Changes)
+        }
+    }
+}
+
 /// Where the changes of a thread are: in its own worktree when this computer runs it in one.
 priv fn changes_key(app: App, network: core.client.NetworkId, workspace: core.domain.WorkspaceId, thread: Option<core.domain.ThreadId>) -> WorkspaceKey {
     let shared = WorkspaceKey { network: network.clone(), workspace: workspace.clone() }
@@ -473,12 +514,20 @@ fn App.ensure_tool_loaded(
     }
 }
 
+priv fn tool_pane_matches(app: App, view: core.client.ActiveView, key: WorkspaceKey, tool: core.client.Tool) -> bool {
+    let .Tool { network, workspace, thread, tool: t } = view else { return false }
+    if t != tool { return false }
+    if tool == .Changes {
+        changes_key(app, network, workspace, thread) == key
+    } else {
+        network == key.network && workspace == key.workspace
+    }
+}
+
 fn App.focus_tool_pane(mut app: App, key: WorkspaceKey, tool: core.client.Tool) {
     app.clear_terminal_focus()
-    let in_main = app.state.view is .Tool { network, workspace, tool: t, .. }
-        && t == tool && network == key.network && workspace == key.workspace
-    let in_side = app.split is .Some(.Tool { network, workspace, tool: t, .. })
-        && t == tool && network == key.network && workspace == key.workspace
+    let in_main = tool_pane_matches(app, app.state.view, key, tool)
+    let in_side = app.split is .Some(side) && tool_pane_matches(app, side, key, tool)
     if in_side && !in_main {
         app.split_focused = true
     } else if in_main && !in_side {
@@ -969,7 +1018,11 @@ priv fn draw_changes_tab(mut v: ui.View<Msg>, app: App, p: Palette, key: Workspa
             bare_page(mut v, p, .GitCompare, "Not a Git repository", "This workspace directory is not inside a Git repository")
             return
         }
-        if st.loaded { draw_git_steps(mut v, p, key, st) }
+        if !st.loaded {
+            bare_page(mut v, p, .GitCompare, "Changes", "Checking Git status...")
+            return
+        }
+        draw_git_steps(mut v, p, key, st)
         if st.files.len() == 0 {
             bare_page(mut v, p, .GitCompare, "Working tree is clean", if st.loading { "Checking Git status..." } else { "No uncommitted changes" })
             return

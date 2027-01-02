@@ -23,9 +23,16 @@ priv fn git_steps_loop(asks: std.sync.Channel<GitAsk>, out: std.sync.Sink<Coding
 priv fn run_step(workdir: str, step: app.ui.GitStep) -> Result<str, str> needs { std.sys.Process, std.sys.Env } {
     match step {
         .Commit { message } => {
+            let unmerged = git_step(workdir, ["diff", "--name-only", "--diff-filter=U"], COMMIT_TIMEOUT_NS)?
+            if !unmerged.is_empty() {
+                let paths = [line.trim().clone() for line in unmerged.split("\n") if !line.trim().is_empty()]
+                if paths.len() > 0 {
+                    return .Err("Resolve merge conflicts first: ${join_str(paths, ", ")}")
+                }
+            }
             let _ = git_step(workdir, ["add", "-A"], COMMIT_TIMEOUT_NS)?
-            // In one argument with its option, a message that starts with a dash stays a message.
-            let _ = git_step(workdir, ["commit", "--cleanup=whitespace", "--message=$message"], COMMIT_TIMEOUT_NS)?
+            // Pass the commit message on stdin via `-F -` so arbitrarily large or multi-line messages never hit E2BIG.
+            let _ = git_step_stdin(workdir, ["commit", "--cleanup=whitespace", "-F", "-"], message, COMMIT_TIMEOUT_NS)?
             .Ok("Committed ${git_step(workdir, ["rev-parse", "--short", "HEAD"], COMMIT_TIMEOUT_NS)?}")
         },
         .Push => {
@@ -37,7 +44,7 @@ priv fn run_step(workdir: str, step: app.ui.GitStep) -> Result<str, str> needs {
     }
 }
 
-priv fn git_step(workdir: str, args: [str], timeout_ns: u64) -> Result<str, str> needs { std.sys.Process, std.sys.Env } {
+priv fn git_command(workdir: str, args: [str], timeout_ns: u64) -> std.sys.Command needs { std.sys.Env } {
     // There is no terminal for a password.
     let env = ["$name=$value" for (name, value) in std.sys.Env.vars() if name != "GIT_TERMINAL_PROMPT"]
     env.push("GIT_TERMINAL_PROMPT=0")
@@ -46,6 +53,11 @@ priv fn git_step(workdir: str, args: [str], timeout_ns: u64) -> Result<str, str>
     for a in args { std.sys.arg(mut cmd, a) }
     cmd.env = .Some(env)
     cmd.timeout_ns = timeout_ns
+    cmd
+}
+
+priv fn git_step(workdir: str, args: [str], timeout_ns: u64) -> Result<str, str> needs { std.sys.Process, std.sys.Env } {
+    let cmd = git_command(workdir, args, timeout_ns)
     let done = std.sys.Process.run(cmd) catch {
         std.sys.IoError { kind, .. } => return .Err("Couldn't run Git: ${kind.message()}"),
         std.sys.Nonzero { output, .. } => return .Err(git_reason(output.stderr, output.stdout)),
@@ -53,14 +65,49 @@ priv fn git_step(workdir: str, args: [str], timeout_ns: u64) -> Result<str, str>
     .Ok(done.stdout.trim().clone())
 }
 
-/// The line that matters most in what a failed Git command printed.
+priv fn git_step_stdin(workdir: str, args: [str], input: str, timeout_ns: u64) -> Result<str, str> needs { std.sys.Process, std.sys.Env } {
+    let cmd = git_command(workdir, args, timeout_ns)
+    let child = std.sys.spawn_stdin(cmd) catch {
+        std.sys.IoError { kind, .. } => return .Err("Couldn't run Git: ${kind.message()}"),
+    }
+    let write_err: Option<std.sys.IoError> = .None
+    child.write_all(std.bytes.of_str(input)) catch {
+        e => write_err = .Some(e),
+    }
+    child.close_stdin()
+    let done = child.close() catch {
+        std.sys.IoError { kind, .. } => return .Err("Couldn't run Git: ${kind.message()}"),
+    }
+    if done.status != (.Code { code: 0u8 }) {
+        return .Err(git_reason(done.stderr, done.stdout))
+    }
+    if write_err is .Some(e) {
+        return .Err("Couldn't write commit message to Git: ${e.kind.message()}")
+    }
+    .Ok(done.stdout.trim().clone())
+}
+
+/// The complete meaningful error line(s) in what a failed Git command printed.
 priv fn git_reason(stderr: str, stdout: str) -> str {
-    let errors = [line.trim().clone() for line in stderr.split("\n") if !line.trim().is_empty()]
+    let norm_err = stderr.replace("\r\n", "\n").replace("\r", "\n")
+    let errors = [line.trim().clone() for line in norm_err.split("\n") if !line.trim().is_empty()]
     for sign in ["! [", "fatal:", "error:"] {
         for line in errors { if line.starts_with(sign) { return line.clone() } }
     }
-    // A hook says why in its own way, and "nothing to commit" comes as normal output.
-    if errors.len() > 0 { return errors[0].clone() }
-    let said = [line.trim().clone() for line in stdout.split("\n") if !line.trim().is_empty()]
+    // A hook or multi-line Git message says why in its own way; keep all non-hint lines so a sentence isn't cut in half.
+    let meaningful = [line.clone() for line in errors if !line.starts_with("hint:")]
+    if meaningful.len() > 0 { return join_str(meaningful, " ") }
+    if errors.len() > 0 { return join_str(errors, " ") }
+    let norm_out = stdout.replace("\r\n", "\n").replace("\r", "\n")
+    let said = [line.trim().clone() for line in norm_out.split("\n") if !line.trim().is_empty()]
     if said.len() > 0 { said[said.len() - 1].clone() } else { "Git failed without saying why" }
+}
+
+priv fn join_str(parts: [str], sep: str) -> str {
+    let out = ""
+    for i in 0..parts.len() {
+        if i > 0 { out.push(sep) }
+        out.push(parts[i])
+    }
+    out
 }

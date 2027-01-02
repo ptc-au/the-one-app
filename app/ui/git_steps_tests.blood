@@ -93,3 +93,137 @@ test "a thread with a worktree on this computer has changes of its own, and othe
     }
     assert changes_key(s.app, acme_id(), ws("mobile"), .None) == here
 }
+
+test "Changes reloads automatically when thread receives worktree_path while open and never falsely claims clean" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.local_coding = true
+    let id = chat("s3")
+    let device = s.app.state.networks[0].device_id.clone()
+    let wt_key = WorkspaceKey { network: acme_id(), workspace: ws("mobile"), worktree: .Some(id.clone()) }
+
+    // Open Changes in main pane before worktree_path arrives.
+    s.app.update(.Open(.Tool { network: acme_id(), workspace: ws("mobile"), thread: .Some(id.clone()), tool: .Changes }))
+    s.redraw()
+    // Before initial load completes, never falsely claim "No uncommitted changes".
+    assert s.says("Checking Git status...") && !s.says("No uncommitted changes")
+    let _ = s.app.take_effects()
+    s.app.changes_loaded(acme_id(), ws("mobile"), "main", false, .Ok([]))
+    s.redraw()
+    assert s.says("No uncommitted changes")
+
+    // Runner assigns worktree_path via EventBatch while Changes is open.
+    let seq = s.app.state.networks[0].sync.last_seq
+    let _ = s.app.receive(acme_id(), .EventBatch {
+        events: [
+            core.domain.SequencedEvent {
+                seq: seq + 1,
+                event: .ThreadConfigured {
+                    thread_id: id.clone(),
+                    device_id: .Some(device.clone()),
+                    harness: .None,
+                    model: .None,
+                    branch: .Some("fix-wt"),
+                    worktree_path: .Some("/data/one-worktrees/0/s3"),
+                    at_ms: 9_000_000i64,
+                },
+            },
+        ],
+    })
+    let loaded_wt = false
+    for e in s.app.take_effects() {
+        if e == .LoadChanges(wt_key.clone()) { loaded_wt = true }
+    }
+    assert loaded_wt
+    s.redraw()
+    assert s.says("Checking Git status...") && !s.says("No uncommitted changes")
+
+    // Also works when Changes is open in the split pane.
+    let id2 = chat("s1")
+    let wt_key2 = WorkspaceKey { network: acme_id(), workspace: ws("mobile"), worktree: .Some(id2.clone()) }
+    s.app.update(.OpenSplit(.Tool { network: acme_id(), workspace: ws("mobile"), thread: .Some(id2.clone()), tool: .Changes }))
+    let _ = s.app.take_effects()
+    let seq2 = s.app.state.networks[0].sync.last_seq
+    let _ = s.app.receive(acme_id(), .EventBatch {
+        events: [
+            core.domain.SequencedEvent {
+                seq: seq2 + 1,
+                event: .ThreadConfigured {
+                    thread_id: id2.clone(),
+                    device_id: .Some(device.clone()),
+                    harness: .None,
+                    model: .None,
+                    branch: .Some("fix-wt-2"),
+                    worktree_path: .Some("/data/one-worktrees/0/s1"),
+                    at_ms: 9_000_100i64,
+                },
+            },
+        ],
+    })
+    let loaded_wt2 = false
+    for e in s.app.take_effects() {
+        if e == .LoadChanges(wt_key2.clone()) { loaded_wt2 = true }
+    }
+    assert loaded_wt2
+}
+
+test "Changes focus distinguishes worktrees in the same workspace and clears terminal focus from commit box" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.local_coding = true
+    let device = s.app.state.networks[0].device_id.clone()
+    let t1 = chat("s1")
+    let t2 = chat("s3")
+    for (tid, wt) in [(t1.clone(), "/data/one-worktrees/0/s1"), (t2.clone(), "/data/one-worktrees/0/s3")] {
+        if s.app.state.networks[0].snapshot().threads.get_cloned(tid) is .Some(t) {
+            let moved = core.domain.Thread { branch: .Some("b"), worktree_path: .Some(wt.clone()), device_id: .Some(device.clone()), ..t }
+            s.app.state.networks[0].sync.snapshot.threads.insert(tid.clone(), moved)
+        }
+    }
+    let k1 = WorkspaceKey { network: acme_id(), workspace: ws("mobile"), worktree: .Some(t1.clone()) }
+    let k2 = WorkspaceKey { network: acme_id(), workspace: ws("mobile"), worktree: .Some(t2.clone()) }
+
+    s.app.update(.Open(.Tool { network: acme_id(), workspace: ws("mobile"), thread: .Some(t1.clone()), tool: .Changes }))
+    s.app.update(.OpenSplit(.Tool { network: acme_id(), workspace: ws("mobile"), thread: .Some(t2.clone()), tool: .Changes }))
+    s.app.changes_loaded(acme_id(), ws("mobile"), "b", false, .Ok([edited("a.txt")]), .Some(t1.clone()))
+    s.app.changes_loaded(acme_id(), ws("mobile"), "b", false, .Ok([edited("b.txt")]), .Some(t2.clone()))
+    s.app.split_focused = false
+    s.app.terminal_focused = true
+
+    // Typing in the side pane's commit box focuses the side pane and clears terminal focus.
+    s.app.update(.CommitMessage { key: k2.clone(), text: "Side commit" })
+    assert s.app.split_focused && !s.app.terminal_focused
+
+    // Typing in the main pane's commit box focuses the main pane.
+    s.app.update(.CommitMessage { key: k1.clone(), text: "Main commit" })
+    assert !s.app.split_focused && !s.app.terminal_focused
+}
+
+test "Committing in a shared folder refreshes open sibling Changes views and invalidates cached siblings" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    s.app.local_coding = true
+    let k_mobile = WorkspaceKey { network: acme_id(), workspace: ws("mobile") }
+    let k_global = WorkspaceKey { network: acme_id(), workspace: core.domain.WorkspaceId.global() }
+    let k_other = WorkspaceKey { network: acme_id(), workspace: ws("backend") }
+
+    s.app.update(.Open(.Tool { network: acme_id(), workspace: ws("mobile"), thread: .None, tool: .Changes }))
+    s.app.update(.OpenSplit(.Tool { network: acme_id(), workspace: core.domain.WorkspaceId.global(), thread: .None, tool: .Changes }))
+    s.app.changes_loaded(acme_id(), ws("mobile"), "main", false, .Ok([edited("a.txt")]))
+    s.app.changes_loaded(acme_id(), core.domain.WorkspaceId.global(), "main", false, .Ok([edited("a.txt")]))
+    s.app.changes_loaded(acme_id(), ws("backend"), "main", false, .Ok([edited("a.txt")]))
+    let _ = s.app.take_effects()
+
+    s.app.update(.CommitMessage { key: k_mobile.clone(), text: "Done" })
+    s.app.update(.Commit(k_mobile.clone()))
+    let _ = s.app.take_effects()
+    s.app.git_step_ended(k_mobile, .Ok("Committed abc1234"))
+
+    // Open sibling in split pane gets a LoadChanges effect; closed cached sibling is invalidated.
+    let reloaded_global = false
+    for e in s.app.take_effects() {
+        if e == .LoadChanges(k_global.clone()) { reloaded_global = true }
+    }
+    assert reloaded_global
+    assert !state_of(s, k_other).loaded
+}

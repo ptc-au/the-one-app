@@ -102,11 +102,13 @@ priv struct MeasuredLines {
 }
 
 priv fn push_measured_line(mut v: ui.View<Msg>, text: str, font: ui.Font, lo: u64, hi: u64, mut out: Vec<MeasuredLine>) {
+    let raw = std.bytes.of_str(text)
     let stops: Vec<(u64, f32)> = [(lo, 0.0)]
     let pos = lo
-    for c in text[lo..hi].chars() {
-        let ch_len: u64 = if c < 0x80 { 1u64 } else if c < 0x800 { 2u64 } else if c < 0x10000 { 3u64 } else { 4u64 }
-        pos += ch_len
+    while pos < hi {
+        let next = ui.next_utf8_cluster(raw, pos, hi)
+        if next <= pos { break }
+        pos = next
         stops.push((pos, v.measure_text(text[lo..pos], font)))
     }
     out.push(MeasuredLine { stops })
@@ -164,12 +166,12 @@ priv fn measure_wrapped_lines(mut v: ui.View<Msg>, text: str, font: ui.Font, box
                     spaces = rem_sp
                 }
                 if cur_w == 0.0 && spaces == 0u64 && word_w > lim {
-                    // Single word wider than `lim`: break on char boundaries using real `v.measure_text`.
+                    // Single word wider than `lim`: break on grapheme cluster boundaries using real `v.measure_text`.
                     let seg_lo = word_lo
                     let cpos = word_lo
-                    for c in text[word_lo..word_hi].chars() {
-                        let ch_len: u64 = if c < 0x80 { 1u64 } else if c < 0x800 { 2u64 } else if c < 0x10000 { 3u64 } else { 4u64 }
-                        let next_p = cpos + ch_len
+                    while cpos < word_hi {
+                        let next_p = ui.next_utf8_cluster(raw, cpos, word_hi)
+                        if next_p <= cpos { break }
                         let w_seg = v.measure_text(text[seg_lo..next_p], font)
                         if cpos > seg_lo && w_seg > lim {
                             push_measured_line(mut v, text, font, seg_lo, cpos, mut out)
@@ -213,6 +215,8 @@ priv fn MeasuredLines.hit(m: MeasuredLines, local_x: f32, local_y: f32) -> u64 {
     }
     let stops = m.lines[row].stops
     if stops.is_empty() { return 0u64 }
+    let last = stops.len() - 1u64
+    if local_x >= stops[last].1 { return stops[last].0 }
     let best_k: u64 = 0u64
     let best_d = std.f32.abs(local_x - stops[0].1)
     for k in 1..stops.len() {

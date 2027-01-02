@@ -5,6 +5,7 @@ namespace app.ui
 pub enum GitStep { Commit { message: str }, Push }
 
 fn App.write_commit_message(mut app: App, key: WorkspaceKey, text: str) {
+    app.focus_tool_pane(key, .Changes)
     let st = app.coding.changes.get_cloned(key) ?? ChangesState.new()
     st.message = text.clone()
     app.coding.changes.insert(key.clone(), st)
@@ -31,26 +32,40 @@ priv fn App.run_git(mut app: App, key: WorkspaceKey, step: GitStep) {
 /// Takes in how a step ended: what it did, or Git's own words on why it didn't.
 pub fn App.git_step_ended(mut app: App, key: WorkspaceKey, move result: Result<str, str>) {
     let st = app.coding.changes.get_cloned(key) ?? ChangesState.new()
+    let was_commit = st.doing is .Some(.Commit { .. })
+    let committed = false
     match result {
         .Ok(what) => {
             // What was typed since then is for the next commit.
             if st.doing is .Some(.Commit { message }) && st.message.trim() == message { st.message = "" }
             st.done = .Some(what.clone())
+            committed = was_commit
         },
         .Err(why) => { st.problem = .Some(why.clone()) },
     }
     st.doing = .None
     app.coding.changes.insert(key.clone(), st)
+    if committed {
+        app.refresh_sibling_changes(key)
+    }
 }
 
 priv fn can_commit(st: ChangesState) -> bool { st.doing.is_none() && st.files.len() > 0 && !st.message.trim().is_empty() }
 
 priv fn draw_git_steps(mut v: ui.View<Msg>, p: Palette, key: WorkspaceKey, st: ChangesState) {
     v.col("git", ui.Box { gap: 8.0, style: v.style(ui.Style { bg: .Some(p.sidebar) }), pad: ui.Insets.xy(16.0, 8.0) }) { mut v =>
+        v.on_click(.ChangesFocus(key.clone()))
         v.row("row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             let for_text = key.clone()
+            let for_focus = key.clone()
             v.col("message", ui.Box { w: .Fill }) { mut v =>
                 typed(mut v, p, "text", "Commit message", st.message, FieldLook { h: 32.0, size: TEXT_SM }) { move text => .CommitMessage { key: for_text.clone(), text } }
+            }
+            v.on_input_masked(ui.InputMask.of(.Down).with(.Focus)) { move e =>
+                match e.kind {
+                    .Down { .. } | .Focus => .Send(.ChangesFocus(for_focus.clone())),
+                    _ => .Pass,
+                }
             }
             step_button(mut v, p, "commit", if st.doing is .Some(.Commit { .. }) { "Committing..." } else { "Commit" }, .Solid, can_commit(st), .Commit(key.clone()))
             step_button(mut v, p, "push", if st.doing == .Some(.Push) { "Pushing..." } else { "Push" }, .Outline, st.doing.is_none(), .Push(key.clone()))
