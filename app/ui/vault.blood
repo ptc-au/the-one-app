@@ -11,6 +11,7 @@ pub struct SecretRotateForm {
     pub error: Option<str> = .None,
     pub busy: bool = false,
     pub pending_req_id: Option<u64> = .None,
+    pub sent_at_ms: i64 = 0i64,
 }
 
 pub fn parse_used_by_csv(raw: str) -> Vec<str> {
@@ -67,6 +68,7 @@ fn App.apply_secret_value_change(mut app: App, change: ui.EditorChange) {
 pub fn App.clear_revealed_secret(mut app: App) {
     app.revealed_secret = .None
     app.secret_reading = .None
+    app.secret_reading_at_ms = 0i64
     app.secret_error = .None
 }
 
@@ -109,6 +111,7 @@ fn App.request_secret_reveal(mut app: App, network: core.client.NetworkId, id: c
     let req_id = app.fresh_secret_req_id()
     app.secret_error = .None
     app.secret_reading = .Some((req_id, network.clone(), id.clone()))
+    app.secret_reading_at_ms = app.now_ms
     app.effects.push(.ReadSecret { req_id, network: network.clone(), thing_id: id.clone() })
 }
 
@@ -134,7 +137,7 @@ fn App.submit_secret_rotate(mut app: App) {
     let raw_value = form.value.clone()
     let used_by = parse_used_by_csv(form.used_by)
     let notes = form.notes.trim().clone()
-    app.secret_rotate_form = .Some(SecretRotateForm { error: .None, busy: true, pending_req_id: .Some(req_id), ..form })
+    app.secret_rotate_form = .Some(SecretRotateForm { error: .None, busy: true, pending_req_id: .Some(req_id), sent_at_ms: app.now_ms, ..form })
     app.effects.push(.SetSecret {
         req_id,
         network: net_id,
@@ -158,6 +161,7 @@ pub fn App.secret_read_result(
         return
     }
     app.secret_reading = .None
+    app.secret_reading_at_ms = 0i64
     let target = core.client.ActiveView.Thing { network: network.clone(), id: thing_id.clone() }
     let still_open = app.special_page == .None && (app.state.view == target || app.split == .Some(target))
     if !still_open {

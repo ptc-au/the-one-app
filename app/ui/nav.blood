@@ -11,12 +11,20 @@ pub struct Nav {
 
 fn Nav.new() -> Nav { Nav { tabs: [], front: 0, visits: [], at: 0 } }
 
+priv const MAX_NAV_HISTORY: u64 = 200u64
+
 /// Notes the page that is on screen now. It takes the place of the front tab, or gets its own `beside` it, unless it
 /// has one already. Returns any page that was replaced in the front tab.
 fn Nav.arrive(mut nav: Nav, page: core.client.ActiveView, beside: bool) -> Option<core.client.ActiveView> {
     if nav.visits.len() == 0 || nav.visits[nav.at] != page {
         nav.visits.truncate(nav.at + 1)
         nav.visits.push(page.clone())
+        if nav.visits.len() > MAX_NAV_HISTORY {
+            let drop = nav.visits.len() - MAX_NAV_HISTORY
+            let kept: Vec<core.client.ActiveView> = []
+            for i in drop..nav.visits.len() { kept.push(nav.visits[i].clone()) }
+            nav.visits = kept
+        }
         nav.at = nav.visits.len() - 1
     }
     if page is .Home | .JoinNetwork { return .None }

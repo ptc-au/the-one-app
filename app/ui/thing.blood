@@ -17,6 +17,7 @@ pub struct ThingEditor {
     pub error: Option<str> = .None,
     pub confirm_archive: bool = false,
     pub saving_req: Option<str> = .None,
+    pub saving_at_ms: i64 = 0i64,
 }
 
 priv struct BodyDoc {
@@ -53,6 +54,7 @@ pub struct CommentDraft {
     pub sent_body: str = "",
     pub error: Option<str> = .None,
     pub pending_req: Option<str> = .None,
+    pub pending_at_ms: i64 = 0i64,
 }
 
 pub fn is_commentable_doc(kind: str) -> bool {
@@ -441,8 +443,9 @@ fn App.save_thing_edit(mut app: App, network: core.client.NetworkId, id: core.do
                 name,
                 payload_json,
                 disabled: cur_disabled,
+                sent_at_ms: app.now_ms,
             })
-            let next = ThingEditor { saving_req: .Some(req_id), error: .None, ..ed }
+            let next = ThingEditor { saving_req: .Some(req_id), saving_at_ms: app.now_ms, error: .None, ..ed }
             app.thing_drafts.insert(key, next.clone())
             app.thing_editor = .Some(next)
         },
@@ -501,13 +504,13 @@ fn App.thing_save_refused(mut app: App, network: core.client.NetworkId, req_id: 
             && ed.network == network
             && ed.saving_req == .Some(req_id.clone())
         {
-            let next = ThingEditor { saving_req: .None, error: .Some(why.clone()), ..ed }
+            let next = ThingEditor { saving_req: .None, saving_at_ms: 0i64, error: .Some(why.clone()), ..ed }
             app.thing_drafts.insert(key.clone(), move next)
             handled = true
         }
     }
     if app.thing_editor.clone() is .Some(ed) && ed.network == network && ed.saving_req == .Some(req_id.clone()) {
-        app.thing_editor = .Some(ThingEditor { saving_req: .None, error: .Some(why), ..ed })
+        app.thing_editor = .Some(ThingEditor { saving_req: .None, saving_at_ms: 0i64, error: .Some(why), ..ed })
         handled = true
     }
     handled
@@ -520,12 +523,32 @@ fn App.thing_save_lost(mut app: App, network: core.client.NetworkId, why: Option
     for k in app.thing_drafts.keys() { keys.push(k.clone()) }
     for key in keys {
         if app.thing_drafts.get_cloned(key) is .Some(ed) && ed.network == network && ed.saving_req.is_some() {
-            let next = ThingEditor { saving_req: .None, error: .Some(note.clone()), ..ed }
+            let next = ThingEditor { saving_req: .None, saving_at_ms: 0i64, error: .Some(note.clone()), ..ed }
             app.thing_drafts.insert(key.clone(), move next)
         }
     }
     if app.thing_editor.clone() is .Some(ed) && ed.network == network && ed.saving_req.is_some() {
-        app.thing_editor = .Some(ThingEditor { saving_req: .None, error: .Some(note), ..ed })
+        app.thing_editor = .Some(ThingEditor { saving_req: .None, saving_at_ms: 0i64, error: .Some(note), ..ed })
+    }
+}
+
+/// Clears in-flight `saving_req` / `pending_req` busy flags for `network` when an authoritative Snapshot arrives.
+fn App.clear_pending_thing_and_comment_saves_for_network(mut app: App, network: core.client.NetworkId) {
+    let keys: Vec<str> = [k.clone() for k in app.thing_drafts.keys()]
+    for key in keys {
+        if app.thing_drafts.get_cloned(key) is .Some(ed) && ed.network == network && ed.saving_req.is_some() {
+            app.thing_drafts.insert(key.clone(), ThingEditor { saving_req: .None, saving_at_ms: 0i64, ..ed })
+        }
+    }
+    if app.thing_editor.clone() is .Some(ed) && ed.network == network && ed.saving_req.is_some() {
+        app.thing_editor = .Some(ThingEditor { saving_req: .None, saving_at_ms: 0i64, ..ed })
+    }
+    let prefix = "${network.as_str()}\u{0000}"
+    let ckeys: Vec<str> = [k.clone() for k in app.comment_drafts.keys() if k.starts_with(prefix)]
+    for k in ckeys {
+        if app.comment_drafts.get_cloned(k) is .Some(d) && d.pending_req.is_some() {
+            app.comment_drafts.insert(k.clone(), CommentDraft { pending_req: .None, pending_at_ms: 0i64, ..d })
+        }
     }
 }
 
@@ -598,10 +621,10 @@ fn App.submit_doc_comment(mut app: App, network: core.client.NetworkId, id: core
         body,
     }) {
         .Some(req_id) => {
-            app.comment_drafts.insert(key, CommentDraft { sent_quote, sent_body, error: .None, pending_req: .Some(req_id), ..cur })
+            app.comment_drafts.insert(key, CommentDraft { sent_quote, sent_body, error: .None, pending_req: .Some(req_id), pending_at_ms: app.now_ms, ..cur })
         },
         .None => {
-            app.comment_drafts.insert(key, CommentDraft { error: .Some("Can't reach the server"), pending_req: .None, ..cur })
+            app.comment_drafts.insert(key, CommentDraft { error: .Some("Can't reach the server"), pending_req: .None, pending_at_ms: 0i64, ..cur })
         },
     }
 }
@@ -626,7 +649,7 @@ fn App.comment_save_ok(mut app: App, network: core.client.NetworkId, req_id: str
             if d.body == d.sent_body && d.quote == d.sent_quote {
                 let _ = app.comment_drafts.remove(k)
             } else {
-                app.comment_drafts.insert(k.clone(), CommentDraft { sent_quote: "", sent_body: "", pending_req: .None, error: .None, ..d })
+                app.comment_drafts.insert(k.clone(), CommentDraft { sent_quote: "", sent_body: "", pending_req: .None, pending_at_ms: 0i64, error: .None, ..d })
             }
         }
     }
@@ -642,7 +665,7 @@ fn App.comment_save_refused(mut app: App, network: core.client.NetworkId, req_id
     let keys: Vec<str> = [k.clone() for k in app.comment_drafts.keys()]
     for k in keys {
         if k.starts_with(prefix) && app.comment_drafts.get_cloned(k) is .Some(d) && d.pending_req == .Some(req_id.clone()) {
-            app.comment_drafts.insert(k.clone(), CommentDraft { pending_req: .None, error: .Some(why.clone()), ..d })
+            app.comment_drafts.insert(k.clone(), CommentDraft { pending_req: .None, pending_at_ms: 0i64, error: .Some(why.clone()), ..d })
             handled = true
         }
     }
@@ -655,7 +678,7 @@ fn App.comment_save_lost(mut app: App, network: core.client.NetworkId, why: Opti
     let keys: Vec<str> = [k.clone() for k in app.comment_drafts.keys()]
     for k in keys {
         if k.starts_with(prefix) && app.comment_drafts.get_cloned(k) is .Some(d) && d.pending_req.is_some() {
-            app.comment_drafts.insert(k.clone(), CommentDraft { pending_req: .None, error: .Some(note.clone()), ..d })
+            app.comment_drafts.insert(k.clone(), CommentDraft { pending_req: .None, pending_at_ms: 0i64, error: .Some(note.clone()), ..d })
         }
     }
 }
@@ -685,7 +708,7 @@ fn App.toggle_thing_disabled(mut app: App, network: core.client.NetworkId, id: c
         disabled: .Some(next_disabled),
     }) is .Some(req_id) {
         let key = thing_draft_key(net_id, thing_id)
-        app.thing_pending.insert(key, PendingThing { req_id, name: cur_name, payload_json: cur_payload, disabled: next_disabled })
+        app.thing_pending.insert(key, PendingThing { req_id, name: cur_name, payload_json: cur_payload, disabled: next_disabled, sent_at_ms: app.now_ms })
     }
 }
 

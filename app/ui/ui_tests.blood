@@ -5061,3 +5061,445 @@ test "a device's icon in a message changes as soon as the device says that it ha
     let after = strokes(s)
     assert after != before && after == strokes(fresh)
 }
+
+test "test_tool_step_copy_text_multibyte_utf8" {
+    assert tool_step_copy_text("Bash", "日本語テスト", "{}") == "日本語テスト"
+    assert tool_step_copy_text("Read", "🚀🔥✨long", "{}") == "🚀🔥✨long"
+    assert tool_step_copy_text("Bash", "— leading emdash", "{}") == "— leading emdash"
+    assert tool_step_copy_text("Bash", "Bash: 日本語テスト", "{}") == "日本語テスト"
+    assert tool_step_copy_text("Bash", "execute: 🚀🔥✨", "{}") == "🚀🔥✨"
+
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let t = core.domain.ThreadId.new("utf8-thread")
+    happened(mut s, .ThreadCreated {
+        id: t.clone(),
+        workspace_id: ws("product"),
+        device_id: .Some(s.app.state.networks[0].device_id.clone()),
+        title: "UTF-8 tools",
+        at_ms: 8_290_000,
+    })
+    s.app.fetched(acme_id(), t, [core.domain.Message {
+        id: core.domain.MessageId.new("utf8-tools"),
+        thread_id: t.clone(),
+        author_id: .None,
+        role: "assistant",
+        content: "",
+        parts: [
+            .ToolCall { call_id: "c1", name: "Bash", status: "done", summary: "日本語テスト", payload_json: "{}" },
+            .ToolCall { call_id: "c2", name: "Read", status: "done", summary: "🚀🔥✨long", payload_json: "{}" },
+        ],
+        seq: 1,
+        created_at_ms: 8_300_000,
+    }])
+    s.app.update(.Show(.Thread { network: acme_id(), id: t }))
+    s.redraw()
+    assert s.says("Ran 1 command, read 1 file · 2 steps")
+    assert s.click("Ran 1 command, read 1 file · 2 steps")
+    assert s.says("Bash: 日本語テスト") && s.says("Read: 🚀🔥✨long")
+}
+
+test "test_leave_network_clears_all_network_scoped_state_and_allows_rejoin" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let net_id = acme_id()
+    let saved_net = s.app.state.networks[0].clone()
+    let t1 = chat("s1")
+    let t_page = core.client.ActiveView.Thread { network: net_id.clone(), id: t1.clone() }
+    let w_page = core.client.ActiveView.Workspace { network: net_id.clone(), id: ws("product") }
+
+    let _ = s.app.conn_opened(net_id, 5u64)
+    s.app.update(.Show(t_page.clone()))
+    s.app.update(.Draft("Unsent draft"))
+    s.app.update(.OpenSplit(w_page.clone()))
+    s.app.awaited = .Some(t_page.clone())
+    s.app.device = .Some(saved_net.device_id.clone())
+    s.app.retrying.push(Waiting { network: net_id.clone(), thread: t1.clone(), req_ids: ["r1"], sent_at_ms: 1000 })
+    s.app.answering.push(Waiting { network: net_id.clone(), thread: t1.clone(), req_ids: ["r2"], sent_at_ms: 1000 })
+    s.app.cancelling.push(Waiting { network: net_id.clone(), thread: t1.clone(), req_ids: ["r3"], sent_at_ms: 1000 })
+    s.app.configuring.push(Waiting { network: net_id.clone(), thread: t1.clone(), req_ids: ["r4"], sent_at_ms: 1000 })
+    s.app.answering_channel.push(WaitingChannelAnswer {
+        network: net_id.clone(),
+        channel: core.domain.ChannelId.new("ch1"),
+        parent_id: .None,
+        req_id: "r5",
+        sent_at_ms: 1000,
+    })
+    s.app.thing_pending.insert(thing_draft_key(net_id, core.domain.ThingId.new("roadmap")), PendingThing {
+        req_id: "r6", name: "Roadmap", payload_json: "{}", disabled: false, sent_at_ms: 1000,
+    })
+    s.app.thread_config_pending.insert(thread_scope_key(net_id, t1), PendingThreadConfig {
+        req_id: "r7", harness: .Some("claude"), model: .None, effort: .None, device_id: .None,
+    })
+    let upd_key = update_pending_key(net_id, saved_net.device_id)
+    let _ = s.app.pending_updates.insert(upd_key.clone())
+    s.app.pending_update_at.insert(upd_key, 1000)
+    s.app.workspace_order.insert(workspace_order_key(net_id, core.domain.WorkspaceId.global()), [ws("product")])
+    let _ = s.app.folded_threads.insert(thread_scope_key(net_id, t1))
+    let _ = s.app.collapsed_subagent_cards.insert(thread_scope_key(net_id, t1))
+    s.app.expanded_steps.push("done:${net_id.as_str()}:${t1.as_str()}:0")
+    s.app.slots.push(MountedSlot {
+        network: net_id.clone(),
+        slot: core.plugins.SlotId.new(.RailSection, "s0"),
+        plugin_id: core.plugins.PluginId.new("p0"),
+        state_json: "{}",
+        drawn: .Err(""),
+    })
+    s.app.update(.ShareWorkspace { network: net_id.clone(), workspace: ws("product") })
+
+    s.app.update(.SettingsLeaveConfirm(net_id.clone()))
+
+    assert s.app.state.network(net_id).is_none()
+    assert !s.app.active_conn.contains(net_id)
+    assert s.app.sent.len() == 0 && s.app.sent_channel.len() == 0
+    assert s.app.retrying.len() == 0 && s.app.answering.len() == 0 && s.app.answering_channel.len() == 0
+    assert s.app.cancelling.len() == 0 && s.app.configuring.len() == 0
+    assert s.app.thing_pending.is_empty() && s.app.thread_config_pending.is_empty()
+    assert s.app.pending_updates.is_empty() && s.app.pending_update_at.is_empty()
+    assert !s.app.drafts.contains(draft_of(t_page)) && !s.app.draft_docs.contains(draft_of(t_page))
+    assert s.app.slots.len() == 0
+    assert s.app.awaited.is_none()
+    assert s.app.workspace_order.is_empty()
+    assert s.app.folded_threads.is_empty() && s.app.collapsed_subagent_cards.is_empty()
+    assert s.app.expanded_steps.len() == 0
+    assert s.app.device.is_none()
+    assert !s.app.state.share_open && s.app.share.target.is_none()
+    assert s.app.split.is_none()
+
+    // Rejoining the SAME NetworkId with a fresh lower conn_id = 1 must succeed!
+    s.app.joined(.Ok(saved_net))
+    let sub = s.app.conn_opened(net_id, 1u64)
+    assert sub is .Some(.Subscribe { .. })
+}
+
+test "test_snapshot_clears_all_optimistic_pending_trackers" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let net_id = acme_id()
+    let t1 = chat("s1")
+    let thing_id = core.domain.ThingId.new("roadmap")
+    let tkey = thing_draft_key(net_id, thing_id)
+
+    s.app.thread_config_pending.insert(thread_scope_key(net_id, t1), PendingThreadConfig {
+        req_id: "rc", harness: .Some("claude"), model: .None, effort: .None, device_id: .None,
+    })
+    s.app.thing_pending.insert(tkey.clone(), PendingThing {
+        req_id: "rt", name: "Roadmap", payload_json: "{}", disabled: false, sent_at_ms: 1000,
+    })
+    s.app.answering_channel.push(WaitingChannelAnswer {
+        network: net_id.clone(),
+        channel: core.domain.ChannelId.new("ch1"),
+        parent_id: .None,
+        req_id: "ra",
+        sent_at_ms: 1000,
+    })
+    let upd_key = update_pending_key(net_id, s.app.state.networks[0].device_id)
+    let _ = s.app.pending_updates.insert(upd_key.clone())
+    s.app.pending_update_at.insert(upd_key, 1000)
+    let ed = ThingEditor {
+        network: net_id.clone(), thing_id: thing_id.clone(), kind: "document", name: "Roadmap",
+        body: "x", mcp_url: "", mcp_command: "", mcp_args: "", mcp_headers: "", raw_json: "{}",
+        saving_req: .Some("rs"), saving_at_ms: 1000,
+    }
+    s.app.thing_drafts.insert(tkey.clone(), ed.clone())
+    s.app.thing_editor = .Some(ed)
+    s.app.comment_drafts.insert(tkey.clone(), CommentDraft { body: "Hi", pending_req: .Some("rcm"), pending_at_ms: 1000 })
+    s.app.thread_schedule_form = .Some(ThreadScheduleForm {
+        network: net_id.clone(), thread_id: t1.clone(), cron_text: "Every 1h",
+        busy: true, pending_req_id: .Some("rsch"), sent_at_ms: 1000,
+    })
+    s.app.secret_reading = .Some((9u64, net_id.clone(), thing_id.clone()))
+    s.app.secret_reading_at_ms = 1000
+    s.app.secret_rotate_form = .Some(SecretRotateForm {
+        network: net_id.clone(), thing_id: thing_id.clone(), value: "val", used_by: "", notes: "",
+        busy: true, pending_req_id: .Some(10u64), sent_at_ms: 1000,
+    })
+    s.app.form = .Some(NewForm {
+        network: net_id.clone(), parent: ws("product"), kind: .None, name: "NewWS", error: .None,
+        waiting: .Some(("rf", .Workspace { network: net_id.clone(), id: core.domain.WorkspaceId.new("w-missing") })),
+        waiting_at_ms: 1000,
+    })
+    s.app.device_form = .Some(DeviceForm {
+        network: net_id.clone(), workspace: ws("product"),
+        waiting: .Some(("rd", core.domain.WorkspaceId.new("w-missing-dev"))),
+        waiting_at_ms: 1000,
+    })
+
+    let snap = s.app.state.networks[0].snapshot().to_owned()
+    let seq = s.app.state.networks[0].sync.last_seq + 1
+    let _ = s.app.receive(net_id, .Snapshot { seq, snapshot: snap })
+
+    assert s.app.thread_config_pending.is_empty()
+    assert s.app.thing_pending.is_empty()
+    assert s.app.answering_channel.len() == 0
+    assert s.app.pending_updates.is_empty()
+    assert s.app.thing_drafts.get_view(tkey) is .Some(d) && d.saving_req.is_none()
+    assert s.app.thing_editor is .Some(e) && e.saving_req.is_none()
+    assert s.app.comment_drafts.get_view(tkey) is .Some(cd) && cd.pending_req.is_none()
+    assert s.app.thread_schedule_form is .Some(sf) && !sf.busy
+    assert s.app.secret_reading.is_none()
+    assert s.app.secret_rotate_form is .Some(rf) && !rf.busy
+    assert s.app.form is .Some(f) && f.waiting.is_none()
+    assert s.app.device_form is .Some(df) && df.waiting.is_none()
+}
+
+test "test_expire_unanswered_clears_stuck_saves_and_updates" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let net_id = acme_id()
+    let t1 = chat("s1")
+    let thing_id = core.domain.ThingId.new("roadmap")
+    let tkey = thing_draft_key(net_id, thing_id)
+
+    // Populate with sent_at_ms = 0 to verify Wave 1A stamping on first set_clock tick!
+    s.app.thing_pending.insert(tkey.clone(), PendingThing {
+        req_id: "rt", name: "Roadmap", payload_json: "{}", disabled: false, sent_at_ms: 0,
+    })
+    let ed = ThingEditor {
+        network: net_id.clone(), thing_id: thing_id.clone(), kind: "document", name: "Roadmap",
+        body: "x", mcp_url: "", mcp_command: "", mcp_args: "", mcp_headers: "", raw_json: "{}",
+        saving_req: .Some("rs"), saving_at_ms: 0,
+    }
+    s.app.thing_drafts.insert(tkey.clone(), ed.clone())
+    s.app.thing_editor = .Some(ed)
+    s.app.comment_drafts.insert(tkey.clone(), CommentDraft { body: "Hi", pending_req: .Some("rcm"), pending_at_ms: 0 })
+    s.app.thread_schedule_form = .Some(ThreadScheduleForm {
+        network: net_id.clone(), thread_id: t1.clone(), cron_text: "Every 1h",
+        busy: true, pending_req_id: .Some("rsch"), sent_at_ms: 0,
+    })
+    s.app.secret_reading = .Some((9u64, net_id.clone(), thing_id.clone()))
+    s.app.secret_reading_at_ms = 0
+    s.app.secret_rotate_form = .Some(SecretRotateForm {
+        network: net_id.clone(), thing_id: thing_id.clone(), value: "val", used_by: "", notes: "",
+        busy: true, pending_req_id: .Some(10u64), sent_at_ms: 0,
+    })
+    s.app.form = .Some(NewForm {
+        network: net_id.clone(), parent: ws("product"), kind: .None, name: "NewWS", error: .None,
+        waiting: .Some(("rf", .Workspace { network: net_id.clone(), id: core.domain.WorkspaceId.new("w-x") })),
+        waiting_at_ms: 0,
+    })
+    s.app.device_form = .Some(DeviceForm {
+        network: net_id.clone(), workspace: ws("product"),
+        waiting: .Some(("rd", core.domain.WorkspaceId.new("w-dx"))),
+        waiting_at_ms: 0,
+    })
+    let upd_key = update_pending_key(net_id, s.app.state.networks[0].device_id)
+    let _ = s.app.pending_updates.insert(upd_key.clone())
+    s.app.pending_update_at.insert(upd_key, 0)
+
+    // First clock tick stamps unclocked requests without expiring them prematurely.
+    s.app.set_clock(100_000i64)
+    assert !s.app.thing_pending.is_empty()
+    assert !s.app.pending_updates.is_empty()
+    assert s.app.secret_reading.is_some()
+
+    // Advancing past REPLY_TIMEOUT_MS (30_000ms) expires every stuck tracker.
+    s.app.set_clock(130_000i64)
+    assert s.app.thing_pending.is_empty()
+    assert s.app.thing_drafts.get_view(tkey) is .Some(d) && d.saving_req.is_none() && d.error.is_some()
+    assert s.app.thing_editor is .Some(e) && e.saving_req.is_none() && e.error.is_some()
+    assert s.app.comment_drafts.get_view(tkey) is .Some(cd) && cd.pending_req.is_none() && cd.error.is_some()
+    assert s.app.thread_schedule_form is .Some(sf) && !sf.busy && sf.error.is_some()
+    assert s.app.secret_reading.is_none() && s.app.secret_error.is_some()
+    assert s.app.secret_rotate_form is .Some(rf) && !rf.busy && rf.error.is_some()
+    assert s.app.form is .Some(f) && f.waiting.is_none() && f.error.is_some()
+    assert s.app.device_form is .Some(df) && df.waiting.is_none() && df.error.is_some()
+    assert s.app.pending_updates.is_empty() && s.app.pending_update_at.is_empty()
+}
+
+test "test_thread_and_workspace_archived_prune_tabs_split_and_trackers" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let net_id = acme_id()
+    let t3 = chat("s3")
+    let t1 = chat("s1")
+    let p_t1 = core.client.ActiveView.Thread { network: net_id.clone(), id: t1.clone() }
+    let p_t3 = core.client.ActiveView.Thread { network: net_id.clone(), id: t3.clone() }
+
+    s.app.update(.Show(p_t1))
+    s.app.update(.Open(p_t3.clone()))
+    s.app.update(.OpenSplit(p_t3.clone()))
+    s.app.picker_target = .Some(.Existing { network: net_id.clone(), thread: t3.clone() })
+    s.app.thread_schedule_form = .Some(ThreadScheduleForm { network: net_id.clone(), thread_id: t3.clone(), cron_text: "Every 1h" })
+    s.app.context_menu = .Some(.Thread { network: net_id.clone(), id: t3.clone() })
+    s.app.retrying.push(Waiting { network: net_id.clone(), thread: t3.clone(), req_ids: ["r1"], sent_at_ms: 1000 })
+    s.app.thread_config_pending.insert(thread_scope_key(net_id, t3), PendingThreadConfig {
+        req_id: "rc", harness: .Some("claude"), model: .None, effort: .None, device_id: .None,
+    })
+    let _ = s.app.folded_threads.insert(thread_scope_key(net_id, t3))
+    let _ = s.app.collapsed_subagent_cards.insert(thread_scope_key(net_id, t3))
+    s.app.expanded_steps.push("done:${net_id.as_str()}:${t3.as_str()}:0")
+    let wt_key = WorkspaceKey { network: net_id.clone(), workspace: ws("mobile"), worktree: .Some(t3.clone()) }
+    s.app.changes_loaded(net_id, ws("mobile"), "wt-s3", false, .Ok([]), .Some(t3.clone()))
+    assert s.app.coding.changes.contains(wt_key)
+
+    happened(mut s, .ThreadArchived { id: t3.clone(), at_ms: 9_000_000 })
+    assert !s.app.nav.tabs.contains(p_t3)
+    assert s.app.split.is_none() && !s.app.split_focused
+    assert s.app.state.view != p_t3
+    assert s.app.picker_target.is_none()
+    assert s.app.thread_schedule_form.is_none()
+    assert s.app.context_menu.is_none()
+    assert s.app.retrying.len() == 0
+    assert !s.app.thread_config_pending.contains(thread_scope_key(net_id, t3))
+    assert !s.app.folded_threads.contains(thread_scope_key(net_id, t3))
+    assert !s.app.collapsed_subagent_cards.contains(thread_scope_key(net_id, t3))
+    assert s.app.expanded_steps.len() == 0
+    assert !s.app.coding.changes.contains(wt_key)
+
+    // Now test WorkspaceArchived pruning tabs, split, modals, and coding caches.
+    let ws_prod = ws("product")
+    let ws_mob = ws("mobile")
+    let p_ws = core.client.ActiveView.Workspace { network: net_id.clone(), id: ws_mob.clone() }
+    s.app.update(.Open(p_ws.clone()))
+    s.app.update(.OpenSplit(p_ws.clone()))
+    s.app.update(.ShareWorkspace { network: net_id.clone(), workspace: ws_mob.clone() })
+    s.app.context_menu = .Some(.Workspace { network: net_id.clone(), id: ws_mob.clone() })
+    s.app.files_loaded(net_id, ws_mob, "", "mobile", .Ok([]))
+    s.app.changes_loaded(net_id, ws_mob, "main", false, .Ok([]))
+    let mob_key = WorkspaceKey { network: net_id.clone(), workspace: ws_mob.clone() }
+    assert s.app.coding.files.contains(mob_key) && s.app.coding.changes.contains(mob_key)
+
+    happened(mut s, .WorkspaceArchived { id: ws_prod })
+    assert !s.app.nav.tabs.contains(p_ws)
+    assert s.app.split.is_none()
+    assert !s.app.state.share_open && s.app.share.target.is_none()
+    assert s.app.context_menu.is_none()
+    assert !s.app.coding.files.contains(mob_key) && !s.app.coding.changes.contains(mob_key)
+}
+
+test "test_navigating_away_clears_awaited_thread" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let net_id = acme_id()
+    let ws_page = core.client.ActiveView.Workspace { network: net_id.clone(), id: ws("product") }
+    let other_page = core.client.ActiveView.Thread { network: net_id.clone(), id: chat("s1") }
+
+    s.app.update(.Show(ws_page))
+    s.app.update(.Draft("Start something new"))
+    s.app.update(.Send)
+    assert s.app.awaited is .Some(.Thread { .. })
+    let .Some(.Thread { id: created_id, .. }) = s.app.awaited.clone() else { assert false; return }
+
+    // User navigates to s1 before ThreadCreated arrives.
+    s.app.update(.Show(other_page.clone()))
+    assert s.app.awaited.is_none()
+
+    // Server delivers ThreadCreated; user must NOT be yanked away from s1!
+    happened(mut s, .ThreadCreated {
+        id: created_id,
+        workspace_id: ws("product"),
+        device_id: .Some(s.app.state.networks[0].device_id.clone()),
+        title: "Start something new",
+        at_ms: 9_100_000,
+    })
+    assert s.app.state.view == other_page
+}
+
+test "test_split_thread_autoscrolls_on_fetch_and_stream" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let net_id = acme_id()
+    let t1 = chat("s1")
+    let t3 = chat("s3")
+    s.app.update(.Show(.Thread { network: net_id.clone(), id: t1 }))
+    s.app.update(.OpenSplit(.Thread { network: net_id.clone(), id: t3.clone() }))
+    // Drain initial scroll requests from Show/OpenSplit.
+    while s.app.take_scroll_request().is_some() {}
+
+    // 1. fetched() for split thread forces side scroll.
+    s.app.fetched(net_id, t3, [])
+    let .Some((fetch_id, fetch_force)) = s.app.take_scroll_request() else { assert false; return }
+    let expected_side = ui.Id.root().child("root").child("window").child("body").child("page").child("panes").child("side").child("side-body").child("thread").child("messages")
+    assert fetch_id == expected_side && fetch_force
+
+    // 2. Streamed assistant MessageAppended for split thread requests near-bottom scroll on side pane.
+    happened(mut s, .MessageAppended {
+        id: core.domain.MessageId.new("split-stream-1"),
+        thread_id: t3,
+        author_id: .None,
+        role: "assistant",
+        content: "Streaming reply",
+        parts: [.Text { text: "Streaming reply" }],
+        seq: 301,
+        created_at_ms: 9_200_000,
+    })
+    let .Some((stream_id, stream_force)) = s.app.take_scroll_request() else { assert false; return }
+    assert stream_id == expected_side && !stream_force
+}
+
+test "test_apply_scroll_request_reaches_bottom_past_1m_px" {
+    let scene = ui.Scene.open<Msg>(1024, 400.0, 400.0)
+    defer scene.close()
+    let scroll_id = ui.Id.root().child("tall")
+    let _ = scene.step_with((), mut ui.FakeShell {}, ui.OutlineText {}) { _, mut v =>
+        v.scroll("tall", ui.Box { w: .Fixed(400.0), h: .Fixed(400.0) }) { mut v =>
+            v.rect("giant", ui.Box { w: .Fixed(400.0), h: .Fixed(1_500_400.0) })
+        }
+    }
+    let .Some(range) = scene.scroll_range_of(scroll_id) else { assert false; return }
+    assert range.most > 1_000_000.0
+    assert apply_scroll_request(mut scene, scroll_id, true)
+    let _ = scene.step_with((), mut ui.FakeShell {}, ui.OutlineText {}) { _, mut v =>
+        v.scroll("tall", ui.Box { w: .Fixed(400.0), h: .Fixed(400.0) }) { mut v =>
+            v.rect("giant", ui.Box { w: .Fixed(400.0), h: .Fixed(1_500_400.0) })
+        }
+    }
+    assert scene.scroll_of(scroll_id) >= range.most - 1.0
+    assert scene.scroll_of(scroll_id) > 1_000_000.0
+}
+
+test "test_draft_docs_and_coding_caches_bounded_across_100_threads" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let net_id = acme_id()
+    for i in 0u64..100u64 {
+        let p = core.client.ActiveView.Thread { network: net_id.clone(), id: core.domain.ThreadId.new("t-$i") }
+        s.app.set_draft(draft_of(p), "draft $i")
+        if i % 2 == 0 { s.app.set_draft(draft_of(p), "") }
+    }
+    assert s.app.draft_docs.len() <= MAX_DRAFT_DOCS + 2u64
+
+    for i in 0u64..40u64 {
+        let wid = core.domain.WorkspaceId.new("ws-cache-$i")
+        s.app.files_loaded(net_id, wid, "", "ws-$i", .Ok([]))
+        s.app.changes_loaded(net_id, wid, "main", false, .Ok([]))
+    }
+    assert s.app.coding.files.len() <= MAX_CODING_CACHE + 2u64
+    assert s.app.coding.changes.len() <= MAX_CODING_CACHE + 2u64
+}
+
+test "test_nav_visits_capped_at_max_history" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let net_id = acme_id()
+    for i in 0u64..250u64 {
+        let page = core.client.ActiveView.Workspace { network: net_id.clone(), id: core.domain.WorkspaceId.new("hist-$i") }
+        let _ = s.app.nav.arrive(page, false)
+    }
+    assert s.app.nav.visits.len() == MAX_NAV_HISTORY
+    assert s.app.nav.at == MAX_NAV_HISTORY - 1u64
+}
+
+test "test_changes_branch_change_clears_stale_status_banners" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let net_id = acme_id()
+    let wid = ws("product")
+    let key = WorkspaceKey { network: net_id.clone(), workspace: wid.clone() }
+
+    s.app.changes_loaded(net_id, wid, "main", false, .Ok([]))
+    if s.app.coding.changes.get_cloned(key) is .Some(st) {
+        st.done = .Some("Committed 1 file")
+        st.problem = .Some("Push rejected")
+        s.app.coding.changes.insert(key.clone(), st)
+    }
+
+    // Same branch preserves status banners.
+    s.app.changes_loaded(net_id, wid, "main", false, .Ok([]))
+    assert s.app.coding.changes.get_view(key) is .Some(st1) && st1.done.is_some() && st1.problem.is_some()
+
+    // Switching branch clears stale done/problem banners.
+    s.app.changes_loaded(net_id, wid, "feat/next", false, .Ok([]))
+    assert s.app.coding.changes.get_view(key) is .Some(st2) && st2.done.is_none() && st2.problem.is_none() && st2.branch == "feat/next"
+}

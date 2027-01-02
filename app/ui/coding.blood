@@ -173,11 +173,15 @@ pub fn TermState.new(term_id: u64 = 0u64) -> TermState {
     }
 }
 
+priv const MAX_CODING_CACHE: u64 = 16u64
+
 pub struct CodingState {
     pub files: Map<WorkspaceKey, FilesState>,
     pub changes: Map<WorkspaceKey, ChangesState>,
     pub terms: Map<WorkspaceKey, TermState>,
     pub next_term: u64,
+    priv files_order: Vec<WorkspaceKey> = [],
+    priv changes_order: Vec<WorkspaceKey> = [],
 }
 
 pub fn CodingState.new() -> CodingState {
@@ -236,7 +240,8 @@ pub fn App.files_loaded(
             }
         },
     }
-    app.coding.files.insert(key, st)
+    app.coding.files.insert(key.clone(), st)
+    app.touch_files_cache(key)
 }
 
 pub fn App.file_read(
@@ -252,7 +257,8 @@ pub fn App.file_read(
     }
     st.selected = .Some(path)
     st.content = .Some(move content)
-    app.coding.files.insert(key, st)
+    app.coding.files.insert(key.clone(), st)
+    app.touch_files_cache(key)
 }
 
 pub fn App.changes_loaded(
@@ -266,6 +272,10 @@ pub fn App.changes_loaded(
 ) {
     let key = WorkspaceKey { network: network.clone(), workspace: workspace.clone(), worktree: worktree.clone() }
     let st = app.coding.changes.get_cloned(key) ?? ChangesState.new()
+    if !st.branch.is_empty() && st.branch != branch {
+        st.done = .None
+        st.problem = .None
+    }
     st.loaded = true
     st.loading = false
     st.branch = branch.clone()
@@ -286,7 +296,8 @@ pub fn App.changes_loaded(
         },
         .Err(why) => { st.error = .Some(why) },
     }
-    app.coding.changes.insert(key, st)
+    app.coding.changes.insert(key.clone(), st)
+    app.touch_changes_cache(key)
 }
 
 pub fn App.terminal_snapshot(
@@ -395,12 +406,14 @@ fn App.close_coding_for_network(mut app: App, network: core.client.NetworkId) {
         if k.network == network { fkeys.push(k.clone()) }
     }
     for k in fkeys { let _ = app.coding.files.remove(k) }
+    app.coding.files_order.retain { k => k.network != network }
 
     let ckeys: Vec<WorkspaceKey> = []
     for k in app.coding.changes.keys() {
         if k.network == network { ckeys.push(k.clone()) }
     }
     for k in ckeys { let _ = app.coding.changes.remove(k) }
+    app.coding.changes_order.retain { k => k.network != network }
 
     let tkeys: Vec<WorkspaceKey> = []
     for k in app.coding.terms.keys() {
@@ -415,6 +428,87 @@ fn App.close_coding_for_network(mut app: App, network: core.client.NetworkId) {
             })
         }
     }
+}
+
+priv fn App.is_active_coding_key(app: App, key: WorkspaceKey) -> bool {
+    if app.state.view is .Tool { network, workspace, thread, .. } {
+        let open_files = WorkspaceKey { network: network.clone(), workspace: workspace.clone() }
+        let open_changes = changes_key(app, network, workspace, thread)
+        if key == open_files || key == open_changes { return true }
+    }
+    if app.split is .Some(.Tool { network, workspace, thread, .. }) {
+        let open_files = WorkspaceKey { network: network.clone(), workspace: workspace.clone() }
+        let open_changes = changes_key(app, network, workspace, thread)
+        if key == open_files || key == open_changes { return true }
+    }
+    false
+}
+
+priv fn App.touch_files_cache(mut app: App, key: WorkspaceKey) {
+    app.coding.files_order.retain { one => one != key }
+    app.coding.files_order.push(key.clone())
+    let kept: Vec<WorkspaceKey> = []
+    let excess = if app.coding.files.len() > MAX_CODING_CACHE { app.coding.files.len() - MAX_CODING_CACHE } else { 0u64 }
+    let evicted: u64 = 0u64
+    for k in app.coding.files_order {
+        if evicted < excess && !app.is_active_coding_key(k) {
+            let _ = app.coding.files.remove(k)
+            evicted += 1u64
+        } else if app.coding.files.contains(k) {
+            kept.push(k.clone())
+        }
+    }
+    app.coding.files_order = kept
+}
+
+priv fn App.touch_changes_cache(mut app: App, key: WorkspaceKey) {
+    app.coding.changes_order.retain { one => one != key }
+    app.coding.changes_order.push(key.clone())
+    let kept: Vec<WorkspaceKey> = []
+    let excess = if app.coding.changes.len() > MAX_CODING_CACHE { app.coding.changes.len() - MAX_CODING_CACHE } else { 0u64 }
+    let evicted: u64 = 0u64
+    for k in app.coding.changes_order {
+        if evicted < excess && !app.is_active_coding_key(k) {
+            let _ = app.coding.changes.remove(k)
+            evicted += 1u64
+        } else if app.coding.changes.contains(k) {
+            kept.push(k.clone())
+        }
+    }
+    app.coding.changes_order = kept
+}
+
+/// Evicts cached worktree `Changes` entries for an archived thread.
+fn App.evict_coding_for_thread(mut app: App, network: core.client.NetworkId, thread_id: core.domain.ThreadId) {
+    let drop_changes: Vec<WorkspaceKey> = []
+    for k in app.coding.changes.keys() {
+        if k.network == network && k.worktree == .Some(thread_id.clone()) {
+            drop_changes.push(k.clone())
+        }
+    }
+    for k in drop_changes { let _ = app.coding.changes.remove(k) }
+    app.coding.changes_order.retain { k => !(k.network == network && k.worktree == .Some(thread_id.clone())) }
+}
+
+/// Evicts cached `Files` and `Changes` entries for any effectively archived workspace in `network`.
+fn App.evict_coding_for_archived_workspaces(mut app: App, network: core.client.NetworkId, snap: core.domain.Snapshot) {
+    let drop_files: Vec<WorkspaceKey> = []
+    for k in app.coding.files.keys() {
+        if k.network == network && core.domain.is_effectively_archived(snap, k.workspace) {
+            drop_files.push(k.clone())
+        }
+    }
+    for k in drop_files { let _ = app.coding.files.remove(k) }
+    app.coding.files_order.retain { k => !(k.network == network && core.domain.is_effectively_archived(snap, k.workspace)) }
+
+    let drop_changes: Vec<WorkspaceKey> = []
+    for k in app.coding.changes.keys() {
+        if k.network == network && core.domain.is_effectively_archived(snap, k.workspace) {
+            drop_changes.push(k.clone())
+        }
+    }
+    for k in drop_changes { let _ = app.coding.changes.remove(k) }
+    app.coding.changes_order.retain { k => !(k.network == network && core.domain.is_effectively_archived(snap, k.workspace)) }
 }
 
 fn App.ensure_coding_loaded(mut app: App) {

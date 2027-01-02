@@ -238,6 +238,90 @@ fn App.handle_channel_archived(mut app: App, network: core.client.NetworkId, id:
     }
 }
 
+@derive(Hash)
+priv struct ChannelMsgRev {
+    id: u64,
+    created_at_ms: i64,
+    content: u64,
+    parts: u64,
+    reactions: u64,
+    reply_count: u64,
+    author: u64,
+    steps_open: bool,
+    picker_open: bool,
+    copied: u64,
+    sel_active: bool,
+    dark: bool,
+    room: f32,
+    tz: i64,
+    show_reply_controls: bool,
+}
+
+priv fn channel_parts_hash(parts: [core.domain.MessagePart]) -> u64 {
+    let h: u64 = parts.len().hash()
+    for part in parts {
+        let ph: u64 = match part {
+            .Text { text } => (1u64, text.hash()).hash(),
+            .ToolCall { call_id, name, status, summary, payload_json } => {
+                (2u64, (call_id.hash(), name.hash(), status.hash()).hash(), (summary.hash(), payload_json.hash()).hash()).hash()
+            },
+            .ThingRef { thing_id, kind, name } => (3u64, thing_id.hash(), kind.hash(), name.hash()).hash(),
+            .Checkpoint { label, added, removed, .. } => (4u64, label.hash(), added, removed).hash(),
+            .Mention { label, .. } => (5u64, label.hash()).hash(),
+            .Question { prompt, options } => {
+                let oh: u64 = options.len().hash()
+                for opt in options { oh = (oh, opt.hash()).hash() }
+                (6u64, prompt.hash(), oh).hash()
+            },
+        }
+        h = (h, ph).hash()
+    }
+    h
+}
+
+priv fn channel_msg_rev(
+    app: App,
+    net: core.client.JoinedNetwork,
+    msg: core.domain.ChannelMessage,
+    room: f32,
+    show_reply_controls: bool,
+) -> u64 {
+    let rx_h: u64 = msg.reactions.len().hash()
+    for react in msg.reactions {
+        rx_h = (rx_h, react.emoji.hash(), react.person_ids.len(), react.person_ids.contains(net.person_id)).hash()
+    }
+    let author_h: u64 = match msg.agent_thing_id {
+        .Some(aid) => match net.snapshot().things.get_cloned(aid) {
+            .Some(t) => (1u64, t.name, t.payload_json).hash(),
+            .None => 1u64.hash(),
+        },
+        .None => match msg.author_id {
+            .Some(pid) => (2u64, core.client.subject_name(net, .Person(pid.clone()))).hash(),
+            .None => 2u64.hash(),
+        },
+    }
+    let step_key = "ch:${net.id.as_str()}:${msg.id.as_str()}"
+    let ck = "chmsg:${net.id.as_str()}:${msg.id.as_str()}"
+    let copied_h: u64 = if app.is_copied(ck) { ck.hash() } else { 0u64 }
+    ChannelMsgRev {
+        id: msg.id.as_str().hash(),
+        created_at_ms: msg.created_at_ms,
+        content: msg.content.hash(),
+        parts: channel_parts_hash(msg.parts),
+        reactions: rx_h,
+        reply_count: msg.reply_count,
+        author: author_h,
+        steps_open: app.steps_expanded(step_key),
+        picker_open: app.channel_react_picker == .Some(msg.id.clone()),
+        copied: copied_h,
+        sel_active: app.has_active_select_in(step_key),
+        dark: app.state.theme == .Dark,
+        room,
+        tz: app.tz_offset_min,
+        show_reply_controls,
+    }.hash()
+}
+
 /// Draws a Slack-style Channel page: header (name, topic, Members pill), message stream, and composer without model/device footer.
 priv fn draw_channel(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, channel: core.domain.Channel) {
     let phone = app.state.viewport == .Phone
@@ -293,7 +377,10 @@ priv fn draw_channel(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client
                                 last_day = day_lbl.clone()
                                 say(mut v, "day-$i", day_lbl, TEXT_XS, REGULAR, p.muted_foreground)
                             }
-                            draw_channel_message(mut v, app, p, net, channel, messages[i], i, room, true)
+                            let rev = channel_msg_rev(app, net, messages[i], room, true)
+                            v.col_rev("cm$i", rev, ui.Box {}) { mut v =>
+                                draw_channel_message(mut v, app, p, net, channel, messages[i], i, room, true)
+                            }
                         }
                     }
                 }
@@ -353,7 +440,10 @@ priv fn draw_channel_thread(
             v.col("outer", ui.Box { pad: ui.Insets { left: pad_l, top: 16.0, right: pad_r, bottom: 16.0 } }) { mut v =>
                 v.col("list", ui.Box { gap: if phone { 16.0 } else { 20.0 } }) { mut v =>
                     if root_msg is .Some(root) {
-                        draw_channel_message(mut v, app, p, net, channel, root, 0, room, false)
+                        let rev = channel_msg_rev(app, net, root, room, false)
+                        v.col_rev("cm0", rev, ui.Box {}) { mut v =>
+                            draw_channel_message(mut v, app, p, net, channel, root, 0, room, false)
+                        }
                     } else {
                         say(mut v, "missing", "Message not loaded yet.", TEXT_SM, REGULAR, p.muted_foreground)
                     }
@@ -363,7 +453,10 @@ priv fn draw_channel_thread(
                         v.rect("rule", ui.Box { w: .Fill, h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(p.border) }) })
                     }
                     for i in 0..replies.len() {
-                        draw_channel_message(mut v, app, p, net, channel, replies[i], i + 1, room, false)
+                        let rev = channel_msg_rev(app, net, replies[i], room, false)
+                        v.col_rev("cm${i + 1}", rev, ui.Box {}) { mut v =>
+                            draw_channel_message(mut v, app, p, net, channel, replies[i], i + 1, room, false)
+                        }
                     }
                 }
             }

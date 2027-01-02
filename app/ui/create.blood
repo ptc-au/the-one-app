@@ -12,6 +12,7 @@ pub struct NewForm {
     pub error: Option<str>,
     /// The request that the server has, and the page that opens once it is done.
     pub waiting: Option<(str, core.client.ActiveView)>,
+    pub waiting_at_ms: i64 = 0i64,
 }
 
 /// Where something new goes: the workspace on screen, the selected Settings network, or else the first network.
@@ -85,7 +86,7 @@ fn App.create(mut app: App) {
         }
     }
     let .Some(req_id) = app.run(form.network, command) else { return }
-    app.form = .Some(NewForm { error: .None, waiting: .Some((req_id, page)), ..form })
+    app.form = .Some(NewForm { error: .None, waiting: .Some((req_id, page)), waiting_at_ms: app.now_ms, ..form })
 }
 
 /// Shows in the form why the server refused it. Says whether the request was the form's.
@@ -94,14 +95,14 @@ fn App.form_refused(mut app: App, network: core.client.NetworkId, req_id: str, m
     let .Some((asked, _)) = form.waiting.clone() else { return false }
     if form.network != network || asked != req_id { return false }
     let why = match msg { .CommandErr { message, .. } => message.clone(), _ => "" }
-    app.form = .Some(NewForm { error: .Some(why), waiting: .None, ..form })
+    app.form = .Some(NewForm { error: .Some(why), waiting: .None, waiting_at_ms: 0i64, ..form })
     true
 }
 
 fn App.form_lost(mut app: App, network: core.client.NetworkId) {
     let .Some(form) = app.form.clone() else { return }
     if form.network != network || form.waiting.is_none() { return }
-    app.form = .Some(NewForm { error: .Some("The connection was lost before the server answered"), waiting: .None, ..form })
+    app.form = .Some(NewForm { error: .Some("The connection was lost before the server answered"), waiting: .None, waiting_at_ms: 0i64, ..form })
 }
 
 priv fn draw_form(mut v: ui.View<Msg>, app: App, p: Palette) {

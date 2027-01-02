@@ -59,7 +59,10 @@ fn App.clear_pending_updates_for_network(mut app: App, network: core.client.Netw
     for k in app.pending_updates.items_view() {
         if k.starts_with(prefix) { drop_keys.push(k.clone()) }
     }
-    for k in drop_keys { let _ = app.pending_updates.remove(k) }
+    for k in drop_keys {
+        let _ = app.pending_updates.remove(k)
+        let _ = app.pending_update_at.remove(k)
+    }
 }
 
 fn App.reconcile_pending_updates(mut app: App, network: core.client.NetworkId, msg: core.wire.ServerMsg) {
@@ -82,7 +85,10 @@ fn App.reconcile_pending_updates(mut app: App, network: core.client.NetworkId, m
             .None => drop_keys.push(k.clone()),
         }
     }
-    for k in drop_keys { let _ = app.pending_updates.remove(k) }
+    for k in drop_keys {
+        let _ = app.pending_updates.remove(k)
+        let _ = app.pending_update_at.remove(k)
+    }
 }
 
 /// Whether any updatable device in `net` is actively installing/restarting an update.
@@ -308,7 +314,9 @@ fn App.confirm_device_update(mut app: App) {
         if app.state.network(net_id) is .Some(net) && net.connected {
             if by_net.get_cloned(net_id) is .Some(ids) && !ids.is_empty() {
                 for did in ids {
-                    let _ = app.pending_updates.insert(update_pending_key(net_id, did))
+                    let key = update_pending_key(net_id, did)
+                    let _ = app.pending_updates.insert(key.clone())
+                    app.pending_update_at.insert(key, app.now_ms)
                 }
                 app.effects.push(.SendClientMsg {
                     network: net_id.clone(),

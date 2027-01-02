@@ -9,6 +9,7 @@ pub struct DeviceForm {
     pub choosing: bool = false,
     /// The request for a new private workspace, and the workspace that it makes.
     pub waiting: Option<(str, core.domain.WorkspaceId)> = .None,
+    pub waiting_at_ms: i64 = 0i64,
     pub error: Option<str> = .None,
 }
 
@@ -68,7 +69,7 @@ fn App.new_private_workspace(mut app: App) {
     let id = core.domain.WorkspaceId.new(app.fresh_id("w"))
     let made = app.run(form.network, .CreateWorkspace { id: id.clone(), parent_id: core.domain.WorkspaceId.global(), name, private: true })
     app.device_form = .Some(match made {
-        .Some(req_id) => DeviceForm { waiting: .Some((req_id, id)), choosing: false, error: .None, ..form },
+        .Some(req_id) => DeviceForm { waiting: .Some((req_id, id)), waiting_at_ms: app.now_ms, choosing: false, error: .None, ..form },
         .None => DeviceForm { error: .Some("Can't reach the server"), ..form },
     })
 }
@@ -88,7 +89,7 @@ fn App.device_form_heard(mut app: App, network: core.client.NetworkId) {
     let .Some(form) = app.device_form.clone() else { return }
     let .Some((_, id)) = form.waiting.clone() else { return }
     if form.network == network && app.state.network(network) is .Some(net) && net.snapshot().workspaces.contains(id) {
-        app.device_form = .Some(DeviceForm { workspace: id, waiting: .None, ..form })
+        app.device_form = .Some(DeviceForm { workspace: id, waiting: .None, waiting_at_ms: 0i64, ..form })
     }
 }
 
@@ -97,7 +98,7 @@ fn App.device_form_failed(mut app: App, network: core.client.NetworkId, why: str
     let .Some(form) = app.device_form.clone() else { return false }
     let .Some((asked, _)) = form.waiting.clone() else { return false }
     if form.network != network || (req_id is .Some(id) && id != asked) { return false }
-    app.device_form = .Some(DeviceForm { waiting: .None, error: .Some(why.clone()), ..form })
+    app.device_form = .Some(DeviceForm { waiting: .None, waiting_at_ms: 0i64, error: .Some(why.clone()), ..form })
     true
 }
 

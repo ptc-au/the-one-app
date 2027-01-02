@@ -121,7 +121,7 @@ priv fn App.update_agent_config(
     }) {
         .Some(req_id) => {
             let key = thing_draft_key(net_id, thing_id)
-            app.thing_pending.insert(key, PendingThing { req_id, name: cur_name, payload_json, disabled: cur_disabled })
+            app.thing_pending.insert(key, PendingThing { req_id, name: cur_name, payload_json, disabled: cur_disabled, sent_at_ms: app.now_ms })
             true
         },
         .None => false,

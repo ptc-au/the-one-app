@@ -436,6 +436,7 @@ priv struct PendingThing {
     name: str,
     payload_json: str,
     disabled: bool,
+    sent_at_ms: i64 = 0i64,
 }
 
 /// Latest optimistic AI Thread configuration while `ConfigureThread` is in flight, so rapid model + effort + device
@@ -464,6 +465,7 @@ pub struct ThreadScheduleForm {
     pub error: Option<str> = .None,
     pub busy: bool = false,
     pub pending_req_id: Option<str> = .None,
+    pub sent_at_ms: i64 = 0i64,
 }
 
 /// In-flight answer to a channel Question so double-clicks don't send duplicates.
@@ -526,11 +528,13 @@ pub struct App {
     pub update_modal: Option<UpdateModal> = .None,
     /// Devices in `net_id:dev_id` form whose update was just dispatched and is awaiting server state transition or held to restart last.
     pub pending_updates: Set<str> = Set.new(),
+    priv pending_update_at: Map<str, i64> = Map.new(),
     /// What the open list of workspaces is for.
     pub moving: Option<(core.client.NetworkId, Movable)> = .None,
     /// Revealed secret held strictly in transient memory; cleared on navigation, hide, split close, or network switch.
     pub revealed_secret: Option<(core.client.NetworkId, core.domain.ThingId, str)> = .None,
     pub secret_reading: Option<(u64, core.client.NetworkId, core.domain.ThingId)> = .None,
+    priv secret_reading_at_ms: i64 = 0i64,
     pub secret_error: Option<(core.client.NetworkId, core.domain.ThingId, str)> = .None,
     pub secret_rotate_form: Option<SecretRotateForm> = .None,
     priv secret_value_doc: Option<BodyDoc> = .None,
@@ -626,6 +630,8 @@ pub struct App {
     priv sent_channel: Vec<SentChannel> = [],
     /// The newest connection heard of, by network. Its ID is higher than those of the ones before it.
     priv active_conn: Map<core.client.NetworkId, u64> = Map.new(),
+    priv stream_cache: Map<str, CachedThreadStream> = Map.new(),
+    priv stream_cache_order: Vec<str> = [],
     priv id_seed: str,
     priv id_count: u64,
 }
@@ -804,6 +810,48 @@ priv fn App.stamp_unclocked(mut app: App, now: i64) {
     for k in 0..app.cancelling.len() { if app.cancelling[k].sent_at_ms <= 0i64 { app.cancelling[k].sent_at_ms = now } }
     for k in 0..app.retrying.len() { if app.retrying[k].sent_at_ms <= 0i64 { app.retrying[k].sent_at_ms = now } }
     for k in 0..app.configuring.len() { if app.configuring[k].sent_at_ms <= 0i64 { app.configuring[k].sent_at_ms = now } }
+    let tp_keys: Vec<str> = [k.clone() for k in app.thing_pending.keys()]
+    for k in tp_keys {
+        if app.thing_pending.get_cloned(k) is .Some(p) && p.sent_at_ms <= 0i64 {
+            app.thing_pending.insert(k.clone(), PendingThing { sent_at_ms: now, ..p })
+        }
+    }
+    let td_keys: Vec<str> = [k.clone() for k in app.thing_drafts.keys()]
+    for k in td_keys {
+        if app.thing_drafts.get_cloned(k) is .Some(ed) && ed.saving_req.is_some() && ed.saving_at_ms <= 0i64 {
+            app.thing_drafts.insert(k.clone(), ThingEditor { saving_at_ms: now, ..ed })
+        }
+    }
+    if app.thing_editor.clone() is .Some(ed) && ed.saving_req.is_some() && ed.saving_at_ms <= 0i64 {
+        app.thing_editor = .Some(ThingEditor { saving_at_ms: now, ..ed })
+    }
+    let cd_keys: Vec<str> = [k.clone() for k in app.comment_drafts.keys()]
+    for k in cd_keys {
+        if app.comment_drafts.get_cloned(k) is .Some(d) && d.pending_req.is_some() && d.pending_at_ms <= 0i64 {
+            app.comment_drafts.insert(k.clone(), CommentDraft { pending_at_ms: now, ..d })
+        }
+    }
+    if app.thread_schedule_form.clone() is .Some(sf) && sf.busy && sf.sent_at_ms <= 0i64 {
+        app.thread_schedule_form = .Some(ThreadScheduleForm { sent_at_ms: now, ..sf })
+    }
+    if app.secret_reading.is_some() && app.secret_reading_at_ms <= 0i64 {
+        app.secret_reading_at_ms = now
+    }
+    if app.secret_rotate_form.clone() is .Some(rf) && rf.busy && rf.sent_at_ms <= 0i64 {
+        app.secret_rotate_form = .Some(SecretRotateForm { sent_at_ms: now, ..rf })
+    }
+    if app.form.clone() is .Some(f) && f.waiting.is_some() && f.waiting_at_ms <= 0i64 {
+        app.form = .Some(NewForm { waiting_at_ms: now, ..f })
+    }
+    if app.device_form.clone() is .Some(df) && df.waiting.is_some() && df.waiting_at_ms <= 0i64 {
+        app.device_form = .Some(DeviceForm { waiting_at_ms: now, ..df })
+    }
+    let pu_keys: Vec<str> = [k.clone() for k in app.pending_updates.items_view()]
+    for k in pu_keys {
+        if (app.pending_update_at.get_cloned(k) ?? 0i64) <= 0i64 {
+            app.pending_update_at.insert(k.clone(), now)
+        }
+    }
 }
 
 /// Gives up on requests whose answer got lost, so that the text comes back and the buttons work again.
@@ -822,6 +870,52 @@ priv fn App.expire_unanswered(mut app: App) {
         if is_overdue(one.sent_at_ms, now) { app.complain(one.network, "Your answer wasn't confirmed. Try again") }
     }
     app.answering_channel.retain { one => !is_overdue(one.sent_at_ms, now) }
+    let overdue_tp: Vec<str> = []
+    for k in app.thing_pending.keys() {
+        if app.thing_pending.get_view(k) is .Some(p) && is_overdue(p.sent_at_ms, now) { overdue_tp.push(k.clone()) }
+    }
+    for k in overdue_tp { let _ = app.thing_pending.remove(k) }
+    let td_keys: Vec<str> = [k.clone() for k in app.thing_drafts.keys()]
+    for k in td_keys {
+        if app.thing_drafts.get_cloned(k) is .Some(ed) && ed.saving_req.is_some() && is_overdue(ed.saving_at_ms, now) {
+            app.thing_drafts.insert(k.clone(), ThingEditor { saving_req: .None, saving_at_ms: 0i64, error: .Some("The server didn't answer. Try saving again"), ..ed })
+        }
+    }
+    if app.thing_editor.clone() is .Some(ed) && ed.saving_req.is_some() && is_overdue(ed.saving_at_ms, now) {
+        app.thing_editor = .Some(ThingEditor { saving_req: .None, saving_at_ms: 0i64, error: .Some("The server didn't answer. Try saving again"), ..ed })
+    }
+    let cd_keys: Vec<str> = [k.clone() for k in app.comment_drafts.keys()]
+    for k in cd_keys {
+        if app.comment_drafts.get_cloned(k) is .Some(d) && d.pending_req.is_some() && is_overdue(d.pending_at_ms, now) {
+            app.comment_drafts.insert(k.clone(), CommentDraft { pending_req: .None, pending_at_ms: 0i64, error: .Some("The server didn't answer. Try again"), ..d })
+        }
+    }
+    if app.thread_schedule_form.clone() is .Some(sf) && sf.busy && is_overdue(sf.sent_at_ms, now) {
+        app.thread_schedule_form = .Some(ThreadScheduleForm { busy: false, pending_req_id: .None, sent_at_ms: 0i64, error: .Some("The server didn't answer. Try again"), ..sf })
+    }
+    if app.secret_reading.clone() is .Some((_, rn, rt)) && is_overdue(app.secret_reading_at_ms, now) {
+        app.secret_reading = .None
+        app.secret_reading_at_ms = 0i64
+        app.secret_error = .Some((rn, rt, "The server didn't answer. Try again"))
+    }
+    if app.secret_rotate_form.clone() is .Some(rf) && rf.busy && is_overdue(rf.sent_at_ms, now) {
+        app.secret_rotate_form = .Some(SecretRotateForm { busy: false, pending_req_id: .None, sent_at_ms: 0i64, error: .Some("The server didn't answer. Try again"), ..rf })
+    }
+    if app.form.clone() is .Some(f) && f.waiting.is_some() && is_overdue(f.waiting_at_ms, now) {
+        app.form = .Some(NewForm { waiting: .None, waiting_at_ms: 0i64, error: .Some("The server didn't answer. Try again"), ..f })
+    }
+    if app.device_form.clone() is .Some(df) && df.waiting.is_some() && is_overdue(df.waiting_at_ms, now) {
+        app.device_form = .Some(DeviceForm { waiting: .None, waiting_at_ms: 0i64, error: .Some("The server didn't answer. Try again"), ..df })
+    }
+    let overdue_pu: Vec<str> = []
+    for k in app.pending_updates.items_view() {
+        let ts = app.pending_update_at.get_cloned(k) ?? 0i64
+        if ts > 0i64 && is_overdue(ts, now) { overdue_pu.push(k.clone()) }
+    }
+    for k in overdue_pu {
+        let _ = app.pending_updates.remove(k)
+        let _ = app.pending_update_at.remove(k)
+    }
     let lost = "The server didn't answer, so your message may not have been sent"
     for k in 0..app.sent.len() {
         if app.sent[k].back_in.is_some() || !is_overdue(app.sent[k].sent_at_ms, now) { continue }
@@ -943,6 +1037,41 @@ priv fn App.apply_select_text(mut app: App, key: str, change: ui.EditorChange) {
     app.active_select_doc = .Some(move entry)
 }
 
+priv const MAX_DRAFT_DOCS: u64 = 16u64
+
+priv fn App.is_active_draft_key(app: App, key: str) -> bool {
+    if key == draft_of(app.state.view) { return true }
+    app.split is .Some(side) && key == draft_of(side)
+}
+
+priv fn App.prune_draft_docs(mut app: App) {
+    let drop_empty: Vec<str> = []
+    for k in app.draft_docs.keys() {
+        if !app.is_active_draft_key(k) && !app.drafts.contains(k) {
+            drop_empty.push(k.clone())
+        }
+    }
+    for k in drop_empty { let _ = app.draft_docs.remove(k) }
+    if app.draft_docs.len() > MAX_DRAFT_DOCS {
+        let excess = app.draft_docs.len() - MAX_DRAFT_DOCS
+        let evict: Vec<str> = []
+        for k in app.draft_docs.keys() {
+            if evict.len() >= excess { break }
+            if !app.is_active_draft_key(k) { evict.push(k.clone()) }
+        }
+        for k in evict { let _ = app.draft_docs.remove(k) }
+    }
+}
+
+fn App.clear_drafts_for_network(mut app: App, network: core.client.NetworkId) {
+    let needle_comma = "network: $network,"
+    let needle_space = "network: $network "
+    let dkeys: Vec<str> = [k.clone() for k in app.drafts.keys() if k.contains(needle_comma) || k.contains(needle_space)]
+    for k in dkeys { let _ = app.drafts.remove(k) }
+    let doc_keys: Vec<str> = [k.clone() for k in app.draft_docs.keys() if k.contains(needle_comma) || k.contains(needle_space)]
+    for k in doc_keys { let _ = app.draft_docs.remove(k) }
+}
+
 fn App.ensure_draft_doc(mut app: App, key: str, text: str) {
     if app.draft_docs.contains(key) { return }
     let doc_id = ui.key("draft-doc").child(app.fresh_id("ddoc"))
@@ -951,6 +1080,7 @@ fn App.ensure_draft_doc(mut app: App, key: str, text: str) {
             app.draft_docs.insert(key.clone(), BodyDoc { doc: move doc, pane })
         }
     }
+    app.prune_draft_docs()
 }
 
 fn App.reset_draft_doc(mut app: App, key: str, text: str) {
@@ -961,10 +1091,16 @@ fn App.reset_draft_doc(mut app: App, key: str, text: str) {
 fn App.set_draft(mut app: App, key: str, text: str) {
     if text.is_empty() {
         let _ = app.drafts.remove(key)
+        if app.is_active_draft_key(key) {
+            app.reset_draft_doc(key, "")
+        } else {
+            let _ = app.draft_docs.remove(key)
+        }
     } else {
         app.drafts.insert(key.clone(), text.clone())
+        app.reset_draft_doc(key, text)
     }
-    app.reset_draft_doc(key, text)
+    app.prune_draft_docs()
 }
 
 priv fn App.apply_draft_change_for(mut app: App, key: str, change: ui.EditorChange) {
@@ -1094,6 +1230,7 @@ pub fn App.disconnected(mut app: App, network: core.client.NetworkId, why: Optio
         app.thread_schedule_form = .Some(ThreadScheduleForm {
             busy: false,
             pending_req_id: .None,
+            sent_at_ms: 0i64,
             error: .Some("Connection lost — try again"),
             ..sf
         })
@@ -1103,9 +1240,12 @@ pub fn App.disconnected(mut app: App, network: core.client.NetworkId, why: Optio
     app.thing_save_lost(network, why)
     app.comment_save_lost(network, why)
     if app.revealed_secret is .Some((rn, _, _)) && rn == network { app.revealed_secret = .None }
-    if app.secret_reading is .Some((_, rn, _)) && rn == network { app.secret_reading = .None }
+    if app.secret_reading is .Some((_, rn, _)) && rn == network {
+        app.secret_reading = .None
+        app.secret_reading_at_ms = 0i64
+    }
     if app.secret_rotate_form.clone() is .Some(rf) && rf.network == network && rf.busy {
-        app.secret_rotate_form = .Some(SecretRotateForm { busy: false, pending_req_id: .None, error: .Some("Connection lost — try again"), ..rf })
+        app.secret_rotate_form = .Some(SecretRotateForm { busy: false, pending_req_id: .None, sent_at_ms: 0i64, error: .Some("Connection lost — try again"), ..rf })
     }
     let k = app.sent.len()
     while k > 0 {
@@ -1231,6 +1371,11 @@ pub fn App.fetched(mut app: App, network: core.client.NetworkId, thread: core.do
     app.effects.push(.SaveLog { network: network.clone(), thread: thread.clone() })
     if app.state.view == (.Thread { network: network.clone(), id: thread.clone() }) {
         app.scroll_bottom = .Force
+        app.refresh_stream_cache(network, thread)
+    }
+    if app.has_active_split() && app.split == .Some(.Thread { network: network.clone(), id: thread.clone() }) {
+        app.scroll_side_bottom = .Force
+        app.refresh_stream_cache(network, thread)
     }
 }
 
@@ -1316,10 +1461,17 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                 if item.event is .MessageAppended { id, thread_id, .. } {
                     let was_sent = app.sent_message(network, id)
                     if was_sent is .Some(k) { app.settle(k) }
-                    if app.state.view == (.Thread { network: network.clone(), id: thread_id.clone() }) {
+                    let on_main = app.state.view == (.Thread { network: network.clone(), id: thread_id.clone() })
+                    let on_side = app.has_active_split() && app.split == .Some(.Thread { network: network.clone(), id: thread_id.clone() })
+                    if on_main {
                         if was_sent.is_some() { app.scroll_bottom = .Force }
                         else if app.scroll_bottom == .None { app.scroll_bottom = .IfNearBottom }
                     }
+                    if on_side {
+                        if was_sent.is_some() { app.scroll_side_bottom = .Force }
+                        else if app.scroll_side_bottom == .None { app.scroll_side_bottom = .IfNearBottom }
+                    }
+                    if on_main || on_side { app.refresh_stream_cache(network, thread_id) }
                 }
                 if item.event is .ChannelMessagePosted { id, channel_id, parent_id, author_id, agent_thing_id, .. } {
                     if app.sent_channel_message(network, id) is .Some(k) { app.settle_channel(k) }
@@ -1350,6 +1502,11 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                     app.retrying.retain { one => one.network != network || one.thread != thread_id }
                     app.answering.retain { one => one.network != network || one.thread != thread_id }
                     app.cancelling.retain { one => one.network != network || one.thread != thread_id }
+                    if app.state.view == (.Thread { network: network.clone(), id: thread_id.clone() })
+                        || (app.has_active_split() && app.split == .Some(.Thread { network: network.clone(), id: thread_id.clone() }))
+                    {
+                        app.refresh_stream_cache(network, thread_id)
+                    }
                 }
                 if item.event is .ThreadRetried { thread_id, .. } {
                     app.retrying.retain { one => one.network != network || one.thread != thread_id }
@@ -1364,6 +1521,8 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                     app.handle_thing_archived(network, id)
                 }
                 if item.event is .ChannelArchived { id, .. } { app.handle_channel_archived(network, id) }
+                if item.event is .ThreadArchived { id, .. } { app.handle_thread_archived(network, id) }
+                if item.event is .WorkspaceArchived { id } { app.handle_workspace_archived(network, id) }
             }
         },
         .EventBatch { events } => {
@@ -1375,10 +1534,17 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                 if item.event is .MessageAppended { id, thread_id, .. } {
                     let was_sent = app.sent_message(network, id)
                     if was_sent is .Some(k) { app.settle(k) }
-                    if app.state.view == (.Thread { network: network.clone(), id: thread_id.clone() }) {
+                    let on_main = app.state.view == (.Thread { network: network.clone(), id: thread_id.clone() })
+                    let on_side = app.has_active_split() && app.split == .Some(.Thread { network: network.clone(), id: thread_id.clone() })
+                    if on_main {
                         if was_sent.is_some() { app.scroll_bottom = .Force }
                         else if app.scroll_bottom == .None { app.scroll_bottom = .IfNearBottom }
                     }
+                    if on_side {
+                        if was_sent.is_some() { app.scroll_side_bottom = .Force }
+                        else if app.scroll_side_bottom == .None { app.scroll_side_bottom = .IfNearBottom }
+                    }
+                    if on_main || on_side { app.refresh_stream_cache(network, thread_id) }
                 }
                 if item.event is .ChannelMessagePosted { id, channel_id, parent_id, author_id, agent_thing_id, .. } {
                     if app.sent_channel_message(network, id) is .Some(k) { app.settle_channel(k) }
@@ -1409,6 +1575,11 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                     app.retrying.retain { one => one.network != network || one.thread != thread_id }
                     app.answering.retain { one => one.network != network || one.thread != thread_id }
                     app.cancelling.retain { one => one.network != network || one.thread != thread_id }
+                    if app.state.view == (.Thread { network: network.clone(), id: thread_id.clone() })
+                        || (app.has_active_split() && app.split == .Some(.Thread { network: network.clone(), id: thread_id.clone() }))
+                    {
+                        app.refresh_stream_cache(network, thread_id)
+                    }
                 }
                 if item.event is .ThreadRetried { thread_id, .. } {
                     app.retrying.retain { one => one.network != network || one.thread != thread_id }
@@ -1433,14 +1604,32 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
                     app.handle_thing_archived(network, id)
                 }
                 if item.event is .ChannelArchived { id, .. } { app.handle_channel_archived(network, id) }
+                if item.event is .ThreadArchived { id, .. } { app.handle_thread_archived(network, id) }
+                if item.event is .WorkspaceArchived { id } { app.handle_workspace_archived(network, id) }
             }
         },
         .Snapshot { .. } => {
             // It may hold the status change that they wait for.
             app.retrying.retain { one => one.network != network }
             app.answering.retain { one => one.network != network }
+            app.answering_channel.retain { one => one.network != network }
             app.cancelling.retain { one => one.network != network }
             app.configuring.retain { one => one.network != network }
+            app.clear_thread_config_pending_for_network(network)
+            app.clear_thing_pending_for_network(network)
+            app.clear_pending_updates_for_network(network)
+            app.clear_pending_thing_and_comment_saves_for_network(network)
+            app.clear_stream_cache_for_network(network)
+            if app.thread_schedule_form.clone() is .Some(sf) && sf.network == network && sf.busy {
+                app.thread_schedule_form = .Some(ThreadScheduleForm { busy: false, pending_req_id: .None, sent_at_ms: 0i64, ..sf })
+            }
+            if app.secret_reading is .Some((_, rn, _)) && rn == network {
+                app.secret_reading = .None
+                app.secret_reading_at_ms = 0i64
+            }
+            if app.secret_rotate_form.clone() is .Some(rf) && rf.network == network && rf.busy {
+                app.secret_rotate_form = .Some(SecretRotateForm { busy: false, pending_req_id: .None, sent_at_ms: 0i64, ..rf })
+            }
         },
         .PresenceUpdate { .. } | .DeviceProvidersUpdated { .. } | .Pong { .. } | .ProtocolError { .. } => {},
     }
@@ -1450,9 +1639,16 @@ pub fn App.receive(mut app: App, network: core.client.NetworkId, msg: core.wire.
     }
     if !(msg is .PresenceUpdate { .. }) && !(msg is .Pong { .. }) { app.effects.push(.Save { network: network.clone() }) }
     app.device_form_heard(network)
+    if msg is .Snapshot { .. } {
+        if app.device_form.clone() is .Some(df) && df.network == network && df.waiting.is_some() {
+            app.device_form = .Some(DeviceForm { waiting: .None, waiting_at_ms: 0i64, ..df })
+        }
+    }
     if app.form is .Some(form) && form.waiting is .Some((_, page)) && app.exists(page) {
         let open_beside = page is .Thing { .. }
         app.go(page.clone(), open_beside)
+    } else if msg is .Snapshot { .. } && app.form.clone() is .Some(f) && f.network == network && f.waiting.is_some() {
+        app.form = .Some(NewForm { waiting: .None, waiting_at_ms: 0i64, ..f })
     } else if app.awaited.clone() is .Some(page) && app.exists(page) {
         app.awaited = .None
         app.go(page)
@@ -1514,14 +1710,19 @@ pub fn App.update(mut app: App, move msg: Msg) {
             app.clear_revealed_secret()
             app.clear_terminal_focus()
             app.special_page = if app.special_page == .Inbox { .None } else { .Inbox }
-            if app.special_page == .Inbox { app.fetch_inbox_messages() }
-            else { app.mark_visible_channels_read() }
+            if app.special_page == .Inbox {
+                app.awaited = .None
+                app.fetch_inbox_messages()
+            } else {
+                app.mark_visible_channels_read()
+            }
         },
         .ShowArchive => {
             app.close_floating()
             app.clear_revealed_secret()
             app.clear_terminal_focus()
             app.special_page = if app.special_page == .Archive { .None } else { .Archive }
+            if app.special_page == .Archive { app.awaited = .None }
             if app.special_page == .None { app.mark_visible_channels_read() }
         },
         .RestoreWorkspace { network, id } => {
@@ -2311,6 +2512,7 @@ fn App.share_target(app: App) -> Option<(view core.client.JoinedNetwork, core.do
 
 /// Something else is on screen now: say where the person is, and get what the page needs.
 fn App.arrived(mut app: App, beside: bool = false) {
+    app.awaited = .None
     app.special_page = .None
     app.split_focused = false
     match app.state.view {
@@ -2330,12 +2532,14 @@ fn App.arrived(mut app: App, beside: bool = false) {
     app.tell_presence()
     app.sync_thing_editor()
     app.ensure_coding_loaded()
+    app.prune_draft_docs()
     if app.state.view is .Workspace { .. } | .Thread { .. } | .Channel { .. } | .ChannelThread { .. } {
         let key = app.draft_key()
         app.ensure_draft_doc(key, app.draft())
     }
     if app.state.view.clone() is .Thread { network, id } {
         app.scroll_bottom = .Force
+        app.refresh_stream_cache(network, id)
         if app.state.network(network) is .Some(net) && net.needs_messages(id) {
             app.effects.push(.FetchMessages { network, thread: id })
         }
@@ -2385,6 +2589,7 @@ fn App.open_split(mut app: App, page: core.client.ActiveView) {
         let key = draft_of(page)
         app.ensure_draft_doc(key, app.drafts.get_cloned(key) ?? "")
         app.scroll_side_bottom = .Force
+        app.refresh_stream_cache(network, id)
         if app.state.network(network) is .Some(net) && net.needs_messages(id) {
             app.effects.push(.FetchMessages { network, thread: id })
         }
@@ -2432,6 +2637,7 @@ fn App.close_split(mut app: App) {
         _ => app.clear_terminal_focus(),
     }
     app.close_unused_terminals()
+    app.prune_draft_docs()
     app.sync_thing_editor()
     app.resize_open_terminals()
 }
@@ -2934,7 +3140,7 @@ priv fn App.settle_thread_config_pending(mut app: App, network: core.client.Netw
     for k in drop_keys { let _ = app.thread_config_pending.remove(k) }
 }
 
-priv fn App.clear_thread_config_pending_for_network(mut app: App, network: core.client.NetworkId) {
+fn App.clear_thread_config_pending_for_network(mut app: App, network: core.client.NetworkId) {
     let prefix = "${network.as_str()}:"
     let drop_keys: Vec<str> = []
     for k in app.thread_config_pending.keys_view() {
@@ -3232,6 +3438,7 @@ priv fn App.save_thread_schedule(mut app: App, raw: str) {
                 error: .None,
                 busy: true,
                 pending_req_id: .Some(req_id),
+                sent_at_ms: app.now_ms,
                 ..form
             })
         },
@@ -3241,6 +3448,7 @@ priv fn App.save_thread_schedule(mut app: App, raw: str) {
                 error: .Some("Can't reach the server"),
                 busy: false,
                 pending_req_id: .None,
+                sent_at_ms: 0i64,
                 ..form
             })
         },
@@ -3256,12 +3464,12 @@ priv fn App.toggle_thread_schedule_pause(mut app: App, network: core.client.Netw
     match app.run(network, .SetThreadSchedule { thread_id: thread_id.clone(), cron: .Some(cron), paused: !thread.schedule_paused }) {
         .Some(req_id) => {
             if app.thread_schedule_form.clone() is .Some(f) && f.network == network && f.thread_id == thread_id {
-                app.thread_schedule_form = .Some(ThreadScheduleForm { busy: true, pending_req_id: .Some(req_id), error: .None, ..f })
+                app.thread_schedule_form = .Some(ThreadScheduleForm { busy: true, pending_req_id: .Some(req_id), sent_at_ms: app.now_ms, error: .None, ..f })
             }
         },
         .None => {
             if app.thread_schedule_form.clone() is .Some(f) && f.network == network && f.thread_id == thread_id {
-                app.thread_schedule_form = .Some(ThreadScheduleForm { busy: false, pending_req_id: .None, error: .Some("Can't reach the server"), ..f })
+                app.thread_schedule_form = .Some(ThreadScheduleForm { busy: false, pending_req_id: .None, sent_at_ms: 0i64, error: .Some("Can't reach the server"), ..f })
             }
         },
     }
@@ -3273,12 +3481,12 @@ priv fn App.clear_thread_schedule(mut app: App, network: core.client.NetworkId, 
     match app.run(network, .SetThreadSchedule { thread_id: thread_id.clone(), cron: .None, paused: false }) {
         .Some(req_id) => {
             if app.thread_schedule_form.clone() is .Some(f) && f.network == network && f.thread_id == thread_id {
-                app.thread_schedule_form = .Some(ThreadScheduleForm { busy: true, pending_req_id: .Some(req_id), error: .None, ..f })
+                app.thread_schedule_form = .Some(ThreadScheduleForm { busy: true, pending_req_id: .Some(req_id), sent_at_ms: app.now_ms, error: .None, ..f })
             }
         },
         .None => {
             if app.thread_schedule_form.clone() is .Some(f) && f.network == network && f.thread_id == thread_id {
-                app.thread_schedule_form = .Some(ThreadScheduleForm { busy: false, pending_req_id: .None, error: .Some("Can't reach the server"), ..f })
+                app.thread_schedule_form = .Some(ThreadScheduleForm { busy: false, pending_req_id: .None, sent_at_ms: 0i64, error: .Some("Can't reach the server"), ..f })
             }
         },
     }
@@ -3330,12 +3538,179 @@ priv fn App.retry_thread_for(mut app: App, network: core.client.NetworkId, threa
     }
 }
 
+priv const MAX_EXPANDED_STEPS: u64 = 256u64
+
 priv fn App.toggle_steps(mut app: App, key: str) {
     if app.expanded_steps.contains(key) {
         app.expanded_steps.retain { one => one != key }
     } else {
         app.expanded_steps.push(key.clone())
+        if app.expanded_steps.len() > MAX_EXPANDED_STEPS {
+            let drop = app.expanded_steps.len() - MAX_EXPANDED_STEPS
+            let kept: Vec<str> = []
+            for i in drop..app.expanded_steps.len() { kept.push(app.expanded_steps[i].clone()) }
+            app.expanded_steps = kept
+        }
     }
+}
+
+/// Prunes tabs, split pane, modals, pending trackers, and cached state when an AI Thread is archived.
+priv fn App.handle_thread_archived(mut app: App, network: core.client.NetworkId, id: core.domain.ThreadId) {
+    let scope = thread_scope_key(network, id)
+    app.retrying.retain { one => one.network != network || one.thread != id }
+    app.answering.retain { one => one.network != network || one.thread != id }
+    app.cancelling.retain { one => one.network != network || one.thread != id }
+    app.configuring.retain { one => one.network != network || one.thread != id }
+    let _ = app.thread_config_pending.remove(scope)
+    let _ = app.folded_threads.remove(scope)
+    let _ = app.collapsed_subagent_cards.remove(scope)
+    let _ = app.stream_cache.remove(scope)
+    app.stream_cache_order.retain { one => one != scope }
+    let live_prefix = "live:$scope:"
+    let done_prefix = "done:$scope:"
+    app.expanded_steps.retain { k => !k.starts_with(live_prefix) && !k.starts_with(done_prefix) }
+    if app.picker_target is .Some(.Existing { network: pn, thread: pt }) && pn == network && pt == id {
+        app.picker = .None
+        app.picker_target = .None
+    }
+    if app.thread_schedule_form is .Some(sf) && sf.network == network && sf.thread_id == id {
+        app.thread_schedule_form = .None
+    }
+    if app.context_menu is .Some(.Thread { network: cn, id: cid }) && cn == network && cid == id {
+        app.context_menu = .None
+    }
+    if app.moving is .Some((mn, .Thread(mid))) && mn == network && mid == id {
+        app.moving = .None
+        if app.picker == .Some(.Move) { app.picker = .None }
+    }
+    let page = core.client.ActiveView.Thread { network: network.clone(), id: id.clone() }
+    if app.awaited == .Some(page.clone()) { app.awaited = .None }
+    app.evict_coding_for_thread(network, id)
+    let split_matches = match app.split {
+        .Some(.Thread { network: sn, id: sid }) => sn == network && sid == id,
+        .Some(.Tool { network: sn, thread: .Some(sid), .. }) => sn == network && sid == id,
+        _ => false,
+    }
+    if split_matches {
+        app.close_split()
+    }
+    let was_shown = app.state.view == page
+    let front_page = app.nav.tabs.get_cloned(app.nav.front)
+    app.nav.tabs.retain { one => one != page }
+    if app.nav.tabs.len() == 0 {
+        app.nav.front = 0
+    } else if front_page is .Some(fp) && app.nav.tabs.find_index({ one => one == fp }) is .Some(new_ix) {
+        app.nav.front = new_ix
+    } else if app.nav.front >= app.nav.tabs.len() {
+        app.nav.front = app.nav.tabs.len() - 1
+    }
+    if was_shown {
+        if app.nav.tabs.len() > 0 {
+            app.go(app.nav.tabs[app.nav.front].clone())
+        } else {
+            let fallback: core.client.ActiveView = match app.state.network(network) {
+                .Some(net) => match net.snapshot().threads.get_cloned(id) {
+                    .Some(t) if has_workspace(net.snapshot(), t.workspace_id) => .Workspace { network: network.clone(), id: t.workspace_id.clone() },
+                    _ => .Home,
+                },
+                .None => .Home,
+            }
+            app.go(fallback)
+        }
+    }
+}
+
+priv fn page_in_archived_workspace(snap: core.domain.Snapshot, network: core.client.NetworkId, page: core.client.ActiveView) -> bool {
+    match page {
+        .Workspace { network: pn, id: wid } => pn == network && core.domain.is_effectively_archived(snap, wid),
+        .Thread { network: pn, id: tid } => pn == network && snap.threads.get_view(tid) is .Some(t) && core.domain.is_effectively_archived(snap, t.workspace_id),
+        .Thing { network: pn, id: tid } => pn == network && snap.things.get_view(tid) is .Some(t) && core.domain.is_effectively_archived(snap, t.workspace_id),
+        .Channel { network: pn, id: cid } => pn == network && snap.channels.get_view(cid) is .Some(c) && core.domain.is_effectively_archived(snap, c.workspace_id),
+        .ChannelThread { network: pn, channel_id: cid, .. } => pn == network && snap.channels.get_view(cid) is .Some(c) && core.domain.is_effectively_archived(snap, c.workspace_id),
+        .Tool { network: pn, workspace: wid, .. } => pn == network && core.domain.is_effectively_archived(snap, wid),
+        .Home | .JoinNetwork | .Settings => false,
+    }
+}
+
+/// Prunes tabs, split pane, modals, and coding caches when a Workspace (and its descendants) is archived.
+priv fn App.handle_workspace_archived(mut app: App, network: core.client.NetworkId, _id: core.domain.WorkspaceId) {
+    let .Some(net_idx) = app.state.index_of(network) else { return }
+    let snap = app.state.networks[net_idx].snapshot().clone()
+    let front_page = app.nav.tabs.get_cloned(app.nav.front)
+    app.nav.tabs.retain { one => !page_in_archived_workspace(snap, network, one) }
+    if app.nav.tabs.len() == 0 {
+        app.nav.front = 0
+    } else if front_page is .Some(fp) && app.nav.tabs.find_index({ one => one == fp }) is .Some(new_ix) {
+        app.nav.front = new_ix
+    } else if app.nav.front >= app.nav.tabs.len() {
+        app.nav.front = app.nav.tabs.len() - 1
+    }
+    if app.split is .Some(side) && page_in_archived_workspace(snap, network, side) {
+        app.close_split()
+    }
+    if app.awaited is .Some(page) && page_in_archived_workspace(snap, network, page) {
+        app.awaited = .None
+    }
+    if app.share.target is .Some((sn, sw)) && sn == network && core.domain.is_effectively_archived(snap, sw) {
+        app.share.target = .None
+        app.state.share_open = false
+    } else {
+        let share_archived = app.state.share_open
+            && app.share_target() is .Some((snet, sw))
+            && snet.id == network
+            && core.domain.is_effectively_archived(snap, sw)
+        if share_archived { app.state.share_open = false }
+    }
+    if app.moving is .Some((mn, what)) && mn == network {
+        let archived_item = match what {
+            .Thing(tid) => snap.things.get_view(tid) is .Some(t) && core.domain.is_effectively_archived(snap, t.workspace_id),
+            .Thread(tid) => snap.threads.get_view(tid) is .Some(t) && core.domain.is_effectively_archived(snap, t.workspace_id),
+        }
+        if archived_item {
+            app.moving = .None
+            if app.picker == .Some(.Move) { app.picker = .None }
+        }
+    }
+    if app.context_menu is .Some(cm) {
+        let cm_archived = match cm {
+            .Workspace { network: cn, id: wid } => cn == network && core.domain.is_effectively_archived(snap, wid),
+            .Thread { network: cn, id: tid } => cn == network && snap.threads.get_view(tid) is .Some(t) && core.domain.is_effectively_archived(snap, t.workspace_id),
+            .Channel { network: cn, id: cid } => cn == network && snap.channels.get_view(cid) is .Some(c) && core.domain.is_effectively_archived(snap, c.workspace_id),
+            .Thing { network: cn, id: tid } => cn == network && snap.things.get_view(tid) is .Some(t) && core.domain.is_effectively_archived(snap, t.workspace_id),
+        }
+        if cm_archived { app.context_menu = .None }
+    }
+    if app.form is .Some(f) && f.network == network && core.domain.is_effectively_archived(snap, f.parent) {
+        app.form = .None
+    }
+    if app.device_form is .Some(df) && df.network == network && core.domain.is_effectively_archived(snap, df.workspace) {
+        app.device_form = .None
+    }
+    if app.picker_target is .Some(pt) {
+        let pt_archived = match pt {
+            .Existing { network: pn, thread: tid } => pn == network && snap.threads.get_view(tid) is .Some(t) && core.domain.is_effectively_archived(snap, t.workspace_id),
+            .NewInWorkspace { network: pn, workspace: wid } => pn == network && core.domain.is_effectively_archived(snap, wid),
+        }
+        if pt_archived {
+            app.picker = .None
+            app.picker_target = .None
+        }
+    }
+    if app.thread_schedule_form is .Some(sf) && sf.network == network && snap.threads.get_view(sf.thread_id) is .Some(t) && core.domain.is_effectively_archived(snap, t.workspace_id) {
+        app.thread_schedule_form = .None
+    }
+    if app.secret_rotate_form is .Some(rf) && rf.network == network && snap.things.get_view(rf.thing_id) is .Some(t) && core.domain.is_effectively_archived(snap, t.workspace_id) {
+        app.secret_rotate_form = .None
+        app.secret_value_doc = .None
+    }
+    if app.agent_schedule_form is .Some(af) && af.network == network && snap.things.get_view(af.thing_id) is .Some(t) && core.domain.is_effectively_archived(snap, t.workspace_id) {
+        app.agent_schedule_form = .None
+    }
+    if app.agent_picker_target is .Some((an, aid)) && an == network && snap.things.get_view(aid) is .Some(t) && core.domain.is_effectively_archived(snap, t.workspace_id) {
+        app.agent_picker_target = .None
+        app.picker = .None
+    }
+    app.evict_coding_for_archived_workspaces(network, snap)
 }
 
 priv fn App.open_thing(mut app: App, thing_id: core.domain.ThingId) {

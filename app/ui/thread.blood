@@ -118,11 +118,11 @@ priv fn extract_tool_payload_value(payload_json: str) -> Option<str> {
 priv fn strip_tool_prefix(raw: str, name: str) -> str {
     let s = raw.trim()
     let prefix = "$name:"
-    if s.len() > prefix.len() && std.text.lower(s[0u64..prefix.len()]) == std.text.lower(prefix) {
+    if s.len() > prefix.len() && s.is_char_boundary(prefix.len()) && std.text.lower(s[0u64..prefix.len()]) == std.text.lower(prefix) {
         return s[prefix.len()..s.len()].trim().clone()
     }
     let exec_prefix = "execute:"
-    if s.len() > exec_prefix.len() && std.text.lower(s[0u64..exec_prefix.len()]) == exec_prefix {
+    if s.len() > exec_prefix.len() && s.is_char_boundary(exec_prefix.len()) && std.text.lower(s[0u64..exec_prefix.len()]) == exec_prefix {
         return s[exec_prefix.len()..s.len()].trim().clone()
     }
     s.clone()
@@ -171,6 +171,77 @@ priv enum StreamItem {
     ThingRef { thing_id: core.domain.ThingId, kind: str, name: str },
     Checkpoint { label: str, added: u64, removed: u64 },
     Mention { label: str },
+}
+
+priv struct CachedThreadStream {
+    msg_count: u64,
+    last_msg_id: str,
+    last_parts_len: u64,
+    last_content_len: u64,
+    status: core.domain.ThreadStatus,
+    items: Vec<StreamItem>,
+}
+
+priv const MAX_STREAM_CACHE: u64 = 4u64
+
+priv fn stream_cache_matches(cached: CachedThreadStream, thread: core.domain.Thread, messages: [core.domain.Message]) -> bool {
+    if cached.msg_count != messages.len() || cached.status != thread.status { return false }
+    if messages.len() == 0 { return cached.last_msg_id.is_empty() && cached.last_parts_len == 0u64 && cached.last_content_len == 0u64 }
+    let last = messages[messages.len() - 1]
+    cached.last_msg_id == last.id.as_str()
+        && cached.last_parts_len == last.parts.len()
+        && cached.last_content_len == last.content.len()
+}
+
+fn App.refresh_stream_cache(mut app: App, network: core.client.NetworkId, thread_id: core.domain.ThreadId) {
+    let scope = thread_scope_key(network, thread_id)
+    let .Some(net) = app.state.network(network) else {
+        let _ = app.stream_cache.remove(scope)
+        return
+    }
+    let .Some(thread) = net.snapshot().threads.get_cloned(thread_id) else {
+        let _ = app.stream_cache.remove(scope)
+        return
+    }
+    let messages = net.messages_of(thread_id)
+    if app.stream_cache.get_view(scope) is .Some(existing) && stream_cache_matches(existing, thread, messages) {
+        return
+    }
+    let items = build_stream(network, thread, messages)
+    let last_msg_id: str = ""
+    let last_parts_len: u64 = 0u64
+    let last_content_len: u64 = 0u64
+    if messages.len() > 0 {
+        let last = messages[messages.len() - 1]
+        last_msg_id = last.id.as_str().to_owned()
+        last_parts_len = last.parts.len()
+        last_content_len = last.content.len()
+    }
+    app.stream_cache.insert(scope.clone(), CachedThreadStream {
+        msg_count: messages.len(),
+        last_msg_id,
+        last_parts_len,
+        last_content_len,
+        status: thread.status.clone(),
+        items,
+    })
+    app.stream_cache_order.retain { one => one != scope }
+    app.stream_cache_order.push(scope)
+    while app.stream_cache.len() > MAX_STREAM_CACHE && app.stream_cache_order.len() > 0 {
+        let oldest = app.stream_cache_order[0].clone()
+        app.stream_cache_order.retain { one => one != oldest }
+        let _ = app.stream_cache.remove(oldest)
+    }
+}
+
+fn App.clear_stream_cache_for_network(mut app: App, network: core.client.NetworkId) {
+    let prefix = "${network.as_str()}:"
+    let drop_keys: Vec<str> = []
+    for k in app.stream_cache.keys_view() {
+        if k.starts_with(prefix) { drop_keys.push(k.clone()) }
+    }
+    for k in drop_keys { let _ = app.stream_cache.remove(k) }
+    app.stream_cache_order.retain { one => !one.starts_with(prefix) }
 }
 
 /// Everything that the look of an item depends on.
@@ -719,7 +790,12 @@ priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
     let page_w = if app.has_active_split() { avail_w * 0.5 } else { avail_w }
     let room = std.num.max(200.0, std.num.min(page_w - pad_l - pad_r, TEXT_W))
     let messages = net.messages_of(thread.id)
-    let stream = build_stream(net.id, thread, messages)
+    let cache_scope = thread_scope_key(net.id, thread.id)
+    let stream: Vec<StreamItem> = if app.stream_cache.get_view(cache_scope) is .Some(cached) && stream_cache_matches(cached, thread, messages) {
+        cached.items.clone()
+    } else {
+        build_stream(net.id, thread, messages)
+    }
     let children = core.client.child_threads(net.snapshot(), thread.id)
     let (_, _, _, eff_device_id) = app.effective_thread_config(net.id, thread)
     let dev = thread_device_for(net, thread.workspace_id, eff_device_id)

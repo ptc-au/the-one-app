@@ -100,11 +100,45 @@ fn App.settings_network(app: App) -> Option<view core.client.JoinedNetwork> {
 }
 
 fn App.leave_network(mut app: App, id: core.client.NetworkId) {
+    app.close_floating()
+    app.share.target = .None
     app.settings.confirm_leave = .None
     app.settings.editing_person = .None
     if app.settings.network == .Some(id.clone()) { app.settings.network = .None }
     if app.split is .Some(side) && side.network() == .Some(id.clone()) {
         app.close_split()
+    }
+    if app.device is .Some(dev_id) && app.state.network(id) is .Some(net) && net.snapshot().devices.contains(dev_id) {
+        app.device = .None
+    }
+    if app.agent_schedule_form is .Some(af) && af.network == id { app.agent_schedule_form = .None }
+    if app.awaited is .Some(page) && page.network() == .Some(id.clone()) { app.awaited = .None }
+    let _ = app.active_conn.remove(id)
+    app.sent.retain { one => one.network != id }
+    app.sent_channel.retain { one => one.network != id }
+    app.retrying.retain { one => one.network != id }
+    app.answering.retain { one => one.network != id }
+    app.answering_channel.retain { one => one.network != id }
+    app.cancelling.retain { one => one.network != id }
+    app.configuring.retain { one => one.network != id }
+    app.clear_thing_pending_for_network(id)
+    app.clear_thread_config_pending_for_network(id)
+    app.clear_pending_updates_for_network(id)
+    app.clear_drafts_for_network(id)
+    app.clear_stream_cache_for_network(id)
+    app.slots.retain { one => one.network != id }
+    let colon_prefix = "${id.as_str()}:"
+    let order_keys: Vec<str> = [k.clone() for k in app.workspace_order.keys() if k.starts_with(colon_prefix)]
+    for k in order_keys { let _ = app.workspace_order.remove(k) }
+    let fold_keys: Vec<str> = [k.clone() for k in app.folded_threads.items_view() if k.starts_with(colon_prefix)]
+    for k in fold_keys { let _ = app.folded_threads.remove(k) }
+    let sub_keys: Vec<str> = [k.clone() for k in app.collapsed_subagent_cards.items_view() if k.starts_with(colon_prefix)]
+    for k in sub_keys { let _ = app.collapsed_subagent_cards.remove(k) }
+    let live_prefix = "live:${id.as_str()}:"
+    let done_prefix = "done:${id.as_str()}:"
+    let ch_prefix = "ch:${id.as_str()}:"
+    app.expanded_steps.retain { k =>
+        !k.starts_with(live_prefix) && !k.starts_with(done_prefix) && !k.starts_with(ch_prefix)
     }
     app.clear_thing_drafts_for_network(id)
     app.clear_revealed_secret()
@@ -147,7 +181,7 @@ fn App.settings_toggle_thing(mut app: App, network: core.client.NetworkId, id: c
         disabled: .Some(next_disabled),
     }) is .Some(req_id) {
         let key = thing_draft_key(net_id, thing_id)
-        app.thing_pending.insert(key, PendingThing { req_id, name: cur_name, payload_json: cur_payload, disabled: next_disabled })
+        app.thing_pending.insert(key, PendingThing { req_id, name: cur_name, payload_json: cur_payload, disabled: next_disabled, sent_at_ms: app.now_ms })
     }
 }
 
