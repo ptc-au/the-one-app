@@ -1403,18 +1403,26 @@ test "Audit K-1: failed SQLite cache write is non-fatal, deduplicates notice, an
         assert !handle_cache_write(mut model, .None, "frame")
         assert model.cache_notice == .Some(CACHE_WRITE_NOTICE)
 
-        // Quit flush while writes fail returns cleanly without crashing or failing out.
+        // Quit flush while writes fail returns cleanly without crashing or failing out, and keeps the draft dirty.
         flush_pending_drafts_safe(mut model)
         assert model.cache_notice == .Some(CACHE_WRITE_NOTICE)
+        assert model.has_failed_drafts()
 
-        // Once writable again, a subsequent cache write succeeds and clears the notice.
+        // Once writable again, an unrelated save does not clear the notice until the failed draft itself persists.
         sql"DROP TRIGGER fail_prefs_ins".exec()?
         sql"DROP TRIGGER fail_prefs_upd".exec()?
         sql"DROP TRIGGER fail_drafts_ins".exec()?
         sql"DROP TRIGGER fail_drafts_upd".exec()?
         core.client.save_theme(.Light)?
-        assert handle_cache_write(mut model, .Saved, "frame")
+        assert !handle_cache_write(mut model, .Saved, "frame")
+        assert model.cache_notice == .Some(CACHE_WRITE_NOTICE)
+
+        // Flushing the requeued draft persists it and clears the notice.
+        flush_pending_drafts_safe(mut model)
+        assert !model.has_failed_drafts()
         assert model.cache_notice.is_none()
+        let recovered = core.client.load_drafts(acme)?
+        assert recovered.get_cloned("${page}") == .Some("draft while readonly")
         // Subsequent saves when no notice is shown do not request unnecessary redraws.
         assert !handle_cache_write(mut model, .Saved, "frame")
 
@@ -1538,6 +1546,68 @@ test "Audit K-3: terminal drains PTY output tail on shell exit without losing LA
                     assert snap_contains(final_snap, "LAST-LINE")
                 }
             }
+        }
+    }
+}
+
+test "Audit K-1 (P1-2): failed draft save re-dirties with backoff, keeps notice until persisted, and recovers on disk" {
+    provide { std.sys.Host, std.Log.Sim } {
+        let dir = std.test.TempDir.with_prefix("one-k1-draft-retry")?
+        defer dir.close_quiet()
+        let db_path = "${dir.path()}/networks.db"
+        let acme = core.client.NetworkId.new(app.ui.ACME_URL)
+        let page = core.client.ActiveView.Thread { network: acme.clone(), id: core.domain.ThreadId.new("s1") }
+
+        provide { sql.sqlite.Open(db_path, .{}) } {
+            core.client.migrate_cache()?
+            let model = app.ui.sample_app(.Dark, .Desktop)?
+            core.client.save_network(model.state.networks[0].clone())?
+            model.set_clock(10_000i64)
+            model.update(.Show(page.clone()))
+            let _ = model.take_effects()
+            model.update(.ThreadDraft { page: page.clone(), text: "survives full disk" })
+            assert model.has_dirty_drafts()
+
+            // Block draft writes to simulate a full disk.
+            sql"CREATE TRIGGER fail_drafts_ins BEFORE INSERT ON drafts BEGIN SELECT RAISE(ABORT, 'disk full'); END".exec()?
+            sql"CREATE TRIGGER fail_drafts_upd BEFORE UPDATE ON drafts BEGIN SELECT RAISE(ABORT, 'disk full'); END".exec()?
+
+            // Flush attempts to save the draft and fails -> re-dirties with 2s backoff and sets notice.
+            let _ = model.flush_drafts()
+            let outcome1 = apply_draft_effects(mut model)
+            assert outcome1 is .Failed(_)
+            assert handle_cache_write(mut model, outcome1, "frame")
+            assert model.cache_notice == .Some(CACHE_WRITE_NOTICE)
+            assert model.has_dirty_drafts()
+            assert model.has_failed_drafts()
+            assert model.next_draft_flush_delay_ms() == .Some(2_000u64)
+
+            // Before backoff elapses, advancing clock by 1s does NOT spam a retry.
+            model.set_clock(11_000i64)
+            assert model.has_dirty_drafts()
+            assert model.take_effects().is_empty()
+
+            // Even if another cache write (e.g. theme) succeeds, notice stays visible while failed draft remains!
+            core.client.save_theme(.Light)?
+            assert !handle_cache_write(mut model, .Saved, "frame")
+            assert model.cache_notice == .Some(CACHE_WRITE_NOTICE)
+
+            // Disk space returns: remove triggers, advance past 2s backoff -> auto-retry persists draft and clears notice!
+            sql"DROP TRIGGER fail_drafts_ins".exec()?
+            sql"DROP TRIGGER fail_drafts_upd".exec()?
+            model.set_clock(12_000i64)
+            assert !model.has_dirty_drafts()
+            let outcome2 = apply_draft_effects(mut model)
+            assert outcome2 is .Saved
+            assert !model.has_failed_drafts()
+            assert handle_cache_write(mut model, outcome2, "frame")
+            assert model.cache_notice.is_none()
+        }
+
+        // Reopen the SQLite DB from disk and verify the draft was actually persisted.
+        provide { sql.sqlite.Open(db_path, .{}) } {
+            let drafts = core.client.load_drafts(acme)?
+            assert drafts.get_cloned("${page}") == .Some("survives full disk")
         }
     }
 }

@@ -6733,3 +6733,31 @@ test "Wave 13B-4: on a short phone window the approval card and the composer nev
         }
     }
 }
+
+test "Audit K-1 (P2-1): cache_notice renders visibly at narrow 500px desktop width and on Join page" {
+    // 1. Narrow 500px desktop window (routes through draw_phone).
+    let app = sample_app(.Dark, .Desktop)?
+    app.cache_notice = .Some("Couldn't save on this computer")
+    let s = Screen { scene: ui.Scene.open<Msg>(1024, 500.0, 720.0), app, clock_ns: 1_000_000_000 }
+    defer s.scene.close()
+    s.app.update(.Resized { w: 500.0, h: 720.0 })
+    s.app.update(.Show(.Thread { network: acme_id(), id: core.domain.ThreadId.new("s1") }))
+    s.redraw()
+    assert s.app.state.viewport == .Phone
+    let narrow_notice = ui.Id.root().child("root").child("window").child("page").child("cache-notice")
+    let narrow_rect = s.scene.rect_of(narrow_notice) ?? { assert false; return }
+    assert narrow_rect.h > 0.0 && narrow_rect.w > 0.0
+    assert s.says("Couldn't save on this computer")
+
+    // 2. Join page with 0 networks at narrow 500px width.
+    let join_app = App.new(.Dark, .Desktop, "join-notice")
+    join_app.cache_notice = .Some("Couldn't save on this computer")
+    let js = Screen { scene: ui.Scene.open<Msg>(1024, 500.0, 720.0), app: join_app, clock_ns: 1_000_000_000 }
+    defer js.scene.close()
+    js.app.update(.Resized { w: 500.0, h: 720.0 })
+    js.redraw()
+    let join_notice = ui.Id.root().child("root").child("window").child("cache-notice")
+    let join_rect = js.scene.rect_of(join_notice) ?? { assert false; return }
+    assert join_rect.h > 0.0 && join_rect.w > 0.0
+    assert js.says("Couldn't save on this computer")
+}

@@ -228,10 +228,10 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l
 }
 
 - (void)viewDidLoad {
-    // Register for backgrounding before `[super viewDidLoad]` so `left` flushes pending drafts
-    // synchronously BEFORE `BloodViewController` suspends the surface.
+    // Register for `UIApplicationWillResignActiveNotification` before `[super viewDidLoad]` so `resigned`
+    // flushes pending drafts synchronously BEFORE `BloodViewController` suspends the surface.
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-    [center addObserver:self selector:@selector(left) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [center addObserver:self selector:@selector(resigned) name:UIApplicationWillResignActiveNotification object:nil];
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.blackColor;
     // While the keyboard moves, the page keeps its size instead of stretching.
@@ -246,7 +246,7 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l
     UIScreenEdgePanGestureRecognizer *back = [[UIScreenEdgePanGestureRecognizer alloc] initWithTarget:self action:@selector(back:)];
     back.edges = UIRectEdgeLeft;
     [self.view addGestureRecognizer:back];
-    [center addObserver:self selector:@selector(resigned) name:UIApplicationWillResignActiveNotification object:nil];
+    [center addObserver:self selector:@selector(left) name:UIApplicationDidEnterBackgroundNotification object:nil];
     [center addObserver:self selector:@selector(returned) name:UIApplicationDidBecomeActiveNotification object:nil];
 }
 
@@ -403,11 +403,17 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l
 }
 
 - (void)resigned {
+    // Flush unsent drafts synchronously before `BloodViewController` suspends the surface on resign-active.
+    UIView *s = surface();
+    if (s && ![s send:BLOOD_IOS_EV_FOREGROUND mods:0 a:0 b:0 text:nil]) {
+        NSLog(@"one: surface refused resign-active draft flush event");
+    }
     for (OneBell *bell in bells.allValues) pauseBell(bell, YES);
 }
 
 - (void)left {
     _wasAway = YES;
+    // Keep the app alive briefly in the background so the SQLite worker finishes writing drafts flushed in `resigned`.
     UIApplication *app = UIApplication.sharedApplication;
     __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
     void (^finish)(void) = ^{
@@ -424,10 +430,6 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l
             dispatch_sync(dispatch_get_main_queue(), finish);
         }
     }];
-    UIView *s = surface();
-    if (s) {
-        [s send:BLOOD_IOS_EV_FOREGROUND mods:0 a:0 b:0 text:nil];
-    }
     if (task != UIBackgroundTaskInvalid) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), finish);
     }

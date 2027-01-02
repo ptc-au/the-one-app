@@ -519,7 +519,9 @@ pub struct App {
     priv draft_docs: Map<str, BodyDoc>,
     priv dirty_drafts: Map<str, (core.client.NetworkId, str)> = Map.new(),
     priv touched_drafts: Set<str> = Set.new(),
+    priv failed_draft_keys: Set<str> = Set.new(),
     priv dirty_drafts_at_ms: i64 = 0i64,
+    priv draft_retry_at_ms: i64 = 0i64,
     pub harness: str,
     /// The model to run the next thread with, if chosen.
     pub model: Option<str>,
@@ -798,7 +800,11 @@ pub fn App.set_clock(mut app: App, now_ms: i64, tz_offset_min: i64 = 0i64) {
         app.copied_at_ms = 0i64
     }
     if !app.dirty_drafts.is_empty() && now_ms > 0i64 {
-        if needs_stamp(app.dirty_drafts_at_ms, now_ms) {
+        if app.draft_retry_at_ms > 0i64 {
+            if now_ms >= app.draft_retry_at_ms {
+                let _ = app.flush_drafts()
+            }
+        } else if needs_stamp(app.dirty_drafts_at_ms, now_ms) {
             app.dirty_drafts_at_ms = now_ms
         } else if now_ms - app.dirty_drafts_at_ms >= DRAFT_DEBOUNCE_MS {
             let _ = app.flush_drafts()
@@ -1125,19 +1131,49 @@ priv fn App.draft_network_for_key(app: App, key: str) -> Option<core.client.Netw
     .None
 }
 
+priv const DRAFT_RETRY_BACKOFF_MS: i64 = 2_000i64
+
 priv fn App.mark_draft_dirty(mut app: App, key: str, text: str) {
     if app.draft_network_for_key(key) is .Some(nid) {
         app.touched_drafts.insert(key.clone())
         app.dirty_drafts.insert(key.clone(), (nid, text.clone()))
         app.dirty_drafts_at_ms = app.now_ms
+        app.draft_retry_at_ms = 0i64
     }
 }
 
 pub fn App.has_dirty_drafts(app: App) -> bool { !app.dirty_drafts.is_empty() }
 
+/// True when one or more draft saves failed and have not yet persisted cleanly.
+pub fn App.has_failed_drafts(app: App) -> bool { !app.failed_draft_keys.is_empty() }
+
+/// Re-marks a failed draft save/delete as dirty with a retry backoff so it is retried automatically
+/// once storage recovers (or on quit) without spamming every frame.
+pub fn App.requeue_draft(mut app: App, network: core.client.NetworkId, scope_key: str, body: str) {
+    app.failed_draft_keys.insert(scope_key.clone())
+    if !app.dirty_drafts.contains(scope_key) {
+        app.dirty_drafts.insert(scope_key.clone(), (network.clone(), body.clone()))
+    }
+    if app.dirty_drafts_at_ms == 0i64 { app.dirty_drafts_at_ms = app.now_ms }
+    let retry_at = if app.now_ms > 0i64 { app.now_ms + DRAFT_RETRY_BACKOFF_MS } else { DRAFT_RETRY_BACKOFF_MS }
+    if app.draft_retry_at_ms == 0i64 || retry_at > app.draft_retry_at_ms {
+        app.draft_retry_at_ms = retry_at
+    }
+}
+
+/// Clears the failed-draft marker for `scope_key` once its save/delete has persisted cleanly.
+pub fn App.draft_persisted(mut app: App, scope_key: str) {
+    let _ = app.failed_draft_keys.remove(scope_key)
+}
+
 /// Milliseconds until pending unsent drafts should be flushed to cache, or `.None` when clean.
 pub fn App.next_draft_flush_delay_ms(app: App) -> Option<u64> {
     if app.dirty_drafts.is_empty() { return .None }
+    if app.draft_retry_at_ms > 0i64 {
+        if app.now_ms <= 0i64 { return .Some(DRAFT_RETRY_BACKOFF_MS.to_u64()) }
+        if app.now_ms >= app.draft_retry_at_ms { return .Some(0u64) }
+        return .Some((app.draft_retry_at_ms - app.now_ms).to_u64())
+    }
     if app.now_ms <= 0i64 || app.dirty_drafts_at_ms <= 0i64 || app.now_ms < app.dirty_drafts_at_ms {
         return .Some(DRAFT_DEBOUNCE_MS.to_u64())
     }
@@ -1161,6 +1197,7 @@ pub fn App.flush_drafts(mut app: App) -> bool {
         }
     }
     app.dirty_drafts_at_ms = 0i64
+    app.draft_retry_at_ms = 0i64
     flushed
 }
 
@@ -1218,7 +1255,12 @@ fn App.clear_drafts_for_network(mut app: App, network: core.client.NetworkId) {
     }
     let touched_keys: Vec<str> = [k.clone() for k in app.touched_drafts.items_view() if draft_key_matches_network(k, network)]
     for k in touched_keys { let _ = app.touched_drafts.remove(k) }
-    if app.dirty_drafts.is_empty() { app.dirty_drafts_at_ms = 0i64 }
+    let failed_keys: Vec<str> = [k.clone() for k in app.failed_draft_keys.items_view() if draft_key_matches_network(k, network)]
+    for k in failed_keys { let _ = app.failed_draft_keys.remove(k) }
+    if app.dirty_drafts.is_empty() {
+        app.dirty_drafts_at_ms = 0i64
+        app.draft_retry_at_ms = 0i64
+    }
 }
 
 fn App.ensure_draft_doc(mut app: App, key: str, text: str) {

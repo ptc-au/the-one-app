@@ -43,7 +43,10 @@ pub fn draw(app: App, mut v: ui.View<Msg>) {
 
 priv fn draw_desktop(mut v: ui.View<Msg>, app: App, p: Palette) {
     if app.state.networks.len() == 0 {
-        draw_join(mut v, app, p)
+        v.col("window", ui.Box { h: .Fill }) { mut v =>
+            if app.cache_notice is .Some(notice) { draw_cache_notice(mut v, p, notice) }
+            draw_join(mut v, app, p)
+        }
         return
     }
     let rail_w = effective_rail_w(app)
@@ -300,17 +303,22 @@ priv fn person_name(app: App) -> str {
 
 priv fn draw_phone(mut v: ui.View<Msg>, app: App, p: Palette) {
     if app.state.networks.len() == 0 {
-        draw_join(mut v, app, p)
+        v.col("window", ui.Box { h: .Fill }) { mut v =>
+            if app.cache_notice is .Some(notice) { draw_cache_notice(mut v, p, notice) }
+            draw_join(mut v, app, p)
+        }
         return
     }
     v.col("window", ui.Box { h: .Fill }) { mut v =>
         if app.special_page == .None && app.state.view == .Home {
+            if app.cache_notice is .Some(notice) { draw_cache_notice(mut v, p, notice) }
             draw_rail(mut v, app, p, v.vp().w)
             return
         }
         phone_bar(mut v, app, p)
         rule(mut v, "line", p.sidebar_border)
         v.col("page", ui.Box { h: .Fill }) { mut v =>
+            if app.cache_notice is .Some(notice) { draw_cache_notice(mut v, p, notice) }
             if app.special_page == .None { draw_tabs(mut v, app, p, v.vp().w) }
             draw_page(mut v, app, p)
         }

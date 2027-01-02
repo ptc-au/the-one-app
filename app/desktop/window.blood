@@ -226,12 +226,13 @@ priv fn cache_error_text(err: core.client.CacheError) -> str {
 }
 
 /// Handles a cache write outcome non-fatally: logs once and surfaces a deduplicated notice on failure,
-/// and clears the notice once a later write succeeds. Returns true when `model.cache_notice` changed.
+/// and clears the notice once a later write succeeds and no failed drafts remain.
+/// Returns true when `model.cache_notice` changed.
 priv fn handle_cache_write(mut model: app.ui.App, outcome: CacheWriteOutcome, during: str) -> bool needs { std.Log } {
     match outcome {
         .None => false,
         .Saved => {
-            if model.cache_notice.is_some() {
+            if model.cache_notice.is_some() && !model.has_failed_drafts() {
                 model.cache_notice = .None
                 true
             } else {
@@ -250,11 +251,54 @@ priv fn handle_cache_write(mut model: app.ui.App, outcome: CacheWriteOutcome, du
     }
 }
 
+/// Applies all pending draft effects in `model` without bailing on the first failure,
+/// re-dirtying any draft whose write fails so it can be retried once storage recovers.
+priv fn apply_draft_effects(mut model: app.ui.App) -> CacheWriteOutcome needs { sql.Db } {
+    let attempted = false
+    let first_err: Option<core.client.CacheError> = .None
+    for effect in model.take_effects() {
+        match effect {
+            .SaveDraft { network, scope_key, body, updated_at_ms } => {
+                attempted = true
+                match try core.client.save_draft(network, scope_key, body, updated_at_ms) {
+                    .Ok(_) => model.draft_persisted(scope_key),
+                    .Err(e) => {
+                        model.requeue_draft(network, scope_key, body)
+                        if first_err.is_none() { first_err = .Some(e) }
+                    },
+                }
+            },
+            .DeleteDraft { network, scope_key } => {
+                attempted = true
+                match try core.client.delete_draft(network, scope_key) {
+                    .Ok(_) => model.draft_persisted(scope_key),
+                    .Err(e) => {
+                        model.requeue_draft(network, scope_key, "")
+                        if first_err.is_none() { first_err = .Some(e) }
+                    },
+                }
+            },
+            _ => {},
+        }
+    }
+    match first_err {
+        .Some(e) => .Failed(e),
+        .None => if attempted { .Saved } else { .None },
+    }
+}
+
 /// Best-effort draft flush on app quit: logs a warning on SQLite failure instead of exiting with an error.
 priv fn flush_pending_drafts_safe(mut model: app.ui.App) needs { sql.Db, std.Log } {
-    if (try flush_pending_drafts(mut model)) is .Err(err) {
-        std.Log.warn("app.desktop.cache_write_failed", [.Str("during", "quit_flush"), .Str("error", cache_error_text(err))])
-        if model.cache_notice.is_none() { model.cache_notice = .Some(CACHE_WRITE_NOTICE) }
+    let _ = model.flush_drafts()
+    match apply_draft_effects(mut model) {
+        .Failed(err) => {
+            std.Log.warn("app.desktop.cache_write_failed", [.Str("during", "quit_flush"), .Str("error", cache_error_text(err))])
+            if model.cache_notice.is_none() { model.cache_notice = .Some(CACHE_WRITE_NOTICE) }
+        },
+        .Saved => {
+            let _ = handle_cache_write(mut model, .Saved, "quit_flush")
+        },
+        .None => {},
     }
 }
 
@@ -421,7 +465,7 @@ priv fn carry_out(
 {
     let changed: Vec<core.client.NetworkId> = []
     let attempted = false
-    let err: Result<(), core.client.CacheError> = .Ok(())
+    let first_err: Option<core.client.CacheError> = .None
     for effect in model.take_effects() {
         match effect {
             .Join { base_url, token, as_person, workspace } => {
@@ -461,28 +505,28 @@ priv fn carry_out(
             .Save { network } => if !changed.contains(network) { changed.push(network.clone()) },
             .SaveMessages { network, messages } => {
                 attempted = true
-                if err.is_ok() { err = try core.client.save_messages(network, messages) }
+                if (try core.client.save_messages(network, messages)) is .Err(e) && first_err.is_none() { first_err = .Some(e) }
             },
             .SaveLog { network, thread } => {
                 if model.state.network(network) is .Some(net) {
                     attempted = true
-                    if err.is_ok() { err = try core.client.save_log(net, thread) }
+                    if (try core.client.save_log(net, thread)) is .Err(e) && first_err.is_none() { first_err = .Some(e) }
                 }
             },
             .SaveChannelMessages { network, messages } => {
                 attempted = true
-                if err.is_ok() { err = try core.client.save_channel_messages(network, messages) }
+                if (try core.client.save_channel_messages(network, messages)) is .Err(e) && first_err.is_none() { first_err = .Some(e) }
             },
             .SaveChannelLog { network, channel } => {
                 if model.state.network(network) is .Some(net) {
                     attempted = true
-                    if err.is_ok() { err = try core.client.save_channel_log(net, channel) }
+                    if (try core.client.save_channel_log(net, channel)) is .Err(e) && first_err.is_none() { first_err = .Some(e) }
                 }
             },
             .SaveChannelRead { network, channel } => {
                 if model.state.network(network) is .Some(net) {
                     attempted = true
-                    if err.is_ok() { err = try core.client.save_channel_read(net, channel) }
+                    if (try core.client.save_channel_read(net, channel)) is .Err(e) && first_err.is_none() { first_err = .Some(e) }
                 }
             },
             .ForgetNetwork { network } => {
@@ -490,16 +534,16 @@ priv fn carry_out(
                 let others = [n.base_url.clone() for n in model.state.networks if n.id != network]
                 runners = core.runner.keep_runners(move runners, others, 500i64)
                 attempted = true
-                if err.is_ok() { err = try core.client.forget_network(network) }
+                if (try core.client.forget_network(network)) is .Err(e) && first_err.is_none() { first_err = .Some(e) }
             },
             .SaveTheme { mode } => {
                 attempted = true
-                if err.is_ok() { err = try core.client.save_theme(mode) }
+                if (try core.client.save_theme(mode)) is .Err(e) && first_err.is_none() { first_err = .Some(e) }
                 let _ = term_asks.send(.SetTheme(mode))
             },
             .SaveProviderPrefs { prefs } => {
                 attempted = true
-                if err.is_ok() { err = try core.client.save_provider_prefs(prefs) }
+                if (try core.client.save_provider_prefs(prefs)) is .Err(e) && first_err.is_none() { first_err = .Some(e) }
             },
             .ReadSecret { req_id, network, thing_id } => {
                 if model.state.network(network) is .Some(net) {
@@ -526,26 +570,32 @@ priv fn carry_out(
             },
             .SetThreadPin { network, thread_id, pinned, pinned_at_ms } => {
                 attempted = true
-                if err.is_ok() {
-                    err = if pinned {
-                        try core.client.pin_thread(network, thread_id, pinned_at_ms)
-                    } else {
-                        try core.client.unpin_thread(network, thread_id)
-                    }
+                let pin_res = if pinned {
+                    try core.client.pin_thread(network, thread_id, pinned_at_ms)
+                } else {
+                    try core.client.unpin_thread(network, thread_id)
                 }
+                if pin_res is .Err(e) && first_err.is_none() { first_err = .Some(e) }
             },
             .SaveDraft { network, scope_key, body, updated_at_ms } => {
                 attempted = true
-                if err.is_ok() {
-                    err = match try core.client.save_draft(network, scope_key, body, updated_at_ms) {
-                        .Ok(_) => .Ok(()),
-                        .Err(e) => .Err(e),
-                    }
+                match try core.client.save_draft(network, scope_key, body, updated_at_ms) {
+                    .Ok(_) => model.draft_persisted(scope_key),
+                    .Err(e) => {
+                        model.requeue_draft(network, scope_key, body)
+                        if first_err.is_none() { first_err = .Some(e) }
+                    },
                 }
             },
             .DeleteDraft { network, scope_key } => {
                 attempted = true
-                if err.is_ok() { err = try core.client.delete_draft(network, scope_key) }
+                match try core.client.delete_draft(network, scope_key) {
+                    .Ok(_) => model.draft_persisted(scope_key),
+                    .Err(e) => {
+                        model.requeue_draft(network, scope_key, "")
+                        if first_err.is_none() { first_err = .Some(e) }
+                    },
+                }
             },
             .LoadFiles { network, workspace, path } => {
                 let _ = files_git_asks.send(.LoadFiles {
@@ -591,17 +641,14 @@ priv fn carry_out(
             },
         }
     }
-    if err.is_ok() {
-        for id in changed {
-            let .Some(net) = model.state.network(id) else { continue }
-            attempted = true
-            err = try core.client.save_network(net)
-            if err.is_err() { break }
-        }
+    for id in changed {
+        let .Some(net) = model.state.network(id) else { continue }
+        attempted = true
+        if (try core.client.save_network(net)) is .Err(e) && first_err.is_none() { first_err = .Some(e) }
     }
-    let outcome = match err {
-        .Err(e) => CacheWriteOutcome.Failed(e),
-        .Ok(()) => if attempted { CacheWriteOutcome.Saved } else { CacheWriteOutcome.None },
+    let outcome = match first_err {
+        .Some(e) => CacheWriteOutcome.Failed(e),
+        .None => if attempted { CacheWriteOutcome.Saved } else { CacheWriteOutcome.None },
     }
     (move workers, move runners, outcome)
 }
