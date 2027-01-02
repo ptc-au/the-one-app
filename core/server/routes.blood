@@ -64,6 +64,15 @@ pub layer ControlPlane(inbox: view HubInbox, on_loopback: bool): http.Exchange n
         b.add(.Delete, "/api/things/{id}/secret", ROUTE_SECRET_DELETE)?
     }
 
+    /// Rejects unauthenticated or cross-site requests on headers alone, before reading any body.
+    fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        let refusal = refuse(req, on_loopback) catch { e => return .Reply(store_failed(e)) }
+        match move refusal {
+            .Some(reply) => .Reply(move reply),
+            .None => .Proceed,
+        }
+    }
+
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let refusal = refuse(req, on_loopback) catch { e => return .Reply(store_failed(e)) }
         if move refusal is .Some(reply) { return .Reply(move reply) }

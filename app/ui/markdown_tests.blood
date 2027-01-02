@@ -33,3 +33,39 @@ test "a line of a styled paragraph never runs past its column" {
         assert ui.lint_layout(scene, ui.LayoutLintConfig {}).len() == 0
     }
 }
+
+test "spans_ends_with handles styled link labels and empty destinations" {
+    assert words(read_markdown("see [https://acme.example](https://acme.example)")[0]) == "see https://acme.example"
+    assert words(read_markdown("see [`https://`acme.example](https://acme.example)")[0]) == "see https://acme.example"
+    assert words(read_markdown("see [docs]()")[0]) == "see docs"
+    assert words(read_markdown("[a](https://x.test) and [b](https://y.test)")[0]) == "a (https://x.test) and b (https://y.test)"
+}
+
+test "read_markdown scales linearly on 16,000 repeated links" {
+    provide { std.sys.Host } {
+        let small = std.bytes.Bytes.new()
+        for _ in 0..8_000u64 { small.push_str("[x](https://a.b/c) ") }
+        let small_text = small.into_str_lossy()
+
+        let large = std.bytes.Bytes.new()
+        for _ in 0..16_000u64 { large.push_str("[x](https://a.b/c) ") }
+        let large_text = large.into_str_lossy()
+
+        let t0 = std.sys.Clock.now()
+        let small_blocks = read_markdown(small_text)
+        let t1 = std.sys.Clock.now()
+        let large_blocks = read_markdown(large_text)
+        let t2 = std.sys.Clock.now()
+
+        assert small_blocks.len() == 1 && large_blocks.len() == 1
+        assert large_blocks[0].kind is .Words { spans, .. } && spans.len() == 32_000
+
+        let small_ms = (t1 - t0) / 1_000_000u64
+        let large_ms = (t2 - t1) / 1_000_000u64
+        // 16,000 links must parse quickly (strictly O(n), not O(n^2) ~seconds).
+        assert large_ms < 500u64
+        // Doubling input size must not blow up quadratically (4x).
+        let base_ms = if small_ms > 5u64 { small_ms } else { 5u64 }
+        assert large_ms <= base_ms * 3u64 + 15u64
+    }
+}

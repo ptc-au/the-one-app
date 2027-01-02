@@ -1,0 +1,48 @@
+namespace core.server
+
+test "run_serve binds TCP port before touching, creating, or migrating SQLite DB" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim } {
+        // Hold an ephemeral loopback port open to simulate an already-running server.
+        let (occupant, handle) = http.BoundServer.bind(.{ addr: 0x7f000001u32, port: 0u16 })?
+        let port = handle.port()
+        defer {
+            handle.release()
+            occupant.close()
+        }
+
+        let (pid, seed) = std.sys.Fs.temp_seed("one-srv-bind-first")
+        let db_path = "/tmp/one-srv-bind-first-$pid-$seed.db"
+        defer {
+            for p in [db_path, "$db_path-wal", "$db_path-shm"] {
+                let _ = try std.sys.Fs.remove(p)
+            }
+        }
+
+        let failed_bind = try {
+            run_serve(ServeArgs {
+                listen: "127.0.0.1:$port",
+                db: db_path.clone(),
+                allow_insecure_pg: false,
+            })?
+            false
+        } catch {
+            std.sys.IoError { .. } => true,
+            _ => ?,
+        }
+        assert failed_bind
+
+        // The DB file must NOT have been created, opened, or migrated before bind failed.
+        assert (try std.sys.Fs.stat(db_path)) is .Err(std.sys.IoError { kind: .NotFound, .. })
+    }
+}
+
+test "server_config enforces bounded connections, timeouts, and body limit" {
+    let cfg = server_config(0x7f000001u32, 8080u16)
+    assert cfg.addr == 0x7f000001u32
+    assert cfg.port == 8080u16
+    assert cfg.max_conns == SERVER_MAX_CONNS && cfg.max_conns == 256u64
+    assert cfg.config.idle_ms == SERVER_IDLE_MS && cfg.config.idle_ms == 15_000u64
+    assert cfg.config.read_progress_ms == SERVER_READ_PROGRESS_MS && cfg.config.read_progress_ms == 5_000u64
+    assert cfg.config.write_ms == SERVER_WRITE_MS && cfg.config.write_ms == 15_000u64
+    assert cfg.config.max_body == SERVER_MAX_BODY_BYTES && cfg.config.max_body == 2_621_440u64
+}

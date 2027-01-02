@@ -1671,3 +1671,49 @@ test "subagent delegation enforces depth cap of 4 and active fanout cap of 16" {
         parent_thread_id: .Some(root.clone()),
     })?
 }
+
+priv fn repeat_ascii(ch: str, count: u64) -> str {
+    let buf = std.bytes.Bytes.new()
+    for _ in 0..count { buf.push_str(ch) }
+    buf.into_str_lossy()
+}
+
+test "AppendMessage enforces content and total payload size caps" {
+    let snap = Snapshot.empty()
+    let ada = PersonId.new("ada")
+    let dev = DeviceId.new("dev")
+    let tid = ThreadId.new("t-cap")
+    decide_and_apply(mut snap, .CreatePerson { id: ada.clone(), name: "Ada", email: "ada@example.com" })?
+    decide_and_apply(mut snap, .SetRoleGrant { target: .Workspace(WorkspaceId.global()), subject: .Person(ada.clone()), role: .Admin })?
+    decide_and_apply(mut snap, .EnrollDevice {
+        id: dev.clone(), owner_id: .Some(ada.clone()), workspace_id: .None, thing_id: .None, name: "Dev",
+        platform: .Linux, capabilities: DeviceCapabilities.desktop(), iroh_endpoint_id: "dev",
+    })?
+    decide_and_apply(mut snap, .SetDeviceOnline { id: dev.clone(), online: true })?
+    decide_and_apply(mut snap, .CreateThread {
+        id: tid.clone(), workspace_id: WorkspaceId.global(), actor_id: ada.clone(), device_id: .Some(dev.clone()), title: "Size cap",
+    })?
+    let ctx = MessageContext { message_exists: false, next_seq: 1 }
+
+    // Normal large message (256 KiB) succeeds.
+    let ok_content = repeat_ascii("a", 262_144u64)
+    assert decide_with_message_context(snap, .AppendMessage {
+        id: MessageId.new("m-ok"), thread_id: tid.clone(), author_id: .Some(ada.clone()), role: "user",
+        content: ok_content, parts: [],
+    }, .Some(ctx), 10) is .Ok(_)
+
+    // Content exceeding MAX_MESSAGE_CONTENT_BYTES (1 MiB + 1) is rejected cleanly.
+    let too_big_content = repeat_ascii("b", MAX_MESSAGE_CONTENT_BYTES + 1u64)
+    assert decide_with_message_context(snap, .AppendMessage {
+        id: MessageId.new("m-big-content"), thread_id: tid.clone(), author_id: .Some(ada.clone()), role: "user",
+        content: too_big_content, parts: [],
+    }, .Some(ctx), 11) is .Err(.InvalidPayload { .. })
+
+    // Content under 1 MiB + parts exceeding MAX_MESSAGE_TOTAL_BYTES (2 MiB) is rejected cleanly.
+    let half_mb = repeat_ascii("c", 524_288u64)
+    let big_part = repeat_ascii("d", 1_600_000u64)
+    assert decide_with_message_context(snap, .AppendMessage {
+        id: MessageId.new("m-big-parts"), thread_id: tid.clone(), author_id: .Some(ada.clone()), role: "assistant",
+        content: half_mb, parts: [MessagePart.Text { text: big_part }],
+    }, .Some(ctx), 12) is .Err(.InvalidPayload { .. })
+}

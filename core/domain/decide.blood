@@ -3,6 +3,42 @@ namespace core.domain
 priv const MAX_ID_BYTES: u64 = 256
 priv const MAX_NAME_BYTES: u64 = 4_096
 priv const MAX_EMOJI_BYTES: u64 = 64
+pub const MAX_MESSAGE_CONTENT_BYTES: u64 = 1_048_576
+pub const MAX_MESSAGE_TOTAL_BYTES: u64 = 2_097_152
+
+priv fn message_part_bytes(part: MessagePart) -> u64 {
+    match part {
+        MessagePart.Text { text } => text.len(),
+        MessagePart.ThingRef { thing_id, kind, name } => thing_id.as_str().len() + kind.len() + name.len(),
+        MessagePart.Checkpoint { checkpoint_id, label, .. } => checkpoint_id.len() + label.len(),
+        MessagePart.ToolCall { call_id, name, status, summary, payload_json } =>
+            call_id.len() + name.len() + status.len() + summary.len() + payload_json.len(),
+        MessagePart.Mention { kind, id, label } => kind.len() + id.len() + label.len(),
+        MessagePart.Question { prompt, options } => {
+            let total = prompt.len()
+            for opt in options { total += opt.len() }
+            total
+        },
+    }
+}
+
+priv fn require_message_size(content: str, parts: [MessagePart]) -> Result<(), DomainError> {
+    if content.len() > MAX_MESSAGE_CONTENT_BYTES {
+        return .Err(DomainError.InvalidPayload {
+            reason: "message content exceeds $MAX_MESSAGE_CONTENT_BYTES bytes",
+        })
+    }
+    let total = content.len()
+    for part in parts {
+        total += message_part_bytes(part)
+        if total > MAX_MESSAGE_TOTAL_BYTES {
+            return .Err(DomainError.InvalidPayload {
+                reason: "message payload exceeds $MAX_MESSAGE_TOTAL_BYTES bytes",
+            })
+        }
+    }
+    .Ok(())
+}
 
 @derive(std.Json)
 priv struct DeviceThingPayload { device_id: str }
@@ -1004,6 +1040,7 @@ pub fn decide_with_message_context(
                 return .Err(DomainError.EmptyField { field: "content" })
             }
             require_no_nul(content, "content")?
+            require_message_size(content, parts)?
             for part in parts {
                 if part is MessagePart.ToolCall { payload_json, .. } {
                     require_valid_json(payload_json)?
@@ -1139,6 +1176,7 @@ pub fn decide_with_message_context(
             require_id(id.as_str(), "id")?
             if content.len() == 0 && parts.is_empty() { return .Err(DomainError.EmptyField { field: "content" }) }
             require_no_nul(content, "content")?
+            require_message_size(content, parts)?
             for part in parts {
                 if part is MessagePart.ToolCall { payload_json, .. } { require_valid_json(payload_json)? }
             }

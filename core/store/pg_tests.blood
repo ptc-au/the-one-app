@@ -327,7 +327,7 @@ test "populated v3 database upgrades cleanly to v4 on Postgres without re-runnin
                 assert after_row == sentinel
 
                 let defaults = load_network_config()?
-                assert defaults.name == "the One App"
+                assert defaults.name == "Tohu"
                 assert defaults.icon == "ring"
 
                 let updated = NetworkConfig {

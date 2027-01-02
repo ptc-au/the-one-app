@@ -472,36 +472,97 @@ priv fn run_init(args: InitArgs)
     std.sys.Stdio.write_out(output)?
 }
 
+/// Tighter HTTP server limits so unauthenticated peers cannot hold thousands of idle connections
+/// or stall request bodies indefinitely.
+pub const SERVER_MAX_CONNS: u64 = 256
+pub const SERVER_IDLE_MS: u64 = 15_000
+pub const SERVER_READ_PROGRESS_MS: u64 = 5_000
+pub const SERVER_WRITE_MS: u64 = 15_000
+pub const SERVER_MAX_BODY_BYTES: u64 = 2_621_440
+
+/// Builds the hardened `http.ServerConfig` used by `one-server`.
+pub fn server_config(addr: u32, port: u16) -> http.ServerConfig {
+    http.ServerConfig {
+        addr,
+        port,
+        max_conns: SERVER_MAX_CONNS,
+        config: http.Config {
+            max_body: SERVER_MAX_BODY_BYTES,
+            idle_ms: SERVER_IDLE_MS,
+            read_progress_ms: SERVER_READ_PROGRESS_MS,
+            write_ms: SERVER_WRITE_MS,
+        },
+    }
+}
+
 priv fn run_serve(args: ServeArgs)
     needs { std.Log, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Signals, std.sys.TlsRoots, std.tasks.Tasks }
     fails { BadListen, BadInit, core.store.StoreError, sql.Error, std.sys.IoError, http.RouteConflict }
 {
     let (addr, port) = parse_listen(args.listen)?
-    if is_memory_db(args.db) {
-        provide { sql.sqlite.Memory } { listen(addr, port, .None)? }
-    } else if args.db.starts_with("postgres://") || args.db.starts_with("postgresql://") {
+    if args.db.starts_with("postgres://") || args.db.starts_with("postgresql://") {
         check_pg_tls_guard(args.db, args.allow_insecure_pg || allow_insecure_pg_env())?
+    }
+    // Bind the TCP listener BEFORE touching, opening, or migrating the database so a second
+    // server instance on an occupied port fails immediately without mutating DB state.
+    let (server, handle) = http.BoundServer.bind(server_config(addr, port))?
+    defer handle.release()
+    let bound_port = handle.port()
+    let held: Option<http.BoundServer> = .Some(move server)
+    defer {
+        if move held is .Some(s) { s.close() }
+    }
+    if is_memory_db(args.db) {
+        provide { sql.sqlite.Memory } {
+            if move (std.mem.replace(mut held, .None)) is .Some(s) {
+                migrate_and_serve(move s, bound_port, .None)?
+            }
+        }
+    } else if args.db.starts_with("postgres://") || args.db.starts_with("postgresql://") {
         provide { crypto.Unaudited, tls.Disabled } {
             let pool = sql.pg.Pool.open_url(args.db)?
             defer sql.pg.Pool.close(move pool)
-            provide { sql.pg.Pooled(pool) } { listen(addr, port, .None)? }
+            provide { sql.pg.Pooled(pool) } {
+                if move (std.mem.replace(mut held, .None)) is .Some(s) {
+                    migrate_and_serve(move s, bound_port, .None)?
+                }
+            }
         }
     } else {
         prepare_private_db_file(args.db)?
-        provide { sql.sqlite.Open(args.db, .{}) } { listen(addr, port, .Some(args.db.clone()))? }
+        provide { sql.sqlite.Open(args.db, .{}) } {
+            if move (std.mem.replace(mut held, .None)) is .Some(s) {
+                migrate_and_serve(move s, bound_port, .Some(args.db.clone()))?
+            }
+        }
     }
 }
 
-priv fn listen(addr: u32, port: u16, sqlite_path: Option<str>)
+priv fn migrate_and_serve(move server: http.BoundServer, bound_port: u16, sqlite_path: Option<str>)
     needs { sql.Db, std.Log, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks }
     fails { core.store.StoreError, sql.Error, std.sys.IoError, http.RouteConflict }
 {
-    core.store.migrate()?
-    if sqlite_path is .Some(path) { tighten_db_sidecars(path)? }
-    let signals = std.sys.Signals.open([.Int, .Term])?
+    core.store.migrate() catch {
+        e => {
+            server.close()
+            fail e
+        },
+    }
+    if sqlite_path is .Some(path) {
+        tighten_db_sidecars(path) catch {
+            e => {
+                server.close()
+                fail e
+            },
+        }
+    }
+    let signals = std.sys.Signals.open([.Int, .Term]) catch {
+        e => {
+            server.close()
+            fail e
+        },
+    }
     defer { let _ = try signals.close() }
-    let (server, handle) = http.BoundServer.bind(.{ addr, port })?
-    defer handle.release()
-    std.Log.info("core.server.listening", [.Uint("port", handle.port().to_u64())])
+    std.Log.info("core.server.listening", [.Uint("port", bound_port.to_u64())])
     serve(move server, signals)?
 }

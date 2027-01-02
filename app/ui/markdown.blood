@@ -116,13 +116,19 @@ priv fn read_spans(text: [u8], cell: bool, mut inlines: md.Inlines) -> Vec<Span>
 
 priv fn Pen.write(mut pen: Pen, text: str, code: bool) {
     if text.is_empty() { return }
-    let next = Span { text: text.clone(), bold: pen.bold > 0, italic: pen.italic > 0, code, faded: pen.struck > 0 }
+    let bold = pen.bold > 0
+    let italic = pen.italic > 0
+    let faded = pen.struck > 0
     let n = pen.spans.len()
     // The parser hands over a sentence in pieces.
-    if n > 0 && !code && pen.spans[n - 1] == (Span { text: pen.spans[n - 1].text.clone(), ..next }) {
-        pen.spans[n - 1].text = "${pen.spans[n - 1].text}$text"
+    if n > 0 && !code && !pen.spans[n - 1].code
+        && pen.spans[n - 1].bold == bold
+        && pen.spans[n - 1].italic == italic
+        && pen.spans[n - 1].faded == faded
+    {
+        pen.spans[n - 1].text.push(text)
     } else {
-        pen.spans.push(next)
+        pen.spans.push(Span { text: text.clone(), bold, italic, code, faded })
     }
 }
 
@@ -150,8 +156,28 @@ priv fn Pen.take(mut pen: Pen, ev: md.Inline) {
 priv fn Pen.end_link(mut pen: Pen) {
     let .Some(dest) = pen.link.clone() else { return }
     pen.link = .None
-    if dest.is_empty() || spans_text(pen.spans).ends_with(dest) { return }
+    if dest.is_empty() || spans_ends_with(pen.spans, dest) { return }
     pen.spans.push(Span { text: " ($dest)", faded: true })
+}
+
+/// Whether the combined text of `spans` ends with `suffix`, walking backwards in O(suffix.len()).
+priv fn spans_ends_with(spans: [Span], suffix: str) -> bool {
+    let need = std.bytes.of_str(suffix)
+    let rem = need.len()
+    if rem == 0 { return true }
+    let i = spans.len()
+    while i > 0 && rem > 0 {
+        i -= 1
+        let part = std.bytes.of_str(spans[i].text)
+        let take = std.num.min(rem, part.len())
+        let part_start = part.len() - take
+        let need_start = rem - take
+        for j in 0..take {
+            if part[part_start + j] != need[need_start + j] { return false }
+        }
+        rem -= take
+    }
+    rem == 0
 }
 
 /// The words without their styles.
