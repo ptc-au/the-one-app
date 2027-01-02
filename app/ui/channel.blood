@@ -764,7 +764,7 @@ priv fn draw_channel_mentions(
     app: App,
     p: Palette,
     page: core.client.ActiveView,
-    _net: core.client.JoinedNetwork,
+    net: core.client.JoinedNetwork,
     _workspace_id: core.domain.WorkspaceId,
 ) {
     let things = app.mentions_for(page)
@@ -778,7 +778,7 @@ priv fn draw_channel_mentions(
             let insert_label = if is_agent { agent_handle_label(t) } else { t.name.clone() }
             let display = if is_agent { "@$insert_label" } else { t.name.clone() }
             menu_row(mut v, app, p, i, display, kind_name(t.kind), i == app.mention.at, .ChannelPickMention { page: page.clone(), label: insert_label }) { mut v =>
-                draw_icon(mut v, "mark", thing_icon(t.kind), 16.0, p.muted_foreground)
+                draw_icon(mut v, "mark", thing_icon_in(net, t), 16.0, p.muted_foreground)
             }
         }
     }

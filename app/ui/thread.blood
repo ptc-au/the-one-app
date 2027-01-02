@@ -741,7 +741,7 @@ priv fn draw_thread(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.
                         let item_scope = "$scope:$i"
                         let sel_active = app.has_active_select_in(item_scope)
                         let rev = ItemRev { item: stream[i].hash(), open, dark: app.state.theme == .Dark, size: TEXT_BASE, room, tz: app.tz_offset_min, copied: copied_hash, sel_active }.hash()
-                        v.col_rev("item$i", rev, ui.Box {}) { mut v => draw_stream_item(mut v, app, p, TEXT_BASE, room, open, app.tz_offset_min, item_scope, stream[i]) }
+                        v.col_rev("item$i", rev, ui.Box {}) { mut v => draw_stream_item(mut v, app, p, net, TEXT_BASE, room, open, app.tz_offset_min, item_scope, stream[i]) }
                     }
                     if children.len() > 0 {
                         draw_subagents_card(mut v, app, p, net, thread, children, room)
@@ -822,9 +822,9 @@ priv fn thread_composer(
     })
 }
 
-priv fn draw_stream_item(mut v: ui.View<Msg>, app: App, p: Palette, size: f32, room: f32, open: bool, tz_offset_min: i64, item_scope: str, item: StreamItem) {
+priv fn draw_stream_item(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, size: f32, room: f32, open: bool, tz_offset_min: i64, item_scope: str, item: StreamItem) {
     match item {
-        .User { text, things, at_ms } => draw_bubble(mut v, app, p, size, room, item_scope, text, things, core.client.format_clock_time(at_ms, tz_offset_min)),
+        .User { text, things, at_ms } => draw_bubble(mut v, app, p, net, size, room, item_scope, text, things, core.client.format_clock_time(at_ms, tz_offset_min)),
         .Steps { key, live, duration_s, steps } => {
             if live {
                 let live_key = "live:$key"
@@ -873,7 +873,7 @@ priv fn draw_stream_item(mut v: ui.View<Msg>, app: App, p: Palette, size: f32, r
                 }
             }
         },
-        .ThingRef { thing_id, kind, name } => draw_thing_card(mut v, p, size, room, thing_id, kind, name),
+        .ThingRef { thing_id, kind, name } => draw_thing_card(mut v, p, net, size, room, thing_id, kind, name),
         .Checkpoint { label, added, removed } => {
             let style = v.style(ui.Style { border: .Some(p.border), border_w: 1.0, radius: RADIUS_LG })
             v.row("item", ui.Box { h: .Fixed(40.0), gap: 10.0, align: .Center, style, pad: ui.Insets.xy(SPACE_3, 0.0) }) { mut v =>
@@ -891,7 +891,7 @@ priv fn draw_stream_item(mut v: ui.View<Msg>, app: App, p: Palette, size: f32, r
 }
 
 /// What a person said, on the right.
-priv fn draw_bubble(mut v: ui.View<Msg>, app: App, p: Palette, size: f32, room: f32, item_scope: str, text: str, things: [Ref], clock: str) {
+priv fn draw_bubble(mut v: ui.View<Msg>, app: App, p: Palette, net: core.client.JoinedNetwork, size: f32, room: f32, item_scope: str, text: str, things: [Ref], clock: str) {
     let font = font_for(size, REGULAR)
     let widest: f32 = 0.0
     for line in text.split("\n") { widest = std.num.max(widest, v.measure_text(line, font)) }
@@ -908,7 +908,11 @@ priv fn draw_bubble(mut v: ui.View<Msg>, app: App, p: Palette, size: f32, room: 
             v.row_ix(i, ui.Box { w: .Hug, h: .Fixed(28.0), gap: 6.0, align: .Center, style, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
                 v.on_click(.OpenThing(one.thing_id.clone()))
                 v.describe_label("Open ${one.name}")
-                draw_icon(mut v, "icon", thing_icon(one.kind), 14.0, p.muted_foreground)
+                let ic = match net.snapshot().things.get_cloned(one.thing_id) {
+                    .Some(t) => thing_icon_in(net, t),
+                    .None => thing_icon(one.kind),
+                }
+                draw_icon(mut v, "icon", ic, 14.0, p.muted_foreground)
                 say_within(mut v, "name", one.name, std.num.max(60.0, room * 0.85 - 48.0), TEXT_SM, REGULAR, p.foreground)
             }
         }
@@ -938,11 +942,15 @@ priv fn step_lines(mut v: ui.View<Msg>, app: App, p: Palette, step_scope: str, s
     }
 }
 
-priv fn draw_thing_card(mut v: ui.View<Msg>, p: Palette, size: f32, room: f32, thing_id: core.domain.ThingId, kind: str, name: str) {
+priv fn draw_thing_card(mut v: ui.View<Msg>, p: Palette, net: core.client.JoinedNetwork, size: f32, room: f32, thing_id: core.domain.ThingId, kind: str, name: str) {
     let style = v.style(ui.Style { border: .Some(p.border), border_w: 1.0, radius: RADIUS_LG })
+    let ic = match net.snapshot().things.get_cloned(thing_id) {
+        .Some(t) => thing_icon_in(net, t),
+        .None => thing_icon(kind),
+    }
     v.row("item", ui.Box { h: .Fixed(68.0), gap: 12.0, align: .Center, style, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
         v.row("tile", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(p.accent), radius: 6.0 }) }) { mut v =>
-            draw_icon(mut v, "icon", thing_icon(kind), 16.0, p.foreground)
+            draw_icon(mut v, "icon", ic, 16.0, p.foreground)
         }
         v.col("about", ui.Box { w: .Hug }) { mut v =>
             say_within(mut v, "name", name, std.num.max(60.0, room - 180.0), size, MEDIUM, p.foreground)

@@ -108,7 +108,7 @@ priv fn draw_archive(mut v: ui.View<Msg>, app: App, p: Palette) {
                                     if i > 0 { rule(mut v, "thr$i", p.border) }
                                     let ws_name = core.client.workspace_name(net, thing.workspace_id)
                                     v.row_at("thing", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                                        draw_icon(mut v, "ic", thing_icon(thing.kind), 16.0, p.muted_foreground)
+                                        draw_icon(mut v, "ic", thing_icon_in(net, thing), 16.0, p.muted_foreground)
                                         v.col("meta", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
                                             say_within(mut v, "name", thing.name, title_room, TEXT_SM, MEDIUM, p.foreground)
                                             say_within(mut v, "sub", "${kind_name(thing.kind)} · $ws_name", title_room, TEXT_XS, REGULAR, p.muted_foreground)

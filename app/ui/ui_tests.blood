@@ -4289,10 +4289,14 @@ priv fn make_test_device(id: str, name: str, platform: core.domain.DevicePlatfor
 test "device_icon classifies laptop, desktop, phone, tablet, and server form factors" {
     assert device_icon(make_test_device("d1", "Ada's MacBook Pro", .MacOS), .Some(true)) == .Laptop
     assert device_icon(make_test_device("d2", "Mac Studio", .MacOS), .Some(true)) == .Monitor
+    assert device_icon(make_test_device("d2b", "mac-mini", .MacOS), .Some(true)) == .Monitor
     assert device_icon(make_test_device("d3", "Ada's iPhone", .IOS), .None) == .Smartphone
     assert device_icon(make_test_device("d4", "Ada's iPad Pro", .IOS), .None) == .Tablet
+    assert device_icon(make_test_device("d4b", "Galaxy Tab S9", .Android), .None) == .Tablet
+    assert device_icon(make_test_device("d4c", "Headphone tester", .Linux), .Some(false)) == .Server
+    assert device_icon(make_test_device("d4d", "Headphone tester", .MacOS), .Some(true)) == .Laptop
     assert device_icon(make_test_device("d5", "workspace", .Linux), .Some(false)) == .Server
-    assert device_icon(make_test_device("d6", "PTC Runner", .Linux), .Some(false)) == .Server
+    assert device_icon(make_test_device("d6", "Build Runner", .Linux), .Some(false)) == .Server
     assert device_icon(make_test_device("d7", "Ubuntu Box", .Linux), .Some(false)) == .Server
     assert device_icon(make_test_device("d8", "Ubuntu Desktop", .Linux), .Some(true)) == .Monitor
     assert device_icon(make_test_device("d9", "Workstation", .Windows), .Some(true)) == .Monitor
@@ -4396,11 +4400,30 @@ priv fn seed_update_devices_and_reports(
     s.redraw()
 }
 
-test "sidebar update button hidden at 0 updates, shown when updates available, opens modal with Restarts last & amber warning" {
+test "sidebar update button hidden at 0 updates and during background Checking, shown when updates available, opens modal with Restarts last & amber warning" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
     assert total_updates_all_networks(s.app) == 0
     assert s.find("Updates (3)").is_none()
+    assert s.find("Updates").is_none()
+
+    // Background .Checking with 0 updates must NOT flash the sidebar ↑ button (P2-1).
+    let _ = s.app.receive(acme_id(), .PresenceUpdate {
+        entries: [],
+        updates: [
+            .DeviceUpdateStatus { report: core.domain.DeviceUpdateReport {
+                device_id: core.domain.DeviceId.new("ada-laptop"),
+                app_version: "0.1.0",
+                components: [],
+                state: .Checking,
+                running_threads: 0u64,
+                checked_at_ms: 8_100_000i64,
+                has_app: true,
+            } },
+        ],
+    })
+    s.redraw()
+    assert s.find("Updates").is_none()
 
     seed_update_devices_and_reports(mut s, .Idle, .Idle, 3u64)
     assert total_updates_all_networks(s.app) == 3
@@ -4410,11 +4433,11 @@ test "sidebar update button hidden at 0 updates, shown when updates available, o
     assert s.app.update_modal.is_some()
     assert s.says("Update 2 devices?")
     assert s.says("Restarts last")
-    assert s.says("3 running AI Threads will finish (up to 10m) before restarting.")
+    assert s.says("3 running AI Threads will be waited on for up to 10m, then interrupted to restart.")
     assert s.says("Include coding agent CLIs")
 
     // Verify current device (ada-laptop) is ordered LAST in targets.
-    let targets = collect_update_targets(s.app, .None)
+    let targets = collect_update_targets(s.app, .AllNetworks)
     assert targets.len() == 2
     assert targets[0].device.id == core.domain.DeviceId.new("ws-runner")
     assert !targets[0].is_current
@@ -4434,7 +4457,85 @@ test "sidebar update button hidden at 0 updates, shown when updates available, o
     })
 }
 
-test "unchecking Include coding agent CLIs filters out CLI-only devices and Check for updates emits RequestUpdateCheck" {
+test "system Back closes update_modal from workspace and from Home without leaving page" {
+    let s = screen(.Dark, .Phone)?
+    defer s.scene.close()
+    seed_update_devices_and_reports(mut s, .Idle, .Idle, 0u64)
+
+    // 1. From workspace page: Back closes modal without changing view.
+    let ws_view = s.app.state.view.clone()
+    s.app.update(.OpenUpdateModal { scope: .AllNetworks })
+    assert s.app.can_go_back()
+    assert s.app.back()
+    assert s.app.update_modal.is_none()
+    assert s.app.state.view == ws_view
+
+    // 2. From Home: can_go_back() is true when modal is open, and back() closes modal.
+    s.app.update(.Show(.Home))
+    assert !s.app.can_go_back()
+    s.app.update(.OpenUpdateModal { scope: .AllNetworks })
+    assert s.app.can_go_back()
+    assert s.app.back()
+    assert s.app.update_modal.is_none()
+    assert s.app.state.view == .Home
+}
+
+test "Settings -> Updates Update all on Garden only dispatches to Garden, not Acme" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    seed_update_devices_and_reports(mut s, .Idle, .Idle, 0u64)
+
+    // Also add an updatable report on Garden's ada-laptop.
+    let _ = s.app.receive(garden_id(), .PresenceUpdate {
+        entries: [],
+        updates: [
+            .DeviceUpdateStatus { report: core.domain.DeviceUpdateReport {
+                device_id: core.domain.DeviceId.new("ada-laptop"),
+                app_version: "0.1.0",
+                components: [
+                    core.domain.ComponentVersion {
+                        id: core.domain.APP_COMPONENT_ID,
+                        name: "the One App",
+                        current: "0.1.0",
+                        latest: .Some("0.2.0"),
+                        update_available: true,
+                    },
+                ],
+                state: .Idle,
+                running_threads: 0u64,
+                checked_at_ms: 8_100_000i64,
+                has_app: true,
+            } },
+        ],
+    })
+    let _ = s.app.take_effects()
+
+    // Open Settings -> Updates on Garden and click Update all.
+    s.app.update(.Show(.Settings))
+    s.app.update(.SettingsSection(.Updates))
+    s.app.update(.SettingsNetwork(garden_id()))
+    s.redraw()
+    assert s.click("Update all")
+    assert s.says("Update 1 device?")
+    assert s.says("Restarts last")
+    assert s.click("Update")
+    let effs = s.app.take_effects()
+    assert effs.contains(.SendClientMsg {
+        network: garden_id(),
+        msg: .RequestDeviceUpdate {
+            device_ids: [core.domain.DeviceId.new("ada-laptop")],
+            include_clis: true,
+        },
+    })
+    // Must NOT dispatch to Acme!
+    for eff in effs {
+        if eff is .SendClientMsg { network, .. } {
+            assert network == garden_id()
+        }
+    }
+}
+
+test "unchecking Include coding agent CLIs updates modal title count live and Check for updates emits RequestUpdateCheck" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
     seed_update_devices_and_reports(mut s, .Idle, .Idle, 0u64)
@@ -4450,9 +4551,11 @@ test "unchecking Include coding agent CLIs filters out CLI-only devices and Chec
         msg: .RequestUpdateCheck { device_ids: [] },
     })
 
-    // Open modal and uncheck Include coding agent CLIs -> only ada-laptop has one-app update!
+    // Open modal -> shows "Update 2 devices?". Uncheck Include coding agent CLIs -> live title updates to "Update 1 device?".
     assert s.click("Update all")
+    assert s.says("Update 2 devices?")
     assert s.click("Include coding agent CLIs")
+    assert s.says("Update 1 device?")
     assert s.click("Update")
     let upd_effs = s.app.take_effects()
     assert upd_effs.contains(.SendClientMsg {
@@ -4462,9 +4565,47 @@ test "unchecking Include coding agent CLIs filters out CLI-only devices and Chec
             include_clis: false,
         },
     })
+
+    // On a CLI-only device, unchecking CLIs shows "Nothing to update without coding agent CLIs."
+    s.app.update(.OpenUpdateModal { scope: .SingleDevice(acme_id(), core.domain.DeviceId.new("ws-runner")) })
+    s.redraw()
+    assert s.click("Include coding agent CLIs")
+    assert s.says("Nothing to update without coding agent CLIs.")
 }
 
-test "viewer without update permission cannot see Update button on Settings -> Updates" {
+test "Settings -> Updates surfaces net.last_error refusals and distinguishes offline vs busy states" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    seed_update_devices_and_reports(mut s, .Idle, .Idle, 0u64)
+
+    s.app.state.networks[0].last_error = .Some("Update refused by server policy")
+    s.app.update(.Show(.Settings))
+    s.app.update(.SettingsSection(.Updates))
+    s.redraw()
+    assert s.says("Update refused by server policy")
+
+    // Disconnected state hides Update all and reports offline reason in modal.
+    s.app.state.networks[0].last_error = .None
+    s.app.state.networks[0].connected = false
+    s.redraw()
+    assert s.says("Not connected — reconnect to check or install updates.")
+    assert s.find("Update all").is_none()
+    s.app.update(.OpenUpdateModal { scope: .Network(acme_id()) })
+    s.redraw()
+    assert s.says("Not connected — reconnect to check or install updates.")
+
+    // Reconnect and mark all updatable devices as Downloading -> modal says already in progress, Update all hidden.
+    s.app.state.networks[0].connected = true
+    seed_update_devices_and_reports(mut s, .Downloading, .Downloading, 0u64)
+    s.app.update(.CloseFloating)
+    s.redraw()
+    assert s.find("Update all").is_none()
+    s.app.update(.OpenUpdateModal { scope: .Network(acme_id()) })
+    s.redraw()
+    assert s.says("Updates are already in progress.")
+}
+
+test "viewer without update permission cannot see Update, Update all, Check for updates, or sidebar update button" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
     seed_update_devices_and_reports(mut s, .Idle, .Idle, 0u64)
@@ -4488,25 +4629,31 @@ test "viewer without update permission cannot see Update button on Settings -> U
     s.redraw()
     assert s.find("Update").is_none()
     assert s.find("Update all").is_none()
+    assert s.find("Check for updates").is_none()
+    assert s.find("Updates (3)").is_none()
 }
 
 test "Settings -> Updates live states render cleanly at 1280px, 840px, 390px, and 320px" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()
-    seed_update_devices_and_reports(mut s, .WaitingForTurns { count: 2u64 }, .Failed { reason: "Network timeout" }, 2u64)
+    seed_update_devices_and_reports(mut s, .WaitingForTurns { count: 2u64 }, .Failed { reason: "Network timeout while downloading release archive" }, 2u64)
     s.app.update(.Show(.Settings))
     s.app.update(.SettingsSection(.Updates))
     s.redraw()
 
     assert s.says("Waiting for 2 AI Threads…")
-    assert s.says("Failed: Network timeout")
+    assert s.says("Failed")
+    assert s.says("Network timeout while downloading release archive")
     assert s.says("Retry")
     assert s.says("Updates via App Store / TestFlight")
 
-    // Check narrow desktop (840px)
+    // Check narrow desktop (840px): header buttons and status pills stay visible without clipping.
     s.app.update(.Resized { w: 840.0, h: 700.0 })
     s.redraw()
     assert s.says("Updates")
+    assert s.says("Check for updates")
+    assert s.says("Retry")
+    assert s.says("Waiting for 2 AI Threads…")
 
     // Check iPhone 390px and 320px
     let p = screen(.Dark, .Phone)?
@@ -4517,10 +4664,13 @@ test "Settings -> Updates live states render cleanly at 1280px, 840px, 390px, an
     p.redraw()
     assert p.says("Downloading…")
     assert p.says("Checking…")
+    assert p.says("Check for updates")
 
     p.app.update(.Resized { w: 320.0, h: 568.0 })
     p.redraw()
     assert p.says("Updates")
+    assert p.says("Check for updates")
+    assert p.says("Downloading…")
 }
 
 test "desktop sidebar rows preserve keyboard focus, screen-reader activation, and hover highlight" {

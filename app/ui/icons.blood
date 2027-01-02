@@ -83,18 +83,51 @@ priv fn thing_icon(kind: str) -> Icon {
     else { .Layers }
 }
 
+/// Returns true when `haystack` (already lowercased) contains `word` bounded by non-alphanumeric chars.
+priv fn has_word(haystack: str, word: str) -> bool {
+    let h = std.bytes.of_str(haystack)
+    let w = std.bytes.of_str(word)
+    if w.len() == 0 || w.len() > h.len() { return false }
+    let limit = h.len() - w.len()
+    for i in 0..(limit + 1u64) {
+        let matched = for j in 0..w.len() {
+            if h[i + j] != w[j] { break false }
+        } else {
+            true
+        }
+        if !matched { continue }
+        let left_ok = i == 0u64 || !is_ascii_alnum(h[i - 1u64])
+        let right_ok = i + w.len() == h.len() || !is_ascii_alnum(h[i + w.len()])
+        if left_ok && right_ok { return true }
+    }
+    false
+}
+
+priv fn is_ascii_alnum(b: u8) -> bool {
+    (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8)
+}
+
 /// Maps a device to its Lucide clean-stroke form-factor icon.
-/// Uses explicit form-factor keywords first, then platform and `has_app` status.
+/// Uses explicit form-factor keywords first (tablet before phone), then platform and `has_app` status.
 pub fn device_icon(device: core.domain.Device, has_app: Option<bool> = .None) -> Icon {
     let n = device.name.lower()
-    if n.contains("ipad") || n.contains("tablet") { return .Tablet }
-    if n.contains("iphone") || n.contains("phone") { return .Smartphone }
+    if n.contains("ipad") || n.contains("tablet") || n.contains("galaxy tab") || has_word(n, "tab") { return .Tablet }
+    if n.contains("iphone")
+        || n.contains("smartphone")
+        || n.contains("pixel")
+        || has_word(n, "phone")
+        || (n.contains("galaxy") && !n.contains("tab"))
+    {
+        return .Smartphone
+    }
     if n.contains("macbook") || n.contains("laptop") || n.contains("notebook") { return .Laptop }
     if n.contains("mac studio")
         || n.contains("studio mac")
         || n.contains("imac")
         || n.contains("mac mini")
+        || n.contains("mac-mini")
         || n.contains("mac pro")
+        || n.contains("mac-pro")
         || n.contains("desktop")
         || n.contains("windows pc")
         || n.contains("workstation")

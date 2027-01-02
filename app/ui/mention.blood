@@ -150,12 +150,17 @@ pub fn mentioned(net: core.client.JoinedNetwork, id: core.domain.WorkspaceId, te
 priv fn draw_mentions_for(mut v: ui.View<Msg>, app: App, p: Palette, page: core.client.ActiveView) {
     let things = app.mentions_for(page)
     if things.len() == 0 { return }
+    let net_opt = page.network().and_then({ move id => app.state.network(id) })
     let style = v.style(ui.Style { bg: .Some(p.popover), border: .Some(p.border), border_w: 1.0, radius: 10.0 })
     v.col("mentions", ui.Box { w: .Fixed(std.num.min(320.0, v.vp().w - 24.0)), style, pad: ui.Insets.all(4.0) }) { mut v =>
         menu_label(mut v, p, "Things")
         for i in 0..things.len() {
+            let ic = match net_opt {
+                .Some(net) => thing_icon_in(net, things[i]),
+                .None => thing_icon(things[i].kind),
+            }
             menu_row(mut v, app, p, i, things[i].name, kind_name(things[i].kind), i == app.mention.at, .ThreadPickMention { page: page.clone(), name: things[i].name.clone() }) { mut v =>
-                draw_icon(mut v, "mark", thing_icon(things[i].kind), 16.0, p.muted_foreground)
+                draw_icon(mut v, "mark", ic, 16.0, p.muted_foreground)
             }
         }
     }

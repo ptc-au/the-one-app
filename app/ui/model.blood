@@ -322,7 +322,7 @@ pub enum Msg {
     TurnOnHere(core.domain.ThingId),
     Plugin { slot: u64, event: core.plugins.PluginUiEvent },
 
-    OpenUpdateModal { scope: Option<(core.client.NetworkId, core.domain.DeviceId)> },
+    OpenUpdateModal { scope: UpdateScope },
     ToggleUpdateIncludeClis,
     ConfirmDeviceUpdate,
     CheckUpdates { network: core.client.NetworkId, device_ids: Vec<core.domain.DeviceId> },
@@ -2049,6 +2049,7 @@ priv fn App.is_covered(app: App) -> bool {
     app.state.share_open || app.channel_members_open || app.channel_react_picker.is_some() || app.picker.is_some() || app.context_menu.is_some() || app.state.admin_menu.is_some() || app.search.is_some() || app.form.is_some()
         || app.thread_schedule_form.is_some()
         || app.device_form.is_some()
+        || app.update_modal.is_some()
         || app.secret_rotate_form.is_some()
         || (app.state.viewport == .Phone && app.drawer) || app.mentions().len() > 0
 }

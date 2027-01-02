@@ -603,7 +603,7 @@ priv fn draw_agent_access_section(
             v.row_at("at", i, ui.Box { h: .Fixed(42.0), gap: 10.0, align: .Center, style: row_style(mut v, p, false), pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
                 v.on_click(.Open(.Thing { network: net.id.clone(), id: tool_thing.id.clone() }))
                 v.describe_label("Open ${tool_thing.name}")
-                draw_icon(mut v, "ic", thing_icon(tool_thing.kind), 16.0, p.muted_foreground)
+                draw_icon(mut v, "ic", thing_icon_in(net, tool_thing), 16.0, p.muted_foreground)
                 say_within(mut v, "name", tool_thing.name, 190.0, TEXT_SM, REGULAR, p.foreground)
                 v.space()
                 say(mut v, "kind", kind_name(tool_thing.kind), TEXT_XS, REGULAR, p.muted_foreground)

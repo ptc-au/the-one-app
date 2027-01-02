@@ -73,7 +73,16 @@ priv fn hit_group(mut v: ui.View<Msg>, app: App, p: Palette, name: str, hits: [c
                 match hits[i].page {
                     .Channel { .. } => draw_icon(mut v, "mark", .Hash, 16.0, p.popover_foreground),
                     .Thread { .. } => thread_mark(mut v, app, .Some(hits[i].mark.clone()), p.popover_foreground),
-                    .Thing { .. } => draw_icon(mut v, "mark", thing_icon(hits[i].mark), 16.0, p.popover_foreground),
+                    .Thing { network, id } => {
+                        let ic = match app.state.network(network) {
+                            .Some(net) => match net.snapshot().things.get_cloned(id) {
+                                .Some(t) => thing_icon_in(net, t),
+                                .None => thing_icon(hits[i].mark),
+                            },
+                            .None => thing_icon(hits[i].mark),
+                        }
+                        draw_icon(mut v, "mark", ic, 16.0, p.popover_foreground)
+                    },
                     _ => draw_icon(mut v, "mark", .Folder, 16.0, p.popover_foreground),
                 }
             }

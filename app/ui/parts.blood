@@ -510,7 +510,7 @@ priv fn sheet(mut v: ui.View<Msg>, app: App, p: Palette, title: str, body: |mut 
 priv fn dialog(mut v: ui.View<Msg>, app: App, p: Palette, w: f32, pad: ui.Insets, body: |mut ui.View<Msg>| -> ()) {
     let visible_h = app.visible_h(v.vp().h)
     let top = if app.state.viewport == .Phone { app.bars.top + 8.0 } else { 64.0 }
-    let max_h = std.num.max(96.0, visible_h - top - app.bars.bottom - 24.0)
+    let max_h = std.num.max(96.0, visible_h - top - app.bars.bottom - 24.0 - pad.top - pad.bottom)
     layer(mut v, true, ui.Box { align: .Center, pad: ui.Insets { left: 12.0, top, right: 12.0 } }) { mut v =>
         v.col("popover", ui.Box { w: .Fixed(std.num.min(w, v.vp().w - 24.0)), style: popover_style(mut v, p), pad }) { mut v =>
             v.on_click(.Ignore)
