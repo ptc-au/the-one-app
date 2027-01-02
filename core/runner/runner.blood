@@ -392,13 +392,14 @@ priv fn Desk.catch_up(mut d: Desk, config: RunnerConfig, chores: std.sync.Channe
     d.outbox.keep_threads { thread => mine.contains(thread) }
     if d.joined { return }
     d.joined = true
-    let _ = chores.send(.SweepOrphans(mine))
-    for parent_id in d.coordinator.parents_to_recover(d.sync.snapshot) {
-        let _ = chores.send(.RecoverWakeups(parent_id.clone()))
-    }
     std.Log.info("core.runner.joined", [.Str("server", config.base_url)])
     if !d.sync.snapshot.devices.contains(config.device_id) {
         std.Log.warn("core.runner.not_enrolled", [.Str("device", config.device_id.as_str())])
+        return
+    }
+    let _ = chores.send(.SweepOrphans(mine))
+    for parent_id in d.coordinator.parents_to_recover(d.sync.snapshot) {
+        let _ = chores.send(.RecoverWakeups(parent_id.clone()))
     }
 }
 
@@ -408,7 +409,15 @@ fn Desk.check_schedules(mut d: Desk, chores: std.sync.Channel<Chore>, signals: S
     let minute = std.time.wall_ns() / MINUTE_NS
     let online = d.sync.snapshot.devices.get_view(d.coordinator.device_id) is .Some(device) && device.online
     if !online { return }
-    if d.checked_minute is .Some(last) && minute <= last { return }
+    if d.checked_minute is .Some(last) {
+        // Reset after a large backward clock jump (> 60 min, e.g. NTP correction) so schedules don't stall permanently.
+        if minute < last - 60 {
+            d.checked_minute = .None
+        } else if minute <= last {
+            return
+        }
+    }
+    let fresh_start = d.checked_minute.is_none()
     let from = match d.checked_minute {
         .Some(last) => std.num.max(last + 1, minute - MAX_LATE_MINUTES),
         .None => minute - MAX_LATE_MINUTES,
@@ -430,7 +439,7 @@ fn Desk.check_schedules(mut d: Desk, chores: std.sync.Channel<Chore>, signals: S
     }
     let actions = d.coordinator.fire_due_with_local(d.sync.snapshot, moments, { m =>
         try std.time.local(std.time.Timestamp { ns: m * MINUTE_NS })
-    })
+    }, fresh_start)
     d.carry_out(actions, chores, signals, machine)
 }
 
@@ -465,10 +474,7 @@ priv fn Desk.carry_out(mut d: Desk, move actions: Vec<Action>, chores: std.sync.
                 signals.open(turn.id)
                 let _ = chores.send(.Run(turn))
             },
-            .Cancel { turn_id } => {
-                if d.coordinator.thread_for_turn(turn_id) is .Some(tid) { d.outbox.drop_thread(tid) }
-                signals.cancel(turn_id)
-            },
+            .Cancel { turn_id } => signals.cancel(turn_id),
             .Tidy { thread_id } => { let _ = chores.send(.Tidy(thread_id)) },
             .Answer { turn_id, option_id, question_seq } => signals.answer(turn_id, option_id, question_seq),
         }

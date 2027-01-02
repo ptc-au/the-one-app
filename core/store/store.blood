@@ -165,7 +165,8 @@ priv fn load_snapshot_in(tx: sql.Tx) -> core.domain.Snapshot needs { sql.Db } fa
                    schedule_cron, schedule_paused, last_schedule_run_ms, parent_thread_id, role, branch, worktree_path, agent_thing_id,
                    CASE WHEN EXISTS (
                        SELECT 1 FROM messages WHERE messages.thread_id = threads.id AND messages.role = 'user'
-                   ) THEN 1 ELSE 0 END AS has_prompt
+                   ) THEN 1 ELSE 0 END AS has_prompt,
+                   CAST(cancel_requested AS INTEGER) AS cancel_requested
             FROM threads ORDER BY id
         """
     ) catch { e => fail StoreError.Sql(e) }
@@ -217,6 +218,7 @@ priv fn load_snapshot_in(tx: sql.Tx) -> core.domain.Snapshot needs { sql.Db } fa
             worktree_path: r.worktree_path.clone(),
             agent_thing_id: match r.agent_thing_id { .Some(t) => .Some(core.domain.ThingId.new(t)), .None => .None },
             driver_session: move driver_session,
+            cancel_requested: i64_to_bool(r.cancel_requested),
         })
     }
 
@@ -486,6 +488,8 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
                 .Some(d) => .Some(d.as_str().to_owned()),
                 .None => .None,
             }
+            let dev_given = if device_id.is_some() { 1i64 } else { 0i64 }
+            let dev_str = dev.clone() ?? ""
             let has_opts = if model_options.is_some() { 1i64 } else { 0i64 }
             let opts_json = match model_options {
                 .Some(opts) => std.json.encode(opts),
@@ -508,7 +512,14 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
                         ELSE '{}'
                     END,
                     branch = COALESCE(${branch}, branch),
-                    worktree_path = COALESCE(${worktree_path}, worktree_path)
+                    worktree_path = COALESCE(${worktree_path}, CASE
+                        WHEN ${dev_given} = 0 OR COALESCE(device_id, '') = ${dev_str} THEN worktree_path
+                        ELSE NULL
+                    END),
+                    driver_session_json = CASE
+                        WHEN ${dev_given} = 0 OR COALESCE(device_id, '') = ${dev_str} THEN driver_session_json
+                        ELSE NULL
+                    END
                 WHERE id = ${thread_id.as_str().to_owned()}
             """) catch { e => fail StoreError.Sql(e) }
             require_affected(n, 1i64, "configure thread")?
@@ -549,13 +560,24 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
             touch_thread(tx, thread_id, at_ms)?
         },
 
-        core.domain.Event.ThreadCancelRequested { .. } => {},
+        core.domain.Event.ThreadCancelRequested { thread_id } => {
+            let id = thread_id.as_str().to_owned()
+            let n = if sql.Db.dialect() == sql.Dialect.Postgres {
+                tx.exec(sql"UPDATE threads SET cancel_requested = TRUE WHERE id = ${id}") catch { e => fail StoreError.Sql(e) }
+            } else {
+                tx.exec(sql"UPDATE threads SET cancel_requested = 1 WHERE id = ${id}") catch { e => fail StoreError.Sql(e) }
+            }
+            require_affected(n, 1i64, "cancel thread")?
+        },
 
         core.domain.Event.ThreadRetried { thread_id, at_ms, .. } => {
             let idle = std.json.encode(core.domain.ThreadStatus.Idle)
-            let n = tx.exec(sql"""
-                UPDATE threads SET status_json = ${idle} WHERE id = ${thread_id.as_str().to_owned()}
-            """) catch { e => fail StoreError.Sql(e) }
+            let id = thread_id.as_str().to_owned()
+            let n = if sql.Db.dialect() == sql.Dialect.Postgres {
+                tx.exec(sql"UPDATE threads SET status_json = ${idle}, cancel_requested = FALSE WHERE id = ${id}") catch { e => fail StoreError.Sql(e) }
+            } else {
+                tx.exec(sql"UPDATE threads SET status_json = ${idle}, cancel_requested = 0 WHERE id = ${id}") catch { e => fail StoreError.Sql(e) }
+            }
             require_affected(n, 1i64, "retry thread")?
             touch_thread(tx, thread_id, at_ms)?
         },
@@ -579,6 +601,14 @@ priv fn project_event(tx: sql.Tx, ev: core.domain.Event) needs { sql.Db } fails 
                 VALUES (${id.as_str().to_owned()}, ${thread_id.as_str().to_owned()}, ${author}, ${role}, ${content}, ${parts_json}, ${seq.to_i64()}, ${created_at_ms})
             """) catch { e => fail StoreError.Sql(e) }
             require_affected(n, 1i64, "insert message")?
+            if role == "user" && !core.domain.is_wakeup_message(id) {
+                let tid = thread_id.as_str().to_owned()
+                let _ = if sql.Db.dialect() == sql.Dialect.Postgres {
+                    tx.exec(sql"UPDATE threads SET cancel_requested = FALSE WHERE id = ${tid}") catch { e => fail StoreError.Sql(e) }
+                } else {
+                    tx.exec(sql"UPDATE threads SET cancel_requested = 0 WHERE id = ${tid}") catch { e => fail StoreError.Sql(e) }
+                }
+            }
             touch_thread(tx, thread_id, created_at_ms)?
         },
 

@@ -325,9 +325,12 @@ pub fn apply_event(mut snap: Snapshot, ev: Event) {
         },
 
         // The Snapshot holds no messages. They are queried per thread.
-        Event.MessageAppended { thread_id, role, created_at_ms, .. } => {
-            if role == "user" && snap.threads.get_cloned(thread_id) is .Some(s) && (!s.has_prompt || s.cancel_requested) {
-                snap.threads.insert(thread_id.clone(), Thread { has_prompt: true, cancel_requested: false, ..s })
+        Event.MessageAppended { id, thread_id, role, created_at_ms, .. } => {
+            if role == "user" && snap.threads.get_cloned(thread_id) is .Some(s) {
+                let next_cancel = if is_wakeup_message(id) { s.cancel_requested } else { false }
+                if !s.has_prompt || s.cancel_requested != next_cancel {
+                    snap.threads.insert(thread_id.clone(), Thread { has_prompt: true, cancel_requested: next_cancel, ..s })
+                }
             }
             touch_thread(mut snap, thread_id, created_at_ms)
         },

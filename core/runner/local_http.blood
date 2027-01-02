@@ -27,7 +27,8 @@ pub layer LocalHttp.Live: core.harness.LocalHttp
     }
 
     fn request(request: core.harness.LocalRequest) -> core.harness.LocalReply fails { core.harness.HarnessError } {
-        let stream = open_local(request, REQUEST_MS, .Some(MAX_ANSWER_BYTES))?
+        let limit_ms = request_timeout_ms(request.timeout_ns)
+        let stream = open_local(request, limit_ms, limit_ms, limit_ms, .Some(MAX_ANSWER_BYTES))?
         let status = stream.status()
         let text = try stream.read_all_text()
         stream.close()
@@ -38,7 +39,13 @@ pub layer LocalHttp.Live: core.harness.LocalHttp
     }
 
     fn listen(url: str, authorization: str) fails { core.harness.HarnessError } {
-        let stream = open_local(core.harness.LocalRequest { method: .Get, url: url.clone(), authorization: authorization.clone() }, EVENT_WAIT_MS, .None)?
+        let stream = open_local(
+            core.harness.LocalRequest { method: .Get, url: url.clone(), authorization: authorization.clone() },
+            REQUEST_MS,
+            EVENT_WAIT_MS,
+            0,
+            .None,
+        )?
         if !stream.is_ok() {
             let status = stream.status()
             stream.close()
@@ -72,13 +79,29 @@ priv fn is_local_url(url: str) -> bool {
     port is .Some(number) && number <= 65_535
 }
 
-priv fn open_local(request: core.harness.LocalRequest, idle_ms: u64, max_body_bytes: Option<u64>) -> http.HttpStream
+priv fn request_timeout_ms(timeout_ns: Option<u64>) -> u64 {
+    match timeout_ns {
+        .Some(ns) => {
+            let ms = (ns + 999_999) / 1_000_000
+            std.num.min(std.num.max(ms, 1), REQUEST_MS)
+        },
+        .None => REQUEST_MS,
+    }
+}
+
+priv fn open_local(
+    request: core.harness.LocalRequest,
+    headers_ms: u64,
+    idle_ms: u64,
+    total_ms: u64,
+    max_body_bytes: Option<u64>,
+) -> http.HttpStream
     needs { http.HostLookup, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock }
     fails { core.harness.HarnessError }
 {
     if !is_local_url(request.url) { fail core.harness.HarnessError.Protocol("${request.url} isn't on this computer") }
     let method: http.Method = match request.method { .Get => .Get, .Post => .Post, .Put => .Put, .Patch => .Patch, .Delete => .Delete }
-    let timeout = http.ClientTimeout { headers_ms: REQUEST_MS, idle_ms, total_ms: 0, ..http.ClientTimeout.default() }
+    let timeout = http.ClientTimeout { headers_ms, idle_ms, total_ms, ..http.ClientTimeout.default() }
     let asked = http.ClientRequest.new(method, request.url)
         .with_timeout(timeout)
         .with_header("authorization", request.authorization) catch {

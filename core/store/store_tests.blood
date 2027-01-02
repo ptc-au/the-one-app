@@ -255,6 +255,14 @@ priv fn check_all_event_types_replay_parity() needs { sql.Db, std.Log } fails { 
         },
         core.domain.Command.CancelThread { thread_id: thread.clone() },
         core.domain.Command.AppendMessage {
+            id: core.domain.MessageId.new("wakeup-late"),
+            thread_id: thread.clone(),
+            author_id: .Some(alice.clone()),
+            role: "user",
+            content: "Late wakeup",
+            parts: [],
+        },
+        core.domain.Command.AppendMessage {
             id: core.domain.MessageId.new("m-1"),
             thread_id: thread.clone(),
             author_id: .Some(alice.clone()),
@@ -302,8 +310,31 @@ priv fn check_all_event_types_replay_parity() needs { sql.Db, std.Log } fails { 
         core.domain.Command.UnarchiveThread { id: thread.clone() },
         core.domain.Command.ConfigureThread { thread_id: thread.clone(), actor_id: .None, device_id: .None, harness: .Some("claude-code"), model: .None },
         core.domain.Command.ConfigureThread { thread_id: thread.clone(), actor_id: .None, device_id: .None, harness: .Some("codex"), model: .None },
+        core.domain.Command.EnrollDevice {
+            id: core.domain.DeviceId.new("dev-switch"),
+            owner_id: .Some(alice.clone()),
+            workspace_id: .None,
+            thing_id: .None,
+            name: "Switch Box",
+            platform: core.domain.DevicePlatform.Linux,
+            capabilities: core.domain.DeviceCapabilities.desktop(),
+            iroh_endpoint_id: "iroh-switch-1",
+        },
+        core.domain.Command.SetDeviceOnline { id: core.domain.DeviceId.new("dev-switch"), online: true },
+        core.domain.Command.ConfigureThread {
+            thread_id: thread.clone(), actor_id: .None, device_id: .None, harness: .None, model: .None,
+            branch: .Some("feat/switch"), worktree_path: .Some("/data/${core.domain.WORKTREES_DIR}/0/t"),
+        },
+        core.domain.Command.SetThreadDriverSession {
+            thread_id: thread.clone(),
+            session: .Some(core.domain.DriverSession { device_id: dev.clone(), harness: "codex", id: "ses-switch" }),
+        },
+        core.domain.Command.ConfigureThread {
+            thread_id: thread.clone(), actor_id: .None, device_id: .Some(core.domain.DeviceId.new("dev-switch")),
+            harness: .None, model: .None,
+        },
     ]
-    assert cmds.len() == 50
+    assert cmds.len() == 56
 
     let now = 1_700_000_000_000i64
     for cmd in move cmds {
@@ -320,15 +351,18 @@ priv fn check_all_event_types_replay_parity() needs { sql.Db, std.Log } fails { 
     assert thread_exists(thread)?
     assert !thread_exists(core.domain.ThreadId.new("none"))?
     let msgs = thread_messages(thread)?
-    assert msgs.len() == 2
+    assert msgs.len() == 3
     assert msgs[0].seq == 1
     assert msgs[1].seq == 2
-    assert msgs[1].parts.len() == 2
+    assert msgs[2].seq == 3
+    assert msgs[2].parts.len() == 2
     assert msgs[0].created_at_ms > 1_700_000_000_000i64 && msgs[1].created_at_ms == msgs[0].created_at_ms + 1_000i64
 
-    // The last command switched the agent, which takes the time with it and leaves the old agent's model.
+    // The device switch cleared worktree_path and driver_session, and the earlier harness switch cleared model.
     let back = load_snapshot()?
     assert back.threads.get(thread)?.updated_at_ms == now && back.threads.get(thread)?.model.is_none()
+    assert back.threads.get(thread)?.worktree_path.is_none() && back.threads.get(thread)?.driver_session.is_none()
+    assert !back.threads.get(thread)?.cancel_requested
     assert !back.threads.get(thread)?.archived && !back.things.get(t1)?.archived && !back.workspaces.get(ws2)?.archived
 
     let events_before_prune = events_since(0)?.len()
@@ -1033,7 +1067,7 @@ test "SQLite migrate refuses opening a newer database schema version without mod
         let before = load_snapshot()?
         let _ = sql"INSERT INTO schema_migrations (version, name, checksum) VALUES (999, 'future_schema_v999', 'deadbeef')".exec()?
         assert (try migrate()) == .Err(sql.Error.MigrationMismatch { version: 999i64 })
-        assert schema_version_error(999i64) == "database schema version 999 is newer than this build supports (max 13)"
+        assert schema_version_error(999i64) == "database schema version 999 is newer than this build supports (max 14)"
         assert load_snapshot()? == before
         assert sql"SELECT MAX(version) FROM schema_migrations".scalar<i64>()? == 999i64
     }
@@ -1114,6 +1148,68 @@ test "on-disk SQLite persists across reopen, supports concurrent two-handle read
             }
         }
         assert opened is .Err(_)
+    }
+}
+
+/// Builds a v13 database with three threads: one cancelled (with a late wakeup that must not clear cancel),
+/// one cancelled then resumed by a human message, and one never cancelled.
+pub fn furnish_v13() needs { sql.Db } fails { sql.Error } {
+    let new_epoch = if sql.Db.dialect() == sql.Dialect.Postgres { "gen_random_uuid()::text" } else { "lower(hex(randomblob(16)))" }
+    let v13_migs: Vec<sql.Migration> = [
+        sql.Migration { version: 1i64, name: "init_core", up: MIGRATION_V1 },
+        sql.Migration { version: 2i64, name: "index_pending_outbox", up: MIGRATION_V2 },
+        sql.Migration { version: 3i64, name: "device_thread_parts_v3", up: MIGRATION_V3 },
+        sql.Migration { version: 4i64, name: "network_config_v4", up: MIGRATION_V4 },
+        sql.Migration { version: 5i64, name: "message_created_at_v5", up: MIGRATION_V5 },
+        sql.Migration { version: 6i64, name: "thread_updated_at_v6", up: MIGRATION_V6 },
+        sql.Migration { version: 7i64, name: "db_epoch_v7", up: migration_v7(new_epoch) },
+        sql.Migration { version: 8i64, name: "channels_v8", up: MIGRATION_V8 },
+        sql.Migration { version: 9i64, name: "schedules_and_delegation_v9", up: MIGRATION_V9 },
+        sql.Migration { version: 10i64, name: "secrets_and_comments_v10", up: MIGRATION_V10 },
+        sql.Migration { version: 11i64, name: "thread_model_options_v11", up: MIGRATION_V11 },
+        sql.Migration { version: 12i64, name: "thread_driver_session_v12", up: MIGRATION_V12 },
+        sql.Migration { version: 13i64, name: "device_things_v13", up: MIGRATION_V13 },
+    ]
+    let _ = sql.migrate(v13_migs.view_of())?
+    let idle = std.json.encode(core.domain.ThreadStatus.Idle)
+    let _ = sql"INSERT INTO threads (id, workspace_id, status_json, title, archived, updated_at_ms) VALUES ('t-cancelled', 'global', ${idle}, 'Cancelled', 0, 100)".exec()?
+    let _ = sql"INSERT INTO threads (id, workspace_id, status_json, title, archived, updated_at_ms) VALUES ('t-resumed', 'global', ${idle}, 'Resumed', 0, 200)".exec()?
+    let _ = sql"INSERT INTO threads (id, workspace_id, status_json, title, archived, updated_at_ms) VALUES ('t-clean', 'global', ${idle}, 'Clean', 0, 300)".exec()?
+    let _ = sql"INSERT INTO messages (id, thread_id, role, content, parts_json, seq, created_at_ms) VALUES ('wakeup-1', 't-cancelled', 'user', 'Child done', '[]', 1, 100)".exec()?
+    let _ = sql"INSERT INTO messages (id, thread_id, role, content, parts_json, seq, created_at_ms) VALUES ('m-resume', 't-resumed', 'user', 'Go on', '[]', 1, 200)".exec()?
+
+    let evs: Vec<core.domain.Event> = [
+        .ThreadCreated { id: core.domain.ThreadId.new("t-cancelled"), workspace_id: core.domain.WorkspaceId.global(), device_id: .None, title: "Cancelled", at_ms: 10 },
+        .ThreadCreated { id: core.domain.ThreadId.new("t-resumed"), workspace_id: core.domain.WorkspaceId.global(), device_id: .None, title: "Resumed", at_ms: 20 },
+        .ThreadCreated { id: core.domain.ThreadId.new("t-clean"), workspace_id: core.domain.WorkspaceId.global(), device_id: .None, title: "Clean", at_ms: 300 },
+        .ThreadCancelRequested { thread_id: core.domain.ThreadId.new("t-cancelled") },
+        .MessageAppended { id: core.domain.MessageId.new("wakeup-1"), thread_id: core.domain.ThreadId.new("t-cancelled"), author_id: .None, role: "user", content: "Child done", parts: [], seq: 1, created_at_ms: 100 },
+        .ThreadCancelRequested { thread_id: core.domain.ThreadId.new("t-resumed") },
+        .MessageAppended { id: core.domain.MessageId.new("m-resume"), thread_id: core.domain.ThreadId.new("t-resumed"), author_id: .None, role: "user", content: "Go on", parts: [], seq: 1, created_at_ms: 200 },
+    ]
+    let seq = 0i64
+    for ev in evs {
+        seq += 1
+        let raw = std.json.encode(ev)
+        let _ = sql"INSERT INTO events (seq, payload_json) VALUES (${seq}, ${raw})".exec()?
+    }
+    let _ = sql"UPDATE store_meta SET next_event_seq = ${seq + 1} WHERE id = 1".exec()?
+}
+
+pub fn check_v14_upgrade() needs { sql.Db, std.Log } fails { StoreError } {
+    migrate() catch { e => fail StoreError.Sql(e) }
+    migrate() catch { e => fail StoreError.Sql(e) }
+    let snap = load_snapshot()?
+    assert snap.threads.get_view(core.domain.ThreadId.new("t-cancelled")) is .Some(t1) && t1.cancel_requested
+    assert snap.threads.get_view(core.domain.ThreadId.new("t-resumed")) is .Some(t2) && !t2.cancel_requested
+    assert snap.threads.get_view(core.domain.ThreadId.new("t-clean")) is .Some(t3) && !t3.cancel_requested
+    assert replayed()? == snap
+}
+
+test "v13 database upgrades to v14, backfills cancel_requested from events, and matches replay" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.Log.Sim, sql.sqlite.Memory } {
+        furnish_v13()?
+        check_v14_upgrade()?
     }
 }
 

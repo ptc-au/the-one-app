@@ -1,6 +1,6 @@
 namespace core.runner
 
-priv const WAKEUP: str = "wakeup-"
+priv const WAKEUP: str = core.domain.WAKEUP_PREFIX
 // Enough to go on with. The parent reads the rest with thread_get.
 priv const MAX_RESULT_BYTES: u64 = 4_096
 priv const MAX_TITLE_BYTES: u64 = 200
@@ -16,7 +16,7 @@ priv enum News {
 }
 
 /// Whether a message is one that `wake_parent` wrote, and not a person's own words.
-priv fn is_wakeup(id: core.domain.MessageId) -> bool { id.as_str().starts_with(WAKEUP) }
+priv fn is_wakeup(id: core.domain.MessageId) -> bool { core.domain.is_wakeup_message(id) }
 
 /// Tells the thread that delegated this one what came of it, which starts a turn there. `moment` names what happened, so
 /// that the server takes it once.
@@ -112,14 +112,28 @@ fn Coordinator.wake_for_lost(c: Coordinator, snapshot: core.domain.Snapshot, chi
     c.wake_parent(snapshot, child, "lost at ${child.updated_at_ms}", actor, .Failed { reason }, "", mut out)
 }
 
-/// Whether a queued `wakeup-` prompt reports a child as `blocked`, while the child is no longer in `NeedsYou`.
+/// Whether a queued `wakeup-` prompt reports a child as `blocked` in its structured header,
+/// while the child is no longer in `NeedsYou`. Never inspects the child's response body.
 priv fn stale_blocked_wakeup(snapshot: core.domain.Snapshot, prompt: Prompt) -> bool {
     if !is_wakeup(prompt.id) { return false }
     let child_id: Option<str> = .None
     let is_blocked = false
+    let in_header = false
     for line in prompt.text.split("\n") {
-        if line.starts_with("thread_id: ") { child_id = .Some(line[11..line.len()].trim().clone()) }
-        if line.trim() == "status: blocked" { is_blocked = true }
+        let trimmed = line.trim()
+        if trimmed.is_empty() {
+            if in_header { break }
+            continue
+        }
+        if trimmed.starts_with("thread_id: ") {
+            in_header = true
+            child_id = .Some(trimmed[11..trimmed.len()].trim().clone())
+        } else if trimmed == "status: blocked" {
+            in_header = true
+            is_blocked = true
+        } else if trimmed.starts_with("status: ") || trimmed.starts_with("title: ") || trimmed.starts_with("worktree_branch: ") {
+            in_header = true
+        }
     }
     if !is_blocked { return false }
     let .Some(cid) = child_id else { return false }
@@ -155,7 +169,8 @@ priv fn flush_wakeups(mut run: Vec<Prompt>, mut out: Vec<Prompt>) {
         return
     }
     let batch = std.mem.replace(mut run, [])
-    let first_id = batch[0].id.clone()
+    // Use the last wakeup's ID as the turn_id so its assistant reply seq covers the entire coalesced batch on restart.
+    let turn_id = batch[batch.len() - 1].id.clone()
     let actor: Option<core.domain.PersonId> = .None
     let texts: Vec<str> = []
     for p in move batch {
@@ -163,13 +178,15 @@ priv fn flush_wakeups(mut run: Vec<Prompt>, mut out: Vec<Prompt>) {
         texts.push(p.text)
     }
     out.push(Prompt {
-        id: first_id,
+        id: turn_id,
         actor_id: actor,
         text: std.text.join(texts, "\n\n---\n\n"),
     })
 }
 
-/// Recovers any unstarted `wakeup-` messages committed after the last assistant reply on `thread` after a restart.
+/// Recovers any unstarted `wakeup-` messages after a restart by checking which user prompts have an assistant reply
+/// (whose ID starts with `"${prompt_id}-"`). This avoids both losing wakeups queued behind an active turn that kept
+/// posting and re-firing wakeups whose turn already completed.
 pub fn Coordinator.recover_wakeups(
     mut c: Coordinator,
     snapshot: core.domain.Snapshot,
@@ -180,14 +197,16 @@ pub fn Coordinator.recover_wakeups(
     if c.stopping || !c.runs(snapshot, thread) || c.halted.contains(thread) { return out }
     let .Some(t) = snapshot.threads.get_view(thread) else { return out }
     if t.cancel_requested { return out }
-    let after_idx: u64 = 0
-    for i in 0..messages.len() {
-        if messages[i].role == "assistant" { after_idx = i + 1 }
+    let handled_up_to: u64 = 0
+    for m in messages {
+        if m.role != "user" { continue }
+        let prefix = "${m.id.as_str()}-"
+        let replied = messages.find_index { a => a.role == "assistant" && a.id.as_str().starts_with(prefix) }
+        if replied.is_some() && m.seq > handled_up_to { handled_up_to = m.seq }
     }
     let pending: Vec<Prompt> = []
-    for i in after_idx..messages.len() {
-        let m = messages[i]
-        if m.role != "user" || !is_wakeup(m.id) { continue }
+    for m in messages {
+        if m.role != "user" || !is_wakeup(m.id) || m.seq <= handled_up_to { continue }
         if c.is_turn_known(thread, m.id) { continue }
         let text = prompt_text(m.content, m.parts)
         if text.is_empty() { continue }

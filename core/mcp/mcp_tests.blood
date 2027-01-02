@@ -628,26 +628,40 @@ test "thread_delegate supports idempotent client_request_id, inherits parent che
         let _ = core.store.apply(.SetThreadStatus { thread_id: plan.clone(), status: .Working })?
         let _ = core.store.apply(.SetThreadStatus { thread_id: kid_id.clone(), status: .Working })?
 
-        // Child CANNOT cancel its parent via thread_cancel.
+        // Child CANNOT cancel its parent via thread_cancel, and unknown calling thread is refused.
         let bad_cancel = dispatch_tool(
             "thread_cancel",
             "{\"thread_id\":\"plan\"}",
             McpContext { thread_id: .Some(kid_id.as_str().to_owned()), actor_id: .Some("ed") },
         )
         assert bad_cancel.status != .Ok && "$bad_cancel".contains("descendants")
+        let unknown_caller = dispatch_tool(
+            "thread_cancel",
+            "{\"thread_id\":\"plan\"}",
+            McpContext { thread_id: .Some("no-such-thread"), actor_id: .Some("ed") },
+        )
+        assert unknown_caller.status != .Ok && "$unknown_caller".contains("doesn't exist")
 
-        // Parent CAN cancel its running child via thread_cancel.
+        // Parent CAN cancel its running child via thread_cancel, and cancel_requested is persisted in SQL.
         let ok_cancel = dispatch_tool(
             "thread_cancel",
             "{\"thread_id\":\"${kid_id.as_str()}\"}",
             McpContext { thread_id: .Some("plan"), actor_id: .Some("ed") },
         )
         assert ok_cancel.status == .Ok
-        let evs = core.store.events_since(0)?
-        assert evs.find_index { e => e.event == core.domain.Event.ThreadCancelRequested { thread_id: kid_id.clone() } }.is_some()
+        assert core.store.load_snapshot()?.threads.get(kid_id)?.cancel_requested
 
         // Cancelling plan blocks further thread_delegate calls from plan.
         let _ = core.store.apply(.CancelThread { thread_id: plan })?
         assert delegate_from("ed", .Some("plan"), "{\"title\":\"After\",\"prompt\":\"Too late\"}") is .Err(why) && why.contains("cancelled")
+
+        // A parent with a branch but no placed worktree_path yet still allows a plain shared thread_delegate.
+        let unplaced = core.domain.ThreadId.new("unplaced")
+        let _ = core.store.apply(.CreateThread {
+            id: unplaced.clone(), workspace_id: core.domain.WorkspaceId.new("office"),
+            actor_id: core.domain.PersonId.new("ed"), device_id: .Some(core.domain.DeviceId.new("ed-pc")),
+            title: "Unplaced", branch: .Some("feat/unplaced"),
+        })?
+        assert delegate_from("ed", .Some("unplaced"), "{\"title\":\"Plain\",\"prompt\":\"Help\"}") is .Ok(_)
     }
 }

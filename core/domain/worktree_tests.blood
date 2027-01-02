@@ -66,8 +66,13 @@ test "duplicate worktree branch on same device is rejected, spoofed worktree_pat
         thread_id: t1.clone(), actor_id: .Some(ada.clone()), device_id: .None, harness: .None, model: .None,
         worktree_path: .Some(spoof.clone()),
     }) is .Err(.InvalidPayload { .. })
+    // Spoof guard cannot be bypassed by omitting actor_id in body when authenticated actor is present!
+    assert decide_with_message_context(snap, .ConfigureThread {
+        thread_id: t1.clone(), actor_id: .None, device_id: .None, harness: .None, model: .None,
+        worktree_path: .Some(spoof.clone()),
+    }, .None, 0, .None, .Some(ada.clone())) is .Err(.InvalidPayload { .. })
 
-    // Trusted runner (actor_id: .None) CAN set worktree_path inside WORKTREES_DIR.
+    // Trusted runner (actor_id: .None, actor: .None) CAN set worktree_path inside WORKTREES_DIR.
     let real_wt = "/data/$WORKTREES_DIR/space/t1"
     decide_and_apply(mut snap, .ConfigureThread {
         thread_id: t1.clone(), actor_id: .None, device_id: .None, harness: .None, model: .None,
@@ -93,4 +98,12 @@ test "duplicate worktree branch on same device is rejected, spoofed worktree_pat
         branch: .Some("feat/b"),
     })?
     assert snap.threads.get(t1)?.worktree_path.is_none() && snap.threads.get(t1)?.driver_session.is_none()
+
+    // UnarchiveThread rejects duplicate branch when another active thread took that branch while archived.
+    decide_and_apply(mut snap, .ArchiveThread { id: t1.clone() })?
+    decide_and_apply(mut snap, .CreateThread {
+        id: ThreadId.new("t-reused"), workspace_id: WorkspaceId.global(), actor_id: ada.clone(), device_id: .Some(d2.clone()),
+        title: "Reused", branch: .Some("feat/b"),
+    })?
+    assert decide(snap, .UnarchiveThread { id: t1.clone() }) is .Err(.InvalidPayload { .. })
 }

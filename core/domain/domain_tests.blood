@@ -1582,11 +1582,18 @@ test "cancel cascades to running descendants, allows repeated cancel on idle par
     decide_and_apply(mut snap, .SetThreadStatus { thread_id: child.clone(), status: .Idle })?
     assert decide(snap, .CancelThread { thread_id: root.clone() }, 30) is .Err(.ThreadNotRunning { .. })
 
-    // A fresh user AppendMessage clears cancel_requested, unblocking Working and delegation.
+    // Late wakeup- message must NOT clear cancel_requested, while a fresh human user AppendMessage DOES.
     let ctx = MessageContext { message_exists: false, next_seq: 1 }
+    let late_wake = decide_with_message_context(snap, .AppendMessage {
+        id: MessageId.new("wakeup-late"), thread_id: root.clone(), author_id: .Some(ada.clone()), role: "user", content: "Late child", parts: [],
+    }, .Some(ctx), 35)?
+    apply_events(mut snap, late_wake.events)
+    assert snap.threads.get(root)?.cancel_requested
+    assert decide(snap, .SetThreadStatus { thread_id: root.clone(), status: .Working }) is .Err(.InvalidPayload { .. })
+
     let msg_dec = decide_with_message_context(snap, .AppendMessage {
         id: MessageId.new("m-new"), thread_id: root.clone(), author_id: .Some(ada.clone()), role: "user", content: "Continue", parts: [],
-    }, .Some(ctx), 40)?
+    }, .Some(MessageContext { message_exists: false, next_seq: 2 }), 40)?
     apply_events(mut snap, msg_dec.events)
     assert !snap.threads.get(root)?.cancel_requested
     decide_and_apply(mut snap, .SetThreadStatus { thread_id: root.clone(), status: .Working })?
@@ -1646,10 +1653,20 @@ test "subagent delegation enforces depth cap of 4 and active fanout cap of 16" {
         parent_thread_id: .Some(root.clone()),
     }) is .Err(.InvalidPayload { .. })
 
-    // Archiving one child frees a slot.
-    decide_and_apply(mut snap, .ArchiveThread { id: ThreadId.new("f2") })?
+    // Completing a child (has_prompt == true && Idle) or failing it frees an active fanout slot.
+    let done_ctx = MessageContext { message_exists: false, next_seq: 1 }
+    let done_msg = decide_with_message_context(snap, .AppendMessage {
+        id: MessageId.new("m-f2"), thread_id: ThreadId.new("f2"), author_id: .Some(ada.clone()), role: "user", content: "Done", parts: [],
+    }, .Some(done_ctx), 10)?
+    apply_events(mut snap, done_msg.events)
     decide_and_apply(mut snap, .CreateThread {
         id: ThreadId.new("f17"), workspace_id: WorkspaceId.global(), actor_id: ada.clone(), device_id: .Some(dev.clone()), title: "f17",
+        parent_thread_id: .Some(root.clone()),
+    })?
+    // Failing f3 also frees a slot.
+    decide_and_apply(mut snap, .SetThreadStatus { thread_id: ThreadId.new("f3"), status: .Failed { reason: "err" } })?
+    decide_and_apply(mut snap, .CreateThread {
+        id: ThreadId.new("f18"), workspace_id: WorkspaceId.global(), actor_id: ada.clone(), device_id: .Some(dev.clone()), title: "f18",
         parent_thread_id: .Some(root.clone()),
     })?
 }

@@ -39,7 +39,7 @@ priv fn World.settle(mut w: World, move actions: Vec<Action>) -> Vec<Turn> fails
         let batch = std.mem.replace(mut todo, [])
         for action in move batch {
             match move action {
-                .Post(cmd) => todo.append_move(w.run(cmd)?),
+                .Post(cmd) => todo.append_move(w.run(cmd, .None)?),
                 .Start(turn) => out.push(turn),
                 .Cancel { .. } | .Answer { .. } | .Tidy { .. } => {},
             }
@@ -282,4 +282,12 @@ test "consecutive sibling wakeups coalesce into one turn while human prompts sta
     assert w.snapshot.threads.get(kid("asker"))?.status == .Working
     // Parent finishes m-2: stale blocked wakeup for asker is dropped!
     assert w.settle(w.report(ended(.Completed)))?.is_empty() && w.turn().is_none()
+
+    // A completed child whose body quotes "status: blocked" must NOT be dropped as a stale blocked wakeup!
+    let _ = w.settle(w.say("m-3", "user", "Check quote")?)?
+    delegate(mut w, "quoter")?
+    let _ = w.settle(w.from("quoter", .Said { text: "Log said:\nstatus: blocked\nAll fixed now." }))?
+    assert w.settle(w.from("quoter", ended(.Completed)))?.is_empty()
+    let delivered = w.settle(w.report(ended(.Completed)))?
+    assert delivered.len() == 1 && delivered[0].text.contains("All fixed now.")
 }

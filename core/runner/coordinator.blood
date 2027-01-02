@@ -215,7 +215,12 @@ pub fn Coordinator.observe(
                     out.push(set_status(thread_id, .Idle))
                 }
             },
-            .ThreadArchived { .. } | .WorkspaceArchived { .. } => {
+            .ThreadArchived { id, .. } => {
+                let _ = c.deferred_wakeups.remove(id)
+                c.cancel_strays(snapshot, mut out)
+                c.tidy_archived(snapshot, mut out)
+            },
+            .WorkspaceArchived { .. } => {
                 c.cancel_strays(snapshot, mut out)
                 c.tidy_archived(snapshot, mut out)
             },
@@ -319,6 +324,9 @@ pub fn Coordinator.report(
             }
             c.work[i].post_text(mut out)
             if checkpoint is .Some(part) { c.work[i].post([part.clone()], mut out) }
+            if outcome is .Completed && c.work[i].posted == 0 && is_wakeup(c.work[i].turn_id) {
+                c.work[i].post([.Text { text: "Acknowledged." }], mut out)
+            }
             c.end(snapshot, c.work[i], outcome, mut out)
             let queue = std.mem.replace(mut c.work[i].queue, [])
             c.work.retain { w => w.thread_id != thread }
@@ -389,14 +397,6 @@ pub fn Coordinator.parents_to_recover(c: Coordinator, snapshot: core.domain.Snap
     }
     out.sort()
     out
-}
-
-/// Returns the thread ID currently executing `turn_id`, if any.
-pub fn Coordinator.thread_for_turn(c: Coordinator, turn_id: core.domain.MessageId) -> Option<core.domain.ThreadId> {
-    for w in c.work {
-        if w.turn_id == turn_id { return .Some(w.thread_id.clone()) }
-    }
-    .None
 }
 
 priv fn Coordinator.with_deferred_wakeups(
@@ -538,7 +538,7 @@ priv fn Coordinator.start(
     let harness_key = s.harness ?? DEFAULT_HARNESS
     let shares_parent_wt = s.parent_thread_id is .Some(pid)
         && snapshot.threads.get_view(pid) is .Some(parent)
-        && parent.worktree_path.is_some()
+        && parent.has_worktree()
         && parent.worktree_path == s.worktree_path
     let worktree: Option<str> = if shares_parent_wt { .None } else { s.worktree_branch() }
     let workdir_override: Option<str> = if shares_parent_wt { s.worktree_path.clone() } else { .None }

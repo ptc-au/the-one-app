@@ -20,15 +20,22 @@ fn Coordinator.fire_due_with_local(
     snapshot: core.domain.Snapshot,
     moments: [Moment],
     local_at: (i64) -> Option<std.time.DateTime>,
+    fresh_start: bool = false,
 ) -> Vec<Action> {
     let out: Vec<Action> = []
-    if c.stopping { return out }
+    if c.stopping || moments.len() == 0 { return out }
+    let latest_minute = moments[moments.len() - 1].minute
     for thread in snapshot.threads.values_view() {
         let .Some(cron) = thread.schedule_cron else { continue }
         if !thread.has_prompt { continue }
         let target = core.domain.ScheduleTarget.Thread { thread_id: thread.id.clone() }
         let last_fire = snapshot.schedule_fires.get_cloned(target)
-        let .Some(minute) = last_due(cron, moments, last_fire, local_at) else { continue }
+        let min_minute: Option<i64> = if fresh_start && last_fire.is_none() && thread.updated_at_ms > 0 {
+            .Some(thread.updated_at_ms / 60_000)
+        } else {
+            .None
+        }
+        let .Some(minute) = last_due(cron, moments, last_fire, local_at, min_minute) else { continue }
         let busy = thread.status is .Working | .NeedsYou { .. } || c.index_of(thread.id).is_some()
         if thread.schedule_paused || busy || !c.runs(snapshot, thread.id) { continue }
         c.claim(snapshot, target, minute, mut out)
@@ -40,7 +47,8 @@ fn Coordinator.fire_due_with_local(
             if !schedule.enabled { continue }
             let target = core.domain.ScheduleTarget.Agent { thing_id: agent.id.clone(), schedule_id: schedule.id.clone() }
             let last_fire = snapshot.schedule_fires.get_cloned(target)
-            let .Some(minute) = last_due(schedule.cron_label, moments, last_fire, local_at) else { continue }
+            let min_minute: Option<i64> = if fresh_start && last_fire.is_none() { .Some(latest_minute) } else { .None }
+            let .Some(minute) = last_due(schedule.cron_label, moments, last_fire, local_at, min_minute) else { continue }
             let .Ok(workspace) = core.domain.schedule_workspace(snapshot, agent, schedule) else { continue }
             // Nobody asked for this run, so the server only gives it to a device of this workspace or one above it.
             if core.domain.require_device_access(snapshot, c.device_id, .None, workspace) is .Err(_) { continue }
@@ -76,12 +84,14 @@ priv fn Coordinator.claim(
 }
 
 /// Only the latest, so a run that was missed more than once happens once.
-/// Evaluates intervals against elapsed epoch minutes and guards fixed-time/cron schedules against DST fall-back double-fires.
+/// Evaluates intervals against local time (for day divisors) or elapsed epoch minutes (for non-divisors),
+/// and guards fixed-hour cron schedules against DST fall-back double-fires.
 priv fn last_due(
     text: str,
     moments: [Moment],
     last_fire: Option<i64>,
     local_at: (i64) -> Option<std.time.DateTime>,
+    min_minute: Option<i64> = .None,
 ) -> Option<i64> {
     let schedule = core.domain.parse_schedule(text)?
     let last_local: Option<std.time.DateTime> = match last_fire {
@@ -90,6 +100,7 @@ priv fn last_due(
     }
     let found: Option<i64> = .None
     for moment in moments {
+        if min_minute is .Some(floor) && moment.minute < floor { continue }
         if !schedule.runs_at_minute(moment.minute, moment.local, last_fire) { continue }
         if last_fire is .Some(lm) && last_local is .Some(ll)
             && schedule.is_dst_duplicate(moment.minute, moment.local, lm, ll) {

@@ -33,10 +33,10 @@ pub fn World.new() -> World fails { core.domain.DomainError } {
 }
 
 /// Commits a command, and returns what the coordinator makes of its events.
-pub fn World.run(mut w: World, move cmd: core.domain.Command) -> Vec<Action> fails { core.domain.DomainError } {
+pub fn World.run(mut w: World, move cmd: core.domain.Command, actor: Option<core.domain.PersonId> = .Some(ada())) -> Vec<Action> fails { core.domain.DomainError } {
     let place = core.domain.MessageContext { message_exists: false, next_seq: w.seq + 1, parent: .TopLevel }
     let prompt = if cmd is .RetryThread { .. } { w.last_prompt.clone() } else { w.first_prompt.clone() }
-    let decision = match core.domain.decide_with_message_context(w.snapshot, cmd, .Some(place), 0, prompt, .Some(ada())) {
+    let decision = match core.domain.decide_with_message_context(w.snapshot, cmd, .Some(place), 0, prompt, actor) {
         .Ok(done) => done,
         .Err(e) => fail e,
     }
@@ -69,7 +69,7 @@ pub fn World.serve(mut w: World, move actions: Vec<Action>) -> Vec<Action> fails
     let out: Vec<Action> = []
     for action in move actions {
         match move action {
-            .Post(cmd) => { assert w.run(cmd)?.len() == 0 },
+            .Post(cmd) => { assert w.run(cmd, .None)?.len() == 0 },
             rest => out.push(rest),
         }
     }
@@ -851,6 +851,7 @@ test "Outbox.drop_thread drops stale messages and status writes for a cancelled 
     let o = Outbox.new()
     let other = core.domain.ThreadId.new("other")
     o.push(.SetThreadStatus { thread_id: chat(), status: .Working })
+    o.push(.ConfigureThread { thread_id: chat(), actor_id: .None, device_id: .None, harness: .None, model: .None, worktree_path: .Some("/tmp/wt") })
     o.push(.AppendMessage { id: core.domain.MessageId.new("m-stale"), thread_id: chat(), author_id: .None, role: "assistant", content: "partial", parts: [] })
     o.push(.AppendMessage { id: core.domain.MessageId.new("wakeup-keep"), thread_id: chat(), author_id: .None, role: "user", content: "child done", parts: [] })
     o.push(.SetThreadStatus { thread_id: other.clone(), status: .Working })
@@ -859,7 +860,7 @@ test "Outbox.drop_thread drops stale messages and status writes for a cancelled 
     while o.next() is .Some(msg) {
         if msg is .Command { req_id, .. } { kept.push(req_id) }
     }
-    assert kept == ["r-3", "r-4"]
+    assert kept == ["r-4", "r-5"]
 }
 
 test "Coordinator.cancel preserves queued wakeup- prompts across cancel, and recover_wakeups restores unstarted wakeups after restart" {
@@ -878,19 +879,45 @@ test "Coordinator.cancel preserves queued wakeup- prompts across cancel, and rec
         && !turn.text.contains("Drop me")
     let _ = w.serve(w.report(ended(.Completed)))?
 
-    // After restart, recover_wakeups recovers unstarted wakeup- messages after the last assistant reply.
+    // After restart, recover_wakeups recovers a wakeup queued behind a turn that kept posting,
+    // while NOT re-firing a wakeup that already has an assistant reply (including a silent turn's Acknowledged reply).
     w.c = Coordinator.new(core.domain.DeviceId.new(LAPTOP))
     let _ = w.c.synced(w.snapshot, w.seq)
     let msgs: Vec<core.domain.Message> = [
         core.domain.Message { id: core.domain.MessageId.new("wakeup-old"), thread_id: chat(), author_id: .Some(ada()), role: "user", content: "Old child", parts: [], seq: 1 },
-        core.domain.Message { id: core.domain.MessageId.new("a-1"), thread_id: chat(), author_id: .None, role: "assistant", content: "Handled old", parts: [], seq: 2 },
-        core.domain.Message { id: core.domain.MessageId.new("wakeup-new"), thread_id: chat(), author_id: .Some(ada()), role: "user", content: "Unstarted child result", parts: [], seq: 3 },
+        core.domain.Message { id: core.domain.MessageId.new("wakeup-old-1"), thread_id: chat(), author_id: .None, role: "assistant", content: "Acknowledged.", parts: [], seq: 2 },
+        core.domain.Message { id: core.domain.MessageId.new("m-busy"), thread_id: chat(), author_id: .Some(ada()), role: "user", content: "Busy turn", parts: [], seq: 3 },
+        core.domain.Message { id: core.domain.MessageId.new("wakeup-queued"), thread_id: chat(), author_id: .Some(ada()), role: "user", content: "Queued behind busy turn", parts: [], seq: 4 },
+        core.domain.Message { id: core.domain.MessageId.new("m-busy-1"), thread_id: chat(), author_id: .None, role: "assistant", content: "Busy turn kept posting", parts: [], seq: 5 },
     ]
     let recovered = w.serve(w.report(.RecoveredWakeups { messages: msgs }))?
     assert recovered.len() == 1 && recovered[0] is .Start(turn)
-        && turn.id == core.domain.MessageId.new("wakeup-new")
-        && turn.text.contains("Unstarted child result")
+        && turn.id == core.domain.MessageId.new("wakeup-queued")
+        && turn.text.contains("Queued behind busy turn")
         && !turn.text.contains("Old child")
+    // Silent completion of a wakeup turn posts an assistant acknowledgement so a later restart won't re-fire it.
+    let ack = w.report(ended(.Completed))
+    assert ack.find_index { a => a is .Post(.AppendMessage { id, role: "assistant", .. }) && id.as_str() == "wakeup-queued-1" }.is_some()
+    let _ = w.serve(ack)?
+}
+
+test "archiving a parent does not tidy its worktree while an active shared child still uses it" {
+    let w = World.new()?
+    let wt_path = "/data/${core.domain.WORKTREES_DIR}/0/s-1"
+    let _ = w.run(.ConfigureThread { thread_id: chat(), actor_id: .None, device_id: .None, harness: .None, model: .None, branch: .Some("fix/shared") }, .None)?
+    let _ = w.serve(w.say("m-1", "user", "Work")?)?
+    let _ = w.serve(w.report(.Placed { worktree_path: wt_path.clone() }))?
+    let _ = w.serve(w.report(ended(.Completed)))?
+    let shared_kid = core.domain.ThreadId.new("shared-kid")
+    let _ = w.run(.CreateThread {
+        id: shared_kid.clone(), workspace_id: den(), actor_id: ada(), device_id: .Some(core.domain.DeviceId.new(LAPTOP)),
+        title: "Shared Kid", parent_thread_id: .Some(chat()), branch: .Some("fix/shared"), worktree_path: .Some(wt_path.clone()),
+    })?
+    // Archiving parent while shared_kid is active must NOT emit Tidy for parent!
+    assert w.run(.ArchiveThread { id: chat() })?.is_empty()
+    // Once shared_kid is also archived, parent's worktree can be tidied.
+    let after = w.run(.ArchiveThread { id: shared_kid })?
+    assert after.contains(Action.Tidy { thread_id: chat() })
 }
 
 test "device-switch tidies placed worktree and failed tidy is retried on next sync" {

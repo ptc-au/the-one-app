@@ -983,3 +983,23 @@ test "a live runner does what is scheduled, once, in threads and channels" {
         provide { WallClock(START_NS) } { play(.Scheduled)? }
     }
 }
+
+test "LocalHttp.Live.request honors LocalRequest.timeout_ns against a hung local server" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, http.LiteralLookup, http.TlsNone } {
+        let silent = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move silent)
+        let port = std.sys.Net.local_port(silent)?
+        let started = std.sys.Clock.now()
+        let res = provide { LocalHttp.Live } {
+            try core.harness.LocalHttp.request(core.harness.LocalRequest {
+                method: .Post,
+                url: "http://127.0.0.1:$port/interrupt",
+                authorization: "Basic test",
+                timeout_ns: .Some(150_000_000),
+            })
+        }
+        let elapsed_ns = std.sys.Clock.now() - started
+        assert res is .Err(core.harness.HarnessError.Protocol(_))
+        assert elapsed_ns < 3_000_000_000
+    }
+}

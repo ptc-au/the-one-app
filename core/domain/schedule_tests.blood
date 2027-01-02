@@ -182,12 +182,20 @@ test "interval schedules evaluate against elapsed epoch minutes and cron schedul
     // Must not fire sooner than 70 minutes after last_fire.
     assert !every_70.runs_at_minute(1470, dummy_local, .Some(1410))
 
-    // DST fall-back double-fire guard: same local (2026-11-01 01:30) 60 minutes later is a duplicate; next day is not.
+    // Day-dividing intervals (e.g. Every hour) align to local wall-clock time even in +09:30 Adelaide.
+    let .Some(hourly_iv) = parse_schedule("Every hour") else { assert false }
+    let adelaide_on_hour = std.time.utc(std.time.parse_rfc3339("2026-11-01T10:00:00Z")?)
+    // Epoch minute 30_000_030 is :30 UTC, which is 10:00 in +09:30!
+    assert hourly_iv.runs_at_minute(30_000_030, adelaide_on_hour, .None)
+
+    // DST fall-back double-fire guard: fixed-hour 01:30 is suppressed 60m later; hourly cron (0 * * * *) is NOT suppressed!
     let .Some(daily) = parse_schedule("30 1 * * *") else { assert false }
+    let .Some(hourly_cron) = parse_schedule("0 * * * *") else { assert false }
     let t1 = std.time.utc(std.time.parse_rfc3339("2026-11-01T01:30:00Z")?)
     let t_next_day = std.time.utc(std.time.parse_rfc3339("2026-11-02T01:30:00Z")?)
     assert daily.is_dst_duplicate(1060, t1, 1000, t1)
     assert !daily.is_dst_duplicate(1000 + 1440, t_next_day, 1000, t1)
+    assert !hourly_cron.is_dst_duplicate(1060, t1, 1000, t1)
     assert !every_70.is_dst_duplicate(1060, t1, 1000, t1)
 }
 

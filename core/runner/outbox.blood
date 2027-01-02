@@ -34,7 +34,10 @@ pub fn Outbox.keep_threads(mut o: Outbox, keep: (core.domain.ThreadId) -> bool) 
     o.letters.retain { one =>
         match one.cmd {
             .AppendMessage { id, role: "user", .. } if is_wakeup(id) => true,
-            .AppendMessage { thread_id, .. } | .SetThreadStatus { thread_id, .. } | .SetThreadDriverSession { thread_id, .. } => keep(thread_id),
+            .AppendMessage { thread_id, .. }
+                | .SetThreadStatus { thread_id, .. }
+                | .SetThreadDriverSession { thread_id, .. }
+                | .ConfigureThread { thread_id, .. } => keep(thread_id),
             _ => true,
         }
     }

@@ -177,6 +177,7 @@ priv struct ThreadRow {
     branch: Option<str>,
     worktree_path: Option<str>,
     agent_thing_id: Option<str>,
+    cancel_requested: i64,
 }
 
 @derive(sql.Row)

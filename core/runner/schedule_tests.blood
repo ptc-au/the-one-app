@@ -205,10 +205,25 @@ test "the runner looks at its schedules once a minute in local time, and catches
         provide { WallClock((start + 35) * MINUTE_NS) } {
             assert asked_for(mut restarted, chores, signals) == [start + 30]
         }
-        // Monotonic checked_minute: clock jumping backwards does not regress checked_minute or re-fire.
+        // Monotonic checked_minute: small backward jitter does not regress checked_minute or re-fire.
         provide { WallClock((start + 30) * MINUTE_NS) } {
             assert asked_for(mut restarted, chores, signals).is_empty()
             assert restarted.checked_minute == .Some(start + 35)
+        }
+        // Large backward clock jump (> 60 min, e.g. NTP correction) resets checked_minute so schedules don't stall.
+        provide { WallClock((start - 30) * MINUTE_NS) } {
+            let _ = asked_for(mut restarted, chores, signals)
+            assert restarted.checked_minute == .Some(start - 30)
+        }
+
+        // Fresh start must NOT fire a schedule for a slot BEFORE the thread/schedule existed (updated_at_ms).
+        let brand_new = Desk.new(core.domain.DeviceId.new(LAPTOP), "r")
+        let snap_new = w.snapshot.clone()
+        let .Some(t0) = snap_new.threads.get_cloned(chat()) else { assert false }
+        snap_new.threads.insert(chat(), core.domain.Thread { updated_at_ms: (start + 35) * 60_000, ..t0 })
+        brand_new.sync.snapshot = snap_new
+        provide { WallClock((start + 36) * MINUTE_NS) } {
+            assert asked_for(mut brand_new, chores, signals).is_empty()
         }
     }
 }

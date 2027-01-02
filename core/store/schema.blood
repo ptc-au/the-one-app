@@ -264,10 +264,18 @@ priv const MIGRATION_V12: str = """
 ALTER TABLE threads ADD COLUMN driver_session_json TEXT;
 """
 
+priv const MIGRATION_V14_SQLITE: str = """
+ALTER TABLE threads ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0;
+"""
+
+priv const MIGRATION_V14_PG: str = """
+ALTER TABLE threads ADD COLUMN cancel_requested BOOLEAN NOT NULL DEFAULT FALSE;
+"""
+
 priv const PG_MIGRATE_ADVISORY_LOCK_KEY: i64 = 739_104_211i64
 
 /// Highest database schema migration version supported by this build.
-pub const LATEST_SCHEMA_VERSION: i64 = 13i64
+pub const LATEST_SCHEMA_VERSION: i64 = 14i64
 
 /// Descriptive error message when a database has a schema version newer than this build supports.
 pub fn schema_version_error(found: i64) -> str {
@@ -398,6 +406,45 @@ priv fn upgrade_legacy_events_paged(tx: sql.Tx, page_size: i64) -> u64 needs { s
     upgraded
 }
 
+priv fn backfill_cancel_requested(tx: sql.Tx, page_size: i64) needs { sql.Db } fails { sql.Error } {
+    let cursor = 0i64
+    let cancelled: Map<str, bool> = Map.new()
+    while true {
+        let rows = tx.query_as<EventRow>(sql"""
+            SELECT seq, payload_json
+            FROM events
+            WHERE seq > ${cursor}
+            ORDER BY seq
+            LIMIT ${page_size}
+        """)?
+        let count = rows.len()
+        if count == 0 { break }
+        for r in rows {
+            cursor = r.seq
+            let .Ok(ev) = try std.json.decode<core.domain.Event>(r.payload_json) else { continue }
+            match ev {
+                .ThreadCancelRequested { thread_id } => { cancelled.insert(thread_id.as_str().to_owned(), true) },
+                .MessageAppended { id, thread_id, role: "user", .. } if !core.domain.is_wakeup_message(id) => {
+                    cancelled.insert(thread_id.as_str().to_owned(), false)
+                },
+                .ThreadRetried { thread_id, .. } => { cancelled.insert(thread_id.as_str().to_owned(), false) },
+                _ => {},
+            }
+        }
+        if count.to_i64() < page_size { break }
+    }
+    let is_pg = sql.Db.dialect() == sql.Dialect.Postgres
+    for tid in cancelled.keys_view() {
+        if cancelled.get_cloned(tid) != .Some(true) { continue }
+        let id = tid.clone()
+        if is_pg {
+            let _ = tx.exec(sql"UPDATE threads SET cancel_requested = TRUE WHERE id = ${id}")?
+        } else {
+            let _ = tx.exec(sql"UPDATE threads SET cancel_requested = 1 WHERE id = ${id}")?
+        }
+    }
+}
+
 priv fn run_migrations(migrations: [sql.Migration]) -> u64 needs { sql.Db } fails { sql.Error } {
     sql.migrate(migrations)?
 }
@@ -465,8 +512,11 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
         sql.Migration { version: 11i64, name: "thread_model_options_v11", up: MIGRATION_V11 },
         sql.Migration { version: 12i64, name: "thread_driver_session_v12", up: MIGRATION_V12 },
     ]
-    let latest = to_v12.clone()
-    latest.push(sql.Migration { version: 13i64, name: "device_things_v13", up: MIGRATION_V13 })
+    let to_v13 = to_v12.clone()
+    to_v13.push(sql.Migration { version: 13i64, name: "device_things_v13", up: MIGRATION_V13 })
+    let v14_sql = if sql.Db.dialect() == sql.Dialect.Postgres { MIGRATION_V14_PG } else { MIGRATION_V14_SQLITE }
+    let latest = to_v13.clone()
+    latest.push(sql.Migration { version: 14i64, name: "thread_cancel_requested_v14", up: v14_sql })
     let applied = if sql.Db.dialect() == sql.Dialect.Postgres {
         sql.tx_write { mut tx =>
             let _ = tx.exec(sql"SELECT pg_advisory_xact_lock(${PG_MIGRATE_ADVISORY_LOCK_KEY})")?
@@ -479,8 +529,11 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
                 let n_v3 = run_migrations(with_v3.view_of())?
                 let n_v12 = run_migrations(to_v12.view_of())?
                 if !is_recorded(tx, 13i64)? { give_devices_things(tx)? }
+                let n_v13 = run_migrations(to_v13.view_of())?
+                let need_v14 = !is_recorded(tx, 14i64)?
                 let n_latest = run_migrations(latest.view_of())?
-                n_pre + n_v3 + n_v12 + n_latest
+                if need_v14 { backfill_cancel_requested(tx, EVENT_UPGRADE_PAGE_SIZE)? }
+                n_pre + n_v3 + n_v12 + n_v13 + n_latest
             }
         }?
     } else {
@@ -496,8 +549,13 @@ pub fn migrate() needs { sql.Db, std.Log } fails { sql.Error } {
         sql.tx_write { mut tx =>
             if !is_recorded(tx, 13i64)? { give_devices_things(tx)? }
         }?
+        let n_v13 = sql.migrate(to_v13.view_of())?
+        let need_v14 = sql.tx_with(sql.TxMode.ReadOnly) { mut tx => !is_recorded(tx, 14i64)? }?
         let n_latest = sql.migrate(latest.view_of())?
-        n_pre + n_v3 + n_v12 + n_latest
+        if need_v14 {
+            sql.tx_write { mut tx => backfill_cancel_requested(tx, EVENT_UPGRADE_PAGE_SIZE)? }?
+        }
+        n_pre + n_v3 + n_v12 + n_v13 + n_latest
     }
     std.Log.info("core.store.migrate.ok", [.Uint("applied", applied)])
 }

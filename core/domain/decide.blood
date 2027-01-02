@@ -140,9 +140,10 @@ priv fn require_parent(snap: Snapshot, parent_id: ThreadId, ws_id: WorkspaceId) 
     }
     let active_children: u64 = 0
     for t in snap.threads.values_view() {
-        if !t.archived && t.parent_thread_id == .Some(parent_id.clone()) {
-            active_children += 1
-        }
+        if t.archived || t.parent_thread_id != .Some(parent_id.clone()) { continue }
+        let is_active = t.status is ThreadStatus.Working | ThreadStatus.NeedsYou { .. }
+            || (t.status == ThreadStatus.Idle && !t.has_prompt)
+        if is_active { active_children += 1 }
     }
     if active_children >= MAX_ACTIVE_CHILDREN_PER_PARENT {
         return .Err(DomainError.InvalidPayload { reason: "Too many active delegated threads for parent (max $MAX_ACTIVE_CHILDREN_PER_PARENT)" })
@@ -896,19 +897,22 @@ pub fn decide_with_message_context(
                 (harness.clone(), "harness"), (model.clone(), "model"), (branch.clone(), "branch"), (worktree_path.clone(), "worktree_path"),
             ])?
             require_branch(branch)?
-            let trusted_runner = actor_id.is_none()
+            let has_person_actor = actor_id.is_some() || (actor is .Some(p) && !p.as_str().is_empty())
+            let trusted_runner = !has_person_actor && (branch.is_some() || thread.branch.is_some())
             require_safe_worktree_path(snap, worktree_path, thread.parent_thread_id, trusted_runner)?
-            let device_changed = device_id.is_some() && device_id != thread.device_id
-            let next_dev = if device_id.is_some() { device_id.clone() } else { thread.device_id.clone() }
-            let next_branch = if branch.is_some() { branch.clone() } else { thread.branch.clone() }
-            let next_wt_path: Option<str> = if worktree_path.is_some() {
-                worktree_path.clone()
-            } else if device_changed {
-                .None
-            } else {
-                thread.worktree_path.clone()
+            if branch.is_some() || device_id.is_some() || worktree_path.is_some() {
+                let device_changed = device_id.is_some() && device_id != thread.device_id
+                let next_dev = if device_id.is_some() { device_id.clone() } else { thread.device_id.clone() }
+                let next_branch = if branch.is_some() { branch.clone() } else { thread.branch.clone() }
+                let next_wt_path: Option<str> = if worktree_path.is_some() {
+                    worktree_path.clone()
+                } else if device_changed {
+                    .None
+                } else {
+                    thread.worktree_path.clone()
+                }
+                require_unique_branch(snap, thread_id, next_dev, next_branch, next_wt_path)?
             }
-            require_unique_branch(snap, thread_id, next_dev, next_branch, next_wt_path)?
             let events: Vec<Event> = [
                 Event.ThreadConfigured {
                     thread_id: thread_id.clone(),
@@ -1120,6 +1124,7 @@ pub fn decide_with_message_context(
             let ws_id = thread.workspace_id.clone()
             require_active_workspace(snap, ws_id)?
             if !thread.archived { return .Ok(decision_new([], [])) }
+            require_unique_branch(snap, id, thread.device_id, thread.branch, thread.worktree_path)?
             let events: Vec<Event> = [Event.ThreadUnarchived { id: id.clone(), at_ms: now_ms }]
             settle_if_busy(mut events, thread, now_ms)
             .Ok(decision_new(move events, [OutboxEffect.NotifyWorkspaceChanged { workspace_id: move ws_id }]))

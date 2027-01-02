@@ -673,3 +673,30 @@ test "Postgres refuses newer schema version 999 in a non-public search_path sche
         }
     }
 }
+
+@tag("pg")
+test "v13 database upgrades to v14 on Postgres, backfills cancel_requested from events, and matches replay" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Sim, crypto.Unaudited, tls.Disabled } {
+        let .Some(url) = std.sys.Env.var("ONE_PG_URL") else {
+            std.test.fail_msg("ONE_PG_URL must be set to run @tag(\"pg\") tests")
+            return
+        }
+        let admin_pool = sql.pg.Pool.open_url(url)?
+        defer sql.pg.Pool.close(move admin_pool)
+        provide { sql.pg.Pooled(admin_pool) } {
+            let _ = sql"DROP DATABASE IF EXISTS one_v13_to_v14_upgrade WITH (FORCE)".exec()?
+            let _ = sql"CREATE DATABASE one_v13_to_v14_upgrade".exec()?
+        }
+        {
+            let pool = sql.pg.Pool.open_url(replace_pg_db_name(url, "one_v13_to_v14_upgrade"))?
+            defer sql.pg.Pool.close(move pool)
+            provide { sql.pg.Pooled(pool) } {
+                furnish_v13()?
+                check_v14_upgrade()?
+            }
+        }
+        provide { sql.pg.Pooled(admin_pool) } {
+            let _ = sql"DROP DATABASE IF EXISTS one_v13_to_v14_upgrade WITH (FORCE)".exec()?
+        }
+    }
+}

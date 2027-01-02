@@ -101,7 +101,8 @@ pub fn sweep_orphan_worktrees(
     }
 }
 
-/// Has the worktrees of this device's archived or moved-away threads removed, each once its turn is over.
+/// Has the worktrees of this device's archived or moved-away threads removed, each once its turn is over
+/// and no other active thread on this device still shares that worktree path.
 fn Coordinator.tidy_archived(mut c: Coordinator, snapshot: core.domain.Snapshot, mut out: Vec<Action>) {
     for thread in snapshot.threads.values_view() {
         let on_here = thread.device_id == .Some(c.device_id.clone())
@@ -112,9 +113,22 @@ fn Coordinator.tidy_archived(mut c: Coordinator, snapshot: core.domain.Snapshot,
             continue
         }
         if c.index_of(thread.id).is_some() || c.tidied.contains(thread.id) || c.tidying.contains(thread.id) { continue }
+        if c.worktree_in_use_by_other(snapshot, thread) { continue }
         c.tidying.insert(thread.id.clone(), [])
         out.push(.Tidy { thread_id: thread.id.clone() })
     }
+}
+
+/// Whether another active thread on this device still uses `thread`'s worktree path (e.g. a shared child).
+priv fn Coordinator.worktree_in_use_by_other(c: Coordinator, snapshot: core.domain.Snapshot, thread: core.domain.Thread) -> bool {
+    let .Some(path) = thread.worktree_path else { return false }
+    for other in snapshot.threads.values_view() {
+        if other.id == thread.id { continue }
+        if other.worktree_path == .Some(path.clone()) && (c.runs(snapshot, other.id) || c.index_of(other.id).is_some()) {
+            return true
+        }
+    }
+    false
 }
 
 /// A thread that was restored while its worktree went away gets to what was said in the meantime.
