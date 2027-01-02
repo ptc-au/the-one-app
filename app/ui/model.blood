@@ -795,9 +795,22 @@ priv fn App.complain(mut app: App, network: core.client.NetworkId, why: str) {
     if app.state.index_of(network) is .Some(i) { app.state.networks[i].last_error = .Some(why.clone()) }
 }
 
+/// What was asked before the clock was first set starts its wait now.
+priv fn App.stamp_unclocked(mut app: App, now: i64) {
+    for k in 0..app.sent.len() { if app.sent[k].sent_at_ms <= 0i64 { app.sent[k].sent_at_ms = now } }
+    for k in 0..app.sent_channel.len() { if app.sent_channel[k].sent_at_ms <= 0i64 { app.sent_channel[k].sent_at_ms = now } }
+    for k in 0..app.answering_channel.len() { if app.answering_channel[k].sent_at_ms <= 0i64 { app.answering_channel[k].sent_at_ms = now } }
+    for k in 0..app.answering.len() { if app.answering[k].sent_at_ms <= 0i64 { app.answering[k].sent_at_ms = now } }
+    for k in 0..app.cancelling.len() { if app.cancelling[k].sent_at_ms <= 0i64 { app.cancelling[k].sent_at_ms = now } }
+    for k in 0..app.retrying.len() { if app.retrying[k].sent_at_ms <= 0i64 { app.retrying[k].sent_at_ms = now } }
+    for k in 0..app.configuring.len() { if app.configuring[k].sent_at_ms <= 0i64 { app.configuring[k].sent_at_ms = now } }
+}
+
 /// Gives up on requests whose answer got lost, so that the text comes back and the buttons work again.
 priv fn App.expire_unanswered(mut app: App) {
     let now = app.now_ms
+    if now <= 0i64 { return }
+    app.stamp_unclocked(now)
     for one in take_overdue(mut app.answering, now) { app.complain(one.network, "Your answer wasn't confirmed. Try again") }
     for one in take_overdue(mut app.cancelling, now) { app.complain(one.network, "The AI Thread didn't stop in time. Try again") }
     for one in take_overdue(mut app.retrying, now) { app.complain(one.network, "The AI Thread didn't start again in time. Try again") }

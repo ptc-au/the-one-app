@@ -6,6 +6,15 @@ priv enum Win { Main }
 /// How long a closing app waits for its terminals once the runners are done.
 priv const TERM_QUIT_WAIT_MS: u64 = 2_000
 
+priv fn sync_clock(mut model: app.ui.App) needs { std.sys.Clock } {
+    let wall = std.sys.Clock.wall()
+    let tz_min = match try std.sys.Clock.zone_offset(wall) {
+        .Ok(secs) => secs / 60i64,
+        .Err(_) => 0i64,
+    }
+    model.set_clock(wall.ns / 1_000_000i64, tz_min)
+}
+
 /// One network's worker, and the way to reach it.
 priv linear struct Worker {
     network: core.client.NetworkId,
@@ -108,6 +117,7 @@ priv fn run(args: Args, dir: str, workdir: str)
             let runner = ui.app.Runner.open<Win, app.ui.Msg>()
             defer runner.close()
             let ready = false
+            sync_clock(mut model)
             while runner.next(
                 mut model,
                 { s, mut sh =>
@@ -120,7 +130,11 @@ priv fn run(args: Args, dir: str, workdir: str)
                     sh.fd(bell.fd, .Ignore)
                 },
                 { _, s, mut v => app.ui.draw(s, mut v) },
-                { mut s, move msg, mut cmds => s.handle(msg, mut cmds, ui.Id.root()) },
+                { mut s, move msg, mut cmds =>
+                    // The last frame can be long ago, and what is sent now has to wait its full time for an answer.
+                    sync_clock(mut s)
+                    s.handle(msg, mut cmds, ui.Id.root())
+                },
             ) {
                 if runner.has_open_error(.Main) { fail BadStart { why: "there is no display to open a window on" } }
                 if !runner.is_open(.Main) { break }
@@ -129,12 +143,7 @@ priv fn run(args: Args, dir: str, workdir: str)
                     dress(mut runner, mut model)?
                 }
                 sync_titlebar(mut runner, mut model)
-                let wall = std.sys.Clock.wall()
-                let tz_min = match try std.sys.Clock.zone_offset(wall) {
-                    .Ok(secs) => secs / 60i64,
-                    .Err(_) => 0i64,
-                }
-                model.set_clock(wall.ns / 1_000_000i64, tz_min)
+                sync_clock(mut model)
                 if model.take_scroll_request() is .Some((scroll_id, force)) {
                     if runner.find_slot(.Main) is .Some(slot_ix) && runner.take_slot(slot_ix) is .Some(slot) {
                         let moved = app.ui.apply_scroll_request(mut slot.session.scene, scroll_id, force, 0u64)

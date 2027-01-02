@@ -466,6 +466,39 @@ test "text comes back and buttons work again when the server never answers" {
     assert s.asked().len() == 1
 }
 
+test "what was asked before the clock was first set gets its full wait too" {
+    let s = screen(.Dark, .Desktop)?
+    defer s.scene.close()
+    let first = 1_700_000_000_000i64
+    s.app.now_ms = 0i64
+    s.app.update(.Show(.Thread { network: acme_id(), id: chat("s3") }))
+    s.app.update(.Draft("Hello before clock"))
+    s.app.update(.Send)
+    s.app.update(.StopThreadFor { network: acme_id(), thread: chat("s2") })
+    s.app.update(.RetryThreadFor { network: acme_id(), thread: chat("s5") })
+    let waiting = Waiting { network: acme_id(), thread: chat("s4"), req_ids: ["r-1"], sent_at_ms: 0i64 }
+    s.app.answering.push(waiting.clone())
+    s.app.configuring.push(waiting)
+    let channel = core.domain.ChannelId.new("mobile-app")
+    s.app.answering_channel.push(WaitingChannelAnswer { network: acme_id(), channel: channel.clone(), parent_id: .None, req_id: "r-2", sent_at_ms: 0i64 })
+    let at = core.client.ActiveView.Channel { network: acme_id(), id: channel }
+    s.app.update(.ChannelDraft { page: at.clone(), text: "Lunch?" })
+    s.app.update(.ChannelSend(at))
+
+    for now in [first, first + 29_999] {
+        s.app.set_clock(now)
+        assert s.app.draft() == "" && s.app.sent.len() == 1 && s.app.sent[0].back_in.is_none()
+        assert s.app.sent_channel.len() == 1 && s.app.sent_channel[0].back_in.is_none()
+        assert s.app.cancelling.len() == 1 && s.app.retrying.len() == 1 && s.app.answering.len() == 1
+        assert s.app.configuring.len() == 1 && s.app.answering_channel.len() == 1
+        assert s.app.state.networks[0].last_error.is_none()
+    }
+    s.app.set_clock(first + 31_000)
+    assert s.app.draft() == "Hello before clock" && s.app.sent_channel[0].back_in.is_some()
+    assert s.app.cancelling.is_empty() && s.app.retrying.is_empty() && s.app.answering.is_empty()
+    assert s.app.configuring.is_empty() && s.app.answering_channel.is_empty()
+}
+
 test "an answer, a setting and a channel message that are never answered are given up too" {
     let s = screen(.Dark, .Desktop)?
     defer s.scene.close()

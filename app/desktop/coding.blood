@@ -903,9 +903,11 @@ priv fn spawn_shell(workdir: str, rows: u16, cols: u16) -> Result<pty.Pty, str> 
 
 /// Ends the shell and what it started: politely first, and by force what is left after `TERM_GRACE_NS`.
 priv fn close_pty(move p: pty.Pty) needs { pty.PtySys, std.os.Libc, std.sys.Clock, std.tasks.Tasks } {
-    if !(std.os.target() is .Windows) {
+    let pid = p.process_id().raw()
+    // Negated, 0 would be the app's own group, and 1 every process there is.
+    if !(std.os.target() is .Windows) && pid > 1u32 && pid <= 0x7FFF_FFFFu32 {
         // `Pty` signals nobody once the shell itself is gone, but others may still be in its group.
-        let group = 0i32 - p.process_id().raw().to_i32()
+        let group = 0i32 - pid.to_i32()
         provide { std.sys.ProcSys } {
             let asked = p.try_wait().is_none() && (try p.signal(.Terminate)).is_ok()
             if !asked { let _ = std.sys.ProcSys.kill(group, std.os.SIGTERM) }
